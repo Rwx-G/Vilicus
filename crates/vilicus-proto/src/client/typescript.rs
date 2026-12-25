@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::shape::{Shape, Shaped, Variant};
-use super::{ApiError, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route, StepUpPrompt};
+use super::{ApiError, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
 use crate::signed::{
     COUNTER_HEADER, POSSESSION_DOMAIN, REQUEST_DOMAIN, SESSION_DOMAIN, SIGNATURE_HEADER,
 };
@@ -168,8 +168,6 @@ pub(super) fn module(routes: &[Route]) -> String {
     let mut declarations = Declarations::default();
     declarations.of(&ApiError::SHAPE);
     declarations.of(&<Call<InstanceState>>::SHAPE);
-    // What a route whose action needs a confirmation answers. No route has such an action yet.
-    declarations.of(&StepUpPrompt::SHAPE);
     let tables = tables(routes, &mut declarations);
     let rule: Vec<&str> = COMPATIBILITY.lines().collect();
     format!(

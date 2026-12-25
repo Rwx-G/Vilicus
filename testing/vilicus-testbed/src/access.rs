@@ -102,6 +102,10 @@ enum Asked {
     RemoveDevice {
         device: Id,
     },
+    /// Makes a member the instance admin.
+    MakeAdmin {
+        member: Id,
+    },
     /// Each member who is signed in has to show their passkey again.
     EndProofs {},
     Executed {},
@@ -206,6 +210,10 @@ impl Test {
                 paired.await?.to_string().into()
             }
             Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
+            Asked::MakeAdmin { member } => {
+                self.access.make_admin_for_tests(member).await?;
+                Value::Null
+            }
             Asked::EndProofs {} => {
                 self.access.end_proofs_for_tests();
                 Value::Null

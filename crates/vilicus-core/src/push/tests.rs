@@ -30,12 +30,20 @@ pub(crate) fn destination(recipient: AlertRecipient, is_second: bool) -> PushDes
         is_second,
         host: if is_second { "two" } else { "one" }.to_owned() + ".example.org",
         port: 443,
-        private_range: None,
         topic: "a-topic".to_owned(),
         token: Some("a-token".to_owned()),
         language: Language::English,
         confirmed_at: noon(),
         failing_since: None,
+    }
+}
+
+pub(crate) fn private_destination(host: &str) -> PrivateDestinationRow {
+    PrivateDestinationRow {
+        host: host.to_owned(),
+        port: 443,
+        range: "10.0.0.0/24".to_owned(),
+        named_at: noon(),
     }
 }
 
@@ -400,13 +408,15 @@ fn a_destination_is_checked() {
         token: token.map(str::to_owned),
         ..fine.clone()
     };
-    let private = PushDestinationRow {
-        private_range: Some("10.0.0.0/24".to_owned()),
-        ..topic("short", None)
-    };
-    for good in [&fine, &topic(&"a".repeat(22), None), &private] {
-        assert_eq!(check(good), Ok(()));
+    for good in [&fine, &topic(&"a".repeat(22), None)] {
+        assert_eq!(check(good, &[]), Ok(()));
     }
+    // On the household's own network a short topic is enough, for the very port that was named.
+    let (short, named) = (topic("short", None), private_destination(&fine.host));
+    assert_eq!(check(&short, std::slice::from_ref(&named)), Ok(()));
+    let elsewhere = PrivateDestinationRow { port: 444, ..named };
+    let guessable = Err(DestinationRefused::Guessable);
+    assert_eq!(check(&short, &[elsewhere]), guessable);
     let host = |host: &str| PushDestinationRow {
         host: host.to_owned(),
         ..fine.clone()
@@ -428,37 +438,7 @@ fn a_destination_is_checked() {
         ),
         (host("a.example.org/x"), DestinationRefused::Host),
     ] {
-        assert_eq!(check(&bad), Err(why), "{} {}", bad.host, bad.topic);
-    }
-}
-
-/// The same as the egress proxy takes, which refuses all of the rules for one that is wrong.
-#[test]
-fn the_range_of_a_private_destination_is_checked() {
-    for good in [
-        "10.1.2.0/24",
-        "10.0.0.0/8",
-        "172.31.0.1/32",
-        "192.168.1.0/24",
-        "fd00::/8",
-    ] {
-        assert!(is_private_range(good), "{good}");
-    }
-    for bad in [
-        "10.0.0.0",
-        "10.0.0.0/7",
-        "10.0.0.0/33",
-        "0.0.0.0/0",
-        "172.32.0.0/16",
-        "127.0.0.1/32",
-        "::/0",
-        "::ffff:10.0.0.0/104",
-        "fe80::/64",
-        "a/8",
-        "10.0.0.0/8/8",
-        "",
-    ] {
-        assert!(!is_private_range(bad), "{bad}");
+        assert_eq!(check(&bad, &[]), Err(why), "{} {}", bad.host, bad.topic);
     }
 }
 
@@ -480,6 +460,8 @@ struct State {
     stuck: Vec<String>,
     /// The hosts that were last allowed.
     allowed: Vec<String>,
+    /// Those that were last named as private.
+    named: Vec<String>,
     /// Host and body.
     asked: Vec<(String, String)>,
 }
@@ -501,9 +483,15 @@ impl Servers {
 }
 
 impl Transport for Servers {
-    async fn allow(&self, destinations: &[PushDestinationRow]) -> bool {
+    async fn allow(
+        &self,
+        destinations: &[PushDestinationRow],
+        named: &[PrivateDestinationRow],
+    ) -> bool {
         let hosts = destinations.iter().map(|one| one.host.clone());
-        self.state().allowed = hosts.collect();
+        let mut state = self.state();
+        state.allowed = hosts.collect();
+        state.named = named.iter().map(|one| one.host.clone()).collect();
         true
     }
 
@@ -622,6 +610,33 @@ fn until(is_so: impl Fn() -> bool) {
         assert!(std::time::Instant::now() < deadline, "in time");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Story 11.7: the instance admin has an account of their own, which receives nothing of what is for the adults.
+#[test]
+fn the_instance_admin_is_no_adult() {
+    let mut store = store("push-admin-account");
+    within(&mut store, |tables| {
+        for member in [ella(), noe()] {
+            tables.insert_passkey(&passkey(member))?;
+        }
+        assert!(tables.set_instance_admin(ella())?);
+        assert_eq!(members(tables)?, [noe()]);
+        Ok(())
+    });
+}
+
+/// Story 11.7: what is named is in force from the next look on, a push server there or not.
+#[test]
+fn what_is_named_is_let_through() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    let named = private_destination("push.home.arpa");
+    let core_db = core.core_db.get().expect("open");
+    let store =
+        core_db.private_destinations(move |tables, _| tables.set_private_destination(&named));
+    core.runtime.block_on(store).expect("stored");
+    until(|| servers.state().named == ["push.home.arpa"]);
 }
 
 /// AC1, AC9: a push is the text of its severity and a reference that no other push has.
@@ -790,8 +805,8 @@ fn a_destination_is_kept_once_its_test_was_seen() {
     };
     assert_eq!(confirm(wrong), Err(NotConfirmed::WrongReference));
     let stored = || {
-        let stored = core.core_db.get().expect("open").push_destinations();
-        core.runtime.block_on(stored).expect("read")
+        let reach = core.core_db.get().expect("open").reach();
+        core.runtime.block_on(reach).expect("read").0
     };
     assert!(stored().is_empty());
     assert_eq!(confirm(&reference.to_lowercase()), Ok(()));

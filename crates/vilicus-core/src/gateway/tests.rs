@@ -7,6 +7,7 @@ use vilicus_types::{Id, UtcMillis, sha256_hex};
 
 use super::*;
 use crate::passkeys::access::tests::Core as AccessCore;
+use crate::record::tests_call::ella;
 use crate::sockets::PeerUnit;
 use crate::sockets::tests::{Core, LIMITS};
 
@@ -333,6 +334,10 @@ fn kept(service: &GatewayService) -> Kept {
 #[test]
 fn no_get_of_the_client_api_changes_anything() {
     let (access, mut page) = AccessCore::with_a_page("gateway-gets");
+    // Their list is for nobody else.
+    access
+        .wait(access.access.make_admin_for_tests(ella()))
+        .expect("made");
     let core = Core::new(LIMITS);
     let service = Arc::new(service_of(setup(), &access));
     made(

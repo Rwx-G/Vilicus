@@ -10,9 +10,9 @@ use std::net::{IpAddr, SocketAddr};
 use vilicus_types::{Id, InstanceName};
 
 use crate::client::{
-    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, SessionId,
-    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpResult, base64url,
-    from_base64url,
+    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login,
+    LoginChallenge, LogoutScope, NamedDestinations, SessionId, SessionProof, SessionState,
+    SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -87,15 +87,27 @@ pub enum SessionRequest {
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
     /// the client may read it: that is for the Core to find out, by the session.
     ExternalContent(Id),
+    /// The private destinations, for the instance admin.
+    PrivateDestinations,
+    /// The naming of a private destination, which waits for its confirmation then.
+    NameDestination(DestinationToName),
+    /// The removal of one, which waits in the same way.
+    RemoveDestination(DestinationToRemove),
 }
 
 impl RequestBody for SessionRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::State | Self::SessionId | Self::ProofChallenge | Self::ExternalContent(_) => {
-                false
-            }
-            Self::Prove(_) | Self::Logout(_) | Self::StepUp(_) => true,
+            Self::State
+            | Self::SessionId
+            | Self::ProofChallenge
+            | Self::ExternalContent(_)
+            | Self::PrivateDestinations => false,
+            Self::Prove(_)
+            | Self::Logout(_)
+            | Self::StepUp(_)
+            | Self::NameDestination(_)
+            | Self::RemoveDestination(_) => true,
         }
     }
 }
@@ -110,6 +122,9 @@ impl Wire for SessionRequest {
             Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
             Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
+            Self::PrivateDestinations => Cbor::from("private_destinations"),
+            Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
+            Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
         }
     }
 
@@ -124,6 +139,13 @@ impl Wire for SessionRequest {
             "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
             "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
             "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
+            "private_destinations" => read.no_payload(TYPE).map(|()| Self::PrivateDestinations),
+            "name_destination" => {
+                DestinationToName::from_cbor(read.payload(TYPE)?).map(Self::NameDestination)
+            }
+            "remove_destination" => {
+                DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -364,6 +386,10 @@ pub enum GatewayReply {
     TicketedContent(TicketedContent),
     /// To [`GatewayRequest::FramedContent`].
     ExternalContent(ExternalContent),
+    /// To [`SessionRequest::PrivateDestinations`].
+    PrivateDestinations(NamedDestinations),
+    /// To a [`SessionRequest`] that waits for its confirmation from now on.
+    ToConfirm(StepUpPrompt),
 }
 
 /// A session that was just opened.
@@ -453,6 +479,8 @@ impl GatewayReply {
             | Self::ProofChallenge(_)
             | Self::Proven(_)
             | Self::StepUp(_)
+            | Self::PrivateDestinations(_)
+            | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
         }
@@ -477,6 +505,10 @@ impl Wire for GatewayReply {
             Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
+            Self::PrivateDestinations(named) => {
+                wire::tagged("private_destinations", named.to_cbor())
+            }
+            Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
 
@@ -500,6 +532,10 @@ impl Wire for GatewayReply {
             "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
+            "private_destinations" => {
+                NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
+            }
+            "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -691,7 +727,9 @@ impl Wire for TemporaryCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::sample;
+    use vilicus_types::UtcMillis;
+
+    use crate::client::{NamedDestination, sample};
     use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
@@ -738,6 +776,9 @@ mod tests {
             SessionRequest::Logout(LogoutScope::ThisSession),
             SessionRequest::StepUp(sample::step_up()),
             SessionRequest::ExternalContent(sample::id()),
+            SessionRequest::PrivateDestinations,
+            SessionRequest::NameDestination(sample::destination_to_name()),
+            SessionRequest::RemoveDestination(sample::destination_to_remove()),
         ]
         .map(|request| GatewayRequest::InSession {
             signed: SignedRequest {
@@ -760,10 +801,13 @@ mod tests {
                     SessionRequest::State
                     | SessionRequest::SessionId
                     | SessionRequest::ProofChallenge
-                    | SessionRequest::ExternalContent(_) => false,
+                    | SessionRequest::ExternalContent(_)
+                    | SessionRequest::PrivateDestinations => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
-                    | SessionRequest::StepUp(_) => true,
+                    | SessionRequest::StepUp(_)
+                    | SessionRequest::NameDestination(_)
+                    | SessionRequest::RemoveDestination(_) => true,
                 },
             };
             assert_eq!(request.writes(), writes);
@@ -904,6 +948,21 @@ mod tests {
             }),
             GatewayReply::LoggedOut(LogoutScope::ThisSession),
             GatewayReply::StepUp(StepUpResult::Done),
+            GatewayReply::PrivateDestinations(NamedDestinations {
+                destinations: vec![NamedDestination {
+                    host: "push.home.arpa".to_owned(),
+                    port: 8443,
+                    range: "10.0.0.0/24".to_owned(),
+                    named_at: UtcMillis::UNIX_EPOCH,
+                }],
+            }),
+            GatewayReply::ToConfirm(StepUpPrompt {
+                request_id: ByteString(vec![6; 16]),
+                request: ByteString(vec![0xa0]),
+                challenge: ByteString(vec![2; 32]),
+                rp_id: "home.example.org".into(),
+                timeout_seconds: 300,
+            }),
         ]);
         replies.extend([false, true].map(|is_cut| GatewayReply::ExternalContent(content(is_cut))));
         replies

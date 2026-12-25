@@ -24,7 +24,7 @@ use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use vilicus_peer::thread::{ClientStream, SocketThread, is_passing};
-use vilicus_storage::{AlertRecipient, PushDestinationRow};
+use vilicus_storage::{AlertRecipient, PrivateDestinationRow, PushDestinationRow};
 
 use super::{Sent, Transport, ntfy};
 use crate::egress::EgressProxy;
@@ -167,8 +167,12 @@ fn tell(destination: &PushDestinationRow, error: &io::Error) {
 }
 
 impl Transport for PushServers {
-    async fn allow(&self, destinations: &[PushDestinationRow]) -> bool {
-        self.proxy.let_core_reach(destinations).await
+    async fn allow(
+        &self,
+        destinations: &[PushDestinationRow],
+        named: &[PrivateDestinationRow],
+    ) -> bool {
+        self.proxy.let_core_reach(destinations, named).await
     }
 
     async fn send(&self, destination: &PushDestinationRow, body: &str) -> Sent {

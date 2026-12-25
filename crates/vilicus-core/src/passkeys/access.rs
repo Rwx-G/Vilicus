@@ -439,6 +439,11 @@ impl Access {
         self.0.core_db.get().ok_or(ApiError::StorageUnavailable)
     }
 
+    /// `core.db`, for an action that a member confirms here.
+    pub(crate) fn core_db_opening(&self) -> Arc<Opening> {
+        Arc::clone(&self.0.core_db)
+    }
+
     /// What the file has, read once. Whoever writes the file holds this until it changed here too.
     async fn known(&self) -> Result<MappedMutexGuard<'_, Known>, ApiError> {
         let core_db = self.core_db()?;
@@ -1110,6 +1115,7 @@ impl Access {
                 let is_stored = tables.insert_passkey(&row)?;
                 if is_stored && of_setup.is_some() {
                     tables.end_bootstrap(row.registered_at)?;
+                    tables.set_instance_admin(row.member)?;
                 }
                 Ok(Ok(is_stored))
             })

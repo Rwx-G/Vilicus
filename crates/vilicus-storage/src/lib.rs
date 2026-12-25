@@ -78,8 +78,8 @@ pub use core_db::{
     Acknowledger, AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, AuditCheckResult,
     AuditCheckRow, AuditLossRow, AuditSpoolRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockRow,
     CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, NewAlert, NewDeadline, PasskeyRow,
-    PushDestinationRow, PushId, PushTimeRow, RowSeal, SuspensionId, SuspensionRow,
-    WrapperCounterRow, create_core, open_core,
+    PrivateDestinationRow, PushDestinationRow, PushId, PushTimeRow, RowSeal, SuspensionId,
+    SuspensionRow, WrapperCounterRow, create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
 pub use error::{CommitError, Error, Result, is_refusal};

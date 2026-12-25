@@ -108,8 +108,14 @@ impl Way {
         });
         let runtime = runtime();
         let stop = crate::sockets::Stop::default();
-        let proxy = EgressProxy::watch(runtime.handle(), Arc::default(), stop).expect("a thread");
-        let servers = PushServers::at(Arc::new(proxy), socket, authorities, bounds);
+        let trail = crate::audit::tests::recording(runtime.handle());
+        let proxy = EgressProxy::watch(runtime.handle(), Arc::default(), trail, stop);
+        let servers = PushServers::at(
+            Arc::new(proxy.expect("a thread")),
+            socket,
+            authorities,
+            bounds,
+        );
         Self {
             servers: servers.expect("a thread"),
             runtime,

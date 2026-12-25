@@ -6,9 +6,9 @@ use vilicus_types::{CallId, Id};
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, ClientJson, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
-    LoginChallenge, LogoutScope, SessionId, SessionProof, SessionState, SetupCode, SetupState,
-    StepUp, StepUpResult, to_json,
+    ApiError, Call, ClientJson, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
+    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations, SessionId,
+    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -510,6 +510,36 @@ client_routes! {
         changes: StepUp => SessionRequest::StepUp,
         sample: crate::client::sample::step_up(),
         answer: StepUp(StepUpResult),
+    }
+
+    /// The private destinations, for the instance admin.
+    privateDestinations {
+        method: Get,
+        path: "private-destinations",
+        scope: in_session,
+        reads: SessionRequest::PrivateDestinations,
+        answer: PrivateDestinations(NamedDestinations),
+    }
+
+    /// Asks to name a private destination, in the place of the one of that host and port. Nothing is changed before
+    /// the instance admin confirmed it.
+    namePrivateDestination {
+        method: Post,
+        path: "private-destinations/name",
+        scope: in_session,
+        changes: DestinationToName => SessionRequest::NameDestination,
+        sample: crate::client::sample::destination_to_name(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to take a private destination back. Nothing is changed before the instance admin confirmed it.
+    removePrivateDestination {
+        method: Post,
+        path: "private-destinations/remove",
+        scope: in_session,
+        changes: DestinationToRemove => SessionRequest::RemoveDestination,
+        sample: crate::client::sample::destination_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
     }
 
     /// Where the links of external content lead, which a client shows beside the frame of the content, and what the

@@ -55,7 +55,10 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
-        SessionRequest::ExternalContent(_) => (Need::Proof, true),
+        SessionRequest::ExternalContent(_)
+        | SessionRequest::PrivateDestinations
+        | SessionRequest::NameDestination(_)
+        | SessionRequest::RemoveDestination(_) => (Need::Proof, true),
     }
 }
 
@@ -240,6 +243,17 @@ impl Access {
         let session = self.state().sessions.look(handle, now);
         let member = session.ok_or(ApiError::SessionEnded)?.member;
         Ok(Admitted { handle, member })
+    }
+
+    /// Makes `member` the instance admin, of a Core whose first passkey was registered as any other.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn make_admin_for_tests(&self, member: Id) -> Result<(), ApiError> {
+        let made = self
+            .core_db()?
+            .passkeys(move |tables| tables.set_instance_admin(member));
+        made.await
+            .map(drop)
+            .map_err(|_| ApiError::StorageUnavailable)
     }
 
     /// Every member who is signed in has to show again that it is them, for the tests that cannot wait for it.

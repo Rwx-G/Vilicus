@@ -31,14 +31,15 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, ClientType, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, Method, PasskeyAssertion, ROUTES, SessionId,
-    SessionProof, SessionState, SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult,
-    from_json, read_signed, to_json,
+    Call, ClientType, DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof,
+    ExternalLink, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
+    Method, NamedDestination, NamedDestinations, PasskeyAssertion, ROUTES, SessionId, SessionProof,
+    SessionState, SetupCode, SetupState, StepUp, StepUpPrompt, StepUpResult, from_json,
+    read_signed, to_json,
 };
 use vilicus_proto::egress::{
-    Destination, EgressCaller, EgressReply, EgressRequest, EgressRules, HostBudget,
-    PrivateDestination, TunnelBudget,
+    Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
+    EgressRules, HostBudget, PrivateDestination, TunnelBudget,
 };
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
@@ -1019,6 +1020,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
+            to_json(&call_of(sample::destination_to_name())),
+            to_json(&call_of(sample::destination_to_remove())),
             to_json(&call_of(sample::session_proof())),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
@@ -1058,6 +1061,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
+    json_as::<Call<DestinationToName>>(data);
+    json_as::<Call<DestinationToRemove>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1261,6 +1266,8 @@ closed_types!(
     OneTimeToken,
     EgressRequest,
     EgressReply,
+    EgressRefusal,
+    EgressRefusalReason,
     EgressRules,
     EgressCaller,
     Destination,
@@ -1315,6 +1322,10 @@ closed_types!(
     StepUp,
     StepUpResult,
     StepUpRequest,
+    DestinationToName,
+    DestinationToRemove,
+    NamedDestination,
+    NamedDestinations,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1443,6 +1454,8 @@ mod tests {
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),
             read::<Call<SessionProof>>(&seeds),
+            read::<Call<DestinationToName>>(&seeds),
+            read::<Call<DestinationToRemove>>(&seeds),
         ];
         assert!(read.iter().all(|count| *count > 0), "{read:?}");
         assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");

@@ -4,7 +4,10 @@
 use vilicus_types::{CallId, Id, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
-use crate::client::{Call, DeviceProof, Login, PasskeyAssertion, SessionProof, SetupCode, StepUp};
+use crate::client::{
+    Call, DestinationToName, DestinationToRemove, DeviceProof, Login, PasskeyAssertion,
+    SessionProof, SetupCode, StepUp,
+};
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
 use crate::wire::ByteString;
@@ -182,6 +185,23 @@ pub fn step_up() -> StepUp {
         request_id: ByteString(vec![6; 16]),
         request_hash: ByteString(vec![7; 32]),
         assertion: assertion(),
+    }
+}
+
+/// A private destination, by its form alone.
+pub fn destination_to_name() -> DestinationToName {
+    DestinationToName {
+        host: "push.home.arpa".to_owned(),
+        port: 8443,
+        range: "10.0.0.0/24".to_owned(),
+    }
+}
+
+/// The same, to be taken back.
+pub fn destination_to_remove() -> DestinationToRemove {
+    DestinationToRemove {
+        host: "push.home.arpa".to_owned(),
+        port: 8443,
     }
 }
 

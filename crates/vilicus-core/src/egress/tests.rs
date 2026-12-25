@@ -17,7 +17,7 @@ use vilicus_types::{ClientError, ErrorCode, Id, MessageKey, Principal, RetryClas
 
 use super::*;
 use crate::audit::tests::{PATIENT, Writer, trail_to};
-use crate::push::tests::destination;
+use crate::push::tests::{destination, private_destination};
 use crate::sockets::tests::{runtime, scratch};
 
 const KIND: SocketKind = SocketKind::Control;
@@ -152,21 +152,25 @@ fn the_core_reaches_the_servers_of_its_destinations() {
     let core = Core::new();
     let asked = proxy(&core.socket, right);
     let egress = core.watch(BOUNDS);
-    let of = |host: &str, range: Option<&str>| PushDestinationRow {
+    let of = |host: &str| PushDestinationRow {
         host: host.to_owned(),
-        private_range: range.map(str::to_owned),
         ..destination(AlertRecipient::InstanceAdmin, false)
     };
     let destinations = [
-        of("push.example.org", None),
-        of("push.example.org", None),
-        of("home.example.org", None),
-        of("home.example.org", Some("10.0.0.0/24")),
-        of("home.example.org", Some("10.0.1.0/24")),
-        of("bad.example.org", Some("127.0.0.0/8")),
+        of("push.example.org"),
+        of("push.example.org"),
+        of("home.example.org"),
+        PushDestinationRow {
+            // Of a server that was private, and is not named any more.
+            token: None,
+            ..of("bad.example.org")
+        },
     ];
+    // The second one is named and has no push server.
+    let named = ["home.example.org", "sink.example.org"].map(private_destination);
     for _ in 0..2 {
-        assert!(core.runtime.block_on(egress.let_core_reach(&destinations)));
+        let reach = egress.let_core_reach(&destinations, &named);
+        assert!(core.runtime.block_on(reach));
     }
     let last = || {
         let given = asked.try_iter().filter_map(|request| match request {
@@ -182,15 +186,19 @@ fn the_core_reaches_the_servers_of_its_destinations() {
             host: "push.example.org".to_owned(),
             port: 443,
         }],
-        private: vec![PrivateDestination {
-            host: "home.example.org".to_owned(),
-            port: 443,
-            range: "10.0.0.0/24".to_owned(),
-        }],
+        private: ["home.example.org", "sink.example.org"]
+            .map(|host| PrivateDestination {
+                host: host.to_owned(),
+                port: 443,
+                range: "10.0.0.0/24".to_owned(),
+            })
+            .to_vec(),
     };
     assert_eq!(last(), Some(expected));
-    assert!(core.runtime.block_on(egress.let_core_reach(&[])));
-    assert_eq!(last().map(|core| core.allow), Some(vec![]));
+    // What was named is taken back.
+    assert!(core.runtime.block_on(egress.let_core_reach(&[], &[])));
+    let last = last().expect("given");
+    assert_eq!((last.allow, last.private), (vec![], vec![]));
 }
 
 /// The wait between two checks is the assumption of `doc/architecture.md` section 17.

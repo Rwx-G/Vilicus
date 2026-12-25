@@ -30,7 +30,7 @@ use vilicus_proto::egress::{
     EgressRequest, EgressRules, PrivateDestination,
 };
 use vilicus_proto::message::Message;
-use vilicus_storage::PushDestinationRow;
+use vilicus_storage::{PrivateDestinationRow, PushDestinationRow};
 use vilicus_types::ClientError;
 
 use crate::alert::{Alerts, InstanceAdminAlert};
@@ -39,8 +39,8 @@ use crate::log;
 use crate::outgoing::Outgoing;
 use crate::process::UNIT;
 use crate::sockets::race::{First, first};
-use crate::push;
 use crate::sockets::{PeerUnit, Stop};
+use crate::{private_destinations, push};
 
 /// The control socket of the proxy, in the directory systemd makes for its unit.
 const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
@@ -129,10 +129,14 @@ impl EgressProxy {
         self.rules.send_replace(rules);
     }
 
-    /// Lets the Core itself reach the servers of `destinations`, and no other. Whether that is in force, after a wait
-    /// that has an end.
-    pub(crate) async fn let_core_reach(&self, destinations: &[PushDestinationRow]) -> bool {
-        let (allow, private) = reachable(destinations);
+    /// Lets the Core itself reach the servers of `destinations` and what is `named` as private, and nothing else.
+    /// Whether that is in force, after a wait that has an end.
+    pub(crate) async fn let_core_reach(
+        &self,
+        destinations: &[PushDestinationRow],
+        named: &[PrivateDestinationRow],
+    ) -> bool {
+        let (allow, private) = reachable(destinations, named);
         self.rules.send_if_modified(|rules| {
             let core = rules.callers.iter_mut().find(|caller| caller.unit == UNIT);
             let Some(core) = core.filter(|core| core.allow != allow || core.private != private)
@@ -150,37 +154,30 @@ impl EgressProxy {
     }
 }
 
-/// The servers of `destinations`, public and private. The proxy refuses all of the rules for one that it cannot take,
-/// so one that is not fit is left out, and so is a server that is there already: one that is named as private is that
-/// alone.
-fn reachable(destinations: &[PushDestinationRow]) -> (Vec<Destination>, Vec<PrivateDestination>) {
-    let (mut allow, mut private): (Vec<Destination>, Vec<PrivateDestination>) = Default::default();
-    let fit = || destinations.iter().filter(|one| push::check(one).is_ok());
-    for one in fit() {
-        let is_new = !private
-            .iter()
-            .any(|known| known.host == one.host && known.port == one.port);
-        if let Some(range) = one.private_range.as_ref().filter(|_| is_new) {
-            private.push(PrivateDestination {
-                host: one.host.clone(),
-                port: one.port,
-                range: range.clone(),
-            });
-        }
-    }
-    for one in fit().filter(|one| one.private_range.is_none()) {
+/// What the Core may reach: the public servers of `destinations`, and what is `named`. The proxy refuses all of the
+/// rules for one that it cannot take, so a destination that is not fit is left out, and so is one that is there already.
+/// One whose private destination was taken back counts as public, where the proxy opens no private address.
+fn reachable(
+    destinations: &[PushDestinationRow],
+    named: &[PrivateDestinationRow],
+) -> (Vec<Destination>, Vec<PrivateDestination>) {
+    let mut allow: Vec<Destination> = Vec::new();
+    for one in destinations {
         let public = Destination {
             host: one.host.clone(),
             port: one.port,
         };
-        let is_private = private
-            .iter()
-            .any(|known| known.host == one.host && known.port == one.port);
-        if !is_private && !allow.contains(&public) {
+        let is_private = private_destinations::has(named, &one.host, one.port);
+        if !is_private && push::check(one, named).is_ok() && !allow.contains(&public) {
             allow.push(public);
         }
     }
-    (allow, private)
+    let private = named.iter().map(|one| PrivateDestination {
+        host: one.host.clone(),
+        port: one.port,
+        range: one.range.clone(),
+    });
+    (allow, private.collect())
 }
 
 /// The rules of a Core that just started: its own socket, from which nothing may be reached yet.

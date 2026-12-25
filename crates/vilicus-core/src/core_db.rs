@@ -38,8 +38,8 @@ use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_rand
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PushDestinationRow, RowSeal,
-    SuspensionId, SuspensionRow, WrapperCounterRow,
+    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PrivateDestinationRow,
+    PushDestinationRow, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -1553,11 +1553,6 @@ impl CoreDb {
         .await
     }
 
-    /// Where notifications are pushed.
-    pub(crate) async fn push_destinations(&self) -> Result<Vec<PushDestinationRow>, CoreDbError> {
-        self.read(|tables| tables.push_destinations()).await
-    }
-
     /// Stores a destination that was just confirmed, in place of the one its recipient has there.
     pub(crate) async fn confirm_push_destination(
         &self,
@@ -1582,6 +1577,28 @@ impl CoreDb {
         is_second: bool,
     ) -> Result<bool, CoreDbError> {
         self.read(move |tables| tables.remove_push_destination(recipient, is_second))
+            .await
+    }
+
+    /// Runs `work` on the private destinations and on who the instance admin is, in one transaction, at the time it is.
+    pub(crate) async fn private_destinations<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>, UtcMillis) -> Result<T, vilicus_storage::Error>
+        + Send
+        + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| work(tables, now))?)
+        })
+        .await
+    }
+
+    /// Where notifications are pushed, and which private destinations there are.
+    pub(crate) async fn reach(
+        &self,
+    ) -> Result<(Vec<PushDestinationRow>, Vec<PrivateDestinationRow>), CoreDbError> {
+        self.read(|tables| Ok((tables.push_destinations()?, tables.private_destinations()?)))
             .await
     }
 

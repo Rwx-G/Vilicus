@@ -23,14 +23,14 @@
 //! in Vilicus all the same.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep};
 use vilicus_crypto::os_random;
 use vilicus_storage::{
-    AlertId, AlertRecipient, CoreTables, PushDestinationRow, PushId, PushTimeRow, Result,
+    AlertId, AlertRecipient, CoreTables, PrivateDestinationRow, PushDestinationRow, PushId,
+    PushTimeRow, Result,
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, Id, InstanceName, UtcMillis};
 
@@ -39,6 +39,7 @@ use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::audit::Trail;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::execution::Execution;
+use crate::private_destinations;
 use crate::sockets::Stop;
 use crate::sockets::race::first;
 
@@ -84,8 +85,13 @@ pub enum Sent {
 
 /// What brings a push to the server of a destination, within a time of its own.
 pub trait Transport: Send + Sync + 'static {
-    /// Has the Core reach the servers of `destinations`, and no other. False when that is not so within a while.
-    fn allow(&self, destinations: &[PushDestinationRow]) -> impl Future<Output = bool> + Send;
+    /// Has the Core reach the servers of `destinations` and what is `named` as private, and nothing else. False when
+    /// that is not so within a while.
+    fn allow(
+        &self,
+        destinations: &[PushDestinationRow],
+        named: &[PrivateDestinationRow],
+    ) -> impl Future<Output = bool> + Send;
 
     /// Sends `body` to `destination`, as the whole message: no title, priority or link beside it.
     fn send(
@@ -115,11 +121,12 @@ pub(crate) struct Due {
     held: Vec<AlertRecipient>,
 }
 
-/// The members of the household: those who have a passkey.
+/// The members of the household: those who have a passkey, but for the instance admin, whose account is none.
 fn members(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
+    let admin = tables.instance_admin()?;
     let mut members = Vec::new();
     for passkey in tables.passkeys()? {
-        if !members.contains(&passkey.member) {
+        if Some(passkey.member) != admin && !members.contains(&passkey.member) {
             members.push(passkey.member);
         }
     }
@@ -372,8 +379,6 @@ pub enum DestinationRefused {
     Host,
     /// There is no such port.
     Port,
-    /// The range is not one of a private network.
-    Range,
     /// The topic is not one of an ntfy-type server.
     Topic,
     /// The token has characters that no token has.
@@ -392,9 +397,13 @@ const RANDOM_TOPIC_MIN: usize = 22;
 /// The longest access token taken. `[ASSUMPTION]`.
 const TOKEN_MAX: usize = 256;
 
-/// Checks what a person or a client gave of `destination`, before it is stored or sent to. That a long topic is random
-/// is for whoever makes it.
-pub fn check(destination: &PushDestinationRow) -> core::result::Result<(), DestinationRefused> {
+/// Checks what a person or a client gave of `destination`, before it is stored or sent to. Its server is on the
+/// household's own network when its host and port are `named` as private. That a long topic is random is for whoever
+/// makes it.
+pub fn check(
+    destination: &PushDestinationRow,
+    named: &[PrivateDestinationRow],
+) -> core::result::Result<(), DestinationRefused> {
     let is_named = |text: &str, most: usize, beside: &[u8]| {
         (1..=most).contains(&text.len())
             && text
@@ -407,10 +416,6 @@ pub fn check(destination: &PushDestinationRow) -> core::result::Result<(), Desti
     if destination.port == 0 {
         return Err(DestinationRefused::Port);
     }
-    let range = destination.private_range.as_deref();
-    if !range.is_none_or(is_private_range) {
-        return Err(DestinationRefused::Range);
-    }
     if !is_named(&destination.topic, TOPIC_MAX, b"-_") {
         return Err(DestinationRefused::Topic);
     }
@@ -419,43 +424,11 @@ pub fn check(destination: &PushDestinationRow) -> core::result::Result<(), Desti
     {
         return Err(DestinationRefused::Token);
     }
-    let is_public = destination.private_range.is_none();
+    let is_public = !private_destinations::has(named, &destination.host, destination.port);
     if is_public && destination.token.is_none() && destination.topic.len() < RANDOM_TOPIC_MIN {
         return Err(DestinationRefused::Guessable);
     }
     Ok(())
-}
-
-/// The ranges a named private destination may be in, which the egress proxy checks too (D105, D133).
-const PRIVATE_NETWORKS: [(IpAddr, u8); 4] = [
-    (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
-    (IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
-    (IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
-    (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
-];
-
-/// Whether `text` is `address/length`, within a private network.
-fn is_private_range(text: &str) -> bool {
-    let Some((address, length)) = text.split_once('/') else {
-        return false;
-    };
-    let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else {
-        return false;
-    };
-    let (address, most) = in_v6_bits(address);
-    PRIVATE_NETWORKS.iter().any(|(network, of_network)| {
-        let (network, most_of_network) = in_v6_bits(*network);
-        let is_in = (address ^ network) >> (128 - u32::from(*of_network)) == 0;
-        most == most_of_network && (*of_network..=most).contains(&length) && is_in
-    })
-}
-
-/// The bits of an address from the highest of 128, and how many it has.
-fn in_v6_bits(address: IpAddr) -> (u128, u8) {
-    match address {
-        IpAddr::V4(address) => (u128::from(u32::from(address)) << 96, 32),
-        IpAddr::V6(address) => (u128::from(address), 128),
-    }
 }
 
 /// How often the stage looks, and how long it waits after a failure.
@@ -571,12 +544,12 @@ impl<T: Transport> Stage<T> {
     /// Has the Core reach the destinations there are, and those that are tested.
     async fn allow(&self, core_db: &CoreDb) {
         let _allowing = self.allowing.lock().await;
-        let Ok(mut destinations) = core_db.push_destinations().await else {
+        let Ok((mut destinations, named)) = core_db.reach().await else {
             return;
         };
         destinations.extend(self.tests().destinations(Instant::now()));
         // When it cannot be, the pushes fail, and are tried again as others are.
-        self.transport.allow(&destinations).await;
+        self.transport.allow(&destinations, &named).await;
     }
 
     /// Sends a test to `destination`, which was not confirmed yet. [`Self::confirm`] is for the reference it has.
@@ -584,8 +557,9 @@ impl<T: Transport> Stage<T> {
         &self,
         destination: PushDestinationRow,
     ) -> std::result::Result<(), NotConfirmed> {
-        check(&destination).map_err(NotConfirmed::Destination)?;
         let core_db = self.core_db.get().ok_or(NotConfirmed::NotSent)?;
+        let (_, named) = core_db.reach().await.map_err(|_| NotConfirmed::NotSent)?;
+        check(&destination, &named).map_err(NotConfirmed::Destination)?;
         let reference = reference().ok_or(NotConfirmed::NotSent)?;
         self.tests()
             .begin(destination.clone(), reference, Instant::now())?;

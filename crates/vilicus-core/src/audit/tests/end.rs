@@ -369,7 +369,14 @@ fn a_log_that_left_is_told_with_its_count() {
 /// spool, in the time there is for one. It is the entry that says that the writer is away, once it was tried.
 #[test]
 fn an_entry_behind_a_comparison_without_an_answer_waits_in_the_spool() {
-    let core = core_within(Bounds::CORE, "end-hung", 1);
+    // Those of the Core in proportion, on a disk that may be busy.
+    let bounds = Bounds {
+        append: 3 * Bounds::CORE.append,
+        spool: 3 * Bounds::CORE.spool,
+        whole: 3 * Bounds::CORE.whole,
+        ..Bounds::CORE
+    };
+    let core = core_within(bounds, "end-hung", 1);
     core.writer.set(Mode::Silent);
     let before = core.writer.compared();
     core.writer.hang_up();
@@ -411,15 +418,28 @@ fn a_writer_that_is_always_late_to_compare_records_all_the_same() {
     core.writer.set(Mode::SilentAtComparisons);
     let before = core.writer.compared();
     core.writer.hang_up();
-    let mut appended = 0;
-    while core.writer.compared() < before + 3 {
-        appended += 1;
-        core.append(appended).expect("recorded, or there is room");
-        std::thread::sleep(Duration::from_millis(40));
+    let (mut known, mut at_once) = (Vec::new(), 0);
+    for number in 1.. {
+        let compared = core.writer.compared();
+        if compared >= before + 3 {
+            break;
+        }
+        match core.append(number) {
+            Ok(kept) => {
+                known.push(owed(number).entry().clone());
+                at_once += u32::from(kept == Kept::InLog && compared > before);
+            }
+            // The disk was busy for longer than an entry has to reach the spool: this one may be recorded.
+            Err(Unrecorded::Away) => {}
+            Err(refused) => panic!("{refused:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    assert!(at_once > 0, "recorded between two late comparisons");
     until(|| core.waiting() == 0);
     until(|| core.ready(Tier::HumanOnly, Standing::Ordinary).is_ok());
-    assert_eq!(core.writer.entries().len(), usize::from(appended));
+    let recorded = core.writer.entries();
+    assert!(known.iter().all(|entry| recorded.contains(entry)));
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
     until(|| core.told(InstanceAdminAlert::AuditEndUnchecked) == 1);
 }

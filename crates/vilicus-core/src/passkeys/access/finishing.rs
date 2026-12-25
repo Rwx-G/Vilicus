@@ -25,12 +25,21 @@ use vilicus_crypto::{
     ShownAdminCode, ShownBackupSecret, admit_derivation, derive_new_backup_public_key,
 };
 use vilicus_proto::admin::{AdministratorStatus, OpenStep, PasskeyStatus};
-use vilicus_proto::client::{RetypedGroups, ServerStep, SetupStep, ShownSecret};
-use vilicus_proto::wire::Wire;
+use vilicus_proto::client::{
+    DestinationNext, PushDestination, RetypedGroups, ServerStep, SetupStep, ShownSecret,
+    TypedReference,
+};
+use vilicus_proto::value::Cbor;
+use vilicus_proto::wire::{DecodeError, Wire};
+use vilicus_storage::WipedText;
 
 use super::*;
 use crate::audit::Audited;
 use crate::core_db::record_owed;
+use crate::passkeys::step_up::{Done, NotDone};
+use crate::push::destinations::NewDestination;
+use crate::push::receipt::NotConfirmed;
+use crate::push::{self, DestinationRefused};
 use crate::unlock::current_cost;
 
 /// The steps in the audit log.
@@ -63,6 +72,64 @@ pub(crate) enum CannotFinish {
 impl From<ApiError> for CannotFinish {
     fn from(_: ApiError) -> Self {
         Self::Unavailable
+    }
+}
+
+/// The change of where the administrator is alerted. It has the test sent there, and nothing changes before that arrived.
+struct ChangeDestination(PushDestination);
+
+impl Wire for ChangeDestination {
+    fn to_cbor(&self) -> Cbor {
+        self.0.to_cbor()
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        PushDestination::from_cbor(value).map(Self)
+    }
+}
+
+impl StepUpAction for ChangeDestination {
+    const NAME: ActionName = ActionName::from_static("administrator.change_destination");
+    type Context = Destinations;
+
+    fn run(self, _: Id, destinations: Destinations) -> Done<'static> {
+        Box::pin(async move {
+            let sent = destinations.test(destination_of(&self.0));
+            sent.await.map_err(|_| NotDone)
+        })
+    }
+}
+
+fn destination_of(given: &PushDestination) -> NewDestination {
+    NewDestination {
+        recipient: AlertRecipient::InstanceAdmin,
+        is_second: false,
+        host: given.host.clone(),
+        port: given.port,
+        topic: given.topic.clone(),
+        token: given.token.clone().map(WipedText::new),
+        language: given.language,
+    }
+}
+
+/// What the administrator is told of a test that did not go, or of a reference that confirms nothing.
+fn told_of(why: NotConfirmed) -> ApiError {
+    match why {
+        NotConfirmed::Destination(refused) => told_of_destination(refused),
+        NotConfirmed::TooMany => ApiError::PushTooMany,
+        NotConfirmed::NotSent => ApiError::PushNotSent,
+        NotConfirmed::NoTest => ApiError::PushTestOver,
+        NotConfirmed::WrongReference => ApiError::PushReferenceRefused,
+        NotConfirmed::NotStored => ApiError::StorageUnavailable,
+    }
+}
+
+fn told_of_destination(refused: DestinationRefused) -> ApiError {
+    match refused {
+        DestinationRefused::Host | DestinationRefused::Port => ApiError::PushHostRefused,
+        DestinationRefused::Topic => ApiError::PushTopicRefused,
+        DestinationRefused::Token => ApiError::PushTokenRefused,
+        DestinationRefused::Guessable => ApiError::PushTopicGuessable,
     }
 }
 
@@ -330,20 +397,66 @@ impl Access {
         self.0.trail.made(step).map_err(|_| ApiError::NotRecorded)
     }
 
-    /// The out-of-browser destination of the administrator `member` was confirmed by its receipt (Story 8.1, AC4), and
-    /// the setup goes on. Whoever calls this has verified that receipt: nothing here can tell.
-    pub async fn destination_confirmed(&self, member: Id) -> Result<(), ApiError> {
-        self.is_due(member, OpenStep::Destination).await?;
-        let owed = self.entry_of_step(member, DESTINATION, &member).await?;
-        let (at, kept) = (self.0.clocks.read().wall, owed.clone());
-        let done = self.does_step(OpenStep::Destination, kept, move |tables| {
-            tables.set_destination_confirmed(at)
-        });
-        if !done.await? {
-            return Err(ApiError::NotFound);
+    /// Has a test sent to `given`, for the administrator in the session `by` was let into. Where they have a
+    /// destination already, they confirm the change first, and the test goes as they do (AC7).
+    pub(crate) async fn test_destination(
+        &self,
+        by: &Admitted,
+        given: PushDestination,
+    ) -> Result<DestinationNext, ApiError> {
+        let is_first = self.has_no_destination(by.member).await?;
+        let destinations = self.destinations();
+        let new = destination_of(&given);
+        if is_first {
+            destinations.test(new).await.map_err(told_of)?;
+            return Ok(DestinationNext::Typed);
         }
+        // What would not be sent to is not asked about either.
+        let named = self
+            .core_db()?
+            .passkeys(|tables| tables.private_destinations());
+        let named = named.await.map_err(|_| ApiError::StorageUnavailable)?;
+        push::check(&new.into(), &named).map_err(told_of_destination)?;
+        let prompt = self.begin_step_up(by, ChangeDestination(given), destinations.clone());
+        prompt.await.map(DestinationNext::Confirmed)
+    }
+
+    /// Keeps the destination whose test shows what the administrator `typed`, in place of the one they had. The step of
+    /// the setup is done by it, and a Core that ends in between has them do it again.
+    pub(crate) async fn keep_destination(
+        &self,
+        by: &Admitted,
+        typed: &TypedReference,
+    ) -> Result<SessionState, ApiError> {
+        let member = by.member;
+        self.has_no_destination(member).await?;
+        let owed = self.entry_of_step(member, DESTINATION, &member).await?;
+        let kept =
+            self.destinations()
+                .confirm(AlertRecipient::InstanceAdmin, false, &typed.reference);
+        kept.await.map_err(told_of)?;
+        let (at, entry) = (self.0.clocks.read().wall, owed.clone());
+        let mut known = self.known().await?;
+        let stored = self.core_db()?.passkeys(move |tables| {
+            tables.set_destination_confirmed(at)?;
+            keep_entry(tables, &entry)?;
+            tables.administrator()
+        });
+        known.administrator = stored.await.map_err(|_| ApiError::StorageUnavailable)?;
+        drop(known);
         record_owed(&self.0.trail, self.core_db()?, &owed).await;
-        Ok(())
+        self.state_in(by.handle, member).await
+    }
+
+    /// Whether the administrator `member` has no destination yet. To anybody else, and before the admin recovery code,
+    /// there is no such thing.
+    async fn has_no_destination(&self, member: Id) -> Result<bool, ApiError> {
+        let known = self.known().await?;
+        let own = known.administrator.as_ref();
+        let own = own.filter(|own| own.member == member);
+        let own = own.filter(|own| own.recovery_code.is_some());
+        own.map(|own| own.destination_at.is_none())
+            .ok_or(ApiError::NotFound)
     }
 
     /// A new backup secret, for the administrator in the session `by` was let into.

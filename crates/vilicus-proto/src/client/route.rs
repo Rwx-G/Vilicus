@@ -7,11 +7,11 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, ClientJson, DestinationToName, DestinationToRemove, DeviceNonce,
-    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
-    NewAdministrator, NewName, NewPasskey, ReachedName, RetypedGroups, SessionId, SessionProof,
-    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt,
-    StepUpResult, to_json,
+    ApiError, Call, Changed, ClientJson, DestinationNext, DestinationToName, DestinationToRemove,
+    DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
+    NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName,
+    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
+    SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -649,6 +649,27 @@ client_routes! {
         changes: SessionProof => SessionRequest::Prove,
         sample: crate::client::sample::session_proof(),
         answer: Proven(SessionState),
+    }
+
+    /// Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
+    /// takes, and nothing is kept before its reference came back.
+    testDestination {
+        method: Post,
+        path: "admin/destination",
+        scope: in_session,
+        changes: PushDestination => SessionRequest::TestDestination,
+        sample: crate::client::sample::push_destination(),
+        answer: DestinationTaken(DestinationNext),
+    }
+
+    /// Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else.
+    confirmDestination {
+        method: Post,
+        path: "admin/destination/confirm",
+        scope: in_session,
+        changes: TypedReference => SessionRequest::ConfirmDestination,
+        sample: crate::client::sample::typed_reference(),
+        answer: DestinationKept(SessionState),
     }
 
     /// Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown

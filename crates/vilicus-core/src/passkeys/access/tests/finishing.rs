@@ -10,8 +10,16 @@ use vilicus_crypto::{
 use super::first::First;
 use super::*;
 use crate::passkeys::access::finishing::{CannotFinish, open_step};
+use crate::push::{Pace, Stage};
+use crate::sockets::Stop;
+use crate::testing::PushServer;
 use vilicus_proto::admin::OpenStep;
-use vilicus_proto::client::{RetypedGroups, ServerStep, SetupStep, ShownSecret};
+use vilicus_proto::client::sample::push_destination;
+use vilicus_proto::client::{
+    DestinationNext, PushDestination, RetypedGroups, ServerStep, SetupStep, ShownSecret,
+    TypedReference,
+};
+use vilicus_storage::PrivateDestinationRow;
 
 /// So few written secrets are shown at once that these tests take turns.
 fn alone() -> MutexGuard<'static, ()> {
@@ -43,17 +51,69 @@ struct Made {
     first: First,
     soft: SoftPasskey,
     device: SoftDevice,
+    phone: PushServer,
 }
 
 impl Made {
     fn new(label: &str) -> Self {
         let first = First::new(label);
         let (soft, device) = first.set_up(ella(), 1);
+        let phone = PushServer::default();
+        let core = &first.core;
+        let stage = Stage::new(
+            phone.clone(),
+            Arc::clone(&core.core_db),
+            Arc::clone(&core.alerts),
+            core.trail.clone(),
+            Pace::CORE,
+            Stop::default(),
+        );
+        core.access.destinations().are_of(&Arc::new(stage));
         Self {
             first,
             soft,
             device,
+            phone,
         }
+    }
+
+    fn test(&self, secret: &SessionSecret, topic: &str) -> Result<DestinationNext, ApiError> {
+        let by = self.core().admitted(secret)?;
+        let given = PushDestination {
+            topic: topic.to_owned(),
+            ..push_destination()
+        };
+        self.core()
+            .wait(self.core().access.test_destination(&by, given))
+    }
+
+    /// The reference of the last notification.
+    fn reference(&self) -> String {
+        let pushed = self.phone.pushed();
+        let text = &pushed.last().expect("a notification").text;
+        let (_, end) = text.split_once('(').expect("a reference");
+        end.trim_end_matches(')').to_owned()
+    }
+
+    fn type_reference(
+        &self,
+        secret: &SessionSecret,
+        typed: &str,
+    ) -> Result<SessionState, ApiError> {
+        let by = self.core().admitted(secret)?;
+        let typed = TypedReference {
+            reference: typed.to_owned(),
+        };
+        self.core()
+            .wait(self.core().access.keep_destination(&by, &typed))
+    }
+
+    /// The topics of the destinations that are stored.
+    fn topics(&self) -> Vec<String> {
+        let core_db = self.core().core_db.get().expect("open");
+        let rows = core_db.passkeys(|tables| tables.push_destinations());
+        let rows = self.core().wait(rows).expect("read");
+        rows.into_iter().map(|row| row.topic).collect()
     }
 
     fn core(&self) -> &Core {
@@ -109,9 +169,11 @@ impl Made {
         (secret, shown.secret)
     }
 
-    fn confirm_destination(&self) {
-        let confirmed = self.core().access.destination_confirmed(ella());
-        self.core().wait(confirmed).expect("confirmed");
+    fn confirm_destination(&self, secret: &SessionSecret) {
+        let sent = self.test(secret, "a-topic").expect("sent");
+        assert!(sent == DestinationNext::Typed);
+        self.type_reference(secret, &self.reference())
+            .expect("confirmed");
     }
 
     fn backup_secret(&self, secret: &SessionSecret) -> Result<ShownSecret, ApiError> {
@@ -320,13 +382,9 @@ fn the_backup_secret_is_shown_once_and_its_public_key_is_stored() {
     let secret = made.login();
     let not_there = Some(ApiError::NotFound);
     assert_eq!(made.backup_secret(&secret).err(), not_there);
-    let confirmed = made.core().access.destination_confirmed(ella());
-    assert_eq!(made.core().wait(confirmed).err(), not_there);
     let (secret, _) = made.finish();
     assert_eq!(made.backup_secret(&secret).err(), not_there);
-    let of_another = made.core().access.destination_confirmed(noe());
-    assert_eq!(made.core().wait(of_another).err(), not_there);
-    made.confirm_destination();
+    made.confirm_destination(&secret);
     assert!(made.step(&secret) == Some(SetupStep::BackupSecret));
 
     let lost = made.backup_secret(&secret).expect("shown");
@@ -360,12 +418,16 @@ fn the_backup_secret_is_shown_once_and_its_public_key_is_stored() {
 fn a_member_who_is_no_administrator_has_no_step() {
     let _alone = alone();
     let made = Made::new("finish-member");
-    made.finish();
-    made.confirm_destination();
+    let (own, _) = made.finish();
+    made.confirm_destination(&own);
     let core = made.core();
     let soft = core.register(noe(), 7);
     let secret = core.login(&soft);
     assert_eq!(core.session(&secret), Ok(state_of(noe())));
+    let sent = made.test(&secret, "b-topic");
+    assert!(matches!(sent, Err(ApiError::NotFound)));
+    let typed = made.type_reference(&secret, &made.reference());
+    assert_eq!(typed.err(), Some(ApiError::NotFound));
     let shown = made.backup_secret(&secret);
     assert_eq!(shown.err(), Some(ApiError::NotFound));
 }
@@ -376,7 +438,7 @@ fn each_step_is_in_the_audit_log() {
     let _alone = alone();
     let made = Made::new("finish-entries");
     let (secret, _) = made.finish();
-    made.confirm_destination();
+    made.confirm_destination(&secret);
     let shown = made.backup_secret(&secret).expect("shown");
     made.keep_backup_secret(&secret, &copied(&shown))
         .expect("kept");
@@ -396,11 +458,149 @@ fn each_step_is_in_the_audit_log() {
 
     // Without room for the entry nothing is stored.
     let made = Made::new("finish-no-room");
-    made.finish();
+    let (secret, _) = made.finish();
+    assert!(made.test(&secret, "a-topic").is_ok());
     made.core().writer.set(Mode::Leaves);
     made.core().writer.hang_up();
-    let refused = made.core().access.destination_confirmed(ella());
-    let refused = made.core().wait(refused);
-    assert_eq!(refused, Err(ApiError::NotRecorded));
+    let refused = made.type_reference(&secret, &made.reference());
+    assert_eq!(refused.err(), Some(ApiError::NotRecorded));
     assert_eq!(made.row().destination_at, None);
+    assert!(made.topics().is_empty());
+}
+
+/// AC3: the step is done once the reference of the notification came back, and not because one was sent.
+#[test]
+fn the_destination_is_kept_once_its_test_arrived() {
+    let _alone = alone();
+    let made = Made::new("finish-destination");
+    let secret = made.login();
+    // Before the admin recovery code there is no such step.
+    assert!(matches!(
+        made.test(&secret, "a-topic"),
+        Err(ApiError::NotFound)
+    ));
+    let (secret, _) = made.finish();
+    assert!(made.step(&secret) == Some(SetupStep::Destination));
+    let over = made.type_reference(&secret, "22222222");
+    assert_eq!(over.err(), Some(ApiError::PushTestOver));
+
+    assert!(made.test(&secret, "a-topic").expect("sent") == DestinationNext::Typed);
+    let first = made.reference();
+    // The one that is typed is of the last test.
+    assert!(made.test(&secret, "b-topic").expect("sent") == DestinationNext::Typed);
+    let wrong = made.type_reference(&secret, &first);
+    assert_eq!(wrong.err(), Some(ApiError::PushReferenceRefused));
+    assert!(made.step(&secret) == Some(SetupStep::Destination));
+    assert!(made.topics().is_empty());
+
+    let state = made.type_reference(&secret, &made.reference());
+    assert!(state.expect("kept").setup == Some(SetupStep::BackupSecret));
+    assert_eq!(made.topics(), ["b-topic"]);
+    let row = made.row();
+    assert!(row.destination_at.is_some());
+}
+
+/// AC7: another destination takes the place of the first once the administrator confirmed that very one with their
+/// passkey, and its test arrived.
+#[test]
+fn another_destination_takes_a_step_up_and_a_test() {
+    let _alone = alone();
+    let made = Made::new("finish-change");
+    let (secret, _) = made.finish();
+    made.confirm_destination(&secret);
+    let sent = made.phone.pushed().len();
+    let asked = || match made.test(&secret, "b-topic") {
+        Ok(DestinationNext::Confirmed(prompt)) => prompt,
+        other => panic!("{:?}", other.is_ok()),
+    };
+    let prompt = asked();
+    // Nothing went there, and what is asked is this destination.
+    assert_eq!(made.phone.pushed().len(), sent);
+    let shown: vilicus_proto::step_up::StepUpRequest =
+        vilicus_proto::wire::decode(&prompt.request.0).expect("a request");
+    assert_eq!(shown.action.as_str(), "administrator.change_destination");
+    let named: PushDestination =
+        vilicus_proto::wire::decode(shown.parameters.as_slice()).expect("a destination");
+    assert_eq!(named.topic, "b-topic");
+    let over = made.type_reference(&secret, "22222222");
+    assert_eq!(over.err(), Some(ApiError::PushTestOver));
+
+    let core = made.core();
+    core.step_up(&secret, &confirm(&prompt, &made.soft))
+        .expect("confirmed");
+    assert_eq!(made.phone.pushed().last().expect("one").topic, "b-topic");
+    assert_eq!(made.topics(), ["a-topic"]);
+    let state = made.type_reference(&secret, &made.reference());
+    assert!(state.expect("kept").setup == Some(SetupStep::BackupSecret));
+    assert_eq!(made.topics(), ["b-topic"]);
+}
+
+/// What cannot be a destination is said at once, for the first one and before a confirmation is asked for.
+#[test]
+fn what_is_no_destination_is_refused() {
+    let _alone = alone();
+    let made = Made::new("finish-refused");
+    let (secret, _) = made.finish();
+    let refused = |given: PushDestination| {
+        let by = made.core().admitted(&secret).expect("lasts");
+        let sent = made.core().access.test_destination(&by, given);
+        made.core().wait(sent).err()
+    };
+    let new = push_destination;
+    for _ in 0..2 {
+        for (given, why) in [
+            (
+                PushDestination {
+                    host: "10.0.0.10".to_owned(),
+                    ..new()
+                },
+                ApiError::PushHostRefused,
+            ),
+            (
+                PushDestination { port: 0, ..new() },
+                ApiError::PushHostRefused,
+            ),
+            (
+                PushDestination {
+                    topic: "a topic".to_owned(),
+                    ..new()
+                },
+                ApiError::PushTopicRefused,
+            ),
+            (
+                PushDestination {
+                    token: Some("a b".to_owned()),
+                    ..new()
+                },
+                ApiError::PushTokenRefused,
+            ),
+            (
+                PushDestination {
+                    token: None,
+                    ..new()
+                },
+                ApiError::PushTopicGuessable,
+            ),
+        ] {
+            assert_eq!(refused(given), Some(why));
+        }
+        if made.topics().is_empty() {
+            made.confirm_destination(&secret);
+        }
+    }
+    // On a server of the household nobody else guesses, so the same topic does without a token there.
+    let given = PushDestination {
+        token: None,
+        ..push_destination()
+    };
+    let private = PrivateDestinationRow {
+        host: given.host.clone(),
+        port: given.port,
+        range: "10.0.0.0/24".to_owned(),
+        named_at: made.row().made_at,
+    };
+    let core_db = made.core().core_db.get().expect("open");
+    let named = core_db.passkeys(move |tables| tables.set_private_destination(&private));
+    made.core().wait(named).expect("named");
+    assert_eq!(refused(given), None);
 }

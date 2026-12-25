@@ -405,7 +405,10 @@ fn run_with_gateway<F: Future<Output = ()>>(
                 execution.trail().clone(),
                 names.clone(),
             );
-            let host = crate::testing::Host::new(service, names.access.clone());
+            let phone = crate::testing::PushServer::default();
+            let stage = Stage::of(execution, phone.clone(), Stop::default());
+            names.access.destinations().are_of(&Arc::new(stage));
+            let host = crate::testing::Host::new(service, names.access.clone(), phone);
             let _ = given.send((host, names.bootstrap.clone()));
             if is_set_up {
                 names.bootstrap.skip();

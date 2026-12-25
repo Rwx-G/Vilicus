@@ -35,7 +35,7 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, Id, UtcMillis};
+use vilicus_types::{CertificateSource, Id, Language, UtcMillis};
 
 use crate::wire::ByteString;
 
@@ -522,6 +522,41 @@ client_type! {
     RetypedGroups {
         /// The groups that were asked for, in that order.
         groups: Vec<String>,
+    }
+}
+
+client_type! {
+    /// Where the administrator wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+    /// takes. Whoever knows the topic and the token reads what comes there.
+    PushDestination {
+        /// The host name of the server.
+        host: String,
+        /// Its port.
+        port: u16,
+        /// The topic.
+        topic: String,
+        /// The access token, where the server asks for one.
+        token: Option<String>,
+        /// The language of what is sent there.
+        language: Language,
+    }
+}
+
+client_type! {
+    /// What comes next for a destination that was given.
+    DestinationNext [
+        /// A test notification went there. The administrator types the reference it shows.
+        Typed => "typed",
+        /// It would take the place of another one, so the administrator confirms that first. The test goes there then.
+        Confirmed(StepUpPrompt) => "confirmed",
+    ]
+}
+
+client_type! {
+    /// What the administrator read in the test notification.
+    TypedReference {
+        /// The characters between its brackets.
+        reference: String,
     }
 }
 

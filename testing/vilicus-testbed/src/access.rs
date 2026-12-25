@@ -135,10 +135,8 @@ enum Asked {
     FinishCopied {
         groups: Vec<String>,
     },
-    /// The administrator `member` confirmed their out-of-browser destination: the setup has no page for it yet.
-    DestinationConfirmed {
-        member: Id,
-    },
+    /// The notifications that the phone of the administrator shows, by their topics.
+    Pushed {},
 }
 
 struct Test {
@@ -308,9 +306,12 @@ impl Test {
                 self.at_the_host(AdminRequest::FinishCopied { groups })
                     .await
             }
-            Asked::DestinationConfirmed { member } => {
-                self.access.destination_confirmed(member).await?;
-                Value::Null
+            Asked::Pushed {} => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                let pushed = host.phone().pushed().into_iter();
+                pushed
+                    .map(|one| json!({ "topic": one.topic, "text": one.text }))
+                    .collect()
             }
         })
     }

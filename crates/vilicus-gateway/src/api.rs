@@ -41,6 +41,11 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::BodyInvalid
         | ApiError::SetupCodeMistyped
         | ApiError::SecretNotCopied
+        | ApiError::PushHostRefused
+        | ApiError::PushTopicRefused
+        | ApiError::PushTokenRefused
+        | ApiError::PushTopicGuessable
+        | ApiError::PushReferenceRefused
         | ApiError::DestinationHostRefused
         | ApiError::DestinationPortRefused
         | ApiError::DestinationRangeRefused
@@ -71,6 +76,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SetupCodeUsed
         | ApiError::SetupNameNotReached
         | ApiError::SecretOver
+        | ApiError::PushTestOver
         | ApiError::LoginExpired
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
@@ -80,7 +86,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpExpired
         | ApiError::StepUpFailed
         | ApiError::DestinationsFull => StatusCode::CONFLICT,
-        ApiError::SetupTooManyTries => StatusCode::TOO_MANY_REQUESTS,
+        ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ApiError::BodyTooSlow => StatusCode::REQUEST_TIMEOUT,
@@ -92,6 +98,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::Stopping
         | ApiError::Busy
         | ApiError::StorageUnavailable
+        | ApiError::PushNotSent
         | ApiError::NotRecorded => StatusCode::SERVICE_UNAVAILABLE,
         ApiError::OutcomeUnknown
         | ApiError::NoAnswer

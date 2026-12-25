@@ -1,13 +1,14 @@
 //! A record that has every form of a value of the client API, whose own types do not have them all yet. The tests
 //! make the vectors of it, and the fuzz target of the JSON reads it. No release has it.
 
-use vilicus_types::{CallId, CertificateSource, Id, RetryClass, UtcMillis};
+use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, DestinationToName, DestinationToRemove, DeviceProof,
-    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion, ReachedName,
-    ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret, StepUp,
+    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
+    PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
+    ShownSecret, StepUp, TypedReference,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -114,6 +115,24 @@ pub fn reached_name() -> ReachedName {
 pub fn retyped_groups() -> RetypedGroups {
     RetypedGroups {
         groups: ["K0000", "00001", "00002"].map(str::to_owned).to_vec(),
+    }
+}
+
+/// Where to alert the administrator, by its form alone.
+pub fn push_destination() -> PushDestination {
+    PushDestination {
+        host: "push.example.org".to_owned(),
+        port: 443,
+        topic: "a-topic".to_owned(),
+        token: Some("tk_1".to_owned()),
+        language: Language::English,
+    }
+}
+
+/// What a test notification shows, by its form alone.
+pub fn typed_reference() -> TypedReference {
+    TypedReference {
+        reference: "2222ABCD".to_owned(),
     }
 }
 

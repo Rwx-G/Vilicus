@@ -230,18 +230,20 @@ fn there_are_so_many_private_destinations() {
 #[test]
 fn the_first_passkey_makes_the_instance_admin() {
     let first = First::new("first-is-admin");
-    let (soft, _) = first.set_up(ella(), 1);
+    let (soft, device) = first.set_up(ella(), 1);
+    let of_admin = first.core.login_on(&device, &soft);
     let of_noe = first.core.register(noe(), 2);
-    let listed = |soft: &SoftPasskey| {
-        let by = first.core.admitted(&first.core.login(soft)).expect("in");
+    let of_noe = first.core.login(&of_noe);
+    let listed = |secret: &SessionSecret| {
+        let by = first.core.admitted(secret).expect("in");
         first.core.wait(list(&first.core.access, &by)).map(drop)
     };
-    assert_eq!(listed(&soft), Ok(()));
+    assert_eq!(listed(&of_admin), Ok(()));
     assert_eq!(listed(&of_noe), Err(ApiError::InstanceAdminOnly));
-    let recipient = |soft: &SoftPasskey| {
-        let by = first.core.admitted(&first.core.login(soft)).expect("in");
+    let recipient = |secret: &SessionSecret| {
+        let by = first.core.admitted(secret).expect("in");
         first.core.wait(first.core.access.recipient(&by))
     };
-    assert_eq!(recipient(&soft), Ok(AlertRecipient::InstanceAdmin));
+    assert_eq!(recipient(&of_admin), Ok(AlertRecipient::InstanceAdmin));
     assert_eq!(recipient(&of_noe), Ok(AlertRecipient::Member(noe())));
 }

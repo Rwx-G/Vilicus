@@ -19,9 +19,9 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, NamedDestinations,
-    NewPasskey, PasskeyAlgorithm, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
-    StepUpResult,
+    ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
+    NamedDestinations, NewPasskey, PasskeyAlgorithm, SessionId, SessionState, SetupEnd, SetupMark,
+    SetupState, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -435,6 +435,12 @@ impl FakeCore {
                             secret: "K0000".to_owned(),
                             groups: vec![1],
                         })
+                    }
+                    SessionRequest::TestDestination(_) => {
+                        GatewayReply::DestinationTaken(DestinationNext::Typed)
+                    }
+                    SessionRequest::ConfirmDestination(_) => {
+                        GatewayReply::DestinationKept(self::state())
                     }
                     SessionRequest::ConfirmBackupSecret(_) => {
                         GatewayReply::BackupSecretKept(self::state())

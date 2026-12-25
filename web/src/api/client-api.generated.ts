@@ -83,6 +83,14 @@ export type ErrorCode =
   | "setup.name_not_reached"
   | "setup.secret_not_copied"
   | "setup.secret_over"
+  | "push.host"
+  | "push.topic"
+  | "push.token"
+  | "push.guessable"
+  | "push.too_many"
+  | "push.not_sent"
+  | "push.over"
+  | "push.reference"
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
@@ -147,6 +155,14 @@ export type ErrorMessageKey =
   | "error.setup.name_not_reached"
   | "error.setup.secret_not_copied"
   | "error.setup.secret_over"
+  | "error.push.host"
+  | "error.push.topic"
+  | "error.push.token"
+  | "error.push.guessable"
+  | "error.push.too_many"
+  | "error.push.not_sent"
+  | "error.push.over"
+  | "error.push.reference"
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
@@ -476,6 +492,57 @@ export interface SessionProof {
   readonly assertion: PasskeyAssertion;
 }
 
+/** What a member is asked to confirm with a passkey. */
+export interface StepUpPrompt {
+  /** The id of the request, which comes back with the assertion. */
+  readonly request_id: Base64Url;
+  /**
+   * The request itself, in the canonical bytes the Core executes. A client shows what they say, and sends
+   * back their SHA-256.
+   */
+  readonly request: Base64Url;
+  /** What the passkey signs. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** How long the browser may ask the member, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** What comes next for a destination that was given. */
+export type DestinationNext =
+  /** A test notification went there. The administrator types the reference it shows. */
+  | { readonly kind: "typed" }
+  /** It would take the place of another one, so the administrator confirms that first. The test goes there then. */
+  | { readonly kind: "confirmed"; readonly value: StepUpPrompt };
+
+export type Language =
+  | "fr"
+  | "en";
+
+/**
+ * Where the administrator wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+ * takes. Whoever knows the topic and the token reads what comes there.
+ */
+export interface PushDestination {
+  /** The host name of the server. */
+  readonly host: string;
+  /** Its port. */
+  readonly port: Uint16;
+  /** The topic. */
+  readonly topic: string;
+  /** The access token, where the server asks for one. */
+  readonly token?: string;
+  /** The language of what is sent there. */
+  readonly language: Language;
+}
+
+/** What the administrator read in the test notification. */
+export interface TypedReference {
+  /** The characters between its brackets. */
+  readonly reference: string;
+}
+
 /** A secret that the server made, to be written down. It is told once. */
 export interface ShownSecret {
   /** It, in groups with a hyphen between two. */
@@ -526,23 +593,6 @@ export interface NamedDestination {
 export interface NamedDestinations {
   /** They are in the order they were named. */
   readonly destinations: ReadonlyArray<NamedDestination>;
-}
-
-/** What a member is asked to confirm with a passkey. */
-export interface StepUpPrompt {
-  /** The id of the request, which comes back with the assertion. */
-  readonly request_id: Base64Url;
-  /**
-   * The request itself, in the canonical bytes the Core executes. A client shows what they say, and sends
-   * back their SHA-256.
-   */
-  readonly request: Base64Url;
-  /** What the passkey signs. */
-  readonly challenge: Base64Url;
-  /** The relying party: the name of the instance. */
-  readonly rp_id: string;
-  /** How long the browser may ask the member, in seconds. */
-  readonly timeout_seconds: Uint16;
 }
 
 /** A host of the household's own network that the server is to be let reach. */
@@ -648,6 +698,13 @@ export const routes = {
   /** Proves it, and the session goes on. */
   prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /**
+   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
+   * takes, and nothing is kept before its reference came back.
+   */
+  testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
+  /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
    * before and not confirmed is over.
    */
@@ -694,6 +751,13 @@ export interface Calls {
   readonly login: Call<Login>;
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
+  /**
+   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
+   * takes, and nothing is kept before its reference came back.
+   */
+  readonly testDestination: Call<PushDestination>;
+  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  readonly confirmDestination: Call<TypedReference>;
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: Call<RetypedGroups>;
   /** Logs out. */
@@ -758,6 +822,13 @@ export interface Answers {
   readonly proofChallenge: LoginChallenge;
   /** Proves it, and the session goes on. */
   readonly prove: SessionState;
+  /**
+   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
+   * takes, and nothing is kept before its reference came back.
+   */
+  readonly testDestination: DestinationNext;
+  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  readonly confirmDestination: SessionState;
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
    * before and not confirmed is over.

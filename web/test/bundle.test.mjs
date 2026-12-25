@@ -34,10 +34,18 @@ test("AC6: Lit makes its policy before a line of the client runs, and nothing el
 });
 
 test("the imports lead to nothing but the client, the logo and Lit", () => {
-  const ofClient = /^(src\/|\.\.\/doc\/assets\/|node_modules\/(lit|lit-html|lit-element|@lit\/reactive-element)\/)/;
-  assert.deepEqual(sources.filter((path) => !ofClient.test(path)), []);
+  const ofClient = /^(src|\.\.\/doc\/assets)\//;
+  // Each file, since Lit has others in the same directories, `unsafeHTML` among them.
+  assert.deepEqual(sources.filter((path) => !ofClient.test(path)).sort(), [
+    "node_modules/@lit/reactive-element/css-tag.js",
+    "node_modules/@lit/reactive-element/reactive-element.js",
+    "node_modules/lit-element/lit-element.js",
+    "node_modules/lit-html/is-server.js",
+    "node_modules/lit-html/lit-html.js",
+    "node_modules/lit/index.js",
+  ]);
   assert.ok(filesFrom(api, "test/older-client.ts").includes("test/older-client.ts"));
-  for (const path of ["src/shell.ts", "node_modules/lit-html/lit-html.js", "../doc/assets/logo.svg"]) {
+  for (const path of ["src/shell.ts", "../doc/assets/logo.svg"]) {
     assert.ok(sources.includes(path), path);
   }
 });

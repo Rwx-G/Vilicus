@@ -12,9 +12,9 @@
 // Usage: node lint.mjs, in web/ with its packages installed
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { SyntaxKind } from "typescript/ast";
+import { NodeFlags, SyntaxKind } from "typescript/ast";
 import { API } from "typescript/sync";
 
 /** What the client may use. An entry that nothing uses is refused too. */
@@ -89,22 +89,27 @@ const isName = ({ kind }) => kind === SyntaxKind.Identifier;
 const isWholeText = ({ kind }) =>
   kind === SyntaxKind.StringLiteral || kind === SyntaxKind.NoSubstitutionTemplateLiteral;
 
-/** Every member that the declarations of the compiler give the language and the browser. */
-export const platformMembers = (() => {
+/** Every member, and every global name, that the declarations of the compiler give the language and the browser. */
+export const { platformMembers, platformGlobals } = (() => {
   const compiler = createRequire(createRequire(import.meta.url).resolve("typescript/package.json"));
   const lib = join(dirname(compiler.resolve(`@typescript/typescript-${process.platform}-${process.arch}/package.json`)), "lib");
   const members = new Set();
+  const globals = new Set();
   for (const name of readdirSync(lib).filter((name) => /^lib\.(es|dom).*\.d\.ts$/.test(name))) {
     const member = /^\s+(?:(?:readonly|get|set) )*(?:"([^"\n]+)"|([\w$]+))\??\s*[(:<]/gm;
-    for (const [, quoted, plain] of readFileSync(join(lib, name), "utf8").matchAll(member)) {
+    const declarations = readFileSync(join(lib, name), "utf8");
+    for (const [, quoted, plain] of declarations.matchAll(member)) {
       members.add(quoted ?? plain);
     }
+    for (const [, global] of declarations.matchAll(/^declare (?:var|let|const|function|class|namespace) ([\w$]+)/gm)) {
+      globals.add(global);
+    }
   }
-  return members;
+  return { platformMembers: members, platformGlobals: globals };
 })();
 
 /**
- * What is refused in the module `path` that holds `source`: one line for each. What it uses of `allowed` is added
+ * What is refused in the module `path` of web/src that holds `source`: one line for each. What it uses of `allowed` is added
  * to `used`.
  */
 export function violations(api, path, source, allowed = ALLOWED, used = new Set()) {
@@ -122,17 +127,22 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
     }
   };
 
-  const declared = new Set();
-  /** The tables written in the module: their members may be looked up by a name that is not written out. */
+  /** The names the module declares, and how often. Where in the module each is known is not looked at. */
+  const declared = new Map();
+  /** The constant tables written in the module: their members may be looked up by a name that is not written out. */
   const tables = new Set();
   const gather = (node) => {
     if (isAmbient(node)) {
       return;
     }
     if (DECLARATIONS.has(node.kind) && node.name && isName(node.name)) {
-      declared.add(node.name.text);
+      const name = node.name.text;
+      declared.set(name, (declared.get(name) ?? 0) + 1);
+      if (platformGlobals.has(name)) {
+        refuse(node, `${name} is a global name, which the module may not give to something of its own`);
+      }
     }
-    if (node.kind === SyntaxKind.VariableStatement) {
+    if (node.kind === SyntaxKind.VariableStatement && node.declarationList.flags & NodeFlags.Const) {
       for (const { name, initializer } of node.declarationList.declarations) {
         let value = initializer;
         while (value?.kind === SyntaxKind.AsExpression || value?.kind === SyntaxKind.SatisfiesExpression) {
@@ -198,6 +208,10 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
   const importFrom = (node) => {
     const from = node.moduleSpecifier.text;
     if (from.startsWith("./") || from.startsWith("../")) {
+      const target = posix.join(posix.dirname(path.replaceAll("\\", "/")), from);
+      if (target.startsWith("../") && !/^\.\.\/\.\.\/doc\/assets\/[\w-]+\.svg$/.test(target)) {
+        refuse(node, `${from} is neither a module of web/src nor an image of doc/assets`);
+      }
       return;
     }
     if (from !== "lit" || node.kind === SyntaxKind.ExportDeclaration) {
@@ -246,7 +260,7 @@ export function violations(api, path, source, allowed = ALLOWED, used = new Set(
         const { argumentExpression: name, expression: of } = node;
         if (isWholeText(name)) {
           member(name, name.text);
-        } else if (name.kind !== SyntaxKind.NumericLiteral && !(isName(of) && tables.has(of.text))) {
+        } else if (name.kind !== SyntaxKind.NumericLiteral && !(isName(of) && tables.has(of.text) && declared.get(of.text) === 1)) {
           refuse(name, "a member is looked up by a name that is not written out");
         }
         break;

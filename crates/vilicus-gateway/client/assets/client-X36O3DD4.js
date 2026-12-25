@@ -867,13 +867,13 @@ var Shell = class extends i4 {
     this.renderRoot.querySelector("h1")?.focus();
   }
   /** Follows a link to a page of the client without loading the document again. */
-  follow = (event) => {
-    const link = event.composedPath().find((target) => target instanceof HTMLAnchorElement);
-    const isPlain = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+  follow = (click) => {
+    const link = click.composedPath().find((target) => target instanceof HTMLAnchorElement);
+    const isPlain = click.button === 0 && !click.ctrlKey && !click.metaKey && !click.shiftKey && !click.altKey;
     if (!link || link.origin !== location.origin || link.target !== "" || !isPlain) {
       return;
     }
-    event.preventDefault();
+    click.preventDefault();
     if (link.href !== location.href) {
       history.pushState(null, "", link.href);
     }

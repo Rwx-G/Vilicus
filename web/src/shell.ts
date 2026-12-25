@@ -169,14 +169,14 @@ class Shell extends LitElement {
   }
 
   /** Follows a link to a page of the client without loading the document again. */
-  private readonly follow = (event: MouseEvent): void => {
-    const link = event.composedPath().find((target) => target instanceof HTMLAnchorElement);
+  private readonly follow = (click: MouseEvent): void => {
+    const link = click.composedPath().find((target) => target instanceof HTMLAnchorElement);
     const isPlain =
-      event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+      click.button === 0 && !click.ctrlKey && !click.metaKey && !click.shiftKey && !click.altKey;
     if (!link || link.origin !== location.origin || link.target !== "" || !isPlain) {
       return;
     }
-    event.preventDefault();
+    click.preventDefault();
     if (link.href !== location.href) {
       history.pushState(null, "", link.href);
     }

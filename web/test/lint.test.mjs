@@ -13,7 +13,7 @@ after(() => {
 const found = (source) => violations(api, "module.ts", source);
 /** What the cases below call their own, so that none is refused for another name than the one it is about. */
 const OWN = `import { html } from "lit"; const svg = 1;
-  const element = 1, lit = 1, link = 1, made = 1, name = 1, range = 1, rules = 1, script = 1, strings = 1, value = 1;`;
+  const element = 1, key = 1, lit = 1, link = 1, made = 1, range = 1, rules = 1, script = 1, strings = 1, value = 1;`;
 
 test("the client has no way from a string to HTML or script", () => {
   assert.deepEqual(violationsOf(fileURLToPath(new URL("../src", import.meta.url))), []);
@@ -26,6 +26,16 @@ const REFUSED = {
   "one that is passed on": 'export * from "lit/directives/unsafe-svg.js";',
   "a static template": 'import { html } from "lit/static-html.js";',
   "another package": 'import { shown } from "other";',
+  "an unsafe directive by its path": 'import { unsafeHTML } from "../node_modules/lit-html/directives/unsafe-html.js";',
+  "one by a path that begins in the client": 'import { unsafeHTML } from "./a/../../node_modules/lit-html/directives/unsafe-html.js";',
+  "one that is passed on by its path": 'export * from "../node_modules/lit-html/directives/unsafe-html.js";',
+  "a module of the tests": 'import { shown } from "../test/older-client.ts";',
+  "a script beside the logos": 'import { shown } from "../../doc/assets/shown.js";',
+  "an image from elsewhere": 'import shown from "../../doc/other/logo.svg";',
+  "a global hidden in another part of the module": "{ const localStorage = 1; } localStorage.token = value;",
+  "a function made of a string, hidden so": "{ const Function = 1; } Function(value)();",
+  "a table whose name is also a parameter": "const table = {}; const put = (table) => { table[key] = value; }; put(element);",
+  "a table that becomes something else": "let table = {}; table = element; table[key] = value;",
   "a module named as the program runs": "await import(name);",
   "a property": "element.innerHTML = value;",
   "a property by its text": 'element["outerHTML"] = value;',
@@ -68,9 +78,9 @@ const REFUSED = {
   "the raw texts of a template made by hand": "const strings = Object.assign([value], { raw: [value] });",
   "raw texts alone": "const strings = { raw: [value] };",
   "raw texts of a class": "class Strings { raw = [value]; }",
-  "a member of any name": "element[name] = value;",
+  "a member of any name": "element[key] = value;",
   "a member whose name is put together": 'element["inner" + "HTML"] = value;',
-  "a member taken out by any name": "const { [name]: shown } = element;",
+  "a member taken out by any name": "const { [key]: shown } = element;",
   "a member taken out by its text": 'const { "innerHTML": shown } = element;',
   "a member taken out without another name": "const { write } = document;",
   "a member taken out by a parameter": "const shown = ({ cookie }) => cookie;",
@@ -93,8 +103,8 @@ const REFUSED = {
   "a handler after a quote": 'html`<p title=""onclick=${value}></p>`;',
   "a handler in other letters": "html`<p ONCLICK=${value}></p>`;",
   "a style of an element": "html`<p style=${value}></p>`;",
-  "an element of any name": "html`<${name}></${name}>`;",
-  "an attribute of any name": "html`<p ${name}=${value}></p>`;",
+  "an element of any name": "html`<${key}></${key}>`;",
+  "an attribute of any name": "html`<p ${key}=${value}></p>`;",
   "a comment in a template": "html`<!-- ${value} -->`;",
   "an element that does not end": "html`<p`;",
   "a template of SVG with a script": "svg`<script>${value}</script>`;",
@@ -112,7 +122,7 @@ test("what is around the refused passes", () => {
   const source = `${OWN}
     const shown = { strings, values: [value], "other": 1 };
     link.href = value;
-    element.focus(script, name, made);
+    element.focus(script, key, made);
   `;
   assert.deepEqual(found(source), []);
 });
@@ -121,6 +131,7 @@ test("what the client is written with passes", () => {
   const source = `
     import { css, html, LitElement } from "lit";
     import { text } from "./text.ts";
+    import logo from "../../doc/assets/logo.svg";
     const run = () => {}, value = 1, key = 1, id = 1;
     // element.innerHTML = value; is a comment
     const shown = html\`<p class="a > b" @click=\${run}>\${text("name")}, once, on = off, innerHTML</p>\`;

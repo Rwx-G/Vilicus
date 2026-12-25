@@ -100,12 +100,14 @@ An independent review found the design sound and asked for changes, all made:
 | AC3 | **Pass** | `web/catalogs.mjs` in `web/check.sh`, with `catalogs.test.mjs`; the compiler, with `catalogs.types.ts` |
 | AC4 | **Pass** | `the_cli_prints_english_alone`, `a_program_gets_no_variable_of_the_session` |
 
-**Gates,** on `938b3773`, from an LF export in the pinned Rust image, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1899 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check`, `check_web.py`, and `web/check.sh`. `deb40870` passed the same, but for `web/check.sh`, which was not run on it.
+**Gates,** on `ba3e9198`, from an LF export in the pinned Rust image, all exit 0: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (1957 passed, 8 ignored), the CI unit tests, `check_workspace.py`, `check_supply_chain.py` with and without `--vendor`, `check_packaging.py`, `check_sqlcipher_source.py`, `check_hpke_wording.py`, `check_units.py`, `release_gates.py check` and `check_web.py`. `web/check.sh` passed with 193 tests on `87ec013a`, whose client is the same.
 
-**Browsers:** 168 tests in the four browsers of Story 7.3, each as a desktop and as a phone, all pass. Each state is shown in both languages at 320 pixels with letters twice as large.
+**A test of Story 7.2 failed once** in the run before, `one_address_has_its_share_of_the_places`. The fake Core notes a request before it numbers it, so another device could take the number of a request that is held, and wait for good. With that order forced, the test fails each time as it was and passes as it is now.
 
-**In the Debian 13 VM,** `package-gateway` passed with the package of `938b3773`.
+**Browsers,** with the executable of `87ec013a`: 192 tests in the four browsers of Story 7.3, each as a desktop and as a phone, all pass. Each state is shown in both languages at 320 pixels with letters twice as large. The three tests of the silence before the first answer passed 104 times each, on a loaded host.
 
-**Mutations,** all refused: a French text, a place and a plural form taken out; a word written in the shell; an error of the API without a text; a value not given; a line of French in the CLI; a Gateway that serves the first document, and one that does not compare the weights; a text of the passphrase taken out; a shell that does not follow `lang`.
+**In the Debian 13 VM,** `package-gateway` passed with the package of `87ec013a`.
 
-**Not run:** the mutation that gives the programs of systemd the variables of the session, which a hook of the workspace refused; the other release gates; the oracles and `ci/key_memory.py`, since no code of theirs changed; `cargo deny`, `vet` and `audit`, since no manifest changed; the jobs on GitHub's runners.
+**Mutations,** all refused. Before the review: a French text, a place and a plural form taken out; a word written in the shell; an error of the API without a text; a value not given; a line of French in the CLI; a Gateway that serves the first document, and one that does not compare the weights; a text of the passphrase taken out; a shell that does not follow `lang`. After it: the messages of the review in the CLI; a shell, and a style sheet, that do not wait before they speak.
+
+**Not run:** the mutation that gives the programs of systemd the variables of the session, which a hook of the workspace refused; the other release gates; the oracles and `ci/key_memory.py`, since no code of theirs changed; `cargo deny`, `vet` and `audit`, since no manifest changed; the jobs on GitHub's runners; a screen reader, Safari, and a page translated by its browser.

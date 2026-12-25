@@ -121,6 +121,8 @@ starts
 owed "the entry of the broken log is recorded once a log takes it" 8
 verifies "the log that was put back" 0
 is "its entry count" "$(count)" 8
+# When the writer answers before core.db is open, the Core compares about a second later.
+wait_for "the Core notices the log that took its place" told_ends 2
 ends_lost "the Core told of the older copy once, and of the log that took its place" 2
 
 # --- The log is taken away: a break for the writer that had it open, and after a restart for a note alone

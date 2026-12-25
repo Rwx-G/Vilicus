@@ -278,6 +278,12 @@ test("Story 7.4: nothing but its own modules reads or sets the language", () => 
   assert.deepEqual(violations(api, "set-language.ts", writes), []);
 });
 
+test("Story 7.7: one module keeps something in the browser", () => {
+  const source = 'indexedDB.open("a", 1);';
+  assert.match(found(source).join(), /device\.ts/);
+  assert.deepEqual(violations(api, "device.ts", source), []);
+});
+
 test("Story 7.4: each component follows the language", () => {
   const source = 'import { LitElement } from "lit"; class A extends LitElement {}';
   assert.match(found(source).join(), /component\.ts/);

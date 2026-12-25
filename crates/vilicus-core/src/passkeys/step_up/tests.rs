@@ -5,6 +5,7 @@ use vilicus_proto::session::SessionSecret;
 use vilicus_types::sha256_hex;
 
 use super::*;
+use crate::passkeys::device::{Bound, Device};
 use crate::passkeys::sessions::Sessions;
 use crate::record::tests_call::{ella, noe};
 
@@ -34,8 +35,9 @@ impl StepUpAction for Nothing {
 
 fn session() -> Session {
     let mut sessions = Sessions::default();
-    let secret = sessions.open(ella(), Stored::for_tests(), NOW);
-    let secret = secret.expect("opened");
+    let bound = Bound::for_tests(Device::for_tests(ella()));
+    let opened = sessions.open(&bound, Stored::for_tests(), NOW);
+    let (secret, _) = opened.expect("opened");
     sessions
         .look(SessionHandle::of(&secret), NOW)
         .expect("lasts")

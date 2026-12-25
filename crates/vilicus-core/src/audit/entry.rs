@@ -187,6 +187,14 @@ pub(crate) enum Authentication {
     StepUp,
     /// A passkey was added to theirs.
     PasskeyAdded,
+    /// A request came in their session, and not as their device signs them.
+    Request,
+    /// They showed with a passkey that it is still them, or failed to.
+    SessionProof,
+    /// A device was paired with them.
+    DeviceAdded,
+    /// A device of theirs was removed.
+    DeviceRemoved,
 }
 
 impl Authentication {
@@ -199,6 +207,10 @@ impl Authentication {
         Self::Logout,
         Self::StepUp,
         Self::PasskeyAdded,
+        Self::Request,
+        Self::SessionProof,
+        Self::DeviceAdded,
+        Self::DeviceRemoved,
     ];
 
     fn action(self) -> ActionName {
@@ -210,16 +222,30 @@ impl Authentication {
             Self::Logout => "member.logout",
             Self::StepUp => "member.step_up",
             Self::PasskeyAdded => "member.add_passkey",
+            Self::Request => "member.use_session",
+            Self::SessionProof => "member.prove_session",
+            Self::DeviceAdded => "member.add_device",
+            Self::DeviceRemoved => "member.remove_device",
         })
     }
 
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
     /// for days, and it is what an attacker with a stolen secret would try unseen. A login is of the set because
-    /// what the set names is reached through one, and a logout because it only takes access away.
+    /// what the set names is reached through one, and a logout because it only takes access away. The same goes for
+    /// the proof of a session, without which it does not go on, and for the removal of a device.
     pub(crate) const fn standing(self) -> Standing {
         match self {
-            Self::Unlock | Self::Lock | Self::Login | Self::Logout => Standing::Emergency,
-            Self::Recovery | Self::StepUp | Self::PasskeyAdded => Standing::Ordinary,
+            Self::Unlock
+            | Self::Lock
+            | Self::Login
+            | Self::Logout
+            | Self::SessionProof
+            | Self::DeviceRemoved => Standing::Emergency,
+            Self::Recovery
+            | Self::StepUp
+            | Self::PasskeyAdded
+            | Self::Request
+            | Self::DeviceAdded => Standing::Ordinary,
         }
     }
 }

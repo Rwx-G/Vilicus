@@ -7,19 +7,20 @@ import "../src/main.ts";
 
 import { html, type TemplateResult } from "lit";
 
-import { type Cbor, fieldsOf, textOf } from "../src/api/cbor.ts";
+import { type Cbor, fieldsOf, type Foreign, textOf } from "../src/api/cbor.ts";
 import type { StepUpPrompt } from "../src/api/client-api.generated.ts";
 import { Confirm } from "../src/confirm.ts";
 
-class ConfirmSay extends Confirm<string> {
+class ConfirmSay extends Confirm<Foreign> {
   protected override readonly actionName: string = "testbed.say";
 
-  protected override understand(parameters: Cbor): string {
+  protected override understand(parameters: Cbor): Foreign {
     return textOf(fieldsOf(parameters, ["text"])("text"));
   }
 
-  protected override describe(what: string): TemplateResult {
-    return html`<p>It says: ${what}</p>`;
+  protected override describe(what: Foreign): TemplateResult {
+    return html`<p>It says:</p>
+      <vilicus-foreign-text .foreign=${what}></vilicus-foreign-text>`;
   }
 }
 customElements.define("testbed-confirm-say", ConfirmSay);

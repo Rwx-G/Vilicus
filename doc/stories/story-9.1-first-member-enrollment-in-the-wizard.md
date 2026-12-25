@@ -64,4 +64,4 @@ So that my personal partition and the household partition exist from day one and
 - `doc/prd.md` FR-7, FR-15, FR-56, FR-110, UJ-1
 - `doc/key-management.md` section 3
 - `doc/architecture-spine.md` AD-36, AD-52
-- `doc/decisions.md` D74, D105, D121, D135, D181
+- `doc/decisions.md` D74, D105, D121, D135, D181, D184 (`register_device` of the Core and `newDevice` of `web/src/device.ts`, with the enrollment token as the context)

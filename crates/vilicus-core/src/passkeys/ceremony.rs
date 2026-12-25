@@ -8,7 +8,7 @@
 //!
 //! A challenge is for one [purpose](Challenge), and is made in one way for each: that of a step-up is made of the
 //! request it confirms. What is accepted is for the purpose of its challenge as well. A sign-in learns from the
-//! passkey who is there; a step-up says beforehand whose passkey may answer. An assertion that is accepted is worth
+//! passkey who is there; a step-up and the proof of a session say beforehand whose passkey may answer. An assertion that is accepted is worth
 //! nothing until its counter is stored: [`Accepted::store`] alone gives the [`Stored`] that opens a session or runs
 //! an action.
 //!
@@ -75,6 +75,10 @@ pub enum SignIn {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepUp {}
 
+/// Of a challenge: the member of a session shows that it is still them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proving {}
+
 /// What an authenticator is to sign once, for the purpose `P`.
 ///
 /// One that is for another purpose does not compile:
@@ -129,6 +133,18 @@ impl Challenge<SignIn> {
         at: u64,
     ) -> Result<Self, CryptoError> {
         key.challenge(nonce, at).map(Self::new)
+    }
+}
+
+impl Challenge<Proving> {
+    /// That of the proof `nonce`, given at `at`, in the session of the handle `session`.
+    pub fn of(
+        key: &LoginChallengeKey,
+        session: &[u8; SHA256_LEN],
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<Self, CryptoError> {
+        key.session_proof(session, nonce, at).map(Self::new)
     }
 }
 
@@ -415,6 +431,17 @@ impl RelyingParty {
         passkeys: &[Passkey],
         assertion: Assertion<'_>,
     ) -> Result<Accepted<StepUp>, Refusal> {
+        self.verify_assertion(challenge, Some(member), passkeys, assertion)
+    }
+
+    /// The same for the proof that `member`, whose session it is, is still there.
+    pub fn verify_session_proof(
+        &self,
+        challenge: &Challenge<Proving>,
+        member: &UserHandle,
+        passkeys: &[Passkey],
+        assertion: Assertion<'_>,
+    ) -> Result<Accepted<Proving>, Refusal> {
         self.verify_assertion(challenge, Some(member), passkeys, assertion)
     }
 

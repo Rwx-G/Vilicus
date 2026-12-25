@@ -6,6 +6,7 @@ use std::path::Path;
 
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, UtcMillis,
+    sha256_hex,
 };
 
 use super::json::{MAX_ITEMS, MAX_SAFE_INTEGER, base64url, bytes, from_bytes};
@@ -17,6 +18,7 @@ use super::*;
 use crate::frame::{SocketKind, message_bytes};
 use crate::message::{Message, Request, RequestBody};
 use crate::profile;
+use crate::signed::{SignedRequest, possession_bytes, request_bytes, session_bytes};
 use crate::step_up::{STEP_UP_ID_LEN, StepUpRequest};
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Wire, decode, encode};
@@ -462,17 +464,40 @@ fn more_values_than_a_frame_holds_are_refused() {
     assert!(from_bytes::<Vec<u64>>(deep.as_bytes()).is_err());
 }
 
-/// A request of the Core whose body is as deep as those a story will add.
+/// A request of the Core in a session, whose body is as deep as those a story will add.
 struct Asked(Vec<u64>);
 
-impl Wire for Asked {
+/// What is asked in it.
+struct Inner(Vec<u64>);
+
+impl Wire for Inner {
     fn to_cbor(&self) -> Cbor {
         wire::tagged("asked", self.0.to_cbor())
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let read = wire::variant(value, "Inner")?;
+        Vec::from_cbor(read.payload("Inner")?).map(Self)
+    }
+}
+
+impl Wire for Asked {
+    fn to_cbor(&self) -> Cbor {
+        let asked = Inner(self.0.clone()).to_cbor();
+        let signed = super::sample::signed("/").to_cbor();
+        wire::tagged(
+            "in_session",
+            wire::record([("signed", signed), ("request", asked)]),
+        )
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let read = wire::variant(value, "Asked")?;
-        Vec::from_cbor(read.payload("Asked")?).map(Self)
+        let mut fields = wire::Fields::open(read.payload("Asked")?, "Asked")?;
+        let _: SignedRequest = fields.required("signed")?;
+        let request: Inner = fields.required("request")?;
+        fields.finish()?;
+        Ok(Self(request.0))
     }
 }
 
@@ -606,6 +631,48 @@ fn step_up() -> String {
     )
 }
 
+/// Requests, and the bytes a device signs of each. The digests of the bodies are Python's `hashlib`'s, and those that
+/// replay them make their own.
+fn signed_requests() -> String {
+    const NO_BODY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const WITH_BODY: &str = "b3a092a6af48807fa9482b2ee140105575daa26d5b24b3c0e60a7e2dee6683b1";
+    let session = core::array::from_fn(|index| u8::try_from(index).expect("small"));
+    let requests = [
+        (1, "GET", "/api/v1/session", "", NO_BODY),
+        (
+            u64::MAX,
+            "POST",
+            "/api/v1/a?b=%C3%A9",
+            "{\"a\":\"\u{e9}\"}",
+            WITH_BODY,
+        ),
+    ];
+    let lines = requests.map(|(counter, method, path, body, hash)| {
+        let hash = sha256_hex(hash);
+        let bytes = request_bytes(&session, counter, method.as_bytes(), path.as_bytes(), &hash);
+        format!(
+            "  {{ session: {}, counter: {counter}n, method: {method:?}, path: {path:?}, body: {}, bytes: {} }},\n",
+            part(&ByteString(session.to_vec())),
+            part(&body.to_owned()),
+            part(&ByteString(bytes))
+        )
+    });
+    lines.concat()
+}
+
+/// The same of the opening of a session, and of the registration of a device.
+fn signed_openings() -> String {
+    let (nonce, key, context) = ([9; 32], [4; 65], "context");
+    format!(
+        "{{\n  device: {},\n  nonce: {},\n  opening: {},\n  context: {context:?},\n  key: {},\n  possession: {},\n}}",
+        part(&id()),
+        part(&ByteString(nonce.to_vec())),
+        part(&ByteString(session_bytes(id(), &nonce))),
+        part(&ByteString(key.to_vec())),
+        part(&ByteString(possession_bytes(context.as_bytes(), &key)))
+    )
+}
+
 /// The vectors in TypeScript: values the compiler checks against the printed types, and their JSON.
 fn samples() -> String {
     let mut declarations = Declarations::default();
@@ -668,7 +735,9 @@ fn samples() -> String {
          export const notUint64: ReadonlyArray<string> = [\n{}];\n\n\
          export const byteStrings: ReadonlyArray<readonly [ReadonlyArray<number>, string]> = [\n{}];\n\n\
          export const notBase64Url: ReadonlyArray<string> = [\n{}];\n\n\
-         /** What a member confirms, as the Core encodes it, and what it says. */\nexport const stepUp = {};\n",
+         /** What a member confirms, as the Core encodes it, and what it says. */\nexport const stepUp = {};\n\n\
+         /** Requests of a session, and the bytes that the Core has their device sign. */\nexport const signedRequests = [\n{}] as const;\n\n\
+         /** The same of the opening of a session, and of the registration of a device. */\nexport const signedOpenings = {} as const;\n",
         declarations.into_text(),
         list(json.clone()),
         list(json.iter().map(|json| text(json)).collect()),
@@ -685,6 +754,8 @@ fn samples() -> String {
         list(bytes.collect()),
         texts(NOT_BASE64URL),
         step_up(),
+        signed_requests(),
+        signed_openings(),
     )
 }
 

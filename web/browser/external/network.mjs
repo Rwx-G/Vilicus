@@ -154,7 +154,7 @@ export function reached(run, vector) {
 export function changes(page, htmlOf) {
   const paged = (path, given) => (/^\/assets\/client-.*\.js$/.test(path) ? { ...given, body: page } : given);
   const raw = (path, given) => {
-    const html = htmlOf(path.split("/").at(-1));
+    const html = htmlOf(path.split("/").at(-2));
     const body = `<!doctype html><html><head><meta charset="utf-8">${html}</html>`;
     return given.status === 200 && html !== undefined ? { ...given, body } : given;
   };

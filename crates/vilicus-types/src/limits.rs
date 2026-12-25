@@ -75,6 +75,7 @@ pub const HANDLER_TIME_BUDGET: Duration = Duration::from_secs(5);
 
 const _: () = assert!(UNLOCK_WINDOW_DEFAULT.as_secs() <= UNLOCK_WINDOW_MAX.as_secs());
 const _: () = assert!(SESSION_IDLE.as_secs() < SESSION_LIFETIME.as_secs());
+const _: () = assert!(SESSION_PROOF.as_secs() <= SESSION_LIFETIME.as_secs());
 
 closed_set! {
     /// A value the operator may set in `vilicus.toml`, by its key there; nothing else is
@@ -99,6 +100,18 @@ pub const SESSION_IDLE: Duration = Duration::from_secs(15 * MINUTE);
 
 /// How long a session of the web client lasts at most (D90).
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
+
+/// How long the member of a session may go on before they show again, with a passkey, that it is them (D184, the
+/// owner's decision): nothing but this constant says how often they are asked. It is also how long requests that a page
+/// was made to sign ahead stay good.
+pub const SESSION_PROOF: Duration = Duration::from_secs(4 * HOUR);
+
+/// How long a device has to sign the nonce that binds a session to it (Story 7.7, AC8).
+pub const DEVICE_NONCE_LIFETIME: Duration = Duration::from_secs(MINUTE);
+
+/// How long the frame of external content may be asked for with the ticket a client was given (D184,
+/// `[ASSUMPTION]`): the client asks for it at once.
+pub const CONTENT_TICKET_LIFETIME: Duration = Duration::from_secs(MINUTE);
 
 /// How long a browser lets a member answer its passkey prompt: the lower end of what WebAuthn Level 3 (section
 /// 15.1) recommends where the member is verified (D124, `[ASSUMPTION]`).

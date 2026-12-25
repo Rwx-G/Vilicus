@@ -4,6 +4,9 @@
  * the id, it makes the frame itself, whose sandbox grants them: the tests' own controls, which no build has.
  */
 import "../../src/external-content.ts";
+import { beSignedIn } from "./signed.ts";
+
+await beSignedIn();
 
 const [record = "", rights] = decodeURIComponent(location.hash.slice(1)).split("&");
 if (rights === undefined) {
@@ -13,6 +16,8 @@ if (rights === undefined) {
 } else {
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", rights);
-  frame.src = `https://${location.hostname}:8443/external-content/${record}`;
+  // The ticket that this Core takes for a record is made of its id (testing/vilicus-testbed/src/external.rs).
+  const ticket = Uint8Array.fromHex(record.replaceAll("-", "")).toBase64({ alphabet: "base64url", omitPadding: true });
+  frame.src = `https://${location.hostname}:8443/external-content/${record}/${ticket}`;
   document.body.replaceChildren(frame);
 }

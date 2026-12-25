@@ -47,4 +47,4 @@ So that a lost or retired browser loses its access at once.
 - `doc/prd.md` FR-16, FR-50
 - `doc/capability-matrix.md` section 1
 - `doc/architecture.md` section 17
-- `doc/decisions.md` D52, D59
+- `doc/decisions.md` D52, D59, D184 (`remove_device` of the Core ends the session of that device)

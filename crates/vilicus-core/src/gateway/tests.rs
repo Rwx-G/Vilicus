@@ -60,6 +60,10 @@ impl Setup {
         self.state().report = Some(report);
     }
 
+    pub(crate) fn lead_time(&self) -> Duration {
+        self.lead_time
+    }
+
     /// Whether the setup listener `at` has a certificate.
     pub(crate) fn is_served_at(&self, at: ListenerAddress) -> bool {
         let state = self.listeners(&[at], Naming::Unnamed, false, reading(0));
@@ -543,7 +547,7 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
         });
     };
     let near = |seconds| {
-        let seen = setup.watch(&name, reading(seconds).wall, &[]);
+        let seen = setup.watch(&name, reading(seconds).wall, |_| false);
         seen.filter(|seen| seen.is_to_tell).map(|seen| seen.ends)
     };
     assert_eq!(near(0), None);
@@ -552,7 +556,7 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
     say(Some(ends));
     assert_eq!(near(16 * DAY - 1), None);
     let other = InstanceName::new("other.example.org").expect("a name");
-    assert_eq!(setup.watch(&other, reading(16 * DAY).wall, &[]), None);
+    assert_eq!(setup.watch(&other, reading(16 * DAY).wall, |_| false), None);
     assert_eq!(near(16 * DAY), Some(ends));
     say(Some(ends));
     assert_eq!(near(17 * DAY), None);
@@ -564,4 +568,24 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
     // A clock that was wrong and is right again tells it no second time.
     assert_eq!(near(0), None);
     assert_eq!(near(121 * DAY), None);
+}
+
+/// What an earlier Core has told is not told again, until another certificate was there: the end of the alert may not be
+/// in `core.db` yet as the former certificate comes back.
+#[test]
+fn what_is_stored_counts_for_the_first_certificate_alone() {
+    let name = InstanceName::new("home.example.org").expect("a name");
+    let setup = Setup::telling(Duration::from_secs(100));
+    let is_to_tell = |ends| {
+        setup.say(CertificateReport {
+            name: name.clone(),
+            finding: CertificateFinding::BehindProxy,
+            ends: Some(reading(ends).wall),
+        });
+        let seen = setup.watch(&name, reading(0).wall, |_| true);
+        seen.expect("it has an end").is_to_tell
+    };
+    assert!(!is_to_tell(50));
+    assert!(!is_to_tell(5000));
+    assert!(is_to_tell(50));
 }

@@ -434,6 +434,9 @@ fn a_certificate_that_ends_soon_has_one_alert() {
     host.wait(gateway.hears(&named, Some(later)));
     let ended = both(soon, 1, true);
     assert_eq!(queue(&host), ended, "renewed while the Core was away");
+    drop(gateway);
+    host.restart(|_| {});
+    let gateway = service(&host);
     // The former one again, by mistake: it is told anew, since it was over.
     host.wait(gateway.hears(&named, Some(soon)));
     assert_eq!(queue(&host), both(soon, 2, false));

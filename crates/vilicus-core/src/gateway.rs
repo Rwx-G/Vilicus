@@ -176,12 +176,12 @@ impl Setup {
     }
 
     /// Looks at the end of the certificate the Gateway has for `name`: whether it is near at `now`, or was before, and
-    /// neither this Core nor `stored`, the alerts of `core.db`, has told it.
+    /// nobody was told: not by this Core, nor by an earlier one, as `is_stored` says of a certificate from its end.
     fn watch(
         &self,
         name: &InstanceName,
         now: UtcMillis,
-        stored: &[QueuedAlert],
+        is_stored: impl FnOnce(UtcMillis) -> bool,
     ) -> Option<EndSeen> {
         let mut state = self.state();
         let report = state.report.as_ref().filter(|report| report.name == *name);
@@ -194,10 +194,6 @@ impl Setup {
         });
         let lead_time = i64::try_from(self.lead_time.as_millis()).unwrap_or(i64::MAX);
         let is_near = ends.as_millis().saturating_sub(now.as_millis()) <= lead_time;
-        let is_stored = of_certificate(ends).iter().all(|alert| {
-            let is_open = |one: &QueuedAlert| one.alert == *alert && one.over_at.is_none();
-            stored.iter().any(is_open)
-        });
         state.watched = Some(Watched {
             is_told: watched.is_told || is_near,
             ..watched
@@ -205,7 +201,7 @@ impl Setup {
         Some(EndSeen {
             ends,
             is_new: same.is_none(),
-            is_to_tell: is_near && !watched.is_told && (watched.is_another || !is_stored),
+            is_to_tell: is_near && !watched.is_told && (watched.is_another || !is_stored(ends)),
         })
     }
 
@@ -404,9 +400,15 @@ impl GatewayService {
             Some(core_db) => core_db.alerts().await.unwrap_or_default(),
             None => Vec::new(),
         };
+        let is_stored = |ends| {
+            of_certificate(ends).iter().all(|alert| {
+                let is_open = |one: &QueuedAlert| one.alert == *alert && one.over_at.is_none();
+                stored.iter().any(is_open)
+            })
+        };
         // Nothing waits from here on, so what is taken for told is told.
         let now = self.clocks.read().wall;
-        let Some(seen) = self.names.setup.watch(name, now, &stored) else {
+        let Some(seen) = self.names.setup.watch(name, now, is_stored) else {
             return;
         };
         if seen.is_new {

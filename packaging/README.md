@@ -350,6 +350,7 @@ systemctl reload-or-restart vilicus-gateway
 
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
+  `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
 - **HTTPS alone (HSTS).** Once a browser saw the instance under its name with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
@@ -363,7 +364,6 @@ systemctl reload-or-restart vilicus-gateway
   - *To end it,* the name has to answer `Strict-Transport-Security: max-age=0` over HTTPS with a valid certificate, and
     each browser has to come once meanwhile. The Gateway has no setting for it: have a reverse proxy put that header in the
     place of its own. A browser can also forget one name in its own settings.
-  `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
 - **Behind a reverse proxy of the same host**, which ends TLS, the Gateway speaks plain HTTP to it on the loopback. Any
   process of the host can then connect there as the proxy does. **Open the proxy to the outside only once the setup of
   the instance ended**: the Gateway sees the address of the proxy alone, so it cannot refuse a client from outside

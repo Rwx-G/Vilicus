@@ -404,7 +404,8 @@ systemctl reload-or-restart vilicus-gateway
   `proxy_set_header Host $http_host;`, Caddy by itself.
   It also has to pass on what comes as it comes, for `/api/v1/changes`: that answer stays open for minutes and says
   now and then that something changed, after 20 seconds of silence at most. A proxy that keeps it back, or ends an
-  answer sooner than that, costs no data: the pages then read every 30 seconds. By their documentation nginx goes by a
+  answer sooner than that, costs no data: the pages then read about every 30 seconds. One that does not even pass the
+  head of the answer on also has a request of the member wait, for 5 seconds at most, once in 5 minutes. By their documentation nginx goes by a
   header the Gateway sends, unless `proxy_ignore_headers` has `X-Accel-Buffering`, and Caddy passes such an answer on at
   once.
   The answers hold browsers to HTTPS already (HSTS, above), so the proxy adds no such header of its own.

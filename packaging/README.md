@@ -63,6 +63,10 @@ It shows the addresses of the page, the SHA-256 fingerprint of its temporary cer
    differ, another machine answers in the place of this one: do not type the code.
 3. Type the setup code. Capitals, spaces and hyphens do not matter.
 
+Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
+shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
+itself the administrator, and comparing the fingerprint would not show it.
+
 This version opens the setup and goes no further: the name of the instance and its first administrator come with a later
 one.
 
@@ -76,7 +80,10 @@ one.
 - **Once the instance is set up**, that is for good: a row of `core.db` and the file `/var/lib/vilicus/bootstrap-ended`
   each say it, and either is enough. An older `core.db` put back, or a new one made beside `wrappers.db`, does not open
   the setup again. A copy of the whole directory from before the setup ended does: put none back.
-- A setup page that says "too many tries" limits the address you came from. The code stays good: wait half a minute.
+- **A setup page that says that too many codes came from your address** limits that address alone, and the code stays
+  good. Wait half a minute. Behind a NAT, a port forward or a reverse proxy, you have one address with everybody who
+  comes that way, and somebody else there can use up your tries: open the page on a device of the host's own network, or
+  on the host itself, at `https://127.0.0.1:8444`.
 
 ## The two keys
 

@@ -48,6 +48,7 @@ pub(crate) fn told(change: SessionChange<'_>) -> Option<HeaderValue> {
             format!("{SETUP_NAME}={}; {ATTRIBUTES}", secret.to_text())
         }
         SessionChange::Ends => format!("{NAME}=; Max-Age=0; {ATTRIBUTES}"),
+        SessionChange::EndsSetup => format!("{SETUP_NAME}=; Max-Age=0; {ATTRIBUTES}"),
     };
     let mut value = HeaderValue::from_str(&cookie).ok()?;
     // hyper then leaves it out of what it prints of a message.

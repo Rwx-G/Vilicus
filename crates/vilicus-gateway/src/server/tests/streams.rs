@@ -183,6 +183,39 @@ fn a_stream_says_what_the_core_says_until_it_is_over() {
     assert_eq!(questions(&core).len(), count);
 }
 
+/// D186: the answer that stays open holds the browser to HTTPS as every other does, once the setup ended.
+#[test]
+fn a_stream_holds_the_browser_to_https() {
+    let core = FakeCore::answering(|request| {
+        Some(Ok(match request {
+            GatewayRequest::Listeners { .. } => GatewayReply::Listeners(ListenerState {
+                bootstrap_complete: true,
+                naming: named("home.example.org"),
+                ..NOT_SET_UP
+            }),
+            GatewayRequest::InSession { .. } => GatewayReply::StreamOpened(OpenedStream {
+                stream: stream(0),
+                first: Changed {
+                    everything: true,
+                    records: Vec::new(),
+                },
+            }),
+            _ => GatewayReply::Changes(Vec::new()),
+        }))
+    });
+    let gateway = proxy(&core, |_| {});
+    let mut client = gateway.tcp();
+    let lines = session_lines();
+    let request = format!("GET {CHANGES} HTTP/1.1\r\nHost: home.example.org\r\n{lines}\r\n\r\n");
+    client.write_all(request.as_bytes()).expect("written");
+    let head = read_to(&mut client, FIRST).to_lowercase();
+    assert!(
+        head.contains("content-type: text/event-stream\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("\r\nstrict-transport-security: "), "{head}");
+}
+
 /// Another stream is asked about at once, beside the question that waits.
 #[test]
 fn a_stream_is_asked_about_as_it_opens() {

@@ -57,6 +57,13 @@ fn what_is_told_comes_back_and_a_logout_takes_it_away() {
         "{ended}"
     );
     assert!(ended.ends_with(ATTRIBUTES));
+    let ended = told(SessionChange::EndsSetup).expect("told");
+    let ended = ended.to_str().expect("text");
+    assert!(
+        ended.starts_with(&format!("{SETUP_NAME}=; Max-Age=0; ")),
+        "{ended}"
+    );
+    assert!(ended.ends_with(ATTRIBUTES));
     assert_eq!(told(SessionChange::None), None);
 }
 

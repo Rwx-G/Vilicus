@@ -342,6 +342,8 @@ impl Core {
             | GatewayRequest::ChooseName { .. }
             | GatewayRequest::SetupMark(_)
             | GatewayRequest::ConfirmName { .. }
+            | GatewayRequest::BeginAdministrator(_)
+            | GatewayRequest::MakeAdministrator { .. }
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)

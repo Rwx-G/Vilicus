@@ -8,14 +8,14 @@
 //! What a page of another site can have a browser send without reading the answer is refused too: a browser says
 //! where a request comes from in `Origin` and `Sec-Fetch-Site`, which no page can set.
 
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use hyper::header::{HOST, HeaderMap, HeaderName, ORIGIN};
 use hyper::http::uri::Authority;
 use hyper::{Method, Uri};
 use vilicus_proto::client::{ApiError, CONTENT_PORT};
 use vilicus_proto::gateway::Naming;
-use vilicus_types::{InstanceName, is_private_address};
+use vilicus_types::{InstanceName, is_private_address, is_shared_address};
 
 use crate::listener::Kind;
 
@@ -35,6 +35,44 @@ pub(crate) struct Entrance {
     /// Whether the instance is set up this way: on the setup listener, and under its name from when it has it until it
     /// has its first administrator.
     pub(crate) has_setup: bool,
+    /// Whether it is set up through a reverse proxy that does not say who comes.
+    pub(crate) is_proxy_silent: bool,
+}
+
+/// Where a reverse proxy adds the address of its client (the README of the package).
+const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+
+/// What the reverse proxy says of who comes through it, by the last address of the header, which is the one the proxy
+/// added itself. A proxy that passes on the header of its client in the place of its own can be lied to, and so can the
+/// Gateway: this keeps a mistake from opening the setup to the internet, lets nobody in, and proves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Comes {
+    /// The proxy says nothing that can be read.
+    Unsaid,
+    /// From the network of the household, or an overlay network.
+    Near,
+    /// From the internet.
+    FromOutside,
+}
+
+pub(crate) fn comes(headers: &HeaderMap) -> Comes {
+    let last = headers.get_all(FORWARDED_FOR).iter().next_back();
+    let last = last.and_then(|value| value.to_str().ok()?.rsplit(',').next());
+    let Some(address) = last.and_then(|last| address_in(last.trim())) else {
+        return Comes::Unsaid;
+    };
+    if is_private_address(address) || is_shared_address(address) {
+        Comes::Near
+    } else {
+        Comes::FromOutside
+    }
+}
+
+/// The address in `text`, which some proxies write with its port, or in brackets.
+fn address_in(text: &str) -> Option<IpAddr> {
+    let with_port = || text.parse().map(|address: SocketAddr| address.ip()).ok();
+    let alone = in_brackets(text).unwrap_or(text).parse().ok();
+    alone.or_else(with_port)
 }
 
 /// The host a request is for, if it says so once and in the form of one (RFC 9112, 3.2). A target may name it again,

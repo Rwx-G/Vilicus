@@ -13,7 +13,8 @@ use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
     Asked, BY_ITSELF, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope,
-    Made, Method as RouteMethod, SessionId, SetupCode, SetupMark, SetupState, StepUpResult,
+    Made, Method as RouteMethod, NewPasskey, SessionId, SetupCode, SetupEnd, SetupMark, SetupState,
+    ShownSecret, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -107,6 +108,7 @@ fn at(kind: Kind, client: u8) -> Entrance {
         peer: [10, 0, 0, client].into(),
         has_frame: true,
         has_setup: kind == Kind::Setup,
+        is_proxy_silent: false,
     }
 }
 
@@ -604,6 +606,7 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Listeners(NOT_SET_UP),
         GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
+            is_proxy_silent: None,
         }),
         GatewayReply::Setup(SetupState::NameNeeded),
         GatewayReply::SetupOpened(NewSetupSession {
@@ -651,6 +654,21 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::SetupMark(SetupMark {
             mark: ByteString(Vec::new()),
         }),
+        GatewayReply::SecretShown(ShownSecret {
+            secret: String::new(),
+            groups: Vec::new(),
+        }),
+        GatewayReply::BackupSecretKept(state()),
+        GatewayReply::AdministratorBegun(NewPasskey {
+            registration: ByteString(Vec::new()),
+            challenge: ByteString(Vec::new()),
+            rp_id: String::new(),
+            user_handle: ByteString(Vec::new()),
+            algorithms: Vec::new(),
+            device: member(),
+            timeout_seconds: 1,
+        }),
+        GatewayReply::AdministratorMade(SetupEnd::Ended),
         GatewayReply::StreamOpened(OpenedStream {
             stream: StreamId::from_bytes([0; STREAM_ID_LEN]),
             first: Changed {

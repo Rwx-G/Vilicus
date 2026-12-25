@@ -40,12 +40,14 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::QueryRefused
         | ApiError::BodyInvalid
         | ApiError::SetupCodeMistyped
+        | ApiError::SecretNotCopied
         | ApiError::SetupNameRefused
         | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
         | ApiError::SetupCodeRefused
+        | ApiError::FromOutside
         | ApiError::SetupSessionEnded
         | ApiError::SessionUnproven
         | ApiError::RequestUnsigned
@@ -62,6 +64,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed
         | ApiError::SetupNameNotReached
+        | ApiError::SecretOver
         | ApiError::LoginExpired
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
@@ -176,13 +179,14 @@ pub(crate) async fn answer(
 /// that name is no host of this instance.
 ///
 /// That page is of another origin, so it reads the answer because it is named in it. It shows no session here, and no
-/// other origin is answered.
+/// other origin is answered. A client that is `turned_away` learns why instead.
 pub(crate) async fn mark(
     core: &Core,
     from: Option<IpAddr>,
     name: &InstanceName,
     pages: &[String],
     head: &Parts,
+    turned_away: Option<ApiError>,
 ) -> Option<Response<ClientJson>> {
     let is_asked = |route: &&Route| {
         route.at_chosen_name
@@ -202,6 +206,7 @@ pub(crate) async fn mark(
         return Some(refusal(ApiError::CrossSite));
     }
     let answer = async {
+        turned_away.map_or(Ok(()), Err)?;
         let ask = route.ask_at_chosen_name(name)?;
         let reply = core.ask(from, ask).await;
         let reply = reply.map_err(|error| told(core, &error, route.path, route.changes_state))?;
@@ -327,7 +332,10 @@ async fn answer_of(
         core.setup_changed.notify_one();
     }
     match answered {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            if let GatewayReply::Instance(instance) = &mut reply {
+                instance.is_proxy_silent = entrance.is_proxy_silent.then_some(true);
+            }
             let place = match &reply {
                 GatewayReply::TicketedContent(given) => {
                     let place = core.place_of_large(from, given.content.member);

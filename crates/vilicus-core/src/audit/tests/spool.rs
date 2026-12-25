@@ -1003,6 +1003,31 @@ fn an_entry_nobody_waits_for_any_more_is_kept() {
     assert_eq!(core.told(InstanceAdminAlert::AuditWriterAway), 0);
 }
 
+/// A disk that stalls has the writer record nothing and `core.db` begin nothing. What begins is refused, but for the
+/// emergency set, and so is each entry. The one that was with `core.db` reaches the log once the disk is back; the
+/// next ones were taken nowhere, and are for the file that has them to send again.
+#[test]
+fn an_entry_that_a_stalled_core_db_has_is_recorded_later() {
+    let core = Core::new("trail-stalled", SHORT);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    core.writer.set(Mode::Leaves);
+    core.writer.hang_up();
+    let core_db = core.core_db.get().expect("open");
+    let held = core_db.hold();
+    for number in [1, 2] {
+        core.append(number).expect_err("on no disk");
+    }
+    for tier in TIERS {
+        core.ready(tier, ORDINARY).expect_err("no place for it");
+        assert_eq!(core.ready(tier, Standing::Emergency), Ok(()));
+    }
+    drop(held);
+    core.writer.set(Mode::Records);
+    core.writer.wait_for(1);
+    until(|| core.ready(Tier::HumanOnly, ORDINARY).is_ok());
+    assert_recorded(&core.writer, [1]);
+}
+
 /// Without `core.db` there is no spool: a write that can be undone needs the log as well.
 #[test]
 fn no_core_db_is_no_spool() {

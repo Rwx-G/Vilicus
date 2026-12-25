@@ -45,7 +45,7 @@ export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion): 
     case "no_answer":
       return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
     case "unsigned":
-      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: false };
+      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
     case "not_given":
       return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
     case "other_address":

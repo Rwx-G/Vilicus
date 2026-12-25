@@ -83,6 +83,50 @@ async function moduleOf(name) {
   return Buffer.from(built.outputFiles.find((file) => file.path.endsWith(".js")).contents).toString();
 }
 
+/**
+ * A proxy that passes the bytes of connections on. After `cutNext` it cuts the connection on which the next request
+ * goes, once its answer comes: the Core did what was asked, and the browser does not know.
+ */
+async function cuttingProxy() {
+  let isArmed = false;
+  let cuts = 0;
+  const server = net.createServer((client) => {
+    client.on("error", () => {});
+    client.once("data", (head) => {
+      const port = Number(/^CONNECT [^:]+:(\d+)/.exec(head.toString())?.[1]);
+      const gateway = net.connect(port, "127.0.0.1", () => client.write("HTTP/1.1 200 ok\r\n\r\n"));
+      let isCut = false;
+      client.on("data", (bytes) => {
+        if (isArmed) {
+          [isArmed, isCut] = [false, true];
+        }
+        gateway.write(bytes);
+      });
+      gateway.on("data", (bytes) => {
+        if (isCut) {
+          cuts += 1;
+          client.resetAndDestroy();
+          gateway.destroy();
+        } else {
+          client.write(bytes);
+        }
+      });
+      gateway.on("error", () => {});
+      client.on("close", () => gateway.destroy());
+      gateway.on("close", () => client.destroy());
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    options: { proxy: { server: `http://127.0.0.1:${server.address().port}`, bypass: "" } },
+    cutNext: () => {
+      isArmed = true;
+    },
+    cuts: () => cuts,
+    close: () => server.close(),
+  };
+}
+
 let confirming;
 let pairing;
 let elsewhere;
@@ -112,10 +156,12 @@ for (const browser of BROWSERS) {
     });
     after(() => launched.close());
 
-    beforeEach(async () => {
+    beforeEach(() => begin());
+
+    async function begin(options = {}) {
       await held?.unplug();
       await context?.close();
-      context = await launched.newContext();
+      context = await launched.newContext(options);
       page = await context.newPage();
       faults = [];
       page.on("pageerror", (error) => faults.push(String(error)));
@@ -126,7 +172,41 @@ for (const browser of BROWSERS) {
       });
       held = await authenticators(browser.engine, page);
       await held.plug();
-    });
+    }
+
+    /**
+     * Has something become of the next requests with these paths in this page, which the Core answers all the same:
+     * "twice", as when the browser sends one again by itself after its connection was cut, or "lost". Gives how many
+     * are still to come.
+     */
+    const spoil = (spoiled) =>
+      page.evaluate((spoiled) => {
+        const real = globalThis.fetch;
+        globalThis.spoiled = spoiled;
+        globalThis.fetch = async (path, options) => {
+          const how = globalThis.spoiled[path];
+          delete globalThis.spoiled[path];
+          const answer = await real(path, options);
+          if (how === "lost") {
+            throw new TypeError("lost");
+          }
+          return how === "twice" ? real(path, options) : answer;
+        };
+      }, spoiled);
+    const stillSpoiled = () => page.evaluate(() => Object.keys(globalThis.spoiled));
+
+    /** Changes what the browser keeps of its session. */
+    const keepCounter = (counter) =>
+      page.evaluate(async (counter) => {
+        const opening = indexedDB.open("vilicus");
+        await new Promise((resolve) => opening.addEventListener("success", resolve));
+        const transaction = opening.result.transaction("kept", "readwrite");
+        const store = transaction.objectStore("kept");
+        const asked = store.get("session");
+        asked.addEventListener("success", () => store.put({ ...asked.result, counter: BigInt(counter) }, "session"));
+        await new Promise((resolve) => transaction.addEventListener("complete", resolve));
+        opening.result.close();
+      }, String(counter));
 
     const title = (key) => page.getByRole("heading", { level: 1, name: text(key), exact: true });
     const button = (key) => page.getByRole("button", { name: text(key), exact: true });
@@ -331,14 +411,16 @@ for (const browser of BROWSERS) {
       assert.ok(!sent.includes(routes.stepUp.path), String(sent));
       assert.deepEqual((await executed()).slice(before), ["first"]);
 
-      // One that was sent is done, and the member learns of it before the next is shown.
+      // One that was sent is done, and the member learns of it before the next is shown. It may be sent twice, as the
+      // passkey of the one before gave the session another id.
       let answer;
+      const isAnswered = new Promise((resolve) => {
+        answer = resolve;
+      });
       const isSent = new Promise((resolve) => {
         void page.route(`**${routes.stepUp.path}`, async (route) => {
-          await new Promise((go) => {
-            answer = go;
-            resolve();
-          });
+          resolve();
+          await isAnswered;
           await route.continue();
         });
       });
@@ -575,23 +657,158 @@ for (const browser of BROWSERS) {
       await open();
       await enrol();
       await signIn();
-      await page.reload();
-      await title("session.signed_in").waitFor();
-      await page.evaluate(async () => {
-        const opening = indexedDB.open("vilicus");
-        await new Promise((resolve) => opening.addEventListener("success", resolve));
-        const transaction = opening.result.transaction("kept", "readwrite");
-        const store = transaction.objectStore("kept");
-        const asked = store.get("session");
-        asked.addEventListener("success", () => store.put({ ...asked.result, counter: 0n }, "session"));
-        await new Promise((resolve) => transaction.addEventListener("complete", resolve));
-        opening.result.close();
-      });
+      await keepCounter(1000);
+      assert.equal((await read()).status, 200);
+      await keepCounter(0);
       await page.reload();
       await title("session.lost").waitFor();
       await page.getByText(text("error.request.replayed")).waitFor();
       await signIn();
       assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.7: a login begins the counter again, whatever a script of the page did to it", async () => {
+      await open();
+      await enrol();
+      await signIn();
+      await keepCounter(2n ** 64n - 2n);
+      assert.equal((await read()).status, 200, "the last counter there is");
+      await page.reload();
+      await title("session.signed_in").waitFor({ state: "hidden" });
+      await context.clearCookies();
+      await page.reload();
+      await button("action.sign_in").waitFor();
+      await signIn();
+      await addPairing();
+      assert.equal((await read()).status, 200);
+      await page.reload();
+      await title("session.signed_in").waitFor();
+    });
+
+    test("Story 7.7: a login waits for its turn, and a tab that waits too long says so", async () => {
+      await open();
+      await enrol();
+      const holding = async () => {
+        const tab = await context.newPage();
+        await tab.goto(`${ORIGIN}/`);
+        await addPairing(tab);
+        await tab.evaluate(() => globalThis.pairing.hold());
+        // Firefox asks for no passkey in a tab that nobody sees.
+        await page.bringToFront();
+        return tab;
+      };
+      let tab = await holding();
+      const nonce = page.waitForResponse((answer) => answer.url().startsWith(ORIGIN + routes.deviceNonce.path));
+      await button("action.sign_in").click();
+      await (await nonce).finished();
+      await pause(500);
+      assert.equal(await session(), undefined);
+      await tab.close();
+      await title("session.signed_in").waitFor();
+
+      tab = await holding();
+      await page.reload();
+      await title("device.busy").waitFor({ timeout: 60_000 });
+      await tab.close();
+      await button("action.again").click();
+      await title("session.signed_in").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.7: a store that does not answer, and a browser without locks, stop no page for good", async () => {
+      await page.addInitScript(() => {
+        IDBFactory.prototype.open = () => new EventTarget();
+      });
+      await page.goto(`${ORIGIN}/`);
+      await title("device.busy").waitFor({ timeout: 60_000 });
+      const old = await context.newPage();
+      await old.addInitScript(() => Object.defineProperty(Navigator.prototype, "locks", { value: undefined }));
+      await old.goto(`${ORIGIN}/`);
+      await old.getByRole("heading", { level: 1, name: text("device.too_old"), exact: true }).waitFor();
+      assert.equal(await old.getByRole("button").count(), 0);
+    });
+
+    test("Story 7.7: what became of a request whose answer was lost is told as it is", async () => {
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: confirming }),
+      );
+      await open();
+      await enrol();
+      const secret = await signIn();
+      const executed = () => answered({ executed: {} });
+      const before = (await executed()).length;
+      const cases = [
+        { [routes.stepUp.path]: "twice" },
+        { [routes.stepUp.path]: "lost" },
+        { [routes.stepUp.path]: "twice", [routes.sessionId.path]: "twice" },
+      ];
+      for (const spoiled of cases) {
+        const asked = await answered({ begin_step_up: { session: secret, text: "once" } });
+        await page.reload();
+        await title("session.signed_in").waitFor();
+        await page.evaluate((asked) => globalThis.showPrompt(asked), asked);
+        await spoil(spoiled);
+        await button("action.confirm").click();
+        await title("confirm.done").waitFor();
+        assert.deepEqual(await stillSpoiled(), []);
+      }
+      assert.deepEqual((await executed()).slice(before), cases.map(() => "once"));
+
+      for (const how of ["twice", "lost"]) {
+        await answered({ end_proofs: {} });
+        await page.reload();
+        await title("session.unproven").waitFor();
+        await spoil({ [routes.prove.path]: how });
+        await button("action.prove").click();
+        await title("session.signed_in").waitFor();
+        assert.deepEqual(await stillSpoiled(), []);
+      }
+      // The id that was asked for is lost as well: the next request asks again.
+      await answered({ end_proofs: {} });
+      await page.reload();
+      await title("session.unproven").waitFor();
+      await spoil({ [routes.prove.path]: "lost", [routes.sessionId.path]: "lost" });
+      await button("action.prove").click();
+      await title("session.unproven").waitFor({ state: "hidden" });
+      assert.deepEqual(await stillSpoiled(), []);
+      await page.reload();
+      await title("session.signed_in").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 7.7: a connection that is cut has nobody told what is not so", async () => {
+      const proxy = await cuttingProxy();
+      try {
+        await begin(proxy.options);
+        await page.route(/\/assets\/client-.*\.js$/, (route) =>
+          route.fulfill({ contentType: "text/javascript", body: confirming }),
+        );
+        await open();
+        await enrol();
+        const secret = await signIn();
+        const before = (await answered({ executed: {} })).length;
+        const asked = await answered({ begin_step_up: { session: secret, text: "cut" } });
+        await page.evaluate((asked) => globalThis.showPrompt(asked), asked);
+        await page.exposeFunction("cutNext", proxy.cutNext);
+        await page.evaluate((path) => {
+          const real = globalThis.fetch;
+          globalThis.fetch = async (asked, options) => {
+            if (asked === path) {
+              globalThis.fetch = real;
+              await globalThis.cutNext();
+            }
+            return real(asked, options);
+          };
+        }, routes.stepUp.path);
+        // So that there is a connection to use again.
+        assert.equal((await read()).status, 200);
+        await button("action.confirm").click();
+        await title("confirm.done").waitFor();
+        assert.equal(proxy.cuts(), 1);
+        assert.deepEqual((await answered({ executed: {} })).slice(before), ["cut"]);
+      } finally {
+        proxy.close();
+      }
     });
 
     test("Story 7.7, AC6: a member shows now and then that it is still them, and the session goes on", async () => {

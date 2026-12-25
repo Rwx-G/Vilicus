@@ -128,6 +128,7 @@ test("a browser that has nothing to sign with, or whose session is of no use to 
     [coded("request.replayed"), "session.lost", "sign_in"],
     [coded("request.refused"), "session.lost", "sign_in"],
     [coded("request.unsigned"), "session.lost", "sign_in"],
+    [coded("session.renewed"), "session.lost", "sign_in"],
   ];
   for (const [outcome, title, offer] of cases) {
     const view = sessionView(outcome);
@@ -136,8 +137,13 @@ test("a browser that has nothing to sign with, or whose session is of no use to 
     assert.equal(view.again, "when_seen", title);
   }
   assert.equal(sessionView(coded("request.replayed")).explanation, "error.request.replayed");
+  // A tab that waited too long can try again, and nothing helps a browser without locks.
+  assert.equal(sessionView({ kind: "unsigned", why: "busy" }).again, "on_demand");
+  assert.equal(sessionView({ kind: "unsigned", why: "too_old" }).again, "never");
   // The Core removed the device, or never had it.
   assert.equal(signInView(coded("device.not_paired")).title, "device.not_paired");
+  const refusedDevice = signInView(coded("device.refused"));
+  assert.deepEqual([refusedDevice.explanation, refusedDevice.offer], ["error.device.refused", undefined]);
   assert.equal(signInView(coded("device.other_member")).explanation, "error.device.other_member");
 });
 
@@ -191,6 +197,7 @@ test("a confirmation is told done only when it was, and is open only while it ca
     [stepUp("in_doubt", "unknown_outcome"), "confirm.in_doubt", false],
     [{ kind: "no_answer" }, "confirm.in_doubt", false],
     [{ kind: "unsigned", why: "no_session" }, "confirm.not_done", false],
+    [{ kind: "unsigned", why: "busy" }, "confirm.not_done", true],
     [{ kind: "not_given" }, "confirm.not_done", true],
     [{ kind: "other_address" }, "confirm.not_done", false],
     [{ kind: "no_passkeys" }, "confirm.not_done", false],

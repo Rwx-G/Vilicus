@@ -20,7 +20,7 @@ import {
   type Outcome,
   read,
 } from "./api/request.ts";
-import { base64UrlFromBytes, bytesFromBase64Url } from "./api/values.ts";
+import { base64UrlFromBytes, bytesFromBase64Url, newCallId } from "./api/values.ts";
 import { openSession, ownDevice, proofFor } from "./device.ts";
 
 /** Why there is nothing to send. */
@@ -123,13 +123,17 @@ export async function proveSession(): Promise<Outcome<SessionState> | NoAssertio
   if (given.kind !== "given") {
     return given;
   }
-  return change(routes.prove, { token: begun.answer.token, assertion: given.assertion }, isSessionState);
+  const proof = { token: begun.answer.token, assertion: given.assertion };
+  const proven = await change(routes.prove, proof, isSessionState);
+  // Whether it was taken is what the session itself says.
+  return proven.kind === "no_answer" ? read(routes.session, isSessionState) : proven;
 }
 
 /**
  * Has the member confirm what `asked` holds, which the Core then does. The hash is made here, of the bytes that came
  * with the prompt, from which `Confirm` also takes what it shows: the Core executes nothing else. `null` when `signal`
- * came before anything was sent; afterwards it stops nothing.
+ * came before anything was sent; afterwards it stops nothing. When no answer comes, the Core is asked once what became
+ * of the call: it knows one of a step-up again by its id, and does nothing twice.
  */
 export async function confirmWithPasskey(
   asked: StepUpPrompt,
@@ -143,13 +147,20 @@ export async function confirmWithPasskey(
   if (given.kind !== "given") {
     return given;
   }
-  return change(
-    routes.stepUp,
-    {
-      request_id: asked.request_id,
-      request_hash: base64UrlFromBytes(new Uint8Array(hash)),
-      assertion: given.assertion,
-    },
-    isStepUpResult,
-  );
+  const stepUp = {
+    request_id: asked.request_id,
+    request_hash: base64UrlFromBytes(new Uint8Array(hash)),
+    assertion: given.assertion,
+  };
+  const callId = newCallId();
+  const first = await change(routes.stepUp, stepUp, isStepUpResult, callId);
+  if (first.kind !== "no_answer") {
+    return first;
+  }
+  const again = await change(routes.stepUp, stepUp, isStepUpResult, callId);
+  return again.kind === "answered" || (again.kind === "refused" && saysWhatBecame(again.error.code)) ? again : first;
 }
+
+/** Whether a refusal with this code is about the call, and not about the session or a request nobody remembers. */
+const saysWhatBecame = (code: string): boolean =>
+  code === "passkey.changed" || (code.startsWith("step_up.") && code !== "step_up.unknown");

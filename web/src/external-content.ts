@@ -2,7 +2,7 @@ import { css, html, nothing, type PropertyValues, type TemplateResult } from "li
 
 import { type ExternalLinks, type Id, routes } from "./api/client-api.generated.ts";
 import { externalContent } from "./api/external-content.generated.ts";
-import { type Outcome, read } from "./api/request.ts";
+import { type Outcome, readUntil } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { type Host, isExternalLinks, type LinkView, linkViewOf } from "./links.ts";
 import { errorTextKey, text, unsignedTextKey } from "./text.ts";
@@ -102,6 +102,9 @@ class ExternalContent extends Component {
   /** The address a member asked to copy last, by its place in the list, and whether it was. */
   declare private copied: { readonly inList: number; readonly isDone: boolean } | undefined;
 
+  /** Takes back the question for the links. */
+  private asking = new AbortController();
+
   override connectedCallback(): void {
     super.connectedCallback();
     if (this.hasUpdated) {
@@ -111,6 +114,7 @@ class ExternalContent extends Component {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.asking.abort();
     // The browser asks again for a frame that is put back into the page, and its ticket was good once.
     this.links = undefined;
   }
@@ -129,12 +133,15 @@ class ExternalContent extends Component {
   }
 
   private async ask(record: Id | undefined): Promise<void> {
+    this.asking.abort();
     if (record === undefined) {
       return;
     }
-    const links = await read(routes.externalLinks, isExternalLinks, record);
+    this.asking = new AbortController();
+    const { signal } = this.asking;
+    const links = await readUntil(signal, routes.externalLinks, isExternalLinks, record);
     // Another record may have come meanwhile.
-    if (record === this.record) {
+    if (!signal.aborted) {
       this.links = links;
     }
   }

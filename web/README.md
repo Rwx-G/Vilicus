@@ -12,8 +12,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
-| `src/device.ts` | The key of this browser and the counter of its session, in IndexedDB. Nothing else touches either, which the lint holds |
-| `src/signed.ts` | Signs each request of a session, one at a time across all tabs |
+| `src/device.ts` | The key of this browser, the id and the counter of its session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
+| `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it. No page uses one yet, so the bundle does not have it: the first story with such an action does |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
@@ -83,6 +83,10 @@ How they are written:
 The Core takes a request of a session only with a signature of this browser's key and a counter above the last one (D184). `request.ts` signs whatever the table of routes says needs a session, so a page has nothing to do for it. What a page has to know:
 
 - The requests of a session go one after the other, in all the tabs of a browser, because the counter would refuse one that is overtaken. Each waits until the headers of the answer before it are there, not its body, so a stream that stays open holds nobody up. A page that needs several things at once asks for them in one route rather than in several.
+- A tab does not wait for its turn for ever: after a time it is told that another tab is busy, and can try again. `ANSWER_MS` stays longer than the Gateway waits for the Core, or the next request could overtake the one that was given up. An element that no longer needs an answer takes its question back with `readUntil`.
+- A browser sends a request again by itself when its connection is cut before the answer, and the Core refuses the second. A read is then asked once more. A change is `no_answer`: it may have been done, and a page never says that it was not. A route whose answer the Core remembers by the id of the call, as that of a step-up, is asked again with the same `call_id`.
+- Each passkey that is used in a session gives it another id to sign. `request.ts` asks for it when the Core says so, and sends the same request again, which the Core had not begun.
+- A passkey falls due while a member types (`session.unproven`), and nothing of that request was done. A page with a form keeps what was typed, asks for the passkey in its place with `proveSession`, and then sends the same change again with the same `call_id`. It does not send the member to the home page.
 - A frame cannot sign. Its address has a ticket that is good once, so an element that shows external content asks for a new one each time.
 - A browser without a key, without a session it can sign for, or that keeps no data gets a page that says so (`session.ts`).
 

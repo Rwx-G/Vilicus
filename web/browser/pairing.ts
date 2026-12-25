@@ -3,7 +3,7 @@
  * page of the product pairs a browser yet. Bytes are in hexadecimal, as for the Core of the testbed.
  */
 import type { Base64Url, Id } from "../src/api/client-api.generated.ts";
-import { type Header, type NewDevice, newDevice, openSession, sendSigned } from "../src/device.ts";
+import { type Header, type NewDevice, inTurn, newDevice, openSession } from "../src/device.ts";
 
 const hexOf = (text: string) => Uint8Array.fromBase64(text, { alphabet: "base64url" }).toHex();
 
@@ -16,23 +16,33 @@ const tools = {
   },
   keep: (id: Id): Promise<void> => made.keep(id),
   /** Keeps the session `id`, as after a login. */
-  open: (id: Base64Url): Promise<Base64Url> => openSession(async () => id, (own) => own),
-  /** Reads `path` as the client does. */
+  open: async (id: Base64Url): Promise<void> => {
+    await openSession(async () => id, (own) => own);
+  },
+  /** Reads `path` once, whatever comes of it. */
   async read(path: string): Promise<{ status: number; body: unknown }> {
-    const sent = await sendSigned("GET", path, "", (headers) => fetch(path, { headers: [...headers] }));
-    if (sent.kind === "unsigned") {
+    const sent = await inTurn(async (turn) => {
+      const signed = await turn.sign("GET", path, "");
+      return signed.kind === "unsigned" ? signed : fetch(path, { headers: [...signed.signature] });
+    });
+    if ("why" in sent) {
       throw new Error(sent.why);
     }
-    return { status: sent.response.status, body: await sent.response.json() };
+    return { status: sent.status, body: await sent.json() };
   },
   /** The headers of the next request, which is not sent. */
   async sign(path: string): Promise<ReadonlyArray<Header>> {
-    let headers: ReadonlyArray<Header> = [];
-    await sendSigned("GET", path, "", async (signature) => {
-      headers = signature;
-      return new Response();
+    const signed = await inTurn((turn) => turn.sign("GET", path, ""));
+    return signed.kind === "signed" ? signed.signature : [];
+  },
+  /** Holds the turn of this tab until it is closed. */
+  hold(): Promise<void> {
+    return new Promise((resolve) => {
+      void inTurn(() => {
+        resolve();
+        return new Promise(() => {});
+      });
     });
-    return headers;
   },
 };
 

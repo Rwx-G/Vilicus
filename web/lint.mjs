@@ -43,8 +43,8 @@ export const ALLOWED = {
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "abort", "aborted", "activeElement", "addEventListener", "address", "altKey", "at", "authenticatorData",
-    "buffer", "button", "canParse", "challenge", "clientDataJSON", "clipboard", "close", "code", "codePointAt",
+    "abort", "aborted", "activeElement", "addEventListener", "address", "altKey", "any", "at", "authenticatorData",
+    "buffer", "button", "canParse", "challenge", "clientDataJSON", "clipboard", "clone", "close", "code", "codePointAt",
     "composedPath", "counter", "createObjectStore", "credentials", "ctrlKey", "decode", "define", "device", "digest",
     "disconnect", "dispatchEvent", "documentElement", "encode", "entries", "error", "every", "exec", "exportKey",
     "find", "focus", "format", "fromBase64", "fromHex", "generateKey", "get", "has", "hasOwn", "hidden",
@@ -52,7 +52,7 @@ export const ALLOWED = {
     "kind", "lang", "length", "links", "locks", "login", "map", "matchAll", "metaKey", "method", "name", "next",
     "nonce", "now", "objectStore", "observe", "ok", "open", "origin", "padStart", "page", "password", "path",
     "pathname", "persist", "port", "preventDefault", "privateKey", "publicKey", "push", "pushState", "put",
-    "querySelector", "randomUUID", "rawId", "replaceAll", "request", "response", "result", "select", "set",
+    "querySelector", "randomUUID", "rawId", "reason", "replaceAll", "request", "response", "result", "select", "sessionId", "set",
     "setBigUint64", "setUint32", "shadowRoot", "shiftKey", "sign", "signal", "signature", "size", "slice", "some",
     "startsWith", "state", "stepUp", "storage", "stringify", "subtle", "target", "test", "timeout", "title",
     "toBase64", "toISOString", "toString", "toUpperCase", "transaction", "userHandle", "username", "writeText",

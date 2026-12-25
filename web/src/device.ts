@@ -31,19 +31,49 @@ export interface Unsigned {
     /** Nobody signed in here. */
     | "no_session"
     /** The browser keeps nothing for this site. */
-    | "no_storage";
+    | "no_storage"
+    /** The turn of this tab did not come in time, or the browser did not read what it keeps. */
+    | "busy"
+    /** The browser cannot have its tabs take turns. */
+    | "too_old";
+}
+
+/** What a tab does while no other sends anything. */
+export interface Turn {
+  /** The headers that sign the next request, or why there are none. */
+  readonly sign: (method: string, path: string, body: string) => Promise<Unsigned | Signed>;
+  /** Keeps the id that the session has now. The counter begins again. */
+  readonly renew: (id: Base64Url) => Promise<void>;
+}
+
+interface Signed {
+  readonly kind: "signed";
+  readonly signature: ReadonlyArray<Header>;
 }
 
 const STORE = "kept";
+/** How long a tab waits for its turn. `[ASSUMPTION]`: another may wait for a slow answer, or be frozen. */
+const TURN_MS = 20_000;
+/** How long the browser may take to read or write what it keeps, while the other tabs wait. `[ASSUMPTION]` */
+const STORE_MS = 10_000;
 const ALGORITHM = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" } as const;
 
-function opened(): Promise<IDBDatabase> {
+/** What a wait that took too long is refused with. */
+const LATE = "TimeoutError";
+
+function opened(late: AbortSignal): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const opening = indexedDB.open("vilicus", 1);
+    late.addEventListener("abort", () => {
+      reject(late.reason);
+    });
     opening.addEventListener("upgradeneeded", () => {
       opening.result.createObjectStore(STORE);
     });
     opening.addEventListener("success", () => {
+      if (late.aborted) {
+        opening.result.close();
+      }
       resolve(opening.result);
     });
     opening.addEventListener("error", () => {
@@ -52,27 +82,43 @@ function opened(): Promise<IDBDatabase> {
   });
 }
 
-/** The result of `act`, once what it wrote is kept. */
+/** The result of `act`, once what it wrote is kept. What comes too late is not written: another tab may have its turn. */
 async function inStore<Result>(
   mode: IDBTransactionMode,
   act: (store: IDBObjectStore) => IDBRequest<Result>,
 ): Promise<Result> {
-  const database = await opened();
+  const late = AbortSignal.timeout(STORE_MS);
+  const database = await opened(late);
   try {
     return await new Promise((resolve, reject) => {
       const transaction = database.transaction(STORE, mode);
+      let isOver = false;
       const asked = act(transaction.objectStore(STORE));
       transaction.addEventListener("complete", () => {
+        isOver = true;
         resolve(asked.result);
       });
       transaction.addEventListener("abort", () => {
+        isOver = true;
         reject(transaction.error);
+      });
+      late.addEventListener("abort", () => {
+        if (!isOver) {
+          reject(late.reason);
+          transaction.abort();
+        }
       });
     });
   } finally {
     database.close();
   }
 }
+
+/** Why what the browser keeps was not read or written. */
+const unkept = (error: unknown): Unsigned => ({
+  kind: "unsigned",
+  why: error instanceof DOMException && error.name === LATE ? "busy" : "no_storage",
+});
 
 const kept = {
   device: (): Promise<Device | undefined> => inStore("readonly", (store) => store.get("device")),
@@ -91,40 +137,56 @@ async function signatureOf(key: CryptoKey, bytes: Uint8Array<ArrayBuffer>): Prom
  * Runs `act` while no other tab of this browser does the same. The Core takes the requests of a session in the order
  * of their counters, and two that are sent at once may arrive the other way round.
  */
-const alone = <Result>(act: () => Promise<Result>): Promise<Result> => navigator.locks.request("vilicus-session", act);
+async function alone<Result>(act: () => Promise<Result>): Promise<Unsigned | Result> {
+  if (navigator.locks === undefined) {
+    return { kind: "unsigned", why: "too_old" };
+  }
+  let hasBegun = false;
+  try {
+    return await navigator.locks.request("vilicus-session", { signal: AbortSignal.timeout(TURN_MS) }, () => {
+      hasBegun = true;
+      return act();
+    });
+  } catch (error) {
+    if (hasBegun) {
+      throw error;
+    }
+    return { kind: "unsigned", why: "busy" };
+  }
+}
 
-/**
- * Has `send` send the next request of the session, with the headers that sign it. The next one waits until the head
- * of the answer is there, by which the Core has counted this one. It does not wait for the body, which may be long.
- */
-export async function sendSigned(
-  method: string,
-  path: string,
-  body: string,
-  send: (signature: ReadonlyArray<Header>) => Promise<Response>,
-): Promise<Unsigned | { readonly kind: "sent"; readonly response: Response }> {
-  const bodyHash = await digestOf(new TextEncoder().encode(body));
-  let signature: ReadonlyArray<Header>;
-  const next = async () => {
-    try {
-      const [device, session] = [await kept.device(), await kept.session()];
-      if (device === undefined || session === undefined) {
-        return { kind: "unsigned", why: device === undefined ? "not_paired" : "no_session" } as const;
-      }
-      const counter = session.counter + 1n;
-      // Kept first: a counter that was sent and is not kept would be sent twice.
-      await kept.keepSession({ ...session, counter });
-      const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
-      signature = [
+async function sign(method: string, path: string, body: string): Promise<Unsigned | Signed> {
+  try {
+    const [device, session] = [await kept.device(), await kept.session()];
+    if (device === undefined || session === undefined) {
+      return { kind: "unsigned", why: device === undefined ? "not_paired" : "no_session" };
+    }
+    const counter = session.counter + 1n;
+    // Kept first: a counter that was sent and is not kept would be sent twice.
+    await kept.keepSession({ ...session, counter });
+    const bodyHash = await digestOf(new TextEncoder().encode(body));
+    const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
+    return {
+      kind: "signed",
+      signature: [
         [signing.counterHeader, counter.toString()],
         [signing.signatureHeader, await signatureOf(device.key, bytes)],
-      ];
-    } catch {
-      return { kind: "unsigned", why: "no_storage" } as const;
-    }
-    return { kind: "sent", response: await send(signature) } as const;
+      ],
+    };
+  } catch (error) {
+    return unkept(error);
+  }
+}
+
+/**
+ * Has `act` send requests of the session, one after the other, while no other tab sends any. It ends when the head of
+ * the last answer is there, by which the Core has counted that request, and not with the body, which may be long.
+ */
+export function inTurn<Result>(act: (turn: Turn) => Promise<Result>): Promise<Unsigned | Result> {
+  const renew = async (id: Base64Url) => {
+    await kept.keepSession({ id, counter: 0n });
   };
-  return alone(next);
+  return alone(() => act({ sign, renew }));
 }
 
 /** The id of this device, or why it can open no session. */
@@ -132,8 +194,8 @@ export async function ownDevice(): Promise<Unsigned | { readonly kind: "paired";
   try {
     const device = await kept.device();
     return device === undefined ? { kind: "unsigned", why: "not_paired" } : { kind: "paired", id: device.id };
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
+  } catch (error) {
+    return unkept(error);
   }
 }
 
@@ -150,7 +212,7 @@ export async function proofFor({ token, nonce }: DeviceNonce): Promise<DevicePro
 export function openSession<Result>(
   login: () => Promise<Result>,
   idOf: (result: Result) => Base64Url | null,
-): Promise<Result> {
+): Promise<Unsigned | Result> {
   return alone(async () => {
     const result = await login();
     const id = idOf(result);

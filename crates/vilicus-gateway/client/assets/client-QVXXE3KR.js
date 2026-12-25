@@ -593,6 +593,11 @@ var routes = {
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
+  /**
+   * The id that the device signs in each request of the session. It is another after each passkey the member uses in
+   * it, and the one before is good for this question alone, until the new one is used.
+   */
+  sessionId: { method: "GET", path: "/api/v1/session/id", takesId: false, changesState: false, inSession: true },
   /** Begins the proof that the member of the session is still there. The server keeps nothing of it. */
   proofChallenge: { method: "POST", path: "/api/v1/session/proof/challenge", takesId: false, changesState: false, inSession: true },
   /** Proves it, and the session goes on. */
@@ -671,14 +676,23 @@ function openingBytes(device, nonce) {
 
 // src/device.ts
 var STORE = "kept";
+var TURN_MS = 2e4;
+var STORE_MS = 1e4;
 var ALGORITHM = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
-function opened() {
+var LATE = "TimeoutError";
+function opened(late) {
   return new Promise((resolve, reject) => {
     const opening = indexedDB.open("vilicus", 1);
+    late.addEventListener("abort", () => {
+      reject(late.reason);
+    });
     opening.addEventListener("upgradeneeded", () => {
       opening.result.createObjectStore(STORE);
     });
     opening.addEventListener("success", () => {
+      if (late.aborted) {
+        opening.result.close();
+      }
       resolve(opening.result);
     });
     opening.addEventListener("error", () => {
@@ -687,22 +701,36 @@ function opened() {
   });
 }
 async function inStore(mode, act) {
-  const database = await opened();
+  const late = AbortSignal.timeout(STORE_MS);
+  const database = await opened(late);
   try {
     return await new Promise((resolve, reject) => {
       const transaction = database.transaction(STORE, mode);
+      let isOver = false;
       const asked = act(transaction.objectStore(STORE));
       transaction.addEventListener("complete", () => {
+        isOver = true;
         resolve(asked.result);
       });
       transaction.addEventListener("abort", () => {
+        isOver = true;
         reject(transaction.error);
+      });
+      late.addEventListener("abort", () => {
+        if (!isOver) {
+          reject(late.reason);
+          transaction.abort();
+        }
       });
     });
   } finally {
     database.close();
   }
 }
+var unkept = (error) => ({
+  kind: "unsigned",
+  why: error instanceof DOMException && error.name === LATE ? "busy" : "no_storage"
+});
 var kept = {
   device: () => inStore("readonly", (store) => store.get("device")),
   session: () => inStore("readonly", (store) => store.get("session")),
@@ -713,36 +741,56 @@ var digestOf = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-2
 async function signatureOf(key, bytes) {
   return base64UrlFromBytes(new Uint8Array(await crypto.subtle.sign(ALGORITHM, key, bytes)));
 }
-var alone = (act) => navigator.locks.request("vilicus-session", act);
-async function sendSigned(method, path, body, send) {
-  const bodyHash = await digestOf(new TextEncoder().encode(body));
-  let signature;
-  const next = async () => {
-    try {
-      const [device, session] = [await kept.device(), await kept.session()];
-      if (device === void 0 || session === void 0) {
-        return { kind: "unsigned", why: device === void 0 ? "not_paired" : "no_session" };
-      }
-      const counter = session.counter + 1n;
-      await kept.keepSession({ ...session, counter });
-      const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
-      signature = [
+async function alone(act) {
+  if (navigator.locks === void 0) {
+    return { kind: "unsigned", why: "too_old" };
+  }
+  let hasBegun = false;
+  try {
+    return await navigator.locks.request("vilicus-session", { signal: AbortSignal.timeout(TURN_MS) }, () => {
+      hasBegun = true;
+      return act();
+    });
+  } catch (error) {
+    if (hasBegun) {
+      throw error;
+    }
+    return { kind: "unsigned", why: "busy" };
+  }
+}
+async function sign(method, path, body) {
+  try {
+    const [device, session] = [await kept.device(), await kept.session()];
+    if (device === void 0 || session === void 0) {
+      return { kind: "unsigned", why: device === void 0 ? "not_paired" : "no_session" };
+    }
+    const counter = session.counter + 1n;
+    await kept.keepSession({ ...session, counter });
+    const bodyHash = await digestOf(new TextEncoder().encode(body));
+    const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
+    return {
+      kind: "signed",
+      signature: [
         [signing.counterHeader, counter.toString()],
         [signing.signatureHeader, await signatureOf(device.key, bytes)]
-      ];
-    } catch {
-      return { kind: "unsigned", why: "no_storage" };
-    }
-    return { kind: "sent", response: await send(signature) };
+      ]
+    };
+  } catch (error) {
+    return unkept(error);
+  }
+}
+function inTurn(act) {
+  const renew = async (id) => {
+    await kept.keepSession({ id, counter: 0n });
   };
-  return alone(next);
+  return alone(() => act({ sign, renew }));
 }
 async function ownDevice() {
   try {
     const device = await kept.device();
     return device === void 0 ? { kind: "unsigned", why: "not_paired" } : { kind: "paired", id: device.id };
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
+  } catch (error) {
+    return unkept(error);
   }
 }
 async function proofFor({ token, nonce }) {
@@ -761,29 +809,72 @@ function openSession(login, idOf) {
 }
 
 // src/api/request.ts
-var ANSWER_MS = 3e4;
+var ANSWER_MS = 5e4;
+var never = new AbortController().signal;
 function read(route, isAnswer, ...id) {
-  return ask(route, [route.path, ...id].join("/"), null, isAnswer);
+  return readUntil(never, route, isAnswer, ...id);
 }
-function change(route, body, isAnswer) {
-  const call = { call_id: newCallId(), body };
-  return ask(route, route.path, JSON.stringify(call), isAnswer);
+function readUntil(signal, route, isAnswer, ...id) {
+  return ask(route, [route.path, ...id].join("/"), null, isAnswer, signal);
 }
-async function ask({ method, inSession }, path, json, isAnswer) {
-  try {
-    const send = (signature) => fetch(path, {
-      headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
-      body: json,
-      method,
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(ANSWER_MS)
-    });
-    const signed = inSession ? await sendSigned(method, path, json === null ? "" : json, send) : null;
-    if (signed !== null && signed.kind === "unsigned") {
+async function change(route, body, isAnswer, callId = newCallId()) {
+  const call = { call_id: callId, body };
+  const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
+  return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
+}
+async function sendInTurn(turn, method, path, json, send) {
+  let mayRepeat = json === null;
+  let mayRenew = path !== routes.sessionId.path;
+  for (; ; ) {
+    const signed = await turn.sign(method, path, json ?? "");
+    if (signed.kind === "unsigned") {
       return signed;
     }
-    const response = signed === null ? await send([]) : signed.response;
+    const response = await send(signed.signature);
+    const code = response.ok ? null : await codeOf(response);
+    if (code === "request.replayed" && mayRepeat) {
+      mayRepeat = false;
+    } else if (code === "session.renewed" && mayRenew) {
+      mayRenew = false;
+      const { sessionId } = routes;
+      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, sender(sessionId.method, sessionId.path));
+      if (told.kind === "unsigned" || !told.response.ok) {
+        return told;
+      }
+      await turn.renew(sessionIdIn(await told.response.json()));
+    } else {
+      return { kind: "sent", response };
+    }
+  }
+}
+async function codeOf(response) {
+  const body = await response.clone().json();
+  return isApiError(body) ? body.code : null;
+}
+function sessionIdIn(value) {
+  if (!isSessionId(value)) {
+    throw new RangeError("no id of a session");
+  }
+  return value.session;
+}
+function sender(method, path, json = null, signal = never) {
+  return (signature) => fetch(path, {
+    headers: json === null ? [...signature] : [["content-type", "application/json"], ...signature],
+    body: json,
+    method,
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)])
+  });
+}
+async function ask({ method, inSession }, path, json, isAnswer, signal) {
+  try {
+    const send = sender(method, path, json, signal);
+    const sent = inSession ? await inTurn((turn) => sendInTurn(turn, method, path, json, send)) : { kind: "sent", response: await send([]) };
+    if (sent.kind === "unsigned") {
+      return sent;
+    }
+    const { response } = sent;
     const body = await response.json();
     if (response.ok) {
       return isAnswer(body) ? { kind: "answered", answer: body } : { kind: "no_answer" };
@@ -807,6 +898,9 @@ function isDeviceNonce(value) {
 }
 function isLoggedIn(value) {
   return hasFields(value) && typeof value["session"] === "string" && isSessionState(value["state"]);
+}
+function isSessionId(value) {
+  return hasFields(value) && typeof value["session"] === "string";
 }
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
@@ -938,6 +1032,10 @@ var en = {
   "device.not_paired.explanation": "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. This version of Vilicus cannot do that yet.",
   "device.no_storage": "This browser keeps nothing for Vilicus",
   "device.no_storage.explanation": "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
+  "device.busy": "Vilicus is waiting for another tab",
+  "device.busy.explanation": "Another tab of Vilicus in this browser is still waiting for an answer. Close the tabs you do not need, then try again.",
+  "device.too_old": "This browser is too old for Vilicus",
+  "device.too_old.explanation": "Update this browser, or use another one that is paired with Vilicus.",
   "sign_in.failed": "Signing in did not work",
   "passkey.asking": "Follow what your device asks.",
   "passkey.not_given": "Your device gave no passkey. You cancelled, it took too long, or this device has no passkey for Vilicus.",
@@ -1018,10 +1116,11 @@ var en = {
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
   "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
   "error.session.ended": "Your session is over. Sign in again.",
-  "error.session.unproven": "Vilicus asks for your passkey again. Go to the home page to show it.",
+  "error.session.unproven": "Vilicus asks for your passkey again. Open Vilicus in another tab to show it, then come back and try again. What is on this page stays.",
   "error.request.unsigned": "This browser did not sign what it sent. Sign in again.",
   "error.request.refused": "Vilicus did not recognise this browser. Sign in again.",
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
+  "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
   "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
@@ -1091,6 +1190,10 @@ var fr = {
   "device.not_paired.explanation": "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cette version de Vilicus ne sait pas encore le faire.",
   "device.no_storage": "Ce navigateur ne garde rien pour Vilicus",
   "device.no_storage.explanation": "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
+  "device.busy": "Vilicus attend un autre onglet",
+  "device.busy.explanation": "Un autre onglet de Vilicus attend encore une réponse dans ce navigateur. Ferme les onglets dont tu n’as pas besoin, puis réessaie.",
+  "device.too_old": "Ce navigateur est trop ancien pour Vilicus",
+  "device.too_old.explanation": "Mets ce navigateur à jour, ou utilises-en un autre qui est associé à Vilicus.",
   "sign_in.failed": "La connexion n’a pas abouti",
   "passkey.asking": "Suis les indications de ton appareil.",
   "passkey.not_given": "Ton appareil n’a pas donné de clé d’accès. Tu as annulé, cela a pris trop de temps, ou il n’a pas de clé d’accès pour Vilicus.",
@@ -1171,10 +1274,11 @@ var fr = {
   "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
   "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
   "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
-  "error.session.unproven": "Vilicus te redemande ta clé d’accès. Va à l’accueil pour la donner.",
+  "error.session.unproven": "Vilicus te redemande ta clé d’accès. Ouvre Vilicus dans un autre onglet pour la donner, puis reviens et réessaie. Ce qui est sur cette page y reste.",
   "error.request.unsigned": "Ce navigateur n’a pas signé ce qu’il a envoyé. Reconnecte-toi.",
   "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi.",
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
+  "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
   "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
@@ -1363,7 +1467,9 @@ async function proveSession() {
   if (given.kind !== "given") {
     return given;
   }
-  return change(routes.prove, { token: begun.answer.token, assertion: given.assertion }, isSessionState);
+  const proof = { token: begun.answer.token, assertion: given.assertion };
+  const proven = await change(routes.prove, proof, isSessionState);
+  return proven.kind === "no_answer" ? read(routes.session, isSessionState) : proven;
 }
 
 // src/session.ts
@@ -1394,9 +1500,13 @@ function unsignedView({ why }) {
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
       return signedOut;
+    case "busy":
+      return { title: "device.busy", explanation: "device.busy.explanation", again: "on_demand" };
+    case "too_old":
+      return { title: "device.too_old", explanation: "device.too_old.explanation", again: "never" };
   }
 }
-var LOST = ["request.unsigned", "request.refused", "request.replayed"];
+var LOST = ["request.unsigned", "request.refused", "request.replayed", "session.renewed"];
 function sessionView(outcome) {
   switch (outcome.kind) {
     case "answered":
@@ -1423,7 +1533,15 @@ function signInView(outcome) {
     case "answered":
       return signedIn(outcome.answer);
     case "refused":
-      return outcome.error.code === "device.not_paired" ? unsignedView({ kind: "unsigned", why: "not_paired" }) : { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      switch (outcome.error.code) {
+        // The Core removed this device, or knows another key of it. A second try would change nothing.
+        case "device.not_paired":
+          return unsignedView({ kind: "unsigned", why: "not_paired" });
+        case "device.refused":
+          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen" };
+        default:
+          return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      }
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":

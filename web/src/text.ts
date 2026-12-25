@@ -78,6 +78,10 @@ export function unsignedTextKey({ why }: Unsigned): TextKey {
       return "device.no_storage.explanation";
     case "no_session":
       return "error.session.ended";
+    case "busy":
+      return "device.busy.explanation";
+    case "too_old":
+      return "device.too_old.explanation";
   }
 }
 

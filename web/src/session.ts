@@ -37,11 +37,15 @@ export function unsignedView({ why }: Unsigned): InstanceView {
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
       return signedOut;
+    case "busy":
+      return { title: "device.busy", explanation: "device.busy.explanation", again: "on_demand" };
+    case "too_old":
+      return { title: "device.too_old", explanation: "device.too_old.explanation", again: "never" };
   }
 }
 
 /** The session is of no use to this browser, for the reason that the text says: a new one is. */
-const LOST: ReadonlyArray<string> = ["request.unsigned", "request.refused", "request.replayed"];
+const LOST: ReadonlyArray<string> = ["request.unsigned", "request.refused", "request.replayed", "session.renewed"];
 
 /** Whether somebody is signed in, from the answer that says who. */
 export function sessionView(outcome: Outcome<SessionState>): InstanceView {
@@ -74,10 +78,15 @@ export function signInView(outcome: Outcome<SessionState> | NoAssertion): Instan
     case "answered":
       return signedIn(outcome.answer);
     case "refused":
-      // The Core removed this device.
-      return outcome.error.code === "device.not_paired"
-        ? unsignedView({ kind: "unsigned", why: "not_paired" })
-        : { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      switch (outcome.error.code) {
+        // The Core removed this device, or knows another key of it. A second try would change nothing.
+        case "device.not_paired":
+          return unsignedView({ kind: "unsigned", why: "not_paired" });
+        case "device.refused":
+          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen" };
+        default:
+          return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
+      }
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":

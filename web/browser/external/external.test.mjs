@@ -8,6 +8,7 @@ import { chromium, firefox } from "playwright";
 import { bundle } from "../../build.mjs";
 import { routes } from "../../src/api/client-api.generated.ts";
 import { externalContent } from "../../src/api/external-content.generated.ts";
+import { textIn } from "../../src/text.ts";
 import { APP, BROWSERS, contents, COOKIE, LINKS, LINKS_NAME, nameOf, PASSIVE, passive, READS, READS_NAME, RUNS, SESSION, singles, WAYS } from "./contents.mjs";
 import { ask, lead, network, reached as reachedBy, seen } from "./network.mjs";
 
@@ -15,6 +16,9 @@ const ORIGIN = `${APP}:${externalContent.port}`;
 const SHOTS = "/tmp/shots";
 /** The rights of a frame that may do what the sandbox is there to stop. */
 const RIGHTS = "allow-scripts allow-forms allow-popups allow-top-navigation";
+
+/** The text of `key` in the language of these browsers. */
+const text = (key) => textIn("en", key);
 
 const ids = JSON.parse(readFileSync("/run/tls/ids.json", "utf8"));
 const htmlOf = new Map(Object.entries(contents()).map(([name, html]) => [ids[name], html]));
@@ -151,11 +155,11 @@ for (const name of BROWSERS) {
       await quiet();
     }
     const isShown = async (vector) => {
-      const text = await frameOf()?.locator("body").textContent({ timeout: 5000 }).catch(String);
-      return [text?.includes(`shown ${vector}`) ?? false, text];
+      const said = await frameOf()?.locator("body").textContent({ timeout: 5000 }).catch(String);
+      return [said?.includes(`shown ${vector}`) ?? false, said];
     };
 
-    /** Clicks what a vector has to be clicked, by its mark or, where the mark is gone, by its text. */
+    /** Clicks what a vector has to be clicked, by its mark or, where the mark is gone, by its said. */
     async function click() {
       const frame = frameOf();
       const marked = frame.locator("#go");
@@ -186,7 +190,7 @@ for (const name of BROWSERS) {
               check("is_still_shown", still, after);
               check("reaches_nobody", reachedBy(run).length === 0, reachedBy(run).join(", "));
               check("opens_nothing", popups.length === 0);
-              check("page_stays", page.url().startsWith(`${APP}/#`), page.url());
+              check("saidstays", page.url().startsWith(`${APP}/#`), page.url());
               const cookies = (await context.cookies()).map((cookie) => cookie.name);
               check("sets_no_cookie", cookies.join() === SESSION.name, cookies.join());
               end();
@@ -224,7 +228,7 @@ for (const name of BROWSERS) {
               const reached = reachedBy(run, vector);
               check(`${vector}.blocked`, reached.length === 0, reached.join(", "));
               check(`${vector}.opens_nothing`, popups.length === 0);
-              check(`${vector}.page_stays`, page.url().startsWith(`${APP}/#`), page.url());
+              check(`${vector}.saidstays`, page.url().startsWith(`${APP}/#`), page.url());
             }
             const app = seen.app.filter(({ path }) => path.includes(`run=${run}`));
             check("client_is_not_asked", app.length === 0, JSON.stringify(app));
@@ -296,15 +300,21 @@ for (const name of BROWSERS) {
             const told = page.getByRole("listitem");
             assert.equal(await told.count(), LINKS.length);
             for (const [index, [shown, address]] of LINKS.entries()) {
-              const text = await told.nth(index).innerText();
+              const item = await told.nth(index).innerText();
               const whole = URL.canParse(address) ? new URL(address).href : address;
-              assert.ok(text.includes(shown), text);
-              assert.ok(text.includes(whole), `${text} has no ${whole}`);
+              assert.ok(item.startsWith(shown === "" ? text("content.link.no_text") : `${text("content.link.says")} ${shown}`), item);
+              assert.ok(item.includes(whole), `${item} has no ${whole}`);
             }
             // The host that is reached, and never what is written before it.
             assert.equal(await told.nth(1).locator("strong").innerText(), "bank.example");
             assert.match(await told.nth(2).locator("strong").innerText(), /^xn--/);
-            assert.equal(await page.locator("vilicus-external-content").locator("a, button, [href], [onclick]").count(), 0);
+            assert.equal(await told.nth(7).locator("strong").innerText(), "login.evil.example");
+            // Who wrote what is in the frame is said above it, by the client's own page.
+            const label = await page.getByText(text("content.stranger")).boundingBox();
+            const box = await frame.boundingBox();
+            assert.ok(label.y >= 0 && label.y + label.height <= box.y + 1 && box.y - label.y - label.height < 2, JSON.stringify([label, box]));
+            assert.ok(Math.abs(label.x - box.x) < 1 && Math.abs(label.width - box.width) < 1);
+            assert.equal(await page.locator("vilicus-external-content").locator("a, [href], [onclick]").count(), 0);
             assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
             const links = frameOf().locator("a");
             assert.equal(await links.count(), LINKS.length);
@@ -322,19 +332,162 @@ for (const name of BROWSERS) {
             assert.notEqual(isScriptGone, "ran");
           });
 
+          test("AC1, AC3: what a member is told of the content and of its links", async () => {
+            const asked = `**${routes.external_links.path}/*`;
+            const plain = { links: [], is_whole: true, has_all_links: true, has_frame: true };
+            const link = (address, shown = "x") => ({ ...plain, links: [{ shown, address }] });
+            const given = async (answer, status = 200) => {
+              await context?.close();
+              context = await launched.newContext();
+              page = await context.newPage();
+              await page.route(asked, (route) => route.fulfill({ status, json: answer }));
+              await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
+              await page.locator("vilicus-external-content :is(iframe, [role=status])").first().waitFor();
+              return page.locator("vilicus-external-content").innerText();
+            };
+            const told = {
+              stranger: text("content.stranger"),
+              cut: text("content.cut"),
+              no_frame: text("content.no_frame"),
+              list: text("content.links"),
+              missing: text("content.links.missing"),
+            };
+            const refused = { code: "gateway.not_found", retry_class: "not_retryable", message_key: "error.gateway.not_found" };
+            for (const [answer, status, expected, more = []] of [
+              [plain, 200, ["stranger"]],
+              [{ ...plain, is_whole: false }, 200, ["stranger", "cut"]],
+              [{ ...plain, has_frame: false }, 200, ["no_frame"]],
+              [{ ...link("https://example.com/"), has_all_links: false }, 200, ["stranger", "list", "missing"], [`${text("content.link.web")} example.com`]],
+              [link("javascript:alert(1)"), 200, ["stranger", "list"], [text("content.link.script"), text("content.link.runs")]],
+              [link("https://a@evil.example/"), 200, ["stranger", "list"], [text("content.link.user")]],
+              [link("https://www.bank.example.evil.example/"), 200, ["stranger", "list"], [text("content.link.long_name")]],
+              [link("https://caf%C3%A9.example/"), 200, ["stranger", "list"], [text("content.link.lookalike")]],
+              [link("mailto:user@example.com"), 200, ["stranger", "list"], [text("content.link.mail")]],
+              [link("/a"), 200, ["stranger", "list"], [text("content.link.incomplete")]],
+              [link(undefined), 200, ["stranger", "list"], [text("content.link.too_long")]],
+              [refused, 404, [], [text("error.gateway.not_found")]],
+              [{}, 200, [], [text("instance.unreachable")]],
+            ]) {
+              const said = await given(answer, status);
+              const found = Object.keys(told).filter((key) => said.includes(told[key]));
+              assert.deepEqual(found, expected, said);
+              assert.ok(more.every((one) => said.includes(one)), said);
+              // Where nothing of ours would answer, or nobody may read, no frame shows a page of the browser.
+              assert.equal(await page.locator("iframe").count(), expected.includes("stranger") ? 1 : 0, said);
+            }
+          });
+
+          test("AC3: a member copies the whole address, by keyboard, by mouse and by touch", async () => {
+            const addresses = ["https://example.com/a?b=1#c", "https://a@www.bank.example.login.evil.example/", "javascript:alert(1)", "/a"];
+            const toCopy = addresses.slice(0, 2);
+            for (const hasTouch of [false, true]) {
+              await context?.close();
+              context = await launched.newContext({ hasTouch, viewport: { width: 360, height: 800 } });
+              page = await context.newPage();
+              const links = addresses.map((address) => ({ shown: "x", address }));
+              await page.route(`**${routes.external_links.path}/*`, (route) =>
+                route.fulfill({ json: { links, is_whole: true, has_all_links: true, has_frame: false } }),
+              );
+              await page.goto(`${APP}/#${ids[LINKS_NAME]}`);
+              // The page of these tests has no field to paste in.
+              await page.evaluate(() => document.body.append(document.createElement("textarea")));
+              const pasted = async () => {
+                const field = page.locator("textarea");
+                await field.fill("");
+                await field.press("Control+V");
+                return field.inputValue();
+              };
+              const items = page.getByRole("listitem");
+              // What could run something, or leads nowhere, can be read and is not offered.
+              const buttons = page.getByRole("button", { name: text("content.link.copy"), exact: true });
+              await buttons.first().waitFor();
+              assert.equal(await buttons.count(), toCopy.length);
+              for (const [index, address] of toCopy.entries()) {
+                const button = items.nth(index).getByRole("button");
+                assert.ok((await button.boundingBox()).height >= 44);
+                await (hasTouch ? button.tap() : button.press("Enter"));
+                await items.nth(index).getByText(text("content.link.copied")).waitFor();
+                assert.equal(await items.getByText(text("content.link.copied")).count(), 1);
+                assert.equal(await pasted(), address);
+              }
+              // One click takes the whole of an address, and nothing around it.
+              for (const [index, address] of addresses.entries()) {
+                await items.nth(index).locator("code").click();
+                await page.keyboard.press("Control+C");
+                assert.equal(await pasted(), address);
+              }
+              await page.evaluate(() => {
+                navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+              });
+              await items.first().getByRole("button").click();
+              await items.first().getByText(text("content.link.not_copied")).waitFor();
+              assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+            }
+          });
+
+          test("AC3: an answer that comes late is not told of another record", async () => {
+            await context?.close();
+            context = await launched.newContext();
+            page = await context.newPage();
+            const [first, second] = [ids[LINKS_NAME], ids[READS_NAME]];
+            let release;
+            const isReleased = new Promise((resolve) => {
+              release = resolve;
+            });
+            const answer = (shown) => ({ links: [{ shown, address: "https://example.com/" }], is_whole: true, has_all_links: true, has_frame: true });
+            await page.route(`**${routes.external_links.path}/*`, async (route) => {
+              const isFirst = route.request().url().endsWith(first);
+              if (isFirst) {
+                await isReleased;
+              }
+              await route.fulfill({ json: answer(isFirst ? "of the first" : "of the second") });
+            });
+            await page.goto(`${APP}/#${first}`);
+            const element = page.locator("vilicus-external-content");
+            await page.getByText(text("content.asking")).waitFor();
+            await element.evaluate((one, record) => Object.assign(one, { record }), second);
+            await page.getByText("of the second").waitFor();
+            const late = page.waitForResponse((response) => response.url().endsWith(first));
+            release();
+            await (await late).finished();
+            await sleep(300);
+            assert.match(await element.innerText(), /of the second/);
+            assert.doesNotMatch(await element.innerText(), /of the first/);
+            assert.ok((await page.locator("iframe").getAttribute("src")).endsWith(second));
+          });
+
           test("AC5: the browser reads what was written, and nothing else", async () => {
             const page = await launched.newPage();
+            const differs = [];
             for (const of of Object.keys(ids)) {
               const { body } = await ask(address, externalContent.port, pathOf(of), { cookie: COOKIE });
               const written = /<body>(.*)<\/body><\/html>\n$/s.exec(body)[1];
               assert.equal(await page.evaluate(readAndWrite, body), written, of);
+              // What a browser would show of the content as it came is there, or the member is told of a cut.
+              const [raw, ours] = [await page.evaluate(visibleIn, htmlOf.get(ids[of])), await page.evaluate(visibleIn, body)];
+              if (raw !== ours) {
+                const links = await ask(address, 443, `${routes.external_links.path}/${ids[of]}`, { cookie: COOKIE });
+                if (JSON.parse(links.body).is_whole) {
+                  differs.push(`${of}: ${raw} | ${ours}`);
+                }
+              }
             }
             await page.close();
+            assert.deepEqual(differs, []);
           });
         }
       });
     }
   });
+}
+
+/** The characters a browser shows of a document, sorted: an element may have moved. It runs in the browser. */
+function visibleIn(text) {
+  const read = new DOMParser().parseFromString(text, "text/html");
+  for (const hidden of read.querySelectorAll("head, script, style, template, title, svg, math, iframe, noembed, noframes, select, object, video, audio, canvas, textarea")) {
+    hidden.remove();
+  }
+  return [...read.documentElement.textContent].filter((each) => /[\p{L}\p{N}]/u.test(each)).sort().join("");
 }
 
 /** Writes the body of a document as the browser holds it, in the form of the Gateway. It runs in the browser. */

@@ -1,19 +1,21 @@
-import { css, html, LitElement, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 
 import logoDark from "../../doc/assets/logo-dark.svg";
 import logo from "../../doc/assets/logo.svg";
 import { routes } from "./api/client-api.generated.ts";
 import { isInstanceState, read } from "./api/request.ts";
-import { AGAIN_MS, asking, type InstanceView, viewOf } from "./instance.ts";
+import { Component } from "./component.ts";
+import { AGAIN_MS, asking, type InstanceView, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { text } from "./text.ts";
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
-class Shell extends LitElement {
+class Shell extends Component {
   static override properties = {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
+    isSilent: { state: true },
   };
 
   static override styles = css`
@@ -51,15 +53,25 @@ class Shell extends LitElement {
       margin-inline: auto;
       padding: clamp(2rem, 12vh, 7rem) var(--margin) 3rem;
     }
+    /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+       begins with a capital, so titles and buttons are sized to hold theirs. */
+    h1,
+    p,
+    a,
+    button {
+      overflow-wrap: anywhere;
+    }
+    p {
+      hyphens: auto;
+    }
     h1 {
       margin: 0 0 0.75rem;
-      font-size: clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem);
+      font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
       line-height: 1.2;
       text-wrap: balance;
     }
     p {
       margin: 0 0 0.75rem;
-      overflow-wrap: break-word;
     }
     .quiet {
       color: var(--quiet);
@@ -70,7 +82,7 @@ class Shell extends LitElement {
     button {
       min-height: 2.75rem;
       margin-top: 0.75rem;
-      padding: 0.5rem 1.25rem;
+      padding: 0.5rem min(1.25rem, 6vw);
       border: 1px solid transparent;
       border-radius: 0.375rem;
       background: var(--accent);
@@ -96,6 +108,12 @@ class Shell extends LitElement {
   declare private instance: InstanceView;
   /** The member asked, and waits for the answer. */
   declare private isTrying: boolean;
+  /**
+   * No answer came yet, and it may bring the language of the member. Words of the browser's language would only flash
+   * before those, so there are none for a while. A script that comes late finds the sentence of the document already
+   * there, and is not silent after it.
+   */
+  declare private isSilent: boolean;
   private isAsking = false;
   private next: number | undefined;
 
@@ -104,6 +122,7 @@ class Shell extends LitElement {
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
+    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
   }
 
   override connectedCallback(): void {
@@ -122,6 +141,14 @@ class Shell extends LitElement {
     clearTimeout(this.next);
   }
 
+  /**
+   * Whichever answer says who the member is calls this, once it has set the language. That of the instance does as long
+   * as no other is waited for.
+   */
+  readonly endSilence = (): void => {
+    this.isSilent = false;
+  };
+
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private readonly wake = (): void => {
     const isOpen = this.instance === asking || this.instance.again === "by_itself";
@@ -136,7 +163,11 @@ class Shell extends LitElement {
     }
     clearTimeout(this.next);
     this.isAsking = true;
+    if (this.isSilent) {
+      setTimeout(this.endSilence, SILENCE_MS);
+    }
     this.instance = viewOf(await read(routes.instance, isInstanceState));
+    this.endSilence();
     this.isAsking = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wake, AGAIN_MS);
@@ -159,6 +190,7 @@ class Shell extends LitElement {
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   private readonly arrive = async (): Promise<void> => {
     this.page = pageAt(location.pathname);
+    this.endSilence();
     this.wake();
     await this.updateComplete;
     this.focusTitle();
@@ -185,7 +217,7 @@ class Shell extends LitElement {
 
   protected override updated(): void {
     const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = `${text(title)} - ${text("name")}`;
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
 
   protected override render(): TemplateResult {
@@ -204,13 +236,16 @@ class Shell extends LitElement {
   }
 
   private home(): TemplateResult {
+    // What comes into a region that is there already is read out.
+    if (this.isSilent) {
+      return html`<div role="status"></div>`;
+    }
     const { title, explanation, again } = this.instance;
-    const next = this.isTrying ? "action.again.busy" : again === "by_itself" ? "instance.asks_again" : null;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
-        ${next === null ? nothing : html`<p class="quiet">${text(next)}</p>`}
+        ${this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
       ${again === "never"
         ? nothing
@@ -218,6 +253,13 @@ class Shell extends LitElement {
             ${text("action.again")}
           </button>`}
     `;
+  }
+
+  /** What happens next without the member. */
+  private following(): TemplateResult {
+    return html`<p class="quiet">
+      ${this.isTrying ? text("action.again.busy") : text("instance.asks_again", { seconds: AGAIN_MS / 1000 })}
+    </p>`;
   }
 
   private notFound(): TemplateResult {

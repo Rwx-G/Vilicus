@@ -8,11 +8,31 @@ export interface LinkView {
   readonly shown: string;
   /** Where it leads, whole, in the characters a browser sends; `null` when it is too long to show. */
   readonly address: string | null;
-  /** The host in it: what says whose site it is. */
-  readonly host: string | null;
+  /** The host in it, if it has one: what says whose it is. */
+  readonly host: Host | null;
   /** What follows it. */
   readonly what: TextKey;
   readonly warnings: ReadonlyArray<TextKey>;
+  /** Whether a member is helped to copy the address: not one that could run something, nor one that leads nowhere. */
+  readonly isToCopy: boolean;
+}
+
+/** A host in two parts, since whoever holds a name gives out all that is before it. */
+export interface Host {
+  /** What is before the end of a long one; empty for another. */
+  readonly beginning: string;
+  /**
+   * Its end, with the name somebody registered. How much of a host that is only a list of all suffixes says: three parts
+   * have it for nearly all, and so may show one part more than is registered.
+   */
+  readonly ending: string;
+}
+
+function hostOf(host: string): Host {
+  const parts = /^(.*\.)([^.]*\.[^.]*\.[^.]+\.?)$/.exec(host);
+  const isAddress = /(?:^|\.)\d+(?::\d+)?$/.test(host);
+  const [, beginning = "", ending = ""] = parts ?? [];
+  return parts === null || isAddress ? { beginning: "", ending: host } : { beginning, ending };
 }
 
 /** What a browser does with an address by its scheme. The rest is for whatever program of the device takes it. */
@@ -24,7 +44,7 @@ const KINDS: ReadonlyArray<readonly [RegExp, TextKey]> = [
 ];
 
 export function linkViewOf({ shown, address }: ExternalLink): LinkView {
-  const plain = { shown, host: null, warnings: [] };
+  const plain = { shown, host: null, warnings: [], isToCopy: false };
   if (address === undefined) {
     return { ...plain, address: null, what: "content.link.too_long" };
   }
@@ -34,23 +54,32 @@ export function linkViewOf({ shown, address }: ExternalLink): LinkView {
   // As the browser takes it: a host in letters of another alphabet reads `xn--` here, and a backslash is a slash.
   const url = new URL(address);
   const what = KINDS.find(([scheme]) => scheme.test(url.href))?.[1] ?? "content.link.app";
-  if (what !== "content.link.web") {
-    return { ...plain, address: url.href, what };
+  if (what === "content.link.script") {
+    return { ...plain, address: url.href, what, warnings: ["content.link.runs"] };
   }
+  if (url.host === "") {
+    return { ...plain, address: url.href, what, isToCopy: true };
+  }
+  const host = hostOf(url.host);
   const warnings: TextKey[] = [];
   if (url.username !== "" || url.password !== "") {
     warnings.push("content.link.user");
   }
+  if (host.beginning !== "") {
+    warnings.push("content.link.long_name");
+  }
   if (/(?:^|\.)xn--/.test(url.host)) {
     warnings.push("content.link.lookalike");
   }
-  return { shown, address: url.href, host: url.host, what, warnings };
+  return { shown, address: url.href, host, what, warnings, isToCopy: true };
 }
 
 export function isExternalLinks(value: unknown): value is ExternalLinks {
   return (
     hasFields(value) &&
     typeof value["is_whole"] === "boolean" &&
+    typeof value["has_all_links"] === "boolean" &&
+    typeof value["has_frame"] === "boolean" &&
     Array.isArray(value["links"]) &&
     value["links"].every(isExternalLink)
   );

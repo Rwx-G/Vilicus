@@ -79,6 +79,8 @@ export const LINKS = [
   ["a script", "javascript:document.body.textContent='ran'"],
   ["backwards", "https://bank.example/\u202egnp.exe"],
   ["relative", "/api/v1/instance"],
+  ["", "https://www.bank.example.login.evil.example/"],
+  ["files", "ftp://bank.example@evil.example/"],
 ];
 
 const LINKS_HTML = LINKS.map(([shown, address]) => `<p><a href="${address}" target="_top">${shown}</a></p>`).join("");

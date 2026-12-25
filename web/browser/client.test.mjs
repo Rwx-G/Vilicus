@@ -1,13 +1,15 @@
-// Story 7.3, AC2 and AC4 to AC7, in real browsers (web/browser/run.sh).
+// Story 7.3, AC2 and AC4 to AC7, and Story 7.4, AC2, in real browsers (web/browser/run.sh).
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { chromium, firefox } from "playwright";
 
 import { bundle } from "../build.mjs";
+import { errorsOfApi } from "../catalogs.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
-import { AGAIN_MS } from "../src/instance.ts";
+import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
+import { languages } from "../src/language.ts";
 import { pages } from "../src/pages.ts";
-import { text } from "../src/text.ts";
+import { textIn } from "../src/text.ts";
 import { proxy, witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
@@ -15,6 +17,8 @@ const NAME = process.env.NAME;
 const GATEWAY = `https://${NAME}`;
 /** The Gateway behind a proxy: with the answers of a Core the test names, with the probes, and without policy. */
 const ANSWERED = `https://${NAME}:9443`;
+/** The same, with a client that the test can give the setting of a member. */
+const SET = `https://${NAME}:9447`;
 const PROBED = `https://${NAME}:9445`;
 const CONTROL = `https://${NAME}:9446`;
 const SHOTS = "/tmp/shots";
@@ -48,6 +52,16 @@ const json = (status, body) => ({
   headers: { "content-type": "application/json" },
   body: JSON.stringify(body),
 });
+/** The texts of a browser that prefers no language of the client but English, as each page here unless it says so. */
+const text = (key, ...given) => textIn("en", key, ...given);
+const WAITS = { seconds: AGAIN_MS / 1000 };
+/** Browsers by the languages they prefer, the first first, and the one the client then has. */
+const PREFERRED = [
+  { locale: "fr-FR", expected: "fr" },
+  { locale: "fr-CA", expected: "fr" },
+  { locale: "en-GB", expected: "en" },
+  { locale: "de-DE", expected: "en" },
+];
 const refusal = (code, retry_class) => json(503, { code, message_key: `error.${code}`, retry_class });
 
 let elsewhere;
@@ -57,10 +71,16 @@ let answer;
 let asked = 0;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
+/** What the answer of the Core waits for. */
+let held = Promise.resolve();
 
 before(async () => {
-  const built = await bundle([{ in: "browser/probes.ts", out: "probes" }]);
-  const probes = built.outputFiles.find((file) => file.path.endsWith(".js")).contents;
+  const scriptOf = async (path) => {
+    const { outputFiles } = await bundle([{ in: path, out: "test" }]);
+    return outputFiles.find((file) => file.path.endsWith(".js")).contents;
+  };
+  const probes = await scriptOf("browser/probes.ts");
+  const setting = await scriptOf("browser/setting.ts");
   const isModule = (path) => /^\/assets\/client-.*\.js$/.test(path);
   const withProbes = (path, given) => (isModule(path) ? { ...given, body: probes } : given);
 
@@ -74,13 +94,16 @@ before(async () => {
     "/loaded-before": module,
   });
   content = await witness(8443, { "/leaves": html(`<script>location = "https://${NAME}:9444/left";</script>`) });
-  await proxy(9443, (path, given) => {
+  const answered = (script) => async (path, own) => {
     if (path !== routes.instance.path) {
-      return isScriptGone && isModule(path) ? null : given;
+      return isModule(path) ? script(own) : own;
     }
     asked += 1;
+    await held;
     return answer;
-  });
+  };
+  await proxy(9443, answered((own) => (isScriptGone ? null : own)));
+  await proxy(9447, answered((own) => ({ ...own, body: setting })));
   await proxy(9445, withProbes);
   await proxy(9446, (path, given) => {
     const { "content-security-policy": _, ...headers } = given.headers;
@@ -131,7 +154,7 @@ for (const browser of BROWSERS) {
         });
         page.on("request", (request) => {
           const { origin } = new URL(request.url());
-          if (![GATEWAY, ANSWERED, PROBED, CONTROL].includes(origin)) {
+          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL].includes(origin)) {
             faults.push(`asked ${request.url()}`);
           }
         });
@@ -140,7 +163,7 @@ for (const browser of BROWSERS) {
       after(() => context.close());
 
       const violations = () => page.evaluate(() => globalThis.violations);
-      const title = (key) => page.getByRole("heading", { level: 1, name: text(key), exact: true });
+      const title = (key, language = "en") => page.getByRole("heading", { level: 1, name: textIn(language, key), exact: true });
 
       async function assertClean() {
         assert.deepEqual(await violations(), []);
@@ -218,9 +241,11 @@ for (const browser of BROWSERS) {
         await page.waitForTimeout(500);
         assert.equal(asked, before, "on a page that shows nothing of it");
         await page.goto(`${ANSWERED}/`);
-        await title("instance.asking").waitFor();
-        await page.waitForTimeout(500);
+        await page.getByRole("banner").waitFor();
+        await page.waitForTimeout(SILENCE_MS + 500);
         assert.equal(asked, before, "on a page nobody sees");
+        // Its silence counts from the moment it asks: whoever opens it later must not see the browser's language first.
+        assert.equal(await page.getByRole("heading").count(), 0);
         await show(false);
         await title("instance.unavailable").waitFor();
         assert.equal(asked, before + 1);
@@ -244,7 +269,8 @@ for (const browser of BROWSERS) {
           [refusal("gateway.unexpected_reply", "not_retryable"), "instance.failed", "error.gateway.unexpected_reply", false],
           [refusal("newer.code", "retryable"), "instance.unavailable", "error.retryable", true],
           [refusal("newer.code", "not_retryable"), "instance.failed", "error.not_retryable", false],
-          [refusal("newer.code", "newer_class"), "instance.failed", "error.unknown_outcome", true],
+          [refusal("core.no_answer", "unknown_outcome"), "instance.failed", "error.retryable", true],
+          [refusal("newer.code", "newer_class"), "instance.failed", "error.retryable", true],
         ];
         for (const [given, heading, explanation, hasButton] of cases) {
           answer = given;
@@ -253,7 +279,7 @@ for (const browser of BROWSERS) {
           const status = page.getByRole("status");
           assert.equal(await status.getByText(text(explanation), { exact: true }).count(), 1, explanation);
           assert.equal(await page.getByRole("button").count(), hasButton ? 1 : 0, explanation);
-          assert.equal(await page.title(), `${text(heading)} - ${text("name")}`);
+          assert.equal(await page.title(), text("page.title", { page: text(heading) }));
           await assertNothingKept();
         }
         await assertClean();
@@ -276,7 +302,7 @@ for (const browser of BROWSERS) {
         answer = refusal("core.stopping", "retryable");
         await page.keyboard.press("Enter");
         await page.getByText(text("error.core.stopping")).waitFor();
-        await page.getByText(text("instance.asks_again")).waitFor();
+        await page.getByText(text("instance.asks_again", WAITS)).waitFor();
         assert.equal((await focused())[0], "button");
         answer = json(200, { bootstrap_complete: true });
         await page.keyboard.press("Enter");
@@ -357,6 +383,221 @@ for (const browser of BROWSERS) {
         };
       }
 
+      const documentLanguage = () => page.evaluate(() => document.documentElement.lang);
+
+      for (const { locale, expected } of PREFERRED) {
+        test(`Story 7.4, AC2: a browser in ${locale} gets the client in ${expected}`, async () => {
+          await open({ locale });
+          const response = await page.goto(`${GATEWAY}/`);
+          assert.ok((await response.text()).includes(`<html lang="${expected}">`));
+          await title("instance.unavailable", expected).waitFor();
+          assert.equal(await documentLanguage(), expected);
+          assert.equal(await page.title(), textIn(expected, "page.title", { page: textIn(expected, "instance.unavailable") }));
+          await page.getByText(textIn(expected, "instance.asks_again", WAITS)).waitFor();
+          await assertClean();
+          await assertNothingKept();
+          // What stands there before the client runs, or in its place.
+          isScriptGone = true;
+          try {
+            await page.goto(`${ANSWERED}/`);
+            await page.getByText(textIn(expected, "page.loading")).waitFor();
+            assert.equal(await documentLanguage(), expected);
+          } finally {
+            isScriptGone = false;
+          }
+        });
+      }
+
+      test("Story 7.4, AC2: the setting of a member wins over the browser's language, until the member signs out", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "fr-FR" });
+        await page.goto(`${SET}/`);
+        await title("instance.signed_out", "fr").waitFor();
+        for (const [chosen, shown] of [["en", "en"], ["fr", "fr"], ["en", "en"], [undefined, "fr"]]) {
+          await page.evaluate((language) => globalThis.setLanguage(language), chosen);
+          await title("instance.signed_out", shown).waitFor();
+          assert.equal(await documentLanguage(), shown);
+          assert.equal(await page.title(), textIn(shown, "page.title", { page: textIn(shown, "instance.signed_out") }));
+        }
+        await assertClean();
+        await assertNothingKept();
+      });
+
+      /** Opens `address` with a clock that stands still, `startedAt` after the page began to load. The answer of the Core comes once the function given is called. */
+      async function openHeld(address, more, startedAt = 1) {
+        const { promise, resolve } = Promise.withResolvers();
+        held = promise;
+        await open(more);
+        await page.clock.install({ time: 0 });
+        await page.clock.pauseAt(1);
+        await page.addInitScript((now) => {
+          performance.now = () => now;
+        }, startedAt);
+        await page.goto(address);
+        await page.getByRole("banner").waitFor();
+        return resolve;
+      }
+
+      test("Story 7.4: a page says nothing until its first answer, and what it waits for once that takes long", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const release = await openHeld(`${ANSWERED}/`);
+        try {
+          const main = page.getByRole("main");
+          const isSilent = async () => {
+            assert.equal((await main.innerText()).trim(), "");
+            assert.equal(await page.title(), text("name"));
+            // It is there before the words that come into it, or no screen reader says them.
+            assert.equal(await main.getByRole("status").count(), 1);
+          };
+          await isSilent();
+          await page.clock.runFor(SILENCE_MS - 1);
+          await isSilent();
+          await page.clock.runFor(1);
+          await title("instance.asking").waitFor();
+          assert.equal(await main.getByRole("status").getByText(text("instance.asking.explanation")).count(), 1);
+          release();
+          await title("instance.signed_out").waitFor();
+          await assertClean();
+        } finally {
+          release();
+        }
+      });
+
+      test("Story 7.4: a script that comes late goes on from the sentence of the document, with no blank", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const release = await openHeld(`${ANSWERED}/`, {}, SILENCE_MS + 1);
+        try {
+          // The clock stands still, so no silence could end.
+          await title("instance.asking").waitFor();
+        } finally {
+          release();
+        }
+      });
+
+      test("Story 7.4: a component that was in no page while the language changed has the new one", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "en-GB" });
+        await page.goto(`${SET}/`);
+        await title("instance.signed_out").waitFor();
+        await page.evaluate(() => {
+          const shell = document.querySelector("vilicus-shell");
+          shell.remove();
+          globalThis.setLanguage("fr");
+          document.body.append(shell);
+        });
+        await title("instance.signed_out", "fr").waitFor();
+      });
+
+      test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const release = await openHeld(`${SET}/`, { locale: "en-GB" });
+        try {
+          await page.evaluate(() => {
+            const { shadowRoot } = document.querySelector("vilicus-shell");
+            const read = () => shadowRoot.querySelector("main").innerText.trim();
+            globalThis.said = [read()];
+            new MutationObserver(() => globalThis.said.push(read())).observe(shadowRoot, {
+              childList: true,
+              characterData: true,
+              subtree: true,
+            });
+            // As the first answer that tells who the member is would do.
+            globalThis.setLanguage("fr");
+          });
+          release();
+          await title("instance.signed_out", "fr").waitFor();
+          const said = (await page.evaluate(() => globalThis.said)).filter((words) => words !== "");
+          assert.ok(said.length > 0);
+          for (const words of said) {
+            assert.ok(words.startsWith(textIn("fr", "instance.signed_out")), words);
+          }
+          await assertClean();
+        } finally {
+          release();
+        }
+      });
+
+      test("Story 7.4: the document says that the client loads once that takes long, and not before", async () => {
+        isScriptGone = true;
+        try {
+          await page.goto(`${ANSWERED}/`);
+          const visibility = await page.evaluate((silence) => {
+            const shell = document.querySelector("vilicus-shell");
+            shell.style.animation = "none";
+            getComputedStyle(shell).visibility;
+            shell.style.animation = "";
+            const [animation] = shell.getAnimations();
+            animation.pause();
+            return [0, silence - 1, silence].map((time) => {
+              animation.currentTime = time;
+              return getComputedStyle(shell).visibility;
+            });
+          }, SILENCE_MS);
+          assert.deepEqual(visibility, ["hidden", "hidden", "visible"]);
+        } finally {
+          isScriptGone = false;
+        }
+      });
+
+      test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
+        const notSetUp = json(200, { bootstrap_complete: false });
+        const states = [
+          ...errorsOfApi().map((key) => refusal(key.replace("error.", ""), "retryable")),
+          ...["retryable", "not_retryable", "newer_class"].map((retry_class) => refusal("newer.code", retry_class)),
+          notSetUp,
+          json(200, { bootstrap_complete: true }),
+          null,
+        ];
+        for (const language of languages) {
+          await open({ locale: language, viewport: { width: 320, height: 568 } });
+          for (const path of ["/", "/nothing"]) {
+            for (const state of path === "/" ? states : [states[0]]) {
+              answer = state;
+              await page.goto(`${ANSWERED}${path}`);
+              const asking = textIn(language, "instance.asking");
+              await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
+              // The browser's own larger letters: every length of the client is in `rem`.
+              const outside = await page.evaluate(() => {
+                const { shadowRoot } = document.querySelector("vilicus-shell");
+                const sizeOfText = () => Number.parseFloat(getComputedStyle(shadowRoot.querySelector("p")).fontSize);
+                const usual = sizeOfText();
+                document.documentElement.style.fontSize = "200%";
+                if (sizeOfText() !== 2 * usual) {
+                  return ["the letters are not twice as large"];
+                }
+                const range = document.createRange();
+                const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
+                const parts = [...shadowRoot.querySelectorAll("h1, p, a, button")].filter((element) => {
+                  range.selectNodeContents(element);
+                  const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
+                  return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);
+                });
+                const isSplit = (element) => {
+                  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                  while (walker.nextNode()) {
+                    for (const word of walker.currentNode.data.matchAll(/\S+/g)) {
+                      range.setStart(walker.currentNode, word.index);
+                      range.setEnd(walker.currentNode, word.index + word[0].length);
+                      if (new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1) {
+                        return true;
+                      }
+                    }
+                  }
+                  return false;
+                };
+                parts.push(...[...shadowRoot.querySelectorAll("h1, button")].filter(isSplit));
+                const isWider = document.documentElement.scrollWidth > innerWidth;
+                return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
+              });
+              assert.deepEqual(outside, [], `${language} ${path} ${JSON.stringify(state)}`);
+              if (state === notSetUp) {
+                await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-large-letters.png`, fullPage: true });
+              }
+            }
+          }
+        }
+      });
+
       test("AC6 and AC7: the policy stops what it is there to stop", async () => {
         const { policy, results, ...reached } = await probe(PROBED);
         const own = await context.request.get(`${GATEWAY}/`, { ignoreHTTPSErrors: true });
@@ -402,13 +643,15 @@ for (const browser of BROWSERS) {
           ["signed-out", json(200, { bootstrap_complete: true }), "instance.signed_out"],
           ["not-available", refusal("gateway.core_unavailable", "retryable"), "instance.unavailable"],
         ];
-        for (const colorScheme of ["light", "dark"]) {
-          for (const [state, given, heading] of states) {
-            answer = given;
-            await open({ colorScheme });
-            await page.goto(`${ANSWERED}/`);
-            await title(heading).waitFor();
-            await page.screenshot({ path: `${SHOTS}/${name}-${device}-${colorScheme}-${state}.png` });
+        for (const language of languages) {
+          for (const colorScheme of ["light", "dark"]) {
+            for (const [state, given, heading] of states) {
+              answer = given;
+              await open({ colorScheme, locale: language });
+              await page.goto(`${ANSWERED}/`);
+              await title(heading, language).waitFor();
+              await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-${colorScheme}-${state}.png` });
+            }
           }
         }
       });

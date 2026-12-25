@@ -51,7 +51,7 @@ browsers="$(docker create "${sandbox[@]}" --network "container:${gateway}" --shm
         mkdir -p /tmp/repo/web /tmp/shots
         cp -r /repo/doc /tmp/repo/doc
         cd /tmp/repo/web
-        for each in src browser build.mjs package.json tsconfig.json; do cp -r "/repo/web/$each" .; done
+        for each in src browser build.mjs catalogs.mjs package.json tsconfig.json; do cp -r "/repo/web/$each" .; done
         ln -s /work/node_modules node_modules
         # Chrome takes the certificate by its key: its store is no file one could mount.
         export SPKI="$(openssl x509 -in /run/tls/certificate.pem -noout -pubkey | openssl pkey -pubin -outform DER \

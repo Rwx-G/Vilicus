@@ -256,11 +256,11 @@ fn requests_at_once_are_bounded_and_the_gateway_has_its_place() {
 #[test]
 fn one_address_has_its_share_of_the_places() {
     let begun = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&begun);
+    let counted = Arc::clone(&begun);
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let fake = FakeCore::answering(move |_| {
-        if count.fetch_add(1, Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
+        if counted.fetch_add(1, Ordering::SeqCst) < REQUESTS_OF_ONE_PEER {
             // Until the test is over with them.
             let _ = wait.lock().expect("the wait").recv();
         }

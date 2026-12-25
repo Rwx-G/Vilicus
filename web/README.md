@@ -11,7 +11,12 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/main.ts`, `src/shell.ts` | What the page loads, and the frame around each page |
 | `src/pages.ts` | The pages by their address. The build gives the table to the Gateway |
 | `src/instance.ts` | What a member is told of the state of the instance |
-| `src/text.ts` | Every text |
+| `src/component.ts` | What each component is made from: it follows the language of the page |
+| `src/language.ts` | The languages there are, and the one the page is in |
+| `src/set-language.ts` | Sets it, for the setting of a member. Nothing calls it before sessions exist |
+| `src/text.ts` | `text`, which gives a text by its key, in the language of the page |
+| `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
+| `src/text/message.ts` | What the compiler asks of a catalog |
 | `src/client.css`, `src/index.html` | The colours and the document |
 | `src/api/request.ts` | A request, and the check of its answer |
 | `src/api/client-api.generated.ts` | The requests, answers and errors, printed by `vilicus-proto`. Never edited or formatted by hand |
@@ -19,6 +24,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/api/values.ts` | The forms of the API, made of any other value here alone: ids, instants, 64-bit integers and bytes |
 | `build.mjs` | Writes the bundle, `crates/vilicus-gateway/client/`, which is committed as it is built and never edited. It is in that crate because a shipped crate compiles its own files alone (D102) |
 | `lint.mjs` | What the client may use of the platform and of Lit. The rest is refused, above all the ways from a string to HTML |
+| `catalogs.mjs` | Says what a catalog lacks: a text, a place in it, a form of a number, a mark of French, a translation |
 | `words.mjs` | What a script is made of, to hold the bundle to its sources without the word of esbuild |
 | `LICENSE-LIT.txt` | The licence of Lit, which the package ships |
 | `test/` | The tests that need no browser |
@@ -27,7 +33,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `browser/` | The tests in Chrome and Firefox, against the executable itself |
 | `browser/external/` | Those of external content: hostile records, their attacker, the reverse proxies, and what browsers are known to do |
 | `browser/external-content/` | The hostile content, which the tests of `vilicus-gateway` read too |
-| `check.sh` | The packages, the types, the lint, the tests and the bundle, in the pinned Node image |
+| `check.sh` | The packages, the catalogs, the types, the lint, the tests and the bundle, in the pinned Node image |
 
 After a change of the client, the bundle is written again and committed with it. No Rust build runs Node.
 
@@ -36,6 +42,33 @@ bash web/check.sh --write
 bash web/browser/run.sh <path of vilicus, built for Debian 13>
 bash web/browser/external.sh <path of vilicus> <path of vilicus-testbed>
 ```
+
+## Texts
+
+Whatever a person reads or hears comes from `text("a.key")`. The lint refuses it otherwise, in what `render` and the methods of type `TemplateResult` return, in templates and in what is shown of an element. It catches mistakes and is no proof: what a text is given is followed through the variables of the module, and not into a parameter, a field, what a function returns or another module. A style sheet has a string only for the areas of a grid and the names of fonts, and a value of the script only where a whole rule stands: another style sheet.
+
+A new text goes into both catalogs, under the same key; English is written first, and says what places the text has:
+
+```ts
+"list.shared": "{who:text} shared this list on {when:instant}.",
+"list.lines": { by: "count", cases: { one: "{count:number} line", other: "{count:number} lines" } },
+```
+
+A place is a `text`, a `number` or an `instant`, and the browser's `Intl` writes the last two as the language does. The forms of a number are those of the language: French has a third, `many`, for whole millions. `text("list.lines", { count: 3 })` picks one. A place that is forgotten, in a catalog or in a call, does not compile, and `catalogs.mjs` names it.
+
+An error of the API has its text under its message key. `web/check.sh`, which CI runs, fails as soon as `vilicus-proto` declares one that a catalog does not have.
+
+A component extends `Component`, which writes it again when the language changes. `setLanguage` alone sets the language: `setLanguage("fr")` for the setting of a member, once `isLanguage` holds for what the API gave and before anything of the same answer is shown, and `setLanguage()` for the browser's, once the member signs out. The page says nothing from the moment it asks until its first answer, or for half a second when that takes longer, so that a member whose setting is not the browser's language does not see the other one flash. Whichever answer brings the language ends that silence, with `endSilence` of the shell, and the answers before it do not.
+
+How they are written:
+
+- Plain words, short sentences, no exclamation. Say what happened, then what the person can do. Each text is read alone: it names Vilicus, and not *it*. A request that may have been done says what a second one could do. The same words for the same thing, those of the glossary (`doc/README.md`).
+- French says *tu*, to everybody, and `catalogs.mjs` refuses *vous*. It is warm, and stays sober where something is wrong or at risk. It does not make a word agree with the reader, whose gender it does not know: *Aucune session ouverte*, and not *Tu n'es pas connecté*.
+- French terms: household, *foyer*, but *le réseau de la maison*; member, *membre*; instance, *instance*; passphrase, *phrase secrète*; to sign in, *se connecter*; session, *session*; setup, *configuration*; server, *serveur*.
+- Titles and buttons have a capital on their first word alone, in both languages, and no full stop. A button is a verb, in French in the infinitive.
+- French has a narrow no-break space (`\u202f`) before `;`, `:`, `!` and `?` and inside « », the apostrophe ’, and a no-break space (`\u00a0`) between a number and its noun. `catalogs.mjs` asks for them, and leaves alone a time (10:30), an address and "de 10 à 20". The two spaces are written as escapes, so that they are seen in a review.
+
+## Tests in browsers, types and packages
 
 The browsers are pinned in `browser/Dockerfile`, by version and hash. The tests name the versions too, and fail when the two differ.
 

@@ -19,6 +19,9 @@ export const asking: InstanceView = {
 /** Time between two questions. `[ASSUMPTION]`: no document fixes it. */
 export const AGAIN_MS = 10_000;
 
+/** How long a page that asked says nothing before its first answer. `[ASSUMPTION]`; web/src/client.css has it too. */
+export const SILENCE_MS = 500;
+
 /** The state of the instance, for whoever has no session. */
 export function viewOf(outcome: Outcome<InstanceState>): InstanceView {
   switch (outcome.kind) {
@@ -37,11 +40,15 @@ export function viewOf(outcome: Outcome<InstanceState>): InstanceView {
     case "refused": {
       const { retry_class } = outcome.error;
       const explanation = errorTextKey(outcome.error);
-      if (retry_class === "retryable") {
-        return { title: "instance.unavailable", explanation, again: "by_itself" };
+      switch (retry_class) {
+        case "retryable":
+          return { title: "instance.unavailable", explanation, again: "by_itself" };
+        case "not_retryable":
+          return { title: "instance.failed", explanation, again: "never" };
+        default:
+          // The request only read: nothing could be done twice, and there is nothing to check first.
+          return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
       }
-      const again = retry_class === "not_retryable" ? "never" : "on_demand";
-      return { title: "instance.failed", explanation, again };
     }
     case "no_answer":
       return {

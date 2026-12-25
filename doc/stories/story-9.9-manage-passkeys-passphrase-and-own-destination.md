@@ -5,7 +5,7 @@ story: 9
 status: draft
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-10, FR-56, D71, D33, D106, FR-50, D135, D121]
+implements: [FR-10, FR-56, D71, D33, D106, FR-50, D135, D121, FR-110, D181]
 ---
 
 # Story 9.9: Manage passkeys, passphrase and own destination
@@ -44,6 +44,12 @@ So that I keep control of my authenticators and my alerts without opening a time
 **Then** a step-up bound to that change is required, then a test notification sent to the new destination must be confirmed by the receipt check of Story 8.1 AC4 before it replaces the old one (the push payload carries no token, D135)
 **And** the old destination receives an alert that the destination changed
 
+**AC6 (FR-110, D181)**
+**Given** a signed-in member in their profile
+**When** the member changes their language
+**Then** the page is in it at once, with no step-up, and each other device of the member has it from its next answer that tells who the member is
+**And** a member who signs out sees the browser's language again
+
 **Decision tasks:**
 - [ ] Confirm the FR-50 level for changing one's own destination. Recommended: step-up then a confirmed test notification (Story 8.1 AC4), as FR-50 states, because the destination is where recovery and veto alerts go. Gives up: a member must have a working passkey to fix a broken destination, which recovery covers.
 
@@ -51,9 +57,10 @@ So that I keep control of my authenticators and my alerts without opening a time
 - Story 9.3 (unlock, for the passphrase change)
 - Story 7.6 (action-bound step-up)
 - Story 8.1 (notification stage and test notifications)
+- Story 9.1 (the language of the member)
 
 **References:**
 - `doc/prd.md` FR-10, FR-50, FR-56
 - `doc/key-management.md` section 3
 - `doc/capability-matrix.md` section 1
-- `doc/decisions.md` D33, D71, D106, D124, D135
+- `doc/decisions.md` D33, D71, D106, D124, D135, D181

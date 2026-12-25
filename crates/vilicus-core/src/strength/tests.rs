@@ -349,6 +349,14 @@ fn a_refusal_reaches_the_client_as_a_stable_message_key() {
             format!("error.passphrase.{name}")
         );
         assert_eq!(sent.retry_class, RetryClass::NotRetryable);
+        // Story 7.4: no route sends them yet, so the check of the catalogs does not ask for them.
+        for language in ["en", "fr"] {
+            let catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../web/src/text/{language}.ts"));
+            let catalog = fs::read_to_string(catalog).expect("a catalog");
+            let entry = format!("\n  \"{}\":", sent.message_key.as_str());
+            assert_eq!(catalog.matches(&entry).count(), 1, "{language}: {name}");
+        }
     }
 }
 

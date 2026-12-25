@@ -102,8 +102,9 @@ So that one assertion can never be spent on a different action, a second executi
 | `vilicus-crypto` | The signatures (ES256, RS256) and the key that makes the challenge of a login, both over aws-lc-rs |
 | `vilicus-core`, `passkeys/ceremony` | The steps of the standard. `passkeys/access` is the service: login, logout, registration, step-up. `sessions` and `step_up` hold what is kept in memory |
 | `vilicus-storage`, `core_db` | The name of the instance and the passkeys, among the rows that are authenticated together |
+| `vilicus-core`, `gateway/external` | Who sees the external content of a record |
 | `vilicus-gateway`, `host`, `cookie`, `api` | Whom the Gateway answers for, the cookie, the bodies and the rule on other sites |
-| `web/` | The page of the login, and the element `vilicus-confirm`, which no page of this version loads |
+| `web/` | The page of the login, and `Confirm`, from which each action to confirm makes its element. It shows what the signed bytes say. No page of this version has one |
 | `oracles/webauthn` | The comparison with `webauthn-rs-core` |
 
 **What later stories connect:**
@@ -113,8 +114,9 @@ So that one assertion can never be spent on a different action, a second executi
 | 7.7 | Signs the requests of a session with the key of the device: `Access::session` is where a session is looked up, for every request |
 | 8.2, 8.4, 9.1, 9.9 | `Access::begin_registration` and `finish_registration`, once they know that this person may have a passkey. The routes and pages are theirs |
 | 8.3 | `Access::name_instance`. The Gateway reads the name when it starts, so a new name needs a restart. The operator has to be told that an unnamed instance behind a proxy is reached by a private address alone (R114) |
-| Those with an H action | An implementation of `StepUpAction`, `Access::begin_step_up`, and the element `vilicus-confirm` |
-| Those that suspend or remove a member | `Access::end_sessions_of`, which also stops a login under way. No member has a status yet, so the login does not look at one |
+| Those with an H action | An implementation of `StepUpAction`, `Access::begin_step_up`, and an element made from `Confirm` (`web/README.md`), which reads the parameters of the action and says them |
+| The first with a record that has external content | The place where the Core looks for it, in `crates/vilicus-core/src/gateway.rs`: it says in which partition the record is, and gives the text in NFC. A page then mounts the component of Story 7.5. Which members see such a record of the household is for that story to say |
+| Those that suspend or remove a member | `Access::end_sessions_of`, which also stops a login and a registration under way. It bars no login that comes after: no member has a status yet, so the job that verifies a login has none to look at. Story 9.10 AC5 has it look |
 
 ## Deviations
 
@@ -127,7 +129,7 @@ So that one assertion can never be spent on a different action, a second executi
 
 ## Choices made without the owner
 
-All are in D183, as Proposed. Those that somebody could want otherwise:
+All are in D183. The owner accepted three on 2026-12-25: every authenticator without attestation and always with user verification, the refusal of a passkey that changed, and no lock-out. The rest is Proposed. Those that somebody could want otherwise:
 
 | Choice | Instead of | Why |
 |---|---|---|
@@ -135,12 +137,15 @@ All are in D183, as Proposed. Those that somebody could want otherwise:
 | A passkey that changed its backup eligibility is refused for good | Taking the change, as some libraries do | The standard forbids it; the member is told to register again |
 | Unknown credential ids are refused faster than known ones (R111) | The same work for both | Anybody could keep the writer of `core.db` busy |
 | No limit on failed logins | A lock after some | A stranger could lock the household out |
-| One input of the PRF for the instance | One for each credential | A login has no list to name them in. To be tested with E2 |
-| 16 sessions of a member, 8 requests of a session, 32 KiB and 10 seconds for a body, 30 entries of failures and then one a minute | Other numbers | No document fixes them (`[ASSUMPTION]`) |
+| One input of the PRF for the instance, with a version | One for each credential | A login has no list to name them in, and the version lets it be rotated. To be tested with E2 |
+| External content of a member's own partition alone | That of the household for every member | Nobody has said which members see what, and no record has any yet |
+| 16 sessions of a member, 8 requests of a session, 32 KiB and 10 seconds for a body, 30 entries of failures and then one a minute, of the logins together and of each member | Other numbers | No document fixes them (`[ASSUMPTION]`) |
 
 ## Open points
 
 - Real authenticators, and whether Firefox takes a list of two with them, need hardware.
+- A new login in a browser leaves the session of the cookie it replaces until its 15 minutes without use are over.
+- What somebody else wrote, such as the name of a file, can be made to look like something else where a confirmation shows it. No action has such a text yet; `web/README.md` says it to whoever writes the first.
 - The secret of a session cannot be wiped from the buffers of TLS, HTTP and CBOR (R112).
 - A native Android application has its own form of origin, which is refused today.
 - Each request to the API takes about 43 ms in the Gateway, as before this story. It looks like the delay of small TCP segments; nobody has looked into it.
@@ -172,7 +177,17 @@ The report leaves some things to the callers. Each has a test:
 | The browser is offered what the Core reads, and makes a passkey that needs no list | `passkeys.test.mjs`, "a member registers a passkey" |
 | The client reads one refusal | `every_login_that_is_wrong_reads_the_same_and_is_recorded` |
 
-The rest of the story awaits its review.
+A second review read the whole story at `71fc91ea`: merge, with D183. No way in without a passkey, no action that its member did not sign for, and no change by another site. It closed the findings above and made these:
+
+| Finding | What was done |
+|---|---|
+| M4, a registration that was begun survived the end of the sessions of its member | `48e1cb8f`: it ends with them, wherever it is. The scenario is `a_registration_ends_with_the_sessions_of_its_member` |
+| L8, an input of the PRF that could never change | `3bcdd1a9`: it has a version, and `doc/key-management.md` and D183 say how a rotation goes |
+| L9, strangers kept the refused step-ups of a member out of the audit log | `a47a0f23`: what fails in the session of a member has a bound of its own for each |
+| L10, L14, five changes of the code that no test saw | `ff963715`, `64e8c0f1`: a test for each, and each is seen now |
+| L11, a sign-in that a compromised Gateway turns into a step-up | `3bcdd1a9`: R40 and T120 say it |
+| L12, a confirmation showed what the page said, and not what was signed | `5ef000a2`: the element reads the bytes it hashes |
+| L13, the cookie goes to every port of the name | `3bcdd1a9`: R112 and `packaging/README.md`; Story 8.3 tells the operator |
 
 ## Decision
 
@@ -193,20 +208,22 @@ D183, **Proposed**: passkeys, sessions and step-ups. It amends D124 and D4. New 
 | AC9 | **Pass** | `a_ceremony_on_localhost_or_an_address_is_refused`, `an_instance_without_a_name_has_no_ceremony` |
 | AC10 | **Pass** (Deviations) | `a_request_for_another_name_is_refused_on_every_listener`, `a_request_of_another_site_reaches_no_route`; in browsers, "another origin of the same site changes nothing with the cookie"; the gate `package-gateway` |
 
-**Merged** with the epic at `5c32609b`, as `3e5e345d`. The texts of the pages are not in the catalogs of Story 7.4 yet, which was not in the epic then: whoever merges the two moves them there, in both languages, with the errors of this story.
+**Merged** with the epic at `5c32609b`, as `3e5e345d`; at `47b26416`, with Story 7.4, as `8fc589da`; and at `28ff4707`, with Story 7.5, as `e65502fc`. The texts of this story are in both catalogs. The page says nothing before the answer about the session, which is the one that will bring the language of the member.
 
-**Gates,** from an LF export in the pinned Rust image, on each commit alone that changes more than documents: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (2066 passed and 8 ignored on the last one), the CI unit tests, and the checks of the workspace, the supply chain (with `--vendor`), the packaging, SQLCipher, the wording on hpke, the units, the release gates and the web client. All passed but for one run of the tests on `c34269c4` and one on `a7c214ca`, below. Also `web/check.sh`, the fuzz coverage with the pinned nightly, the four fuzz targets this story touches (five minutes each, no finding), the key memory test, and the oracles for argon2id, hpke, mcp and webauthn. The lockfile of the workspace did not change; that of the new oracle has one advisory, on a crate it names and never compiles, with an exception that says so.
+**External content** (Story 7.5) is asked for in a session, and the Core decides by it (`253b6094`). Refused are who shows no session, one that has ended, also while the record was read, and the record of anybody else, which is told as one that does not exist: `a_route_of_a_session_is_refused_without_one`, `content_is_asked_for_in_a_session_alone`, `nothing_is_looked_for_without_a_session_that_lasts`, `a_session_that_ends_while_the_record_is_read_gets_nothing`, `a_member_sees_what_is_in_their_own_partition_and_nothing_else`. The origin of the content answers under the name of the instance alone too: `content_is_served_under_the_name_of_the_instance_alone`. No module has such a record yet, so the product still gives none and no page shows any.
 
-**Browsers,** by `web/browser/run.sh`: Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1. 148 tests, all pass on `ee2a0c1b`; the commits after it change tests alone.
+**Gates,** from an LF export in the pinned Rust image, on each commit alone that changes more than documents: `cargo fmt`, `clippy -D warnings`, `cargo build`, `cargo test --workspace` (2123 passed and 8 ignored on the last one, `253b6094`), the CI unit tests, and the checks of the workspace, the supply chain (with `--vendor`), the packaging, SQLCipher, the wording on hpke, the units, the release gates and the web client. All passed but for one run of the tests on each of `c34269c4`, `a7c214ca` and `48e1cb8f`, below. `d5ba1be8` and `ed8c26ee` change a browser test and a gate of the VM alone. Also `web/check.sh` and the fuzz coverage with the pinned nightly on the last commit. Before the second review, and not since, as the code they test has not changed: the four fuzz targets this story touches (five minutes each, no finding), the key memory test, and the oracles for argon2id, hpke, mcp and webauthn. The lockfile of the workspace did not change by this story; that of the new oracle has one advisory, on a crate it names and never compiles, with an exception that says so.
 
-**Mutations.** Each check of the verification, the sessions, the step-up, the cookie, the host and the bodies was taken out or bent, and those the review saw survive were tried again. Five survived at first: the session of a spent request, its member, the refusal of unknown passkeys before the writer, and an action whose entry was refused each got the test that was missing (`c13fc2b7`, `c34269c4`, `662ee4fa`, `f689bad0`); the fifth put the same member back, and a mutation that names another is refused.
+**Browsers,** Chrome 159.0.8154.112 and 158.0.8127.107, Firefox 162.0.2 and 161.0.1, with the executable of `253b6094`: `web/browser/run.sh`, 244 tests, all pass; `web/browser/external.sh`, 199 tests, all pass, those of `d5ba1be8`.
 
-**In the Debian 13 VM,** `package-gateway` passed with the package built from `ee2a0c1b`. Its first run failed, and was right: before `vilicus instance create` the Core has no name to read, and the Gateway then refused even to say that the instance is not set up. `ee2a0c1b` has it answer at its address.
+**Mutations.** Each check of the verification, the sessions, the step-up, the cookie, the host and the bodies was taken out or bent, and those the review saw survive were tried again. Five survived at first: the session of a spent request, its member, the refusal of unknown passkeys before the writer, and an action whose entry was refused each got the test that was missing (`c13fc2b7`, `c34269c4`, `662ee4fa`, `f689bad0`); the fifth put the same member back, and a mutation that names another is refused. After the second review: 12 in the Core and the Gateway, with the five it had seen survive, 16 in the reader of the client, and 14 at the way to external content. All are refused.
 
-**Under load:** the tests of the passkeys passed 100 times out of 100, eight at once.
+**In the Debian 13 VM,** `package-gateway` passed with the package built from `d5ba1be8` and the gate of `ed8c26ee`. It had failed twice, and was right the first time: before `vilicus instance create` the Core has no name to read, and the Gateway then refused even to say that the instance is not set up. `ee2a0c1b` has it answer at its address. The second time it still expected a content origin to say "not found" on such an instance, where the name is not known and nothing is served under any.
+
+**Under load:** the tests of the passkeys and of the Gateway's service in the Core, and in the Gateway those of the name, the hosts and the content, passed 100 times out of 100, eight at once.
 
 **Found by the gates on the way:** the key memory test had no reason on record for the raw key of the logins, of which an ordinary use leaves no copy to compare with (`a7c214ca`); the Core itself leaves none. `one_address_has_its_share_of_the_places`, of Story 7.1, failed once on `a7c214ca`: a request of the second device could take the wait of the first. The test now waits until those are taken.
 
-**Seen once, not repaired:** three tests of `audit::tests::end`, which this story does not touch, failed on `c34269c4` while the machine built and ran several other things: the writer of `core.db` had no place in time (`Busy`). They passed 60 times out of 60 afterwards, eight at once.
+**Seen once, not repaired:** three tests of `audit::tests::end`, which this story does not touch, failed on `c34269c4` while the machine built and ran several other things: the writer of `core.db` had no place in time (`Busy`). They passed 60 times out of 60 afterwards, eight at once. `a_connection_that_cannot_be_closed_keeps_its_place`, of the sockets, which this story does not touch either, failed on `48e1cb8f` and then once in 100 runs, eight at once: the Core never asks about as many clients as the test waits for. It wants a look of its own.
 
 **Not run:** the other release gates in the VM; the jobs on GitHub's runners, since nothing was pushed; the check of the key memory test that needs `systemd-coredump` on the host; a real authenticator, Android, Safari.

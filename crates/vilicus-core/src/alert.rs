@@ -23,6 +23,7 @@ use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause, UtcMilli
 use crate::availability::Fault;
 use crate::sockets::PeerUnit;
 
+pub mod acknowledge;
 mod codec;
 pub(crate) mod queue;
 mod waiting;

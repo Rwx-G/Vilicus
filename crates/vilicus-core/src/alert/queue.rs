@@ -200,11 +200,13 @@ pub(crate) fn end(tables: &CoreTables<'_>, over: Over, at: UtcMillis) -> Result<
     Ok(())
 }
 
-/// The members who are told what is for the adults: those who have a passkey (D188).
+/// The members who are told what is for the adults: those who have a passkey (D188), but for the instance admin, whose
+/// account is no member (D189).
 pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
+    let admin = tables.instance_admin()?;
     let mut adults = Vec::new();
     for passkey in tables.passkeys()? {
-        if !adults.contains(&passkey.member) {
+        if Some(passkey.member) != admin && !adults.contains(&passkey.member) {
             adults.push(passkey.member);
         }
     }

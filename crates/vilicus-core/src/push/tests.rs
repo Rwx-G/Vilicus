@@ -1,6 +1,5 @@
 //! Story 8.1: which alerts a push tells of, what is lost when things go wrong (nothing), and what goes out.
 
-use std::slice;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::Poll;
 
@@ -8,6 +7,7 @@ use tokio::runtime::Runtime;
 use vilicus_storage::{AlertDeliveryRow, CoreStore, DeviceRow, PasskeyRow, WipedText, create_core};
 use vilicus_types::{Id, Language, TimeZoneName};
 
+use super::destinations::{Destinations, NewDestination};
 use super::*;
 use crate::alert::{AdultsAlert, Alert};
 use crate::audit::tests::{LONG, PATIENT, Writer, trail_to};
@@ -32,12 +32,20 @@ pub(crate) fn destination(recipient: AlertRecipient, is_second: bool) -> PushDes
         is_second,
         host: if is_second { "two" } else { "one" }.to_owned() + ".example.org",
         port: 443,
-        private_range: None,
         topic: "a-topic".to_owned(),
         token: Some(WipedText::new("a-token".to_owned())),
         language: Language::English,
         confirmed_at: noon(),
         failing_since: None,
+    }
+}
+
+pub(crate) fn private_destination(host: &str) -> PrivateDestinationRow {
+    PrivateDestinationRow {
+        host: host.to_owned(),
+        port: 443,
+        range: "10.0.0.0/24".to_owned(),
+        named_at: noon(),
     }
 }
 
@@ -51,6 +59,7 @@ fn passkey(member: Id) -> PasskeyRow {
         backup_eligible: false,
         backed_up: false,
         registered_at: noon(),
+        signed_in_at: None,
     }
 }
 
@@ -503,13 +512,15 @@ fn a_destination_is_checked() {
         token: token.map(|token| WipedText::new(token.to_owned())),
         ..fine.clone()
     };
-    let private = PushDestinationRow {
-        private_range: Some("10.0.0.0/24".to_owned()),
-        ..topic("short", None)
-    };
-    for good in [&fine, &topic(&"a".repeat(22), None), &private] {
-        assert_eq!(check(good), Ok(()));
+    for good in [&fine, &topic(&"a".repeat(22), None)] {
+        assert_eq!(check(good, &[]), Ok(()));
     }
+    // On the household's own network a short topic is enough, for the very port that was named.
+    let (short, named) = (topic("short", None), private_destination(&fine.host));
+    assert_eq!(check(&short, std::slice::from_ref(&named)), Ok(()));
+    let elsewhere = PrivateDestinationRow { port: 444, ..named };
+    let guessable = Err(DestinationRefused::Guessable);
+    assert_eq!(check(&short, &[elsewhere]), guessable);
     let host = |host: &str| PushDestinationRow {
         host: host.to_owned(),
         ..fine.clone()
@@ -531,37 +542,7 @@ fn a_destination_is_checked() {
         ),
         (host("a.example.org/x"), DestinationRefused::Host),
     ] {
-        assert_eq!(check(&bad), Err(why), "{} {}", bad.host, bad.topic);
-    }
-}
-
-/// The same as the egress proxy takes, which refuses all of the rules for one that is wrong.
-#[test]
-fn the_range_of_a_private_destination_is_checked() {
-    for good in [
-        "10.1.2.0/24",
-        "10.0.0.0/8",
-        "172.31.0.1/32",
-        "192.168.1.0/24",
-        "fd00::/8",
-    ] {
-        assert!(is_private_range(good), "{good}");
-    }
-    for bad in [
-        "10.0.0.0",
-        "10.0.0.0/7",
-        "10.0.0.0/33",
-        "0.0.0.0/0",
-        "172.32.0.0/16",
-        "127.0.0.1/32",
-        "::/0",
-        "::ffff:10.0.0.0/104",
-        "fe80::/64",
-        "a/8",
-        "10.0.0.0/8/8",
-        "",
-    ] {
-        assert!(!is_private_range(bad), "{bad}");
+        assert_eq!(check(&bad, &[]), Err(why), "{} {}", bad.host, bad.topic);
     }
 }
 
@@ -583,6 +564,8 @@ struct State {
     stuck: Vec<String>,
     /// The hosts that were last allowed.
     allowed: Vec<String>,
+    /// Those that were last named as private.
+    named: Vec<String>,
     /// How often some were: once for each look of the stage, and for each test.
     looks: u32,
     /// How many answers were given.
@@ -614,10 +597,15 @@ impl Servers {
 }
 
 impl Transport for Servers {
-    async fn allow(&self, destinations: &[PushDestinationRow]) -> bool {
+    async fn allow(
+        &self,
+        destinations: &[PushDestinationRow],
+        named: &[PrivateDestinationRow],
+    ) -> bool {
         let hosts = destinations.iter().map(|one| one.host.clone());
         let mut state = self.state();
         state.allowed = hosts.collect();
+        state.named = named.iter().map(|one| one.host.clone()).collect();
         state.looks += 1;
         true
     }
@@ -741,6 +729,34 @@ fn until(is_so: impl Fn() -> bool) {
         assert!(std::time::Instant::now() < deadline, "in time");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Story 11.7: the instance admin has an account of their own, which receives nothing of what is for the adults.
+#[test]
+fn the_instance_admin_is_no_adult() {
+    let mut store = store("push-admin-account");
+    within(&mut store, |tables| {
+        for member in [ella(), noe()] {
+            tables.insert_passkey(&passkey(member))?;
+        }
+        let admin = vilicus_storage::AdministratorRow::new(ella(), noon());
+        assert!(tables.insert_administrator(&admin)?);
+        assert_eq!(queue::adults(tables)?, [noe()]);
+        Ok(())
+    });
+}
+
+/// Story 11.7: what is named is in force from the next look on, a push server there or not.
+#[test]
+fn what_is_named_is_let_through() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    let named = private_destination("push.home.arpa");
+    let core_db = core.core_db.get().expect("open");
+    let store =
+        core_db.private_destinations(move |tables, _| tables.set_private_destination(&named));
+    core.runtime.block_on(store).expect("stored");
+    until(|| servers.state().named == ["push.home.arpa"]);
 }
 
 /// AC1, AC9: a push is the text of its severity and a reference that no other push has.
@@ -938,8 +954,8 @@ fn a_destination_is_kept_once_its_test_was_seen() {
     };
     assert_eq!(confirm(wrong), Err(NotConfirmed::WrongReference));
     let stored = || {
-        let stored = core.core_db.get().expect("open").push_destinations();
-        core.runtime.block_on(stored).expect("read")
+        let reach = core.core_db.get().expect("open").reach();
+        core.runtime.block_on(reach).expect("read").0
     };
     assert!(stored().is_empty());
     assert_eq!(confirm(&reference.to_lowercase()), Ok(()));
@@ -1023,56 +1039,6 @@ fn the_end_of_a_push_is_stored_once_it_can_be() {
     assert_eq!(servers.asked("one.example.org").len(), 1);
 }
 
-/// Review of Story 8.1, L-2: naming the server of others as a private one, or theirs as a public one, changes nothing
-/// for them, and is not sent.
-#[test]
-fn a_test_does_not_cut_off_the_server_of_others() {
-    let theirs = destination(ADMIN, false);
-    let mine = PushDestinationRow {
-        recipient: AlertRecipient::Member(ella()),
-        private_range: Some("10.0.0.0/24".to_owned()),
-        ..theirs.clone()
-    };
-    assert!(is_otherwise_in_use(slice::from_ref(&theirs), &mine));
-    assert!(is_otherwise_in_use(slice::from_ref(&mine), &theirs));
-    let of_same = PushDestinationRow {
-        private_range: None,
-        ..mine.clone()
-    };
-    let elsewhere = PushDestinationRow {
-        port: 8443,
-        ..mine.clone()
-    };
-    let replaced = PushDestinationRow {
-        private_range: mine.private_range.clone(),
-        ..theirs.clone()
-    };
-    for fine in [of_same, elsewhere, replaced] {
-        assert!(!is_otherwise_in_use(slice::from_ref(&theirs), &fine));
-    }
-
-    let servers = Servers::default();
-    let core = Core::start(&files(slice::from_ref(&theirs)), &servers);
-    let tested = core.runtime.block_on(core.stage.test(mine.clone()));
-    assert_eq!(tested, Err(NotConfirmed::OtherwiseInUse));
-    assert!(servers.asked("one.example.org").is_empty());
-
-    // Theirs came between the test and its confirmation.
-    let servers = Servers::default();
-    let core = Core::start(&files(&[]), &servers);
-    assert_eq!(core.runtime.block_on(core.stage.test(mine.clone())), Ok(()));
-    let core_db = core.core_db.get().expect("open");
-    let stored = core_db.confirm_push_destination(theirs);
-    core.runtime.block_on(stored).expect("stored");
-    servers.wait_looks();
-    assert_eq!(servers.state().allowed.len(), 1, "theirs alone");
-    let body = servers.asked("one.example.org").remove(0);
-    let reference = body.split(['(', ')']).nth(1).expect("a reference");
-    let confirmed = core.stage.confirm(mine.recipient, false, reference);
-    let confirmed = core.runtime.block_on(confirmed);
-    assert_eq!(confirmed, Err(NotConfirmed::OtherwiseInUse));
-}
-
 /// A destination that is confirmed while the stage gathers what may be reached is among it, as a test or as stored.
 #[test]
 fn a_destination_that_is_confirmed_stays_allowed() {
@@ -1100,6 +1066,43 @@ fn a_destination_that_is_confirmed_stays_allowed() {
         }
     });
     assert_eq!(servers.state().allowed, ["one.example.org"]);
+}
+
+/// Whoever serves the requests of a member has the stage once it runs, and is told so until then.
+#[test]
+fn a_destination_is_given_by_whoever_serves_a_member() {
+    let servers = Servers::default();
+    let core = Core::start(&files(&[]), &servers);
+    let destinations = Destinations::default();
+    let served = destinations.clone();
+    let new = |is_second| NewDestination {
+        recipient: ADMIN,
+        is_second,
+        host: "two.example.org".to_owned(),
+        port: 8443,
+        topic: "a-topic".to_owned(),
+        token: Some(WipedText::new("a-token".to_owned())),
+        language: Language::French,
+    };
+    let test = || core.runtime.block_on(served.test(new(true)));
+    let confirm = |typed: &str| core.runtime.block_on(served.confirm(ADMIN, true, typed));
+    assert_eq!(test(), Err(NotConfirmed::NotSent));
+    assert_eq!(confirm("22222222"), Err(NotConfirmed::NoTest));
+
+    destinations.are_of(&core.stage);
+    assert_eq!(test(), Ok(()));
+    let body = servers.asked("two.example.org").remove(0);
+    let reference = body.split(['(', ')']).nth(1).expect("a reference");
+    assert_eq!(confirm(reference), Ok(()));
+    let core_db = core.core_db.get().expect("open");
+    let (stored, _) = core.runtime.block_on(core_db.reach()).expect("read");
+    let expected = PushDestinationRow {
+        port: 8443,
+        language: Language::French,
+        confirmed_at: noon(),
+        ..destination(ADMIN, true)
+    };
+    assert_eq!(stored, [expected]);
 }
 
 /// A stage that was told to stop begins nothing more.

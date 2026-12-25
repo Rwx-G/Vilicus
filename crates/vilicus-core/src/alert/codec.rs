@@ -7,11 +7,13 @@ use core::fmt;
 use vilicus_module_api::is_identifier;
 use vilicus_storage::{Acknowledger, MigrationTrack};
 use vilicus_types::{
-    AlertAudience, AvailabilityState, Id, ModuleName, Partition, SuspensionCause, UtcMillis,
+    AlertAudience, AvailabilityState, Id, InstanceName, ModuleName, Partition, SuspensionCause,
+    UtcMillis,
 };
 
 use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck, SocketName};
 use crate::availability::Fault;
+use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
 
 /// What an alert may carry.
@@ -37,11 +39,14 @@ macro_rules! displayed {
 }
 
 displayed! {
+    u16: |text| text.parse().ok();
     u32: |text| text.parse().ok();
     u64: |text| text.parse().ok();
     i64: |text| text.parse().ok();
     Id: |text| Id::parse(text).ok();
     UtcMillis: |text| text.parse().ok();
+    InstanceName: InstanceName::new;
+    PrivateRange: PrivateRange::parse;
     ModuleName: |text| ModuleName::parse(text).ok();
     AvailabilityState: |text| AvailabilityState::ALL.iter().copied().find(|state| state.as_str() == text);
     SuspensionCause: |text| SuspensionCause::ALL.iter().copied().find(|cause| cause.as_str() == text);
@@ -219,6 +224,8 @@ stored! {
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
         CertificateExpiring = "certificate_expiring" { not_after },
+        PrivateDestinationNamed = "private_destination_named" { host, port, range },
+        PrivateDestinationRemoved = "private_destination_removed" { host, port },
     }
 }
 

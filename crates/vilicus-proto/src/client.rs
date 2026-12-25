@@ -621,6 +621,51 @@ client_type! {
 }
 
 client_type! {
+    /// A host of the household's own network that the server is to be let reach.
+    DestinationToName {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// The private range its addresses must fall in, as the first address of it, `/` and its length. A name that
+        /// leads anywhere else is refused as the server connects.
+        range: String,
+    }
+}
+
+client_type! {
+    /// A private destination that is to be taken back.
+    DestinationToRemove {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// A private destination that is in force.
+    NamedDestination {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// The private range its addresses must fall in.
+        range: String,
+        /// When it was named.
+        named_at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// Every private destination that is in force.
+    NamedDestinations {
+        /// They are in the order they were named.
+        destinations: Vec<NamedDestination>,
+    }
+}
+
+client_type! {
     /// Where the links of external content lead. Nothing in the frame of the content can be followed (D139).
     ExternalLinks {
         /// The links that go somewhere, in the order of the content.

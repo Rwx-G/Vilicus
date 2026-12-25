@@ -49,29 +49,16 @@ export const ALLOWED = {
     "close", "code", "codePointAt", "composedPath", "counter", "createObjectStore", "create", "credentials", "ctrlKey", "data",
     "decode", "define", "delete", "device", "digest", "disconnect", "dispatchEvent", "documentElement", "done",
     "encode", "entries", "error", "every", "exec", "exportKey", "filter", "find", "focus", "format", "from",
-    "fromBase64", "fromHex", "generateKey", "get", "getReader", "groups", "has", "hasOwn", "headers", "hidden", "host",
-    "hostname", "href", "id", "includes", "index", "instance", "isArray", "isConnected", "join", "json", "key", "kind",
-    "lang", "length", "links", "locks", "login", "map", "mark", "matchAll", "metaKey", "method", "name", "next",
-    "nonce", "now", "objectStore", "observe", "ok", "open", "origin", "padStart", "page", "parse", "password", "path",
-    "pathname", "persist", "pop", "port", "postMessage", "preventDefault", "privateKey", "publicKey", "push",
-    "pushState", "put", "querySelector", "querySelectorAll", "random", "randomUUID", "rawId", "read", "reason", "reload",
-    "removeEventListener", "replaceAll", "request", "response", "result", "select", "sessionId", "set", "setBigUint64",
-    "setUint32", "shadowRoot", "shiftKey", "sign", "signal", "signature", "size", "slice", "some", "split",
-    "startsWith", "state", "stepUp", "storage", "stringify", "subtle", "target", "test", "timeout", "title", "toBase64",
-    "toISOString", "toString", "toUpperCase", "transaction", "trim", "userHandle", "username", "value", "version",
-    "writeText",
+    "fromBase64", "fromHex", "generateKey", "get", "getReader", "groups", "has", "hasOwn", "headers", "hidden", "host", "hostname", "href", "id", "includes", "index", "instance", "isArray", "isConnected", "join", "json", "key", "kind", "lang", "length", "links", "locks", "login", "map", "mark", "matchAll", "metaKey", "method", "name", "next", "nonce", "now", "objectStore", "observe", "ok", "open", "origin", "padStart", "page", "parse", "password", "path", "pathname", "persist", "pop", "port", "postMessage", "preventDefault", "privateKey", "publicKey", "push", "pushState", "put", "querySelector", "querySelectorAll", "random", "randomUUID", "range", "rawId", "read", "reason", "reload", "removeEventListener", "replaceAll", "request", "response", "result", "select", "sessionId", "set", "setBigUint64", "setUint32", "shadowRoot", "shiftKey", "sign", "signal", "signature", "size", "slice", "some", "split", "startsWith", "state", "stepUp", "storage", "stringify", "subtle", "target", "test", "timeout", "title", "toBase64", "toISOString", "toString", "toUpperCase", "transaction", "trim", "userHandle", "username", "value", "version", "writeText",
   ],
   /** In a template of Lit. */
   elements: [
     "a", "bdi", "button", "code", "details", "div", "fieldset", "form", "h1", "h2", "header", "iframe", "img",
     "input", "label", "legend", "li", "main", "ol", "p", "picture", "source", "span", "strong", "summary", "ul",
-    "vilicus-setup-admin", "vilicus-setup-check", "vilicus-setup-code", "vilicus-setup-name", "vilicus-setup-secret",
+    "vilicus-confirm-private-destination", "vilicus-confirm-private-destination-removal", "vilicus-foreign-text", "vilicus-private-place", "vilicus-setup-admin", "vilicus-setup-check", "vilicus-setup-code", "vilicus-setup-name", "vilicus-setup-secret",
   ],
   attributes: [
-    ".chosen", "?checked", "?disabled", "@change", "@chosen", "@click", "@input", "@kept", "@made", "@named", "@opened", "@renaming",
-    "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize", "autocomplete", "class", "dir", "for",
-    "height", "href", "id", "media", "name", "required", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title",
-    "translate", "type", "width",
+    ".asked", ".chosen", ".foreign", ".place", "?checked", "?disabled", "@change", "@chosen", "@click", "@input", "@kept", "@made", "@named", "@opened", "@renaming", "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize", "autocomplete", "class", "dir", "for", "height", "href", "id", "media", "name", "required", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title", "translate", "type", "width",
   ],
 };
 

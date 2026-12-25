@@ -78,6 +78,17 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),
         AdultsAlert::CertificateExpiring { not_after: noon() }.into(),
+        AdultsAlert::PrivateDestinationNamed {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 8443,
+            range: PrivateRange::parse("fd00:1::/64").expect("a range"),
+        }
+        .into(),
+        AdultsAlert::PrivateDestinationRemoved {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 443,
+        }
+        .into(),
         InstanceAdminAlert::NewerThanCode {
             module: module.clone(),
             partition: Partition::Home,

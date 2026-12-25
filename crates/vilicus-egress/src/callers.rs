@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use vilicus_peer::identity::{ControlGroup, UnitCgroups};
 use vilicus_peer::thread::SocketThread;
 use vilicus_peer::{ExpectedUnit, PeerUnit};
+use vilicus_proto::egress::EgressRefusal;
 
 use crate::proxy::Proxy;
 use crate::rules::{Caller, Rules};
@@ -180,6 +181,11 @@ impl Callers {
             self.serving.insert(caller.unit, serving);
         }
         Ok(())
+    }
+
+    /// Whom the proxy refused since this was last asked.
+    pub(crate) fn take_refusals(&self) -> Vec<EgressRefusal> {
+        self.proxy.take_refusals()
     }
 
     /// Whether every caller's socket is accepted on. New rules serve one that is not again.

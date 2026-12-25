@@ -107,6 +107,10 @@ enum Asked {
     RemoveDevice {
         device: Id,
     },
+    /// Makes a member the instance admin.
+    MakeAdmin {
+        member: Id,
+    },
     /// The record `id` changed, which `reader` alone may read. No module of the product announces a change yet.
     Announce {
         id: Id,
@@ -268,6 +272,10 @@ impl Test {
                 paired.await?.to_string().into()
             }
             Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
+            Asked::MakeAdmin { member } => {
+                self.access.make_admin_for_tests(member).await?;
+                Value::Null
+            }
             Asked::Announce { id, reader } => {
                 let readers: Readers = Arc::new(move |member| member == reader);
                 self.access.announce(id, &readers);

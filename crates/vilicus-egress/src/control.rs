@@ -225,6 +225,7 @@ impl Governed<'_> {
                 }
                 Ok(answer)
             }
+            EgressRequest::Refusals => Ok(Ok(EgressReply::Refused(self.0.take_refusals()))),
         }
     }
 }

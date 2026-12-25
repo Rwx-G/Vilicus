@@ -2,6 +2,7 @@
 //! which may name what a client sent. The compiler refuses an error that has no code here.
 
 use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_types::{ClientFacingError, ErrorCode};
 
 use crate::alert::Intruder;
@@ -26,6 +27,14 @@ pub(crate) const MALFORMED_EVENT: AuditOutcome = failed("event.malformed");
 
 /// Of a notification that waits for the next one.
 pub(crate) const NOTIFICATION_CAP: AuditOutcome = refused("notification.cap");
+
+/// Of a connection that the egress proxy did not open.
+pub(crate) fn of_egress(reason: EgressRefusalReason) -> AuditOutcome {
+    refused(match reason {
+        EgressRefusalReason::NotAllowed => "egress.not_allowed",
+        EgressRefusalReason::Address => "egress.address_refused",
+    })
+}
 
 /// Of a command of the CLI that gave no result.
 pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {

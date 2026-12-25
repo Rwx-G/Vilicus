@@ -56,7 +56,7 @@ pub enum MemberKeyRefused {
     /// to be told.
     Tampering {
         /// The alert for every adult.
-        alert: AdultsAlert,
+        alert: Box<AdultsAlert>,
         /// What failed.
         error: KeyError,
     },
@@ -108,7 +108,7 @@ impl MemberKeyRefused {
 
     fn tampering(member: Id, check: MemberKeyCheck, error: KeyError) -> Self {
         Self::Tampering {
-            alert: AdultsAlert::MemberKeyRefused { member, check },
+            alert: Box::new(AdultsAlert::MemberKeyRefused { member, check }),
             error,
         }
     }

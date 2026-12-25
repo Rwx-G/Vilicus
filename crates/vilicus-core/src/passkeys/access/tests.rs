@@ -8,6 +8,7 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPai
 mod devices;
 mod finishing;
 mod first;
+mod private_destinations;
 mod requests;
 mod streams;
 

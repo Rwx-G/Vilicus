@@ -11,10 +11,11 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
-    NewAdministrator, NewName, NewPasskey, ReachedName, RetypedGroups, SessionId, SessionProof,
-    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, StepUp, StepUpResult,
-    base64url, from_base64url,
+    CertificateFinding, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState,
+    LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations, NewAdministrator, NewName,
+    NewPasskey, ReachedName, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode,
+    SetupEnd, SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, base64url,
+    from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -132,6 +133,12 @@ pub enum SessionRequest {
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
     /// the client may read it: that is for the Core to find out, by the session.
     ExternalContent(Id),
+    /// The private destinations, for the instance admin.
+    PrivateDestinations,
+    /// The naming of a private destination, which waits for its confirmation then.
+    NameDestination(DestinationToName),
+    /// The removal of one, which waits in the same way.
+    RemoveDestination(DestinationToRemove),
 }
 
 impl RequestBody for SessionRequest {
@@ -142,10 +149,14 @@ impl RequestBody for SessionRequest {
             | Self::Changes
             | Self::ProofChallenge
             | Self::BeginBackupSecret
-            | Self::ExternalContent(_) => false,
-            Self::Prove(_) | Self::Logout(_) | Self::StepUp(_) | Self::ConfirmBackupSecret(_) => {
-                true
-            }
+            | Self::ExternalContent(_)
+            | Self::PrivateDestinations => false,
+            Self::Prove(_)
+            | Self::Logout(_)
+            | Self::StepUp(_)
+            | Self::NameDestination(_)
+            | Self::RemoveDestination(_)
+            | Self::ConfirmBackupSecret(_) => true,
         }
     }
 }
@@ -165,6 +176,9 @@ impl Wire for SessionRequest {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
+            Self::PrivateDestinations => Cbor::from("private_destinations"),
+            Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
+            Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
         }
     }
 
@@ -184,6 +198,13 @@ impl Wire for SessionRequest {
                 RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmBackupSecret)
             }
             "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
+            "private_destinations" => read.no_payload(TYPE).map(|()| Self::PrivateDestinations),
+            "name_destination" => {
+                DestinationToName::from_cbor(read.payload(TYPE)?).map(Self::NameDestination)
+            }
+            "remove_destination" => {
+                DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -544,6 +565,10 @@ pub enum GatewayReply {
     TicketedContent(TicketedContent),
     /// To [`GatewayRequest::FramedContent`].
     ExternalContent(ExternalContent),
+    /// To [`SessionRequest::PrivateDestinations`].
+    PrivateDestinations(NamedDestinations),
+    /// To a [`SessionRequest`] that waits for its confirmation from now on.
+    ToConfirm(StepUpPrompt),
 }
 
 /// A session that was just opened.
@@ -642,6 +667,8 @@ impl GatewayReply {
             | Self::StepUp(_)
             | Self::SecretShown(_)
             | Self::BackupSecretKept(_)
+            | Self::PrivateDestinations(_)
+            | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
         }
@@ -675,6 +702,10 @@ impl Wire for GatewayReply {
             Self::SecretShown(shown) => wire::tagged("secret_shown", shown.to_cbor()),
             Self::BackupSecretKept(state) => wire::tagged("backup_secret_kept", state.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
+            Self::PrivateDestinations(named) => {
+                wire::tagged("private_destinations", named.to_cbor())
+            }
+            Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
 
@@ -705,6 +736,10 @@ impl Wire for GatewayReply {
             "secret_shown" => ShownSecret::from_cbor(payload).map(Self::SecretShown),
             "backup_secret_kept" => SessionState::from_cbor(payload).map(Self::BackupSecretKept),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
+            "private_destinations" => {
+                NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
+            }
+            "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -897,7 +932,9 @@ impl Wire for TemporaryCertificate {
 mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
-    use crate::client::{Changed, ChangedRecord, ServerStep, SetupName, SetupStep, sample};
+    use crate::client::{
+        Changed, ChangedRecord, NamedDestination, ServerStep, SetupName, SetupStep, sample,
+    };
     use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
@@ -982,6 +1019,9 @@ mod tests {
             SessionRequest::BeginBackupSecret,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::ExternalContent(sample::id()),
+            SessionRequest::PrivateDestinations,
+            SessionRequest::NameDestination(sample::destination_to_name()),
+            SessionRequest::RemoveDestination(sample::destination_to_remove()),
         ]
         .map(|request| GatewayRequest::InSession {
             signed: SignedRequest {
@@ -1013,11 +1053,14 @@ mod tests {
                     | SessionRequest::Changes
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
-                    | SessionRequest::ExternalContent(_) => false,
+                    | SessionRequest::ExternalContent(_)
+                    | SessionRequest::PrivateDestinations => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
                     | SessionRequest::ConfirmBackupSecret(_)
-                    | SessionRequest::StepUp(_) => true,
+                    | SessionRequest::StepUp(_)
+                    | SessionRequest::NameDestination(_)
+                    | SessionRequest::RemoveDestination(_) => true,
                 },
             };
             assert_eq!(request.writes(), writes);
@@ -1224,6 +1267,21 @@ mod tests {
             }),
             GatewayReply::LoggedOut(LogoutScope::ThisSession),
             GatewayReply::StepUp(StepUpResult::Done),
+            GatewayReply::PrivateDestinations(NamedDestinations {
+                destinations: vec![NamedDestination {
+                    host: "push.home.arpa".to_owned(),
+                    port: 8443,
+                    range: "10.0.0.0/24".to_owned(),
+                    named_at: UtcMillis::UNIX_EPOCH,
+                }],
+            }),
+            GatewayReply::ToConfirm(StepUpPrompt {
+                request_id: ByteString(vec![6; 16]),
+                request: ByteString(vec![0xa0]),
+                challenge: ByteString(vec![2; 32]),
+                rp_id: "home.example.org".into(),
+                timeout_seconds: 300,
+            }),
         ]);
         replies.extend([false, true].map(|is_cut| GatewayReply::ExternalContent(content(is_cut))));
         replies

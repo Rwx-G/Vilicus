@@ -9,7 +9,8 @@
 //!
 //! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
 //! number, a member of a closed set, or a name written in the code of a registered module, which
-//! [`DeclaredName`] takes from the declaration itself. The queue stores those ([`Alert`] writes and
+//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination,
+//! which the instance admin confirmed with a passkey. The queue stores those ([`Alert`] writes and
 //! reads them), and whoever delivers an alert writes its text from them.
 //!
 //! An alert is raised with [`Alerts::raise`], which neither waits nor fails.
@@ -18,9 +19,10 @@ use core::fmt;
 
 use vilicus_module_api::{Consumer, ModuleDeclaration};
 use vilicus_storage::{Acknowledger, MigrationTrack, ModuleFile, Partition};
-use vilicus_types::{AvailabilityState, Id, ModuleName, SuspensionCause, UtcMillis};
+use vilicus_types::{AvailabilityState, Id, InstanceName, ModuleName, SuspensionCause, UtcMillis};
 
 use crate::availability::Fault;
+use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
 
 pub mod acknowledge;
@@ -198,6 +200,22 @@ pub enum AdultsAlert {
         /// When it ends.
         not_after: UtcMillis,
     },
+    /// The instance admin let the Core reach a host of the household's own network (Story 11.7).
+    PrivateDestinationNamed {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+        /// The range its addresses must fall in.
+        range: PrivateRange,
+    },
+    /// The instance admin took one back.
+    PrivateDestinationRemoved {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -245,6 +263,16 @@ impl fmt::Display for AdultsAlert {
             Self::CertificateExpiring { not_after } => write!(
                 formatter,
                 "the certificate of the instance ends at {not_after}: browsers refuse the instance after it"
+            ),
+            Self::PrivateDestinationNamed { host, port, range } => write!(
+                formatter,
+                "the instance admin let the Core reach {host}, port {port}, at the addresses of {range} on \
+                 the household's own network"
+            ),
+            Self::PrivateDestinationRemoved { host, port } => write!(
+                formatter,
+                "the instance admin no longer lets the Core reach {host}, port {port}: a push server there \
+                 gets nothing any more"
             ),
         }
     }

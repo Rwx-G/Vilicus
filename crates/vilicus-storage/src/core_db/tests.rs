@@ -615,6 +615,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_passkey(&passkey(1))?);
         assert!(tables.insert_device(&device(1))?);
         tables.set_push_destination(&push_destination(1))?;
+        tables.set_private_destination(&private_destination("10.0.0.0/24"))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -648,6 +649,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         tables.set_push_destination(&push_destination(2))?;
+        tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -872,13 +874,7 @@ fn passkey(number: u8) -> PasskeyRow {
 }
 
 fn administrator(number: u8) -> AdministratorRow {
-    AdministratorRow {
-        member: subject(number),
-        made_at: at(i64::from(number)),
-        recovery_code: None,
-        destination_at: None,
-        backup_key: None,
-    }
+    AdministratorRow::new(subject(number), at(i64::from(number)))
 }
 
 /// Story 8.4: there is one administrator, and who comes second takes no place.
@@ -887,9 +883,11 @@ fn the_instance_has_one_administrator() {
     let (dir, mut store) = created("core-administrator");
     within(&mut store, |tables| {
         assert_eq!(tables.administrator()?, None);
+        assert_eq!(tables.instance_admin()?, None);
         assert!(tables.set_recovery_code(&[1; 66], at(1)).is_err());
         assert!(tables.insert_administrator(&administrator(1))?);
         assert!(!tables.insert_administrator(&administrator(2))?);
+        assert_eq!(tables.instance_admin()?, Some(subject(1)));
         Ok(())
     });
     let mut expected = administrator(1);
@@ -1033,7 +1031,6 @@ fn push_destination(number: u8) -> PushDestinationRow {
         is_second: false,
         host: "push.example.org".to_owned(),
         port: 443,
-        private_range: None,
         topic: format!("topic-{number}"),
         token: Some(WipedText::new(format!("token-{number}"))),
         language: Language::French,
@@ -1048,7 +1045,6 @@ fn a_destination_takes_the_place_of_the_one_before() {
     let (dir, mut store) = created("core-destinations");
     let member = PushDestinationRow {
         recipient: AlertRecipient::Member(subject(1)),
-        private_range: Some("10.0.0.0/24".to_owned()),
         token: None,
         language: Language::English,
         failing_since: Some(at(7)),
@@ -1072,6 +1068,41 @@ fn a_destination_takes_the_place_of_the_one_before() {
         assert!(tables.remove_push_destination(member.recipient, false)?);
         assert!(!tables.remove_push_destination(member.recipient, false)?);
         assert_eq!(tables.push_destinations()?, kept[1..]);
+        Ok(())
+    });
+}
+
+fn private_destination(range: &str) -> PrivateDestinationRow {
+    PrivateDestinationRow {
+        host: "push.home.arpa".to_owned(),
+        port: 8443,
+        range: range.to_owned(),
+        named_at: at(1),
+    }
+}
+
+/// Story 11.7: a host and port have one range, the last one named.
+#[test]
+fn a_private_destination_has_one_range() {
+    let (dir, mut store) = created("core-private");
+    let other_port = PrivateDestinationRow {
+        port: 443,
+        ..private_destination("10.0.0.0/24")
+    };
+    let last = private_destination("fd00::/64");
+    within(&mut store, |tables| {
+        for one in [&private_destination("10.0.0.0/24"), &other_port, &last] {
+            tables.set_private_destination(one)?;
+        }
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.private_destinations()?, [other_port.clone(), last]);
+        assert!(tables.remove_private_destination("push.home.arpa", 8443)?);
+        assert!(!tables.remove_private_destination("push.home.arpa", 8443)?);
+        assert_eq!(tables.private_destinations()?, [other_port]);
         Ok(())
     });
 }

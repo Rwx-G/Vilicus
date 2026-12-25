@@ -59,7 +59,7 @@ use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
-use vilicus_storage::{AdministratorRow, CoreTables, DeviceRow, PasskeyRow};
+use vilicus_storage::{AdministratorRow, AlertRecipient, CoreTables, DeviceRow, PasskeyRow};
 use vilicus_types::{
     ActionName, CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName,
     PASSKEY_PROMPT_TIMEOUT, SESSION_PROOF, Tier, UtcMillis,
@@ -83,6 +83,7 @@ use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry};
 use crate::execution::BlockingPool;
 use crate::log;
+use crate::push::destinations::Destinations;
 
 use finishing::Finishing;
 
@@ -303,6 +304,7 @@ struct Shared {
     state: Mutex<State>,
     /// Held while the first passkey is stored, and while its registration begins.
     first: tokio::sync::Mutex<()>,
+    destinations: Destinations,
 }
 
 /// The logins, the sessions and the step-ups of the Core. Each clone is the same one.
@@ -460,6 +462,7 @@ impl Access {
             pool,
             known: tokio::sync::Mutex::default(),
             first: tokio::sync::Mutex::default(),
+            destinations: Destinations::default(),
             state: Mutex::new(State {
                 key: None,
                 spent: VecDeque::new(),
@@ -487,6 +490,29 @@ impl Access {
 
     fn core_db(&self) -> Result<&CoreDb, ApiError> {
         self.0.core_db.get().ok_or(ApiError::StorageUnavailable)
+    }
+
+    /// Where a destination for notifications is tested and confirmed.
+    pub fn destinations(&self) -> &Destinations {
+        &self.0.destinations
+    }
+
+    /// Whom the notifications for `by` are addressed to: the instance admin has a destination of their own.
+    pub async fn recipient(&self, by: &Admitted) -> Result<AlertRecipient, ApiError> {
+        let member = by.member;
+        let core_db = self.0.core_db.get().ok_or(ApiError::StorageUnavailable)?;
+        let is_admin = core_db.passkeys(move |tables| Ok(tables.instance_admin()? == Some(member)));
+        let is_admin = is_admin.await.map_err(|_| ApiError::StorageUnavailable)?;
+        Ok(if is_admin {
+            AlertRecipient::InstanceAdmin
+        } else {
+            AlertRecipient::Member(member)
+        })
+    }
+
+    /// `core.db`, for an action that a member confirms here.
+    pub(crate) fn core_db_opening(&self) -> Arc<Opening> {
+        Arc::clone(&self.0.core_db)
     }
 
     /// What the file has, read once. Whoever writes the file holds this until it changed here too.
@@ -1136,13 +1162,7 @@ impl Access {
         let key = key.ok_or_else(|| Failed::new(ApiError::DeviceRefused))?;
         let owed = first.hold.entry(MAKE_ADMINISTRATOR, &begun.member).await;
         Ok(WithFirst {
-            administrator: AdministratorRow {
-                member: begun.member,
-                made_at: at,
-                recovery_code: None,
-                destination_at: None,
-                backup_key: None,
-            },
+            administrator: AdministratorRow::new(begun.member, at),
             device: DeviceRow {
                 id: device,
                 member: begun.member,

@@ -69,7 +69,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// administrator (D185). An older device key may be one that was removed since (D184).
 /// An older destination would have the alerts pushed where nobody reads them any more (D188). With an older private
 /// destination the Core would reach a host of the household that was taken back since, and with another instance admin
-/// somebody else would name one (D189).
+/// somebody else would name one (D189). An older remote audit sink would have the places of the log sent to somebody who
+/// was given up, and the one that is meant left without them (D192).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -92,6 +93,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("push_destinations", "SELECT * FROM push_destinations"),
     ("instance_admin", "SELECT * FROM instance_admin"),
     ("private_destinations", "SELECT * FROM private_destinations"),
+    ("audit_sink", "SELECT * FROM audit_sink"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -265,6 +267,19 @@ const SCHEMA: &str = "
         port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
         address_range TEXT NOT NULL,
         named_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE audit_sink (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        path TEXT NOT NULL,
+        set_at INTEGER NOT NULL,
+        taken BLOB CHECK (length(taken) = 16),
+        taken_at INTEGER,
+        failing_since INTEGER,
+        is_told INTEGER NOT NULL CHECK (is_told IN (0, 1)),
+        CHECK ((taken IS NULL) = (taken_at IS NULL)),
+        CHECK (is_told = 0 OR failing_since IS NOT NULL)
     ) STRICT;
     CREATE TABLE alert_pushes (
         alert INTEGER NOT NULL,
@@ -644,6 +659,38 @@ pub struct PrivateDestinationRow {
     pub range: String,
     /// When it was named, on the wall clock.
     pub named_at: UtcMillis,
+}
+
+/// The remote audit sink (D192), and how the sending to it goes. Whoever knows the path may be able to send there too,
+/// so `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuditSinkRow {
+    /// The name of its server.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// The path of its URL.
+    pub path: String,
+    /// When it was set, on the wall clock.
+    pub set_at: UtcMillis,
+    /// The last record it said it took, and when.
+    pub taken: Option<(Id, UtcMillis)>,
+    /// Since when it takes none.
+    pub failing_since: Option<UtcMillis>,
+    /// Whether the adults were told of that.
+    pub is_told: bool,
+}
+
+impl std::fmt::Debug for AuditSinkRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuditSinkRow")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("taken", &self.taken)
+            .field("failing_since", &self.failing_since)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The last push of an alert to a recipient that arrived, or may have.
@@ -1128,6 +1175,25 @@ fn private_destination_of(row: &Row<'_>) -> Result<PrivateDestinationRow> {
     })
 }
 
+fn audit_sink_of(row: &Row<'_>) -> Result<AuditSinkRow> {
+    let column = |column| malformed("audit_sink", column);
+    let at = |index, name| -> Result<Option<UtcMillis>> {
+        let at: Option<i64> = row.get(index)?;
+        at.map(|at| instant(at, column(name))).transpose()
+    };
+    let taken: Option<Vec<u8>> = row.get(4)?;
+    let taken = taken.map(|id| id_of(id, || column("taken"))).transpose()?;
+    Ok(AuditSinkRow {
+        host: row.get(0)?,
+        port: row.get(1)?,
+        path: row.get(2)?,
+        set_at: instant(row.get(3)?, column("set_at"))?,
+        taken: taken.zip(at(5, "taken_at")?),
+        failing_since: at(6, "failing_since")?,
+        is_told: row.get(7)?,
+    })
+}
+
 /// The tables of `core.db` inside one transaction.
 #[derive(Debug)]
 pub struct CoreTables<'a>(Transaction<'a>);
@@ -1437,6 +1503,44 @@ impl CoreTables<'_> {
             "DELETE FROM private_destinations WHERE host = ?1 AND port = ?2",
             rusqlite::params![host, port],
         )?;
+        Ok(true)
+    }
+
+    /// The remote audit sink, once there is one.
+    pub fn audit_sink(&self) -> Result<Option<AuditSinkRow>> {
+        let rows = self.rows(
+            "SELECT host, port, path, set_at, taken, taken_at, failing_since, is_told FROM audit_sink",
+            [],
+            audit_sink_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores `sink` in place of the one there is.
+    pub fn set_audit_sink(&self, sink: &AuditSinkRow) -> Result<()> {
+        self.change_one(
+            "INSERT OR REPLACE INTO audit_sink
+             (id, host, port, path, set_at, taken, taken_at, failing_since, is_told)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                sink.host,
+                sink.port,
+                sink.path,
+                sink.set_at.as_millis(),
+                sink.taken.map(|(id, _)| id.to_bytes()),
+                sink.taken.map(|(_, at)| at.as_millis()),
+                sink.failing_since.map(UtcMillis::as_millis),
+                sink.is_told,
+            ],
+        )
+    }
+
+    /// Removes the remote audit sink; false when there is none.
+    pub fn remove_audit_sink(&self) -> Result<bool> {
+        if self.audit_sink()?.is_none() {
+            return Ok(false);
+        }
+        self.change_one("DELETE FROM audit_sink", [])?;
         Ok(true)
     }
 

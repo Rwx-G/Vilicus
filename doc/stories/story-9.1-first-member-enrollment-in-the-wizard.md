@@ -77,7 +77,7 @@ Nothing is on the disk before the reference of the test notification is typed. T
 | After `wrappers.db` committed the keys, **from where there is no way back** | The intent, and the keys | The next start makes the account, with its entries and alerts. The member signs in with the passkey they made. To undo it would delete keys whose secret is on paper | `a_crash_after_the_keys_leaves_the_whole_account` |
 | After `core.db` made the account | Everything | The member signs in, and is locked | `a_crash_after_the_account_leaves_a_member_who_signs_in` |
 | While the partitions open | Everything, and maybe not each file of a module | The next unlock makes the files that are not there (Story 9.3) | `an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not`, in `household/tests.rs` |
-| `wrappers.db` cannot be read at the start | The intent stays | Nobody is enrolled meanwhile. It is looked at again at the next start, and as somebody begins an enrollment | `keys_that_cannot_be_read_settle_nothing` |
+| `wrappers.db` cannot be read at the start | The intent stays | Nobody is enrolled meanwhile. It is looked at again at the next start, and whenever the administrator is told how far the setup is. Until then they are not told that there is no member, since their browser would forget the key of one | `keys_that_cannot_be_read_settle_nothing` |
 
 The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.rs`, and start the Core in the order of the product. An answer that is lost after the last step is the third or fourth row: the page says that it may have been done.
 
@@ -97,6 +97,8 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 | Story | What it needs |
 |---|---|
 | 9.2 | `begin_with_passkey` is all of the enrollment but who may begin it. The token takes the place of the session of the administrator, in `begin_enrollment` and `open_enrollment` |
+| 8.5 | A recovery ends the sessions of the administrator and not that of an enrollment under way. The transaction that stores the intent looks at the administrator again and stores nobody while they have a step to do, so the marker of a recovery has to be such a step (`open_step`) |
+| 9.5 and on | `beginMember` of the page keeps the new key in the place of the member's key there was, which is good for nothing here, since the Core begins only while there is no member. Where one joins a household, the browser has to know that the new one is stored before the old one goes |
 | 9.3 | `Household::unlock` takes the member's DEK and the confirmed household key. What a member is told of it is `MemberAccount::unlocked_minutes`. The end of the window is in memory: a restart locks everybody |
 | 9.9 | The name and the language are in the row of the member, and nothing changes them yet |
 

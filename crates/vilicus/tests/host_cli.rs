@@ -96,10 +96,11 @@ const TESTS: &[(&str, fn())] = &[
 
 fn main() -> ExitCode {
     if std::env::var_os(IS_CLI).is_some() {
-        return match cli::parse(std::env::args_os().skip(1), DOUBLES) {
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        return match cli::parse(arguments.iter().cloned(), DOUBLES) {
             Some(cli::Command::Host(command)) => cli::run(command),
             _ => {
-                eprint!("{}", cli::usage(DOUBLES));
+                eprint!("{}", cli::refused(&arguments, DOUBLES));
                 ExitCode::from(cli::USAGE_ERROR)
             }
         };

@@ -84,6 +84,9 @@ sudo vilicus bootstrap finish
 
 9. Go on in the browser, which says what is next: where Vilicus alerts you ("Alerts" below), and the backup secret, for
    which you need paper again.
+10. Add the first member of the household, yourself most likely, in the same browser. The administrator reaches no data of
+    anybody, so you get a second account, with a passkey of its own. You need a passphrase, a third sheet of paper for the
+    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again.
 
 ### The administrator
 

@@ -65,3 +65,53 @@ So that my personal partition and the household partition exist from day one and
 - `doc/key-management.md` section 3
 - `doc/architecture-spine.md` AD-36, AD-52
 - `doc/decisions.md` D74, D105, D121, D135, D181, D184 (`register_device` of the Core and `newDevice` of `web/src/device.ts`, with the enrollment token as the context), D188 (`Stage::test` and `Stage::confirm`; the list of the member's alerts with how many times each was raised, their passkeys and their devices, `CoreDb::alerts_of`, Story 8.1 AC2, AC8 and AC10; the language of the member goes into the destination)
+
+## What there is after a crash
+
+Nothing is on the disk before the reference of the test notification is typed. The last step then writes three times, in this order. `core.db` and `wrappers.db` have no transaction in common, so the first write says what is about to be done, the second one decides, and the third one follows from it.
+
+| Where it stops | What is on the disk | How it goes on | Test |
+|---|---|---|---|
+| Before the last step, at whatever point: a page that is closed, a time that is over, the administrator who begins again, a Core that ends | Nothing. A `wrappers.db` without a household, if the last step had begun | The enrollment starts again. The passkey that was made stays in the authenticator and opens nothing (R178) | `an_enrollment_that_was_left_leaves_nothing`, `an_enrollment_ends_with_its_time`, the gate of the VM, `web/browser/setup.test.mjs` |
+| After `core.db` stored the intent | The intent: the account, the counter and the household key version to come. No key and nothing that opens one | The next start finds no keys, and forgets the intent, the counter and the version. The enrollment starts again | `a_crash_before_the_keys_leaves_no_account` |
+| After `wrappers.db` committed the keys, **from where there is no way back** | The intent, and the keys | The next start makes the account, with its entries and alerts. The member signs in with the passkey they made. To undo it would delete keys whose secret is on paper | `a_crash_after_the_keys_leaves_the_whole_account` |
+| After `core.db` made the account | Everything | The member signs in, and is locked | `a_crash_after_the_account_leaves_a_member_who_signs_in` |
+| While the partitions open | Everything, and maybe not each file of a module | The next unlock makes the files that are not there (Story 9.3) | `an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not`, in `household/tests.rs` |
+| `wrappers.db` cannot be read at the start | The intent stays | Nobody is enrolled meanwhile. It is looked at again at the next start, and as somebody begins an enrollment | `keys_that_cannot_be_read_settle_nothing` |
+
+The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.rs`, and start the Core in the order of the product. An answer that is lost after the last step is the third or fourth row: the page says that it may have been done.
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-storage`, `core_db` | The tables of the members and of the one intent |
+| `vilicus-core`, `passkeys/access/enrolling` | The enrollment, its session, and what settles an intent |
+| `vilicus-core`, `household` | The partitions that are unlocked, and until when: `Household::unlock`, `Household::turn` |
+| `vilicus-gateway` | The routes under `enrollment` |
+| `web/`, `enroll`, `enroll-passphrase`, `device`, `passkey`, `session`, `shell` | The pages, the two accounts of a browser, and the language |
+| `ci/vm/gates/administrator.sh` | The enrollment on the shipped package, cut short once by a crash of the Core |
+
+**What the next stories connect:**
+
+| Story | What it needs |
+|---|---|
+| 9.2 | `begin_with_passkey` is all of the enrollment but who may begin it. The token takes the place of the session of the administrator, in `begin_enrollment` and `open_enrollment` |
+| 9.3 | `Household::unlock` takes the member's DEK and the confirmed household key. What a member is told of it is `MemberAccount::unlocked_minutes`. The end of the window is in memory: a restart locks everybody |
+| 9.9 | The name and the language are in the row of the member, and nothing changes them yet |
+
+## Deviations
+
+- **"Printed" (FR-7):** the page has no print button and asks to write the secret by hand. A printer, its queue and a file of the page keep what is printed.
+- **AC4, "usable":** the shipped Core has no module yet, so there is no file to open in the two partitions. The tests open them with the module of the tests.
+- **AC5:** a second key for the same browser, since the first one belongs to the administrator (D184, D193).
+- **Until Story 9.3** a member cannot unlock again (R176).
+- **Not tried:** a real authenticator or phone. That authenticators and browsers cut a long name at its end is taken from the WebAuthn specification, which lets an authenticator keep 64 bytes; so what tells two passkeys apart comes first in their names.
+
+## Choices made without the owner
+
+All are in D193, Proposed, each with what it gives up.
+
+## Decision
+
+D193, **Proposed**. New risks R174 to R179, new threats T178 to T183.

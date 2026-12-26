@@ -24,6 +24,7 @@ use vilicus_types::{ActionName, Id, InstanceName, UtcMillis};
 
 use crate::alert::{AdultsAlert, Alert, queue};
 use crate::core_db::Opening;
+use crate::passkeys::access::finishing::is_unchecked;
 use crate::passkeys::access::{Access, Admitted};
 use crate::passkeys::step_up::{Done, NotDone, StepUpAction};
 
@@ -148,11 +149,33 @@ async fn of_admin(access: &Access, by: &Admitted) -> Result<Vec<PrivateDestinati
     let core_db = core_db.get().ok_or(ApiError::StorageUnavailable)?;
     let member = by.member();
     let named = core_db.private_destinations(move |tables, _| {
-        let is_admin = tables.instance_admin()? == Some(member);
-        is_admin.then(|| tables.private_destinations()).transpose()
+        Ok(match stands(tables, member)? {
+            Stands::Admin => Ok(tables.private_destinations()?),
+            Stands::Unconfirmed => Err(ApiError::NotFound),
+            Stands::Other => Err(ApiError::InstanceAdminOnly),
+        })
     });
-    let named = named.await.map_err(|_| ApiError::StorageUnavailable)?;
-    named.ok_or(ApiError::InstanceAdminOnly)
+    named.await.map_err(|_| ApiError::StorageUnavailable)?
+}
+
+/// Who a member is to the private destinations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    /// The instance admin.
+    Admin,
+    /// The same, and root did not say yet that it is the operator (D190): there is nothing of this for them.
+    Unconfirmed,
+    /// Somebody else.
+    Other,
+}
+
+fn stands(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Stands> {
+    let own = tables.administrator()?;
+    Ok(match own.filter(|own| own.member == member) {
+        Some(own) if is_unchecked(&own) => Stands::Unconfirmed,
+        Some(_) => Stands::Admin,
+        None => Stands::Other,
+    })
 }
 
 /// Runs `change` for `member` in a transaction that has it told to every adult; nothing changes when it gives no alert.
@@ -166,7 +189,7 @@ async fn change(
     let core_db = core_db.get().ok_or(NotDone)?;
     let changed = core_db.private_destinations(move |tables, now| {
         // They may be the instance admin no more since they asked.
-        if tables.instance_admin()? != Some(member) {
+        if stands(tables, member)? != Stands::Admin {
             return Ok(false);
         }
         let Some(alert) = change(tables, now)? else {

@@ -24,6 +24,7 @@ fn runtime() -> Runtime {
 const INSTANCE: GatewayReply = GatewayReply::Instance(InstanceState {
     bootstrap_complete: false,
     is_proxy_silent: None,
+    is_unconfirmed: None,
 });
 
 /// What the client API asks.

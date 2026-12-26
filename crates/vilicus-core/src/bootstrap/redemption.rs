@@ -25,6 +25,8 @@ pub(crate) struct Redemption {
     pending: Pending,
     /// When the last token was made, until a passkey came of it.
     made_at: Option<UtcMillis>,
+    /// The browser whose passkey was stored, until the next token: it asks when it had no answer.
+    recovered: Option<SetupSession>,
 }
 
 impl Default for Redemption {
@@ -32,6 +34,7 @@ impl Default for Redemption {
         Self {
             pending: Pending::new(Duration::ZERO),
             made_at: None,
+            recovered: None,
         }
     }
 }
@@ -41,6 +44,7 @@ impl Redemption {
     pub(crate) fn wait_for(&mut self, token: OneTimeToken, now: Duration, at: UtcMillis) {
         self.pending.wait_for(token, now);
         self.made_at = Some(at);
+        self.recovered = None;
     }
 
     /// Whether `typed` is the token that waits.
@@ -77,8 +81,19 @@ impl Redemption {
         matches!(self.pending.holder(now), Holder::Browser(held) if held.secret == session.0)
     }
 
-    /// It is done: the passkey is stored.
-    pub(crate) fn done(&mut self) {
+    /// The passkey of the browser of `session` is stored.
+    pub(crate) fn recovered(&mut self, session: SetupSession) {
+        self.end();
+        self.recovered = Some(session);
+    }
+
+    /// Whether the last passkey that was stored is that of the browser of `session`.
+    pub(crate) fn has_recovered(&self, session: SetupSession) -> bool {
+        self.recovered == Some(session)
+    }
+
+    /// Whoever has the token, or brought it, makes no passkey any more.
+    pub(crate) fn end(&mut self) {
         self.pending.replace(Holder::Nobody, Over::Expired);
         self.made_at = None;
     }

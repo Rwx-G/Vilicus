@@ -29,7 +29,10 @@ const adminNeeded: InstanceView = {
   offer: "setup_admin",
 };
 
-/** The instance has its administrator, whom this browser may be: the sign-in shows it, once the host says when. */
+/**
+ * The instance has its administrator, whom this browser may be. The sign-in shows it, once the host says when, and in a
+ * page that the Gateway sent since it was started again: this one offers none.
+ */
 export const administratorMade: InstanceView = {
   title: "setup.admin_made",
   explanation: "setup.admin_made.explanation",
@@ -53,20 +56,15 @@ export function isAtName(): boolean {
   return location.port === "";
 }
 
-const REFUSED_MAKER = {
-  first: "setup.made.refused.explanation",
-  back: "recovery.made.refused.explanation",
-} as const satisfies Record<string, TextKey>;
-
 /**
- * What came of the sign-in of whoever just made the passkey of the administrator: one that is not accepted then is no passkey they
- * chose wrong.
+ * What came of a sign-in while root did not confirm yet who the administrator is: nobody but the operator has a passkey
+ * here then, so one that is not accepted is no passkey they chose wrong.
  */
-export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion, maker: "first" | "back"): InstanceView {
+export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
   const isAnothers =
     outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
   return isAnothers
-    ? { title: "setup.made.refused", explanation: REFUSED_MAKER[maker], again: "never" }
+    ? { title: "setup.made.refused", explanation: "setup.made.refused.explanation", again: "never" }
     : signInView(outcome);
 }
 

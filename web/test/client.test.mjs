@@ -25,7 +25,7 @@ import {
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
-import { isRecoveryCode, isToken, recoveryErrorKey } from "../src/recovery.ts";
+import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import {
   administratorErrorKey,
@@ -262,7 +262,9 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   }
   assert.ok(isInstanceState({ bootstrap_complete: false, is_proxy_silent: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
-  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }, { kind: "server", value: {} }]) {
+  assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
+  assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
+  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }]) {
     assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
   }
   assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
@@ -295,16 +297,13 @@ test("Story 8.5: whoever has a code is told that it works until the server has m
   assert.equal(explained(false), "setup.server.explanation");
 });
 
-test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {
+test("Story 8.4, AC11: before root confirmed the administrator, a passkey that is not accepted may be somebody else's", () => {
   const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
   for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
-    for (const [maker, explanation] of [["first", "setup.made.refused.explanation"], ["back", "recovery.made.refused.explanation"]]) {
-      const view = firstSignInView(refusedWith(code), maker);
-      assert.deepEqual([view.title, view.explanation], ["setup.made.refused", explanation]);
-    }
+    assert.equal(firstSignInView(refusedWith(code)).title, "setup.made.refused");
   }
-  assert.equal(firstSignInView(refusedWith("login.expired"), "first").title, "sign_in.failed");
-  assert.equal(firstSignInView({ kind: "not_given" }, "back").offer, "sign_in");
+  assert.equal(firstSignInView(refusedWith("login.expired")).title, "sign_in.failed");
+  assert.equal(firstSignInView({ kind: "not_given" }).offer, "sign_in");
 });
 
 test("Story 8.4, AC10: each way in which no administrator is made is told apart", () => {
@@ -329,10 +328,18 @@ test("Story 8.5: the admin recovery code is known as such, and nothing but a tok
     assert.ok(!isToken(typed), typed);
   }
   // A token may begin with that letter too.
-  for (const typed of ["A0G4-0R40-M30E-2091-85GR-38E1-XHC7", "a0g40r40m30e209185gr38e1xhc7", " 000G 40R4 0M30 E209 185G R38E 1XHC "]) {
+  for (const typed of ["A40G-40R4-0M30-E209-185G-R38E-1ZTN", "a4og4or4om3oe2o9i85gr38elztn", " 000G 40R4 0M30 E209 185G R38E 1XHC "]) {
     assert.ok(isToken(typed), typed);
     assert.ok(!isRecoveryCode(typed), typed);
   }
+  // Nor is what is as long as one: its check digits say so. This is what the code begins with.
+  const cut = code.replaceAll("-", "").slice(0, 28);
+  for (const typed of [cut, "A40G-40R4-0M30-E209-185G-R38E-1ZTM", "4A0G-40R4-0M30-E209-185G-R38E-1ZTN", "U00G-40R4-0M30-E209-185G-R38E-1XHC"]) {
+    assert.ok(!isToken(typed), typed);
+    assert.ok(!isTooLong(typed), typed);
+  }
+  // A code whose first letter is wrong does not stay on the screen either.
+  assert.ok(isTooLong(code.replace("A", "K")));
   for (const typed of ["", "A", "000G-40R4", code.replace("A", "K"), code.slice(0, 12)]) {
     assert.ok(!isToken(typed), typed);
     assert.ok(!isRecoveryCode(typed), typed);

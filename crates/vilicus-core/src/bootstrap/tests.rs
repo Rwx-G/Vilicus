@@ -585,6 +585,7 @@ fn a_bootstrap_that_cannot_be_read_is_open_to_nobody() {
     let not_set_up = InstanceState {
         bootstrap_complete: false,
         is_proxy_silent: None,
+        is_unconfirmed: None,
     };
     assert_eq!(bootstrap.instance(), Ok(not_set_up));
     for name in ["core.db", WRAPPERS_FILE_NAME, ENDED_FILE, SETUP_ENDED_FILE] {

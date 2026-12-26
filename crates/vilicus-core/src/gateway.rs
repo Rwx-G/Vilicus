@@ -27,7 +27,9 @@ use std::time::Duration;
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{Fingerprint, SetupPage};
-use vilicus_proto::client::{ApiError, CertificateFinding, LogoutScope, StepUpResult};
+use vilicus_proto::client::{
+    ApiError, CertificateFinding, InstanceState, LogoutScope, StepUpResult,
+};
 use vilicus_proto::gateway::{
     CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
     SessionRequest, TemporaryCertificate,
@@ -574,11 +576,13 @@ impl Service for GatewayService {
                 .await
                 .map(GatewayReply::Listeners)
                 .map_err(|refused| refused.to_client_error()),
-            GatewayRequest::Instance => names
-                .bootstrap
-                .instance()
-                .map(GatewayReply::Instance)
-                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Instance => match names.bootstrap.instance() {
+                Ok(state) => Ok(GatewayReply::Instance(InstanceState {
+                    is_unconfirmed: names.access.is_unconfirmed().await,
+                    ..state
+                })),
+                Err(refused) => Err(refused.to_client_error()),
+            },
             GatewayRequest::Setup(session) => names
                 .state(session.as_ref())
                 .await

@@ -54,7 +54,7 @@ So that my personal partition and the household partition exist from day one and
 **And** the answer that tells a session who the member is carries it, and the client sets it before it shows anything of that answer
 
 **Dependencies:**
-- Story 8.4 (the wizard offers the first member enrollment after the instance admin exists)
+- Story 8.4 (the wizard offers the first member enrollment after the instance admin exists: `SetupStep::FirstMember` tells the session of the admin so, and the page "Vilicus is set up" is where the offer goes)
 - Story 4.5 (recovery secret format and recovery KEK)
 - Story 4.7 (member public key authentication, first-member case)
 - Story 7.7 (device key and signed requests)

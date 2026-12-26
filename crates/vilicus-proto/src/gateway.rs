@@ -713,8 +713,10 @@ impl GatewayReply {
             Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
             Self::RecoveryOpened(secret) => SessionChange::OpensSetup(secret),
             Self::LoggedOut(_) => SessionChange::Ends,
-            Self::AdministratorMade(_) | Self::Recovered(_) => SessionChange::EndsSetup,
-            Self::Listeners(_)
+            Self::AdministratorMade(_) => SessionChange::EndsSetup,
+            // It is kept: a browser that lost this answer asks again with it, and it opens nothing else any more.
+            Self::Recovered(_)
+            | Self::Listeners(_)
             | Self::Instance(_)
             | Self::Setup(_)
             | Self::SetupMark(_)
@@ -1318,6 +1320,7 @@ mod tests {
             GatewayReply::Instance(InstanceState {
                 bootstrap_complete: true,
                 is_proxy_silent: None,
+                is_unconfirmed: None,
             }),
             GatewayReply::Setup(SetupState::CodeNeeded),
             GatewayReply::SetupOpened(NewSetupSession {
@@ -1405,7 +1408,7 @@ mod tests {
     }
 
     /// The browser is given a session by a login alone and loses it by a logout alone. It is given that of the setup by
-    /// the setup code or an admin token, and loses it by the passkey it makes. The answer to the client has nothing of either.
+    /// the setup code or an admin token, and loses it by the first passkey it makes. The answer to the client has nothing of either.
     #[test]
     fn a_session_is_in_no_answer_to_a_client() {
         for reply in replies() {
@@ -1414,9 +1417,7 @@ mod tests {
                 GatewayReply::SetupOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::LoggedOut(_) => SessionChange::Ends,
                 GatewayReply::RecoveryOpened(_) => SessionChange::OpensSetup(&secret()),
-                GatewayReply::AdministratorMade(_) | GatewayReply::Recovered(_) => {
-                    SessionChange::EndsSetup
-                }
+                GatewayReply::AdministratorMade(_) => SessionChange::EndsSetup,
                 _ => SessionChange::None,
             };
             assert_eq!(reply.session_change(), expected);

@@ -116,6 +116,27 @@ impl Household {
     }
 }
 
+/// Before root confirmed that the administrator is the operator, they name nothing, and what they asked for before is
+/// not done either (D190).
+#[test]
+fn an_unconfirmed_administrator_names_nothing() {
+    let first = First::new("private-unconfirmed");
+    let (soft, device) = first.set_up(ella(), 1);
+    let core = &first.core;
+    let secret = core.login_on(&device, &soft);
+    let by = core.admitted(&secret).expect("lasts");
+    let named = core.wait(begin_naming(
+        &core.access,
+        &by,
+        to_name(HOST, "192.168.1.0/24"),
+    ));
+    assert_eq!(named.map(drop), Err(ApiError::NotFound));
+    let removed = core.wait(begin_removing(&core.access, &by, to_remove(HOST)));
+    assert_eq!(removed.map(drop), Err(ApiError::NotFound));
+    let listed = core.wait(list(&core.access, &by));
+    assert_eq!(listed.map(drop), Err(ApiError::NotFound));
+}
+
 /// Nothing happens before the confirmation, and then all of it: stored, told to the adults, in the audit log under the
 /// very parameters that were signed.
 #[test]
@@ -290,6 +311,12 @@ fn the_first_passkey_makes_the_instance_admin() {
         let by = first.core.admitted(secret).expect("in");
         first.core.wait(list(&first.core.access, &by)).map(drop)
     };
+    // They may once root confirmed that they are the operator.
+    assert_eq!(listed(&of_admin), Err(ApiError::NotFound));
+    let core_db = first.core.core_db.get().expect("open");
+    let at = first.core.clocks.read().wall;
+    let confirmed = core_db.passkeys(move |tables| tables.set_recovery_code(b"of a test", at));
+    first.core.wait(confirmed).expect("stored");
     assert_eq!(listed(&of_admin), Ok(()));
     assert_eq!(listed(&of_noe), Err(ApiError::InstanceAdminOnly));
     let recipient = |secret: &SessionSecret| {

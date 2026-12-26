@@ -1067,7 +1067,7 @@ async function ask({ method, inSession }, path, json, isAnswer, signal) {
   }
 }
 function isInstanceState(value) {
-  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean" && (value["is_proxy_silent"] === void 0 || typeof value["is_proxy_silent"] === "boolean");
+  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean" && (value["is_proxy_silent"] === void 0 || typeof value["is_proxy_silent"] === "boolean") && (value["is_unconfirmed"] === void 0 || typeof value["is_unconfirmed"] === "boolean");
 }
 function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
@@ -1462,7 +1462,7 @@ var en = {
   "setup.fingerprint.compare": "Compare all of it. Colons and capitals do not matter.",
   "setup.fingerprint.chrome": "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
   "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
-  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.step.code": "It shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
   "setup.open_it": "Start the setup",
@@ -1486,9 +1486,9 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "When it asks for a number, come back here and sign in. This page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
-  "setup.made.refused.explanation": "You just made this passkey, so somebody else may have put theirs in its place. Do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
+  "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation": "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
   "setup.number": "Type this number at the server",
@@ -1531,6 +1531,7 @@ var en = {
   "alerts.back": "Go back",
   "alerts.confirm": "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
+  "alerts.lost_phone": "If you lost the phone that gets your alerts, choose another place for them.",
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
@@ -1570,13 +1571,14 @@ var en = {
   "recovery.token.used": "This token was already used, and each works only once. On the server, “sudo vilicus admin recover” gives you a new one. If somebody else used this one, that also shuts them out.",
   "recovery.too_many_tries": "Too many tries came from the address of this device. Wait half a minute, then try again. The token stays good meanwhile.",
   "recovery.ended": "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus admin recover” gives you a new token.",
-  "recovery.in_doubt": "Vilicus did not answer, and may have stored nothing. Try again.",
+  "recovery.in_doubt": "Vilicus did not answer. Try again.",
+  "recovery.passkey.in_doubt": "Vilicus did not answer, so it is not known yet whether your new passkey is stored. Try again: Vilicus then looks at this same passkey, and you make no other.",
+  "recovery.passkey.not_known": "It is not known whether your new passkey is stored. On the server, “sudo vilicus status” says whether the administrator came back. In both cases go on with “sudo vilicus admin recover” there, with the same code: it gives you a new token.",
   "recovery.passkey": "Create your new passkey",
-  "recovery.passkey.former": "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told.",
+  "recovery.passkey.former": "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told. A device that still has a former one may offer you both: take the newer, and delete the older.",
   "recovery.passkey.browser": "Use the browser you will administer Vilicus with, and no private window.",
   "recovery.passkey.member": "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation": "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
-  "recovery.made.refused.explanation": "You just made this passkey, so somebody else may have put theirs in its place. On the server, run “sudo vilicus admin recover” again with the same code: it shuts out whoever that was.",
   "recovery.server.explanation": "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
   "replace.open": "Replace the admin recovery code",
   "replace.title": "Replace the admin recovery code",
@@ -1586,7 +1588,7 @@ var en = {
   "replace.hand": "Your passkey confirms it, and the adults of the household are told.",
   "replace.ask": "Ask for a new code",
   "replace.keep": "Keep the code",
-  "replace.confirm": "The server makes another admin recovery code, and the one there is stops working.",
+  "replace.confirm": "The server makes another admin recovery code, and the one there is then stops working.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation": "This browser alone can now set up Vilicus. The household will open Vilicus at a name, with a certificate that browsers accept. An address in numbers is not enough: passkeys need a name.",
@@ -1870,7 +1872,7 @@ var fr = {
   "setup.fingerprint.compare": "Compare-les en entier. Les deux-points et les majuscules ne comptent pas.",
   "setup.fingerprint.chrome": "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
   "setup.fingerprint.firefox": "Firefox la coupe : clique dessus pour la voir en entier.",
-  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.step.code": "Elle montre un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint": "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
   "setup.open_it": "Commencer la configuration",
@@ -1894,9 +1896,9 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Quand elle demande un nombre, reviens ici et connecte-toi. Cette page montre alors le nombre.",
+  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une : cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
-  "setup.made.refused.explanation": "Tu viens de créer cette clé d’accès : quelqu’un d’autre a peut-être mis la sienne à sa place. Ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
+  "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur : sans lui, rien ne remplace une clé d’accès perdue.",
   "setup.number": "Tape ce nombre sur le serveur",
@@ -1939,6 +1941,7 @@ var fr = {
   "alerts.back": "Revenir",
   "alerts.confirm": "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
+  "alerts.lost_phone": "Si tu as perdu le téléphone qui reçoit tes alertes, choisis un autre endroit pour elles.",
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation": "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
@@ -1978,13 +1981,14 @@ var fr = {
   "recovery.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus admin recover » t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
   "recovery.too_many_tries": "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Le jeton reste valable pendant ce temps.",
   "recovery.ended": "Ce navigateur ne peut plus créer la clé d’accès : il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, « sudo vilicus admin recover » te donne un nouveau jeton.",
-  "recovery.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Réessaie.",
+  "recovery.in_doubt": "Vilicus n’a pas répondu. Réessaie.",
+  "recovery.passkey.in_doubt": "Vilicus n’a pas répondu : on ne sait pas encore si ta nouvelle clé d’accès est enregistrée. Réessaie : Vilicus regarde alors cette même clé d’accès, et tu n’en crées pas d’autre.",
+  "recovery.passkey.not_known": "On ne sait pas si ta nouvelle clé d’accès est enregistrée. Sur le serveur, « sudo vilicus status » dit si l’administrateur est revenu. Dans les deux cas, continue là-bas avec « sudo vilicus admin recover », avec le même code : tu reçois un nouveau jeton.",
   "recovery.passkey": "Crée ta nouvelle clé d’accès",
-  "recovery.passkey.former": "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus.",
+  "recovery.passkey.former": "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux : prends la plus récente, et supprime l’ancienne.",
   "recovery.passkey.browser": "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
   "recovery.passkey.member": "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre : celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation": "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
-  "recovery.made.refused.explanation": "Tu viens de créer cette clé d’accès : quelqu’un d’autre a peut-être mis la sienne à sa place. Sur le serveur, relance « sudo vilicus admin recover » avec le même code : cela ferme la porte à cette personne.",
   "recovery.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
   "replace.open": "Remplacer le code de secours de l’administrateur",
   "replace.title": "Remplacer le code de secours de l’administrateur",
@@ -1994,7 +1998,7 @@ var fr = {
   "replace.hand": "Ta clé d’accès le confirme, et les adultes du foyer sont prévenus.",
   "replace.ask": "Demander un nouveau code",
   "replace.keep": "Garder le code",
-  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse de marcher.",
+  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse alors de marcher.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation": "Seul ce navigateur peut maintenant configurer Vilicus. Le foyer ouvrira Vilicus à un nom, avec un certificat que les navigateurs acceptent. Une adresse en chiffres ne suffit pas : il faut un nom pour les clés d’accès.",
@@ -2494,17 +2498,24 @@ async function makeAdministrator() {
   }
   return change(routes.makeAdministrator, first.administrator, isSetupEnd);
 }
-async function comeBack() {
-  const next = await made(routes.beginRecovery);
+var isSettled = (outcome) => outcome.kind === "answered" || outcome.kind === "refused" && !/^(gateway|core)\./.test(outcome.error.code);
+async function comeBack(before) {
+  const next = before ?? await made(routes.beginRecovery);
   if (next.kind !== "made") {
     return next;
   }
-  let stored = await change(routes.recover, next.administrator, isRecoveryStep);
+  const send = () => change(routes.recover, next.administrator, isRecoveryStep);
+  let stored = await send();
   const isInDoubt2 = stored.kind === "no_answer" || stored.kind === "refused" && stored.error.retry_class === "unknown_outcome";
   if (isInDoubt2) {
-    const again = await read(routes.beginRecovery, isNewPasskey);
-    if (again.kind === "refused" && again.error.code === "setup.session_ended") {
-      stored = { kind: "answered", answer: { kind: "recovered" } };
+    stored = await send();
+  }
+  if (isInDoubt2 || before !== null) {
+    if (stored.kind === "refused" && stored.error.code === "setup.session_ended") {
+      return { kind: "unsettled", made: next, why: "over" };
+    }
+    if (!isSettled(stored)) {
+      return { kind: "unsettled", made: next, why: "no_answer" };
     }
   }
   if (stored.kind === "answered") {
@@ -2724,13 +2735,9 @@ var administratorBack = {
 function isAtName() {
   return location.port === "";
 }
-var REFUSED_MAKER = {
-  first: "setup.made.refused.explanation",
-  back: "recovery.made.refused.explanation"
-};
-function firstSignInView(outcome, maker) {
+function firstSignInView(outcome) {
   const isAnothers = outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
-  return isAnothers ? { title: "setup.made.refused", explanation: REFUSED_MAKER[maker], again: "never" } : signInView(outcome);
+  return isAnothers ? { title: "setup.made.refused", explanation: "setup.made.refused.explanation", again: "never" } : signInView(outcome);
 }
 function setupView(outcome) {
   if (outcome.kind !== "answered") {
@@ -2839,7 +2846,26 @@ function refusedKey(outcome) {
 
 // src/recovery.ts
 var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
-var isToken = (typed) => counted(typed).length === oneTimeTokenLength;
+var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
+var READ_AS = { I: "1", L: "1", O: "0" };
+var CHECK = 4093n;
+var CHECK_BITS = 12n;
+function isToken(typed) {
+  const digits = counted(typed).toUpperCase();
+  if (digits.length !== oneTimeTokenLength) {
+    return false;
+  }
+  let number = 0n;
+  for (const digit of digits) {
+    const value = DIGITS.get(READ_AS[digit] ?? digit);
+    if (value === void 0) {
+      return false;
+    }
+    number = number * BigInt(DIGITS.size) + value;
+  }
+  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
+}
+var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
 var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
 function recoveryErrorKey(failure) {
   if (failure.kind === "refused") {
@@ -2861,6 +2887,7 @@ function recoveryErrorKey(failure) {
   const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
   return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
 }
+var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
 
 // src/setup-style.ts
 var steps = i`
@@ -2963,6 +2990,8 @@ var AdminRecovery = class extends Component {
     isOpen: { state: true }
   };
   static styles = [controls, steps];
+  /** The passkey that was made and sent, of which it is not known whether it is stored. */
+  unsettled = null;
   constructor() {
     super();
     this.error = null;
@@ -2980,6 +3009,9 @@ var AdminRecovery = class extends Component {
       field.value = "";
       this.error = "recovery.token.is_code";
     } else if (!isToken(typed)) {
+      if (isTooLong(typed)) {
+        field.value = "";
+      }
       this.error = "recovery.token.mistyped";
     } else {
       this.isBusy = true;
@@ -3008,8 +3040,15 @@ var AdminRecovery = class extends Component {
     }
     this.isBusy = true;
     this.error = null;
-    const made2 = await comeBack();
+    const made2 = await comeBack(this.unsettled);
     this.isBusy = false;
+    this.unsettled = null;
+    if (made2.kind === "unsettled") {
+      this.error = unsettledKey(made2);
+      this.isOpen = made2.why === "no_answer";
+      this.unsettled = this.isOpen ? made2.made : null;
+      return;
+    }
     if (made2.kind === "answered") {
       this.dispatchEvent(new Event("made"));
       return;
@@ -4644,8 +4683,8 @@ var Shell = class extends Component {
   ];
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   signings = 0;
-  /** This page just made the passkey of the administrator, the first one or that of who comes back. */
-  maker = null;
+  /** Root did not confirm yet that the administrator is the operator. */
+  isUnconfirmed = false;
   isAsking = false;
   next;
   stopListening;
@@ -4732,6 +4771,9 @@ var Shell = class extends Component {
    */
   async viewNow(isByItself) {
     const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
     const view = viewOf(instance);
     if (view === notSetUp) {
       const setup = setupView(await read(routes.setup, isSetupState));
@@ -4778,11 +4820,8 @@ var Shell = class extends Component {
     this.focusTitle();
   }
   signIn = () => {
-    const { maker } = this;
-    return this.runSigning(async () => {
-      const signed = await signIn();
-      return maker === null ? signInView(signed) : firstSignInView(signed, maker);
-    });
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
+    return this.runSigning(async () => viewOfIt(await signIn()));
   };
   prove = () => this.runSigning(async () => proofView(await proveSession()));
   signOut = () => this.runSigning(async () => {
@@ -4797,13 +4836,9 @@ var Shell = class extends Component {
     const { chosen } = this.instance;
     return this.showSetup(async () => chosen ? named(chosen.name) : this.instance);
   };
-  administratorIsMade = () => {
-    this.maker = "first";
-    return this.showSetup(async () => administratorMade);
-  };
+  administratorIsMade = () => this.showSetup(async () => administratorMade);
   /** The page of the recovery is done, and what comes next is that of the instance. */
   administratorIsBack = () => {
-    this.maker = "back";
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);
@@ -4956,6 +4991,7 @@ var Shell = class extends Component {
         `;
       case "finished":
         return b2`
+          <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
@@ -4982,7 +5018,6 @@ var Shell = class extends Component {
         <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
         <li>${text("setup.made.sign_in")}</li>
       </ol>
-      <button type="button" @click=${this.runOffer}>${text("action.sign_in")}</button>
     `;
   }
   /** The step that is done at the server, while this page waits. */
@@ -5010,3 +5045,16 @@ var Shell = class extends Component {
   }
 };
 customElements.define("vilicus-shell", Shell);
+
+// src/workers.ts
+async function endWorkers() {
+  try {
+    for (const left of await navigator.serviceWorker.getRegistrations()) {
+      await left.unregister();
+    }
+  } catch {
+  }
+}
+
+// src/main.ts
+void endWorkers();

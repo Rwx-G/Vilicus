@@ -384,6 +384,77 @@ fn a_code_that_is_good_is_said_to_be() {
     );
 }
 
+/// Whoever has a paper knows whether it is good, whatever the last answer was.
+#[test]
+fn the_last_answer_says_whether_the_paper_is_good() {
+    let run = |last: Result<AdminReply, Failure>| {
+        let mut host = Scripted::new(
+            &["yes", "004217", "", "11111", "33333", "44444"].map(Some),
+            [is_open(), Ok(AdminReply::FinishBegun), code(), last],
+        );
+        let ended = finish(&mut host);
+        let failed = ended.err().map(|failure| failure.to_string());
+        (failed.expect("it is said"), host.said())
+    };
+    for late in ["admin.done_unrecorded", "admin.done_conflict"] {
+        let (failed, said) = run(refused(late));
+        assert!(
+            said.starts_with("The admin recovery code is good"),
+            "{said}"
+        );
+        assert!(said.contains("clear"), "{said}");
+        assert!(!failed.contains("PAPER"), "{failed}");
+    }
+    for void in [
+        "admin.core_db_failed",
+        "admin.not_recorded",
+        "admin.finish_not_begun",
+    ] {
+        let (failed, said) = run(refused(void));
+        let words = "THE CODE ON YOUR PAPER OPENS NOTHING";
+        assert!(failed.starts_with(words), "{void}: {failed}");
+        assert_eq!(said, "", "{void}");
+    }
+    let away = Err(Failure::Asked(
+        Server::Core,
+        AskError::Path(ErrorKind::NotFound.into()),
+    ));
+    for unknown in [away, Ok(AdminReply::FinishBegun), refused("core.no_answer")] {
+        let (failed, said) = run(unknown);
+        assert!(failed.starts_with("IT IS NOT KNOWN"), "{failed}");
+        assert_eq!(said, "");
+    }
+}
+
+/// Story 8.5: the operator is asked for a new tab and a reload, for what the old Gateway may have left in the browser.
+#[test]
+fn the_number_is_asked_for_from_a_page_that_was_reloaded() {
+    let mut host = Scripted::new(
+        &[Some("yes"), Some("")],
+        [
+            status_of(administrator(Some(OpenStep::RecoveryCode))),
+            Ok(AdminReply::FinishBegun),
+            status_of(administrator(Some(OpenStep::RecoveryCode))),
+        ],
+    );
+    finish(&mut host).expect_err("no number");
+    for words in ["close every tab", "in a new tab", "reload it"] {
+        let asked = host.questions();
+        assert!(asked.contains(words), "no {words} in {asked}");
+    }
+}
+
+/// AC10: an instance that lost its administrator is not called set up, and root is told what that means.
+#[test]
+fn an_instance_without_its_administrator_says_what_to_do() {
+    let mut host = Scripted::new(&[], [Ok(AdminReply::Status(SetupStatus::Closed))]);
+    let told = finish(&mut host).expect_err("there is none").to_string();
+    for words in ["NO ADMINISTRATOR", "core.db", "sudo apt purge vilicus"] {
+        assert!(told.contains(words), "no {words} in {told}");
+    }
+    assert!(!host.has_restarted());
+}
+
 /// AC10 and AC11: `vilicus status` never calls an instance set up that is not, says for how long, and with what to go on.
 #[test]
 fn the_status_names_the_open_step() {
@@ -403,11 +474,15 @@ fn the_status_names_the_open_step() {
         }
         let has_purge = said.contains("sudo apt purge vilicus");
         assert_eq!(has_purge, open == OpenStep::RecoveryCode, "{said}");
+        // Who has the code learns here what it does for a lost passkey.
+        let has_lost = said.contains("If you lost that passkey");
+        assert_eq!(has_lost, open != OpenStep::RecoveryCode, "{said}");
     }
     let mut host = Scripted::new(&[], []);
     let said = status(&mut host, &administrator(None));
     assert!(said.starts_with("This instance is set up.\n"), "{said}");
     assert!(said.contains("registered <1000>"), "{said}");
+    assert!(said.contains("If you lost that passkey"), "{said}");
     assert_eq!(FINISH_COMMAND, format!("vilicus {FINISH}"));
 }
 
@@ -463,6 +538,12 @@ fn an_administrator_who_came_back_is_told_of_that() {
     let mut host = Scripted::new(&typed, [status_of(came_back()), begun, code(), kept]);
     finish(&mut host).expect("finished");
     assert!(host.said().contains("destroy its paper"), "{}", host.said());
+    // A recovery leaves the alerts where they went, which may be what was lost. The page names the button like that.
+    let button = "Change where Vilicus alerts you";
+    assert!(host.said().contains(button), "{}", host.said());
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/text/en.ts");
+    let page = std::fs::read_to_string(page).expect("the texts of the page");
+    assert!(page.contains(&format!("\"alerts.change\": \"{button}\"")));
 }
 
 /// Story 8.5, AC6: a code that is to be replaced works still, which is said wherever it is not replaced yet.

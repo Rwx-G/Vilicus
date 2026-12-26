@@ -28,7 +28,7 @@ pub(crate) const RESTART: HostCommand = HostCommand {
 pub(super) fn setup(host: &mut dyn Host, status: &SetupStatus) -> String {
     match status {
         SetupStatus::Done(administrator) => finish::status(host, administrator),
-        SetupStatus::Closed => "This instance is set up. It has no administrator.\n".to_owned(),
+        SetupStatus::Closed => format!("{}\n", finish::without_administrator()),
         SetupStatus::Pending(setup) => {
             format!("This instance is not set up yet.\n\n{}", steps(setup))
         }
@@ -316,7 +316,10 @@ mod tests {
         assert_eq!(TOKEN_COMMAND, format!("vilicus {TOKEN}"));
 
         let said = super::setup(&mut unasked(), &SetupStatus::Closed);
-        assert!(said.starts_with("This instance is set up."));
+        // AC10 of Story 8.4: it says what that means, and what to do.
+        for words in ["NO ADMINISTRATOR", "core.db", "sudo apt purge vilicus"] {
+            assert!(said.contains(words), "no {words} in {said}");
+        }
         // Story 11.1: a code that is not shown is not asked for, and how to have one is said.
         let unshown = said_of(pending(
             TokenStatus::Unshown { seconds_left: 840 },

@@ -2,6 +2,7 @@
 // web/check.sh builds it again and compares each byte, so cargo needs neither Node nor a network.
 //
 // Usage: node build.mjs <directory to write>, in web/ with its packages installed
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -78,10 +79,14 @@ export async function client(entries = ENTRIES) {
     styles: only(/\.css$/),
     script: only(/\.js$/),
   };
+  // A browser keeps these for good. One that kept another under the same address, from whoever had the origin before,
+  // runs nothing then.
+  const digestOf = (path) => `sha384-${createHash("sha384").update(files.get(path.slice(1))).digest("base64")}`;
+  const digests = { styles_digest: digestOf(paths.styles), script_digest: digestOf(paths.script) };
   const assets = [...files.keys()].sort();
   const template = readFileSync(join(WEB, "src/index.html"), "utf8");
   for (const language of languages) {
-    const values = { ...paths, language, name: textIn(language, "name"), loading: textIn(language, "page.loading") };
+    const values = { ...paths, ...digests, language, name: textIn(language, "name"), loading: textIn(language, "page.loading") };
     const page = template.replaceAll(/\{\{(\w+)\}\}/g, (_, name) => {
       if (!Object.hasOwn(values, name) || /[&<>"]/.test(values[name])) {
         throw new Error(`index.html: ${name} has no value that can stand there`);

@@ -255,17 +255,20 @@ impl Access {
         Ok(Admitted { handle, member })
     }
 
-    /// Makes `member` the instance admin, of a Core whose first passkey was registered as any other, with a recovery
-    /// code that nobody has.
+    /// Makes `member` the instance admin, with an admin recovery code that nothing opens, of a Core whose first passkey
+    /// was registered as any other.
     #[cfg(any(test, feature = "testing"))]
     pub async fn make_admin_for_tests(&self, member: Id) -> Result<(), ApiError> {
-        let admin = AdministratorRow::new(member, self.0.clocks.read().wall);
+        let at = self.0.clocks.read().wall;
+        let admin = AdministratorRow::new(member, at);
         let core_db = self.core_db()?;
         let made = core_db.passkeys(move |tables| {
             tables.insert_administrator(&admin)?;
-            tables.set_recovery_code(&[1; 66], admin.made_at)
+            tables.set_recovery_code(b"of a test", at)
         });
-        made.await.map_err(|_| ApiError::StorageUnavailable)
+        made.await
+            .map(drop)
+            .map_err(|_| ApiError::StorageUnavailable)
     }
 
     /// Every member who is signed in has to show again that it is them, for the tests that cannot wait for it.

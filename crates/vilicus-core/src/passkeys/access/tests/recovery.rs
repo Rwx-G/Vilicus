@@ -1,12 +1,17 @@
 //! Story 8.5: an administrator who lost their passkey comes back with their recovery code, and nobody else does.
 
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::Poll;
+
 use vilicus_crypto::NewAdminCode;
 use vilicus_proto::admin::{AdminTokenState, AdministratorStatus, OpenStep, WrongCodes};
 use vilicus_proto::client::RecoveryStep;
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::session::SESSION_SECRET_LEN;
 use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
 
-use super::finishing::{Made, alone};
+use super::finishing::{Made, alone, copied};
 use super::first::First;
 use super::streams::{held, is_over};
 use super::*;
@@ -311,6 +316,32 @@ fn the_adults_are_told_and_the_audit_log_has_it() {
     assert_eq!(administrator.told(), 2);
 }
 
+/// D191: the entry is stored with the passkey, so `core.db` has it while the audit writer did not take it.
+#[test]
+fn a_recovery_is_stored_with_its_entry() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-entry");
+    let core = administrator.core();
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (made, _) = administrator.make(&held, 2).expect("begun");
+    // It answers that there is room, and is slow to take an entry.
+    core.writer.set(Mode::Slow(LONG));
+    let access = core.access.clone();
+    let step = core
+        .runtime
+        .spawn(async move { access.finish_recovery(&held, made).await });
+    while administrator.row().recovered_at.is_none() {
+        std::thread::sleep(MOMENT);
+    }
+    let owed = core.core_db.get().expect("open").owed_entries();
+    let (owed, _) = core.wait(owed).expect("read");
+    let is_it = |owed: &&OwedEntry| owed.entry().action.as_str() == "administrator.recovered";
+    assert_eq!(owed.iter().filter(is_it).count(), 1);
+    step.abort();
+}
+
 /// The code is good until the next one is written down: whoever comes back has to finish, on the host, before they can
 /// do anything, and can come back again until then.
 #[test]
@@ -325,6 +356,9 @@ fn the_code_is_good_until_the_next_one_is_written_down() {
     let status = administrator.status();
     assert_eq!(status.open, Some(OpenStep::RecoveryCode));
     assert!(status.recovered_at.is_some());
+    // Nobody is told of it as of a setup that root did not finish.
+    let access = &administrator.core().access;
+    assert_eq!(administrator.core().wait(access.is_unconfirmed()), None);
     // The passkey was not theirs: they begin again with the same code.
     let (soft, device) = administrator.come_back(&code, 3);
     let refused = administrator.try_login_with(&theirs.0, &theirs.1);
@@ -600,6 +634,145 @@ fn an_administrator_comes_back_under_the_name_there_is_now() {
     administrator
         .try_login_with(&browser.0, &browser.1)
         .expect("signed in");
+}
+
+/// AC6: a passkey that is stored while root finishes is none that root checked. The code that was typed back is not kept,
+/// and nothing of the administrator who came back counts as checked.
+#[test]
+fn a_passkey_that_is_stored_as_the_code_is_kept_is_not_checked() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-beside-finish");
+    let core = administrator.core();
+    replace(&administrator, &administrator.login()).expect("confirmed");
+    administrator.begin().expect("begun");
+    let number = administrator.number(&administrator.login());
+    let shown = core.access.admin_code(&number.expect("a number"));
+    let typed = copied(&shown.expect("a code"));
+    // Whoever has the code and this host begins beside it.
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (made, (soft, device)) = administrator.make(&held, 2).expect("begun");
+    let owed = administrator.entry();
+    let kept = core.wait(async {
+        let mut keep = pin!(core.access.keep_admin_code(&typed, owed));
+        // It took the code, and its hash is made on another thread: nothing is stored before the next look at it.
+        let first = poll_fn(|context| Poll::Ready(keep.as_mut().poll(context))).await;
+        assert!(first.is_pending());
+        let stored = core.access.finish_recovery(&held, made).await;
+        assert_eq!(stored, Ok(RecoveryStep::Recovered));
+        keep.await
+    });
+    assert_eq!(kept, Err(CannotFinish::NotBegun));
+    let status = administrator.status();
+    assert_eq!(status.open, Some(OpenStep::RecoveryCode));
+    assert!(status.recovered_at.is_some());
+    let by = core
+        .admitted(&core.login_on(&device, &soft))
+        .expect("signed in");
+    let checked = core.wait(core.access.is_checked(&by));
+    assert_eq!(checked, Err(ApiError::NotFound));
+    // The code before is good, so the operator comes back again.
+    administrator.token(&code);
+}
+
+/// A token is over with the code it was given for, and before: root who begins to finish ends it, and what a browser
+/// has of it.
+#[test]
+fn a_token_does_not_outlive_its_code() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-token-of-before");
+    let ended = |held: &SessionSecret| {
+        let made = administrator.make(held, 2).map(drop);
+        assert_eq!(made, Err(ApiError::SetupSessionEnded));
+    };
+    replace(&administrator, &administrator.login()).expect("confirmed");
+    let waits = administrator.token(&code);
+    administrator.begin().expect("begun");
+    assert_eq!(administrator.status().token, None);
+    assert_eq!(
+        administrator.open(&waits).map(drop),
+        Err(ApiError::SetupCodeExpired)
+    );
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    administrator.begin().expect("begun");
+    ended(&held);
+
+    // One that is made after root began, until the next code is typed back.
+    let secret = administrator.login();
+    let number = administrator.number(&secret).expect("a number");
+    let shown = administrator.core().access.admin_code(&number);
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (made, _) = administrator.make(&held, 2).expect("begun");
+    let typed = copied(&shown.expect("a code"));
+    administrator.keep(&typed).expect("kept");
+    let refused = administrator.send(&held, made);
+    assert_eq!(refused, Err(ApiError::SetupSessionEnded));
+    ended(&held);
+    assert!(administrator.core().session(&secret).is_ok());
+    administrator.try_first_login().expect("still theirs");
+}
+
+/// The recovery is that of the browser that brought the token: another one, with a cookie of its own, makes nothing.
+#[test]
+fn another_browser_does_not_go_on_with_a_recovery() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-other-browser");
+    let ended = ApiError::SetupSessionEnded;
+    let other = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let unknown = SessionSecret::from_bytes([7; SESSION_SECRET_LEN]);
+    for cookie in [&other, &unknown, &administrator.login()] {
+        let begun = administrator.make(cookie, 2).map(drop);
+        assert_eq!(begun, Err(ended));
+        let (made, _) = administrator.make(&held, 2).expect("begun");
+        assert_eq!(administrator.send(cookie, made), Err(ended));
+    }
+    administrator.try_first_login().expect("as before");
+    let (made, _) = administrator.make(&held, 3).expect("begun");
+    administrator.send(&held, made).expect("stored");
+}
+
+/// A browser that had no answer sends the same again, and is told what became of it: until root has another token made.
+#[test]
+fn a_browser_that_had_no_answer_is_told_what_became_of_its_passkey() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-no-answer");
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (made, (soft, device)) = administrator.make(&held, 2).expect("begun");
+    administrator.send(&held, made.clone()).expect("stored");
+    administrator
+        .send(&held, made.clone())
+        .expect("told so again");
+    assert_eq!(administrator.told(), 1);
+    // It is no other browser's, and gives this one nothing more.
+    let ended = Err(ApiError::SetupSessionEnded);
+    let other = SessionSecret::from_bytes([7; SESSION_SECRET_LEN]);
+    assert_eq!(administrator.send(&other, made.clone()), ended);
+    assert_eq!(administrator.make(&held, 3).map(drop), ended);
+    administrator
+        .try_login_with(&soft, &device)
+        .expect("signed in");
+
+    // Nothing says that of a passkey that was not stored: root has another token made first.
+    let next = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (lost, _) = administrator.make(&next, 4).expect("begun");
+    administrator.token(&code);
+    assert_eq!(administrator.send(&next, lost), ended);
+    assert_eq!(administrator.send(&held, made), ended);
+    assert_eq!(administrator.told(), 1);
 }
 
 /// What the Core answers who confirms the replacement of their code in the session `secret`.

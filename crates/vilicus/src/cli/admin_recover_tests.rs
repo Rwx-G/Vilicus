@@ -69,6 +69,9 @@ fn the_right_code_gives_a_token_for_the_page() {
         "https://home.example.org/admin-recovery",
         "for 15 minutes",
         "never typed into a page",
+        "that never opened this instance",
+        "If you have no other, take the one you have",
+        "reload it",
         "registered <1000>",
     ] {
         assert!(questions.contains(words), "no {words} in {questions}");
@@ -92,6 +95,31 @@ fn a_wrong_code_is_told_with_its_wait() {
         assert!(!told.contains(CODE) && !host.has_restarted());
     }
     assert_eq!(seconds(1), "1 second");
+}
+
+/// The entry of a right code did not reach the audit log: there is no token, and it is not said that it was done.
+#[test]
+fn a_right_code_without_its_entry_gives_no_token() {
+    for (code, way_out) in [
+        (
+            "admin.done_unrecorded",
+            "sudo systemctl start vilicus-audit",
+        ),
+        ("admin.done_conflict", "journalctl -u vilicus-core"),
+    ] {
+        let replies = [status_of(can_come_back()), refused_with(code)];
+        let mut host = Scripted::new(&[Some(CODE)], replies);
+        let told = told(&mut host).to_lowercase();
+        for words in [
+            "the code is right and is still good",
+            "no token",
+            way_out,
+            "run the command again",
+        ] {
+            assert!(told.contains(words), "no {words} in {told}");
+        }
+        assert!(!told.contains("it was done") && !host.has_restarted());
+    }
 }
 
 /// A code that is none by its form is asked again, and not for ever.
@@ -127,7 +155,7 @@ fn no_code_is_asked_for_where_none_can_be_good() {
     let not_finished = administrator(Some(OpenStep::RecoveryCode));
     for (reply, words) in [
         (status_of(not_finished), "made no admin recovery code yet"),
-        (status(SetupStatus::Closed), "made without a setup"),
+        (status(SetupStatus::Closed), "NO ADMINISTRATOR"),
         (
             status(SetupStatus::Pending(PendingSetup {
                 token: TokenStatus::None,

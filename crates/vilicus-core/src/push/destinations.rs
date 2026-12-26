@@ -4,7 +4,7 @@
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use vilicus_storage::{AlertRecipient, PushDestinationRow, WipedText};
+use vilicus_storage::{AlertRecipient, CoreTables, PushDestinationRow, WipedText};
 use vilicus_types::{Language, UtcMillis};
 
 use super::receipt::NotConfirmed;
@@ -45,6 +45,10 @@ impl From<NewDestination> for PushDestinationRow {
     }
 }
 
+/// What is stored with a destination, or not at all.
+pub(crate) type Along =
+    Box<dyn FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<()> + Send + 'static>;
+
 type Ended<'a> = Pin<Box<dyn Future<Output = Result<(), NotConfirmed>> + Send + 'a>>;
 
 /// A [`Stage`], whatever its pushes go by.
@@ -56,6 +60,7 @@ trait Tested: Send + Sync {
         recipient: AlertRecipient,
         is_second: bool,
         typed: &'a str,
+        along: Along,
     ) -> Ended<'a>;
 }
 
@@ -69,8 +74,9 @@ impl<T: Transport> Tested for Stage<T> {
         recipient: AlertRecipient,
         is_second: bool,
         typed: &'a str,
+        along: Along,
     ) -> Ended<'a> {
-        Box::pin(self.confirm(recipient, is_second, typed))
+        Box::pin(self.confirm_with(recipient, is_second, typed, along))
     }
 }
 
@@ -110,7 +116,19 @@ impl Destinations {
         is_second: bool,
         typed: &str,
     ) -> Result<(), NotConfirmed> {
+        let alone: Along = Box::new(|_| Ok(()));
+        self.confirm_with(recipient, is_second, typed, alone).await
+    }
+
+    /// The same, with `along` in the transaction that stores it: both, or neither.
+    pub(crate) async fn confirm_with(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+        along: Along,
+    ) -> Result<(), NotConfirmed> {
         let stage = self.0.get().ok_or(NotConfirmed::NoTest)?;
-        stage.confirm(recipient, is_second, typed).await
+        stage.confirm(recipient, is_second, typed, along).await
     }
 }

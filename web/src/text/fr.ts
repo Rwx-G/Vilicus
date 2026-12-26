@@ -35,7 +35,7 @@ export const fr = {
   "setup.fingerprint.chrome":
     "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
   "setup.fingerprint.firefox": "Firefox la coupe\u202f: clique dessus pour la voir en entier.",
-  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.step.code": "Elle montre un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint":
     "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
@@ -73,10 +73,10 @@ export const fr = {
   "setup.admin_made.explanation":
     "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
   "setup.made.sign_in":
-    "Quand elle demande un nombre, reviens ici et connecte-toi. Cette page montre alors le nombre.",
+    "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une\u202f: cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation":
-    "Tu viens de créer cette clé d’accès\u202f: quelqu’un d’autre a peut-être mis la sienne à sa place. Ne continue pas cette configuration. Sur le serveur, «\u202fsudo vilicus status\u202f» dit quoi faire.",
+    "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place\u202f: ne continue pas cette configuration. Sur le serveur, «\u202fsudo vilicus status\u202f» dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation":
     "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur\u202f: sans lui, rien ne remplace une clé d’accès perdue.",
@@ -131,6 +131,7 @@ export const fr = {
   "alerts.confirm":
     "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
+  "alerts.lost_phone": "Si tu as perdu le téléphone qui reçoit tes alertes, choisis un autre endroit pour elles.",
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation":
     "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
@@ -188,18 +189,20 @@ export const fr = {
     "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Le jeton reste valable pendant ce temps.",
   "recovery.ended":
     "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» te donne un nouveau jeton.",
-  "recovery.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Réessaie.",
+  "recovery.in_doubt": "Vilicus n’a pas répondu. Réessaie.",
+  "recovery.passkey.in_doubt":
+    "Vilicus n’a pas répondu\u202f: on ne sait pas encore si ta nouvelle clé d’accès est enregistrée. Réessaie\u202f: Vilicus regarde alors cette même clé d’accès, et tu n’en crées pas d’autre.",
+  "recovery.passkey.not_known":
+    "On ne sait pas si ta nouvelle clé d’accès est enregistrée. Sur le serveur, «\u202fsudo vilicus status\u202f» dit si l’administrateur est revenu. Dans les deux cas, continue là-bas avec «\u202fsudo vilicus admin recover\u202f», avec le même code\u202f: tu reçois un nouveau jeton.",
   "recovery.passkey": "Crée ta nouvelle clé d’accès",
   "recovery.passkey.former":
-    "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus.",
+    "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux\u202f: prends la plus récente, et supprime l’ancienne.",
   "recovery.passkey.browser":
     "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
   "recovery.passkey.member":
     "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre\u202f: celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation":
     "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
-  "recovery.made.refused.explanation":
-    "Tu viens de créer cette clé d’accès\u202f: quelqu’un d’autre a peut-être mis la sienne à sa place. Sur le serveur, relance «\u202fsudo vilicus admin recover\u202f» avec le même code\u202f: cela ferme la porte à cette personne.",
   "recovery.server.explanation":
     "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
   "replace.open": "Remplacer le code de secours de l’administrateur",
@@ -211,7 +214,7 @@ export const fr = {
   "replace.hand": "Ta clé d’accès le confirme, et les adultes du foyer sont prévenus.",
   "replace.ask": "Demander un nouveau code",
   "replace.keep": "Garder le code",
-  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse de marcher.",
+  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse alors de marcher.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation":

@@ -35,7 +35,7 @@ export const en = {
   "setup.fingerprint.chrome":
     "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
   "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
-  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.step.code": "It shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
   "setup.open_it": "Start the setup",
@@ -68,10 +68,10 @@ export const en = {
     "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "When it asks for a number, come back here and sign in. This page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation":
-    "You just made this passkey, so somebody else may have put theirs in its place. Do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
+    "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
@@ -124,6 +124,7 @@ export const en = {
   "alerts.confirm":
     "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
+  "alerts.lost_phone": "If you lost the phone that gets your alerts, choose another place for them.",
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
@@ -175,18 +176,20 @@ export const en = {
     "Too many tries came from the address of this device. Wait half a minute, then try again. The token stays good meanwhile.",
   "recovery.ended":
     "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus admin recover” gives you a new token.",
-  "recovery.in_doubt": "Vilicus did not answer, and may have stored nothing. Try again.",
+  "recovery.in_doubt": "Vilicus did not answer. Try again.",
+  "recovery.passkey.in_doubt":
+    "Vilicus did not answer, so it is not known yet whether your new passkey is stored. Try again: Vilicus then looks at this same passkey, and you make no other.",
+  "recovery.passkey.not_known":
+    "It is not known whether your new passkey is stored. On the server, “sudo vilicus status” says whether the administrator came back. In both cases go on with “sudo vilicus admin recover” there, with the same code: it gives you a new token.",
   "recovery.passkey": "Create your new passkey",
   "recovery.passkey.former":
-    "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told.",
+    "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told. A device that still has a former one may offer you both: take the newer, and delete the older.",
   "recovery.passkey.browser":
     "Use the browser you will administer Vilicus with, and no private window.",
   "recovery.passkey.member":
     "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation":
     "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
-  "recovery.made.refused.explanation":
-    "You just made this passkey, so somebody else may have put theirs in its place. On the server, run “sudo vilicus admin recover” again with the same code: it shuts out whoever that was.",
   "recovery.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
   "replace.open": "Replace the admin recovery code",
@@ -197,7 +200,7 @@ export const en = {
   "replace.hand": "Your passkey confirms it, and the adults of the household are told.",
   "replace.ask": "Ask for a new code",
   "replace.keep": "Keep the code",
-  "replace.confirm": "The server makes another admin recovery code, and the one there is stops working.",
+  "replace.confirm": "The server makes another admin recovery code, and the one there is then stops working.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation":

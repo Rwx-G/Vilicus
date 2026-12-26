@@ -16,8 +16,12 @@ pub const TEST_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// How many wrong references end a test. `[ASSUMPTION]`: guessing one of 30^8 in as many tries is hopeless.
 pub const WRONG_REFERENCES: u32 = 5;
 
-/// How many tests a recipient may begin in [`TESTS_WINDOW`]: a test is a notification too. `[ASSUMPTION]`.
+/// How many tests a recipient may have sent in [`TESTS_WINDOW`]: a test is a notification too. `[ASSUMPTION]`.
 pub const TESTS: usize = 5;
+
+/// How many tests a recipient may begin in [`TESTS_WINDOW`], with those that no server took: whoever sets a server up at
+/// home meets a few names and certificates that are wrong first. `[ASSUMPTION]`.
+pub const TRIES: usize = 30;
 
 /// `[ASSUMPTION]`.
 pub const TESTS_WINDOW: Duration = Duration::from_secs(60 * 60);
@@ -53,11 +57,19 @@ impl Test {
     }
 }
 
+/// A test that was begun.
+struct Begun {
+    at: Instant,
+    reference: Reference,
+    /// No server took it.
+    is_unsent: bool,
+}
+
 /// The tests that wait for their reference. They are in memory alone: after a restart a test is begun anew.
 #[derive(Default)]
 pub(super) struct Tests {
     waiting: Vec<Test>,
-    begun: HashMap<AlertRecipient, Vec<Instant>>,
+    begun: HashMap<AlertRecipient, Vec<Begun>>,
 }
 
 impl Tests {
@@ -69,11 +81,16 @@ impl Tests {
         now: Instant,
     ) -> Result<(), NotConfirmed> {
         let begun = self.begun.entry(destination.recipient).or_default();
-        begun.retain(|at| now.duration_since(*at) < TESTS_WINDOW);
-        if begun.len() >= TESTS {
+        begun.retain(|one| now.duration_since(one.at) < TESTS_WINDOW);
+        let sent = begun.iter().filter(|one| !one.is_unsent).count();
+        if sent >= TESTS || begun.len() >= TRIES {
             return Err(NotConfirmed::TooMany);
         }
-        begun.push(now);
+        begun.push(Begun {
+            at: now,
+            reference,
+            is_unsent: false,
+        });
         self.end(destination.recipient, destination.is_second);
         self.waiting.push(Test {
             destination,
@@ -114,9 +131,13 @@ impl Tests {
             .retain(|test| !test.is_of(recipient, is_second));
     }
 
-    /// Ends the test that has `reference`.
-    pub(super) fn end_that(&mut self, reference: Reference) {
+    /// Ends the test that has `reference`, which no server took: it counts as a try alone.
+    pub(super) fn is_unsent(&mut self, reference: Reference) {
         self.waiting.retain(|test| test.reference != reference);
+        let mut begun = self.begun.values_mut().flatten();
+        if let Some(one) = begun.find(|one| one.reference == reference) {
+            one.is_unsent = true;
+        }
     }
 
     /// Where the tests that wait are sent.
@@ -216,5 +237,35 @@ mod tests {
         assert_eq!(begin(ADMIN, now), Err(NotConfirmed::TooMany));
         assert_eq!(begin(AlertRecipient::Member(ella()), now), Ok(()));
         assert_eq!(begin(ADMIN, now + TESTS_WINDOW), Ok(()));
+    }
+
+    /// Somebody who sets a server up is not kept from its first good test by those that never left.
+    #[test]
+    fn a_test_that_no_server_took_is_a_try_alone() {
+        let now = Instant::now();
+        let mut tests = Tests::default();
+        for number in 0..TRIES - TESTS {
+            let number = reference(u8::try_from(number).expect("small"));
+            let begun = tests.begin(destination(ADMIN, false), number, now);
+            assert_eq!(begun, Ok(()));
+            tests.is_unsent(number);
+        }
+        let mut sent = |now| tests.begin(destination(ADMIN, false), reference(200), now);
+        for _ in 0..TESTS {
+            assert_eq!(sent(now), Ok(()));
+        }
+        assert_eq!(sent(now), Err(NotConfirmed::TooMany));
+        assert_eq!(sent(now + TESTS_WINDOW), Ok(()));
+
+        // And they have an end of their own.
+        let mut tests = Tests::default();
+        for number in 0..TRIES {
+            let number = reference(u8::try_from(number).expect("small"));
+            let begun = tests.begin(destination(ADMIN, false), number, now);
+            assert_eq!(begun, Ok(()));
+            tests.is_unsent(number);
+        }
+        let more = tests.begin(destination(ADMIN, false), reference(200), now);
+        assert_eq!(more, Err(NotConfirmed::TooMany));
     }
 }

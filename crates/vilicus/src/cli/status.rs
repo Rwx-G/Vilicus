@@ -495,8 +495,8 @@ fn setup_problem(setup: &SetupStatus, report: &mut Report) {
     match setup {
         SetupStatus::Pending(_) => {}
         SetupStatus::Closed => report.needs(
-            "This instance is set up, and has no administrator, which no setup leaves behind. \
-             `journalctl -u vilicus-core` may say what became of core.db.",
+            "This instance has no administrator, although its setup ended: core.db was lost, or an older one is there. \
+             See \"Setup\" below.",
         ),
         SetupStatus::Done(administrator) => {
             if let Some(what) = unfinished(administrator) {

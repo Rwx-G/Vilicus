@@ -74,7 +74,7 @@ The code is shown at a terminal alone. Without one, `vilicus bootstrap token` ma
 
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
 shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
-itself the administrator, and comparing the fingerprint would not show it. The command of step 8 is there to find that out.
+itself the administrator, and comparing the fingerprint would not show it. The command of step 8 finds out most of that, and not all ("The administrator").
 
 7. Have the browser make your passkey. It is the browser, and the device, you will administer Vilicus with, and no
    private window: Vilicus knows this browser, and no other yet.
@@ -93,16 +93,23 @@ From the passkey on there is no setup code any more, and nobody can go on with t
 Nothing replaces the passkey before the admin recovery code exists, so make the code at once. `vilicus bootstrap finish`:
 
 - **starts the Gateway again,** so that one that was taken over while the passkey was made is gone;
-- **has you sign in, and type the number that your browser then shows.** Each session has another number. To have you
-  approve a passkey of theirs, somebody would need your browser to show the number of their session, which takes the Gateway
-  again after its restart. Type what you see there, and nothing that a message or a person gave you;
+- **has you close every tab of Vilicus, open a new one, reload it, sign in, and type the number that it shows.** Each session
+  has another number. A tab from before may be from a Gateway that was taken over, and could show you the number of
+  somebody else, and so could a page that the browser kept, which a reload gets past. Use the button of the browser, with
+  the Shift key held if there is one. Type what you see there, and nothing that a message or a person gave you;
 - **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
   output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
 - **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
   the device you sit at. Clear it and close the window; the command does not do that for you.
 
+What it does not find: a Gateway that was taken over again after its restart, and one that left a page or a service
+worker in your browser before it. The new tab and the reload end some of what can be left there, and not all. Either can
+show you a number that is not yours, and you would approve a passkey of somebody else. The Gateway and your browser also
+see the backup secret as it is shown. That is why the setup is done soon, in one go.
+
 Without a terminal it does nothing, and says so. A second one that runs at the same time is refused. When it is cut short at any
 point, run it again: nothing is stored before its last question, and a code that you wrote down until then is good for nothing.
+Its last words say whether the code on your paper is good, opens nothing, or that this is not known and how to find out.
 
 `vilicus status` says at each call, until the setup is finished, that it is not, since when the instance has its administrator, and
 what is next. It also shows each passkey of the administrator, when it was registered and when it was last used to sign in, in
@@ -118,6 +125,7 @@ the time of the host. Compare that with what you did.
 | The passkey is lost after the admin recovery code | The code on your paper | `sudo vilicus admin recover` ("The passkey of the administrator is lost" below) |
 | The paper with the code is lost, or somebody else read it | A passkey that works | Replace the code ("Another admin recovery code" below) |
 | Both are lost | An instance that runs and that nobody can administer | Nothing brings the administrator back |
+| `vilicus status` says that the instance has no administrator although its setup ended | A `core.db` that is not the one of the setup | A copy of the whole data directory from after the setup, or a new instance (below) |
 | No test notification arrives, or the push server does not answer | The alerts wait, and the setup is not finished | Another server or another test, as often as it takes. There is no way around this step: an alert that reaches nobody is none |
 | The browser failed at a later step | The steps before it | Sign in: the page goes on at the first step that is open. A backup secret that you did not type back is good for nothing, and another one is made |
 
@@ -134,8 +142,13 @@ certificate again before they open it ("HTTPS alone" below).
 
 ### The passkey of the administrator is lost
 
-You need the paper with the admin recovery code, root at a terminal of the host, and a device that can make a passkey. Take a
-browser that no member of the household uses: a member would have to pair it again.
+You need the paper with the admin recovery code, root at a terminal of the host, and a device that can make a passkey.
+
+If you can, take a browser, or a profile of one, that never opened this instance. A Gateway that was taken over once can have left a
+false page in a browser it served, and a new start of the Gateway does not take that away: such a page could take the token, and then
+show you the number of somebody else. If you have a single browser, use it, close every tab of Vilicus first, and reload the page
+once it is open. That ends some of what can be left there, and not all. Take none that a member of the household uses: they
+would have to pair it again.
 
 ```
 sudo vilicus admin recover
@@ -155,11 +168,16 @@ told. Nothing of a member or of the household becomes readable. A member who is 
 |---|---|
 | The code was wrong | Again, after the time the command names. It doubles with each wrong code up to five minutes, and nothing locks for good |
 | The token is over, or another browser brought it | The command again. It takes the token before back |
-| The page did not answer once the passkey was made | Nothing: it asks again by itself, and says whether the passkey is stored |
+| The page had no answer once the passkey was made | It asks again by itself, and says that the passkey is stored only if the Core said so. If it says that it does not know, `vilicus admin recover` again, with the same code |
+| `vilicus admin recover` says that the code is right and that no token can be shown | The audit writer does not answer, and no token is given without its entry. `sudo systemctl start vilicus-audit`, then the command again |
+| You typed the code after the command, as an argument | It was refused, and it is known: the history of your shell has it, and `sudo` wrote it to the journal. Recover with it now, or replace it (below), and finish at once: then it opens nothing |
 | `vilicus bootstrap finish` was cut short, or shows a passkey that is not yours | `vilicus admin recover` again, with the same code: it is good until you typed the next one back |
 
 The code keeps out who has the page or a copy of `core.db`. It does not keep out root, who can replace what is stored of it.
-`vilicus status` shows a token that waits, and a recovery that is not finished.
+`vilicus status` shows a token that waits, and a recovery that is not finished. A token is over as you run `vilicus bootstrap finish`.
+
+**If the phone you lost got your alerts, choose another place for them now.** A recovery does not change it: whoever has that phone sees
+when there is an alert, and you do not. Sign in, and choose "Change where Vilicus alerts you".
 
 ### Another admin recovery code
 

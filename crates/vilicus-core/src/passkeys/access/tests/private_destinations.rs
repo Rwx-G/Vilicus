@@ -1,5 +1,6 @@
 //! Story 11.7, AC1: the instance admin names a private destination and takes it back, each with a step-up.
 
+use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::{DestinationToName, DestinationToRemove, NamedDestinations};
 use vilicus_proto::step_up::StepUpRequest;
 
@@ -36,6 +37,15 @@ fn named_alert(range_text: &str, replaced: Option<&str>) -> Alert {
         at: noon(),
     }
     .into()
+}
+
+/// What an entry says of [`HOST`].
+fn audited(range: Option<(&str, u8)>) -> Option<AuditDestination> {
+    Some(AuditDestination {
+        host: InstanceName::new(HOST).expect("a name"),
+        port: 8443,
+        range: range.map(|(first, length)| (first.parse().expect("an address"), length)),
+    })
 }
 
 /// A Core whose instance admin is ella, beside noe, with the passkey of each.
@@ -134,6 +144,7 @@ fn a_private_destination_is_named_with_a_step_up() {
     };
     assert_eq!(entry.outcome, AuditOutcome::Done);
     assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
+    assert_eq!(entry.destination, audited(Some(("10.0.0.0", 24))));
 
     // Another range takes its place, and is told as something else.
     let moved = home
@@ -203,6 +214,11 @@ fn a_private_destination_is_taken_back_with_a_step_up() {
     assert_eq!(home.confirm(&twice), Err(ApiError::StepUpFailed));
     assert_eq!(home.alerts().len(), 2);
     let entries = home.entries_of("instance.remove_private_destination");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.destination == audited(None))
+    );
     let outcomes: Vec<bool> = entries
         .iter()
         .map(|entry| entry.outcome == AuditOutcome::Done)

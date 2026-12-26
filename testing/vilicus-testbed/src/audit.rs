@@ -69,6 +69,7 @@ impl Audit {
             tier: Tier::ReversibleWrite,
             identifiers: AuditIdentifiers::default(),
             parameters: ParametersHash([0; 32]),
+            destination: None,
             taint: Taint::Trusted,
             outcome: AuditOutcome::Done,
         };

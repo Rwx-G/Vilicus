@@ -12,6 +12,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
+use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::{
     ApiError, DestinationToName, DestinationToRemove, NamedDestination, NamedDestinations,
     StepUpPrompt,
@@ -197,6 +198,12 @@ impl StepUpAction for NameIt {
     const NAME: ActionName = ActionName::from_static("instance.name_private_destination");
     type Context = Arc<Opening>;
 
+    fn destination(&self) -> Option<AuditDestination> {
+        let (host, port, range) = checked(&self.0).ok()?;
+        let range = Some((range.first, range.length));
+        Some(AuditDestination { host, port, range })
+    }
+
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {
             let (host, port, range) = checked(&self.0).map_err(|_| NotDone)?;
@@ -245,6 +252,14 @@ impl Wire for RemoveIt {
 impl StepUpAction for RemoveIt {
     const NAME: ActionName = ActionName::from_static("instance.remove_private_destination");
     type Context = Arc<Opening>;
+
+    fn destination(&self) -> Option<AuditDestination> {
+        Some(AuditDestination {
+            host: InstanceName::new(&self.0.host)?,
+            port: self.0.port,
+            range: None,
+        })
+    }
 
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {

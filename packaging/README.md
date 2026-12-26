@@ -727,6 +727,11 @@ says that it did not hear the Gateway yet, which is nothing to see to.
 Core wrote, or is older than the one `core.db` knows. Make no new one and delete nothing: copy the data directory away, then put
 back the files of one backup together. `wrappers.db` alone helps only when it is the latest one: an older one is refused.
 
+**"THE FILES HAVE A HOUSEHOLD THAT core.db DOES NOT KNOW"** says that one of the files was put back without the others. Nothing was
+lost: put back all files of one backup together. **"THE FIRST MEMBER MAY NOT BE ENROLLED"** says that the Core was stopped as it
+stored them, and that `wrappers.db` cannot be read since. Once it can, a restart of `vilicus.target` settles it. Until then keep the
+recovery secret that they wrote down.
+
 - **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
   a code waits, and how many members there are. A script that needs a code makes one: `vilicus bootstrap token`.
 - **For a monitor** the status it ends with says whether there is something to see to (the table below): run it every 15 minutes.

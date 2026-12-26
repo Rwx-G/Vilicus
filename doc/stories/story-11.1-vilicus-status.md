@@ -59,8 +59,8 @@ So that I can see at the host whether services, members, migrations, the audit c
 **And** the status gives the date and the result of the last check, says when that result is from before the log was lost, and whether the log takes entries now
 
 **Open and limits:**
-- AC2 stays open until Epic 9: the instance has no members before it. The message, its rendering and its tests are there with members of the tests; Story 9.1 and 9.6 fill the list in the Core. Names are shown at a terminal alone, and counts elsewhere (D195).
-- AC4 is shown for the instance admin today, and for a member by name once Epic 9 has their names in `core.db`.
+- AC2: a member is told as suspended once somebody can be, which is Story 9.10; until then nobody is. Names are shown at a terminal alone, and counts elsewhere (D195).
+- An instance whose setup waits for the first member is told as that, with 5; so are an enrollment that was cut as it was stored and cannot be settled, and files with a household that `core.db` does not know (D193, D195).
 - AC1: the health of the Gateway is what it says itself every few seconds, and not only what systemd has of it (D195, R208). The certificate of the instance has a section of its own.
 - AC5: the setup code is shown at a terminal alone (D195). Elsewhere the status says that a code waits, and `vilicus bootstrap token` gives a script one.
 - AC6: a call that does not reach the Core leaves no entry, since only the Core appends (R188). While neither the audit log nor the spool takes one, the status is answered without it and says so (R187).

@@ -62,6 +62,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         SessionRequest::BeginBackupSecret
         | SessionRequest::ReplaceRecoveryCode
         | SessionRequest::TestDestination(_)
+        | SessionRequest::TestDestinationAgain
         | SessionRequest::ConfirmDestination(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)

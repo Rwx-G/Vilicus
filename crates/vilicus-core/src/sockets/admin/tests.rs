@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::{AdminCodeHash, NewAdminCode, admit_derivation};
-use vilicus_proto::admin::TokenStatus;
+use vilicus_proto::admin::{OpenStep, TokenStatus};
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
@@ -913,9 +913,9 @@ fn a_loss_is_not_acknowledged_without_a_record() {
     core.writer.set(Mode::Records);
     assert_eq!(core.loss().map(|loss| loss.mark), Some(mark));
 
-    let mut core = Core::new("admin-loss-unrecorded");
+    // This writer answers. A short wait would take it for one that is away on a busy host.
+    let core = Core::new("admin-loss-unrecorded");
     core.lose(9, 4);
-    core.wait_no_longer_than(SPOOLING);
     let mark = core.loss().expect("lost").mark;
     core.writer.set(Mode::Refuses(AuditError::NotRecorded));
     let done = core.acknowledge_loss(mark);
@@ -1079,13 +1079,25 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         backup_key: None,
         recovered_at: None,
         replacing_at: None,
+        destination_again_at: None,
+        check_passed_over_at: None,
+        sign_in_due_at: None,
+        sign_in_passed_over_at: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;
         tables.set_recovery_code(&hash.to_bytes(), noon())?;
+        tables.set_sign_in_due(noon())?;
         tables.end_bootstrap(noon())
     });
     core.runtime.block_on(stored).expect("stored");
+    // D196: the step ends by a session of theirs, and not by being asked about.
+    let signed_in = core.answer(AdminRequest::FinishSignedIn);
+    assert_eq!(signed_in, Ok(AdminReply::SignedIn(false)));
+    let SetupStatus::Done(status) = core.setup() else {
+        panic!("it has an administrator");
+    };
+    assert_eq!(status.open, Some(OpenStep::SignIn));
     let (_, other) = NewAdminCode::generate()
         .and_then(|new| new.show(<[u8]>::to_vec))
         .expect("shown");

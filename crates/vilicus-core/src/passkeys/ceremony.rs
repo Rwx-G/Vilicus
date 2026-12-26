@@ -79,6 +79,10 @@ pub enum StepUp {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proving {}
 
+/// Of a challenge: whoever is at the host has the passkey of the administrator checked, and nobody signs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checking {}
+
 /// What an authenticator is to sign once, for the purpose `P`.
 ///
 /// One that is for another purpose does not compile:
@@ -87,6 +91,14 @@ pub enum Proving {}
 /// use vilicus_core::passkeys::ceremony::{Assertion, Challenge, RelyingParty, StepUp};
 ///
 /// fn sign_in(party: &RelyingParty, challenge: &Challenge<StepUp>, assertion: Assertion<'_>) {
+///     let _ = party.verify_sign_in(challenge, &[], assertion);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use vilicus_core::passkeys::ceremony::{Assertion, Challenge, Checking, RelyingParty};
+///
+/// fn sign_in(party: &RelyingParty, challenge: &Challenge<Checking>, assertion: Assertion<'_>) {
 ///     let _ = party.verify_sign_in(challenge, &[], assertion);
 /// }
 /// ```
@@ -145,6 +157,17 @@ impl Challenge<Proving> {
         at: u64,
     ) -> Result<Self, CryptoError> {
         key.session_proof(session, nonce, at).map(Self::new)
+    }
+}
+
+impl Challenge<Checking> {
+    /// That of the check `nonce`, given at `at`.
+    pub fn of(
+        key: &LoginChallengeKey,
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<Self, CryptoError> {
+        key.passkey_check(nonce, at).map(Self::new)
     }
 }
 
@@ -443,6 +466,16 @@ impl RelyingParty {
         assertion: Assertion<'_>,
     ) -> Result<Accepted<Proving>, Refusal> {
         self.verify_assertion(challenge, Some(member), passkeys, assertion)
+    }
+
+    /// The same for a check, made with any of `passkeys`: the caller looks whose it is.
+    pub fn verify_check(
+        &self,
+        challenge: &Challenge<Checking>,
+        passkeys: &[Passkey],
+        assertion: Assertion<'_>,
+    ) -> Result<Accepted<Checking>, Refusal> {
+        self.verify_assertion(challenge, None, passkeys, assertion)
     }
 
     fn verify_assertion<P>(

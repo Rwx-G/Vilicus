@@ -45,6 +45,21 @@ impl From<NewDestination> for PushDestinationRow {
     }
 }
 
+/// One that is stored, to be tested once more.
+impl From<PushDestinationRow> for NewDestination {
+    fn from(stored: PushDestinationRow) -> Self {
+        Self {
+            recipient: stored.recipient,
+            is_second: stored.is_second,
+            host: stored.host,
+            port: stored.port,
+            topic: stored.topic,
+            token: stored.token,
+            language: stored.language,
+        }
+    }
+}
+
 /// What is stored with a destination, or not at all.
 pub(crate) type Along =
     Box<dyn FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<()> + Send + 'static>;

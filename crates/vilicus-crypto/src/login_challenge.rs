@@ -1,5 +1,6 @@
 //! The challenges of logins (Story 7.6; D183): anybody may ask the Core for one, so it keeps nothing of them. The
-//! nonces of devices and the challenges by which a session is proven again (Story 7.7; D184) are made the same way.
+//! nonces of devices and the challenges by which a session is proven again (Story 7.7; D184) are made the same way, and so
+//! are those of the check of the administrator's passkey (D196).
 //!
 //! A challenge is the HMAC-SHA-256, under a key drawn for one run of the Core, of a number drawn at random and of
 //! the moment it was given. The browser brings back that number and that moment beside the assertion, and the Core
@@ -24,6 +25,9 @@ pub(crate) const DEVICE_NONCE_DOMAIN: Label = crate::label!("vilicus/v1/device-n
 
 /// The same for the challenge by which the member of a session shows again who they are.
 pub(crate) const SESSION_PROOF_DOMAIN: Label = crate::label!("vilicus/v1/session-proof");
+
+/// The same for the challenge of a passkey that is checked without a login.
+pub(crate) const PASSKEY_CHECK_DOMAIN: Label = crate::label!("vilicus/v1/passkey-check");
 
 /// Bytes of the random number of a login.
 pub const LOGIN_NONCE_LEN: usize = 16;
@@ -88,6 +92,15 @@ impl LoginChallengeKey {
         at: u64,
     ) -> Result<[u8; HMAC_SHA256_LEN], CryptoError> {
         self.made_of(&SESSION_PROOF_DOMAIN, session, nonce, at)
+    }
+
+    /// The challenge of the check of a passkey, of this number and this moment. What it has signed opens no session.
+    pub fn passkey_check(
+        &self,
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<[u8; HMAC_SHA256_LEN], CryptoError> {
+        self.made_of(&PASSKEY_CHECK_DOMAIN, &[], nonce, at)
     }
 
     /// `of` has one length in each domain, so no two inputs are the same bytes.

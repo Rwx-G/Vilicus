@@ -9,6 +9,7 @@
 //! against it need.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -32,9 +33,9 @@ pub use vilicus_storage::{
 };
 use vilicus_storage::{PrivateDestinationRow, PushDestinationRow};
 
-/// A push server that takes all it is sent, and keeps it: what a phone would show.
+/// A push server that takes all it is sent, unless it is away, and keeps it: what a phone would show.
 #[derive(Clone, Default)]
-pub struct PushServer(Arc<Mutex<Vec<Pushed>>>);
+pub struct PushServer(Arc<Mutex<Vec<Pushed>>>, Arc<AtomicBool>);
 
 /// A notification, and the topic it came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,11 @@ pub struct Pushed {
 }
 
 impl PushServer {
+    /// Whether it is away from now on, and takes nothing.
+    pub fn set_away(&self, is_away: bool) {
+        self.1.store(is_away, Ordering::Relaxed);
+    }
+
     /// What came, the first one first.
     pub fn pushed(&self) -> Vec<Pushed> {
         self.0
@@ -61,6 +67,9 @@ impl Transport for PushServer {
     }
 
     async fn send(&self, destination: &PushDestinationRow, body: &str) -> Sent {
+        if self.1.load(Ordering::Relaxed) {
+            return Sent::Refused;
+        }
         let pushed = Pushed {
             topic: destination.topic.clone(),
             text: body.to_owned(),

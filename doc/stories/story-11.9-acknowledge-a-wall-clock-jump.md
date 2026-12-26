@@ -54,7 +54,7 @@ So that suspended security delays resume only after a human has seen the jump.
 
 **The Core.** `suspension.rs` has the status, the request and the action of the step-up. `Timekeeper` keeps what it had; the writer of `core.db` looks again, in the transaction of the acknowledgement, at who the adult is and at whether a delay is theirs. A deadline says who gains by it (`gained_by`), so `StartDeadline::AdultVeto` takes `by`.
 
-**The page.** `<vilicus-clock-notice>` in `web/src/clock-notice.ts` stands in the frame of the client, for whoever is signed in. It reads by itself, and again when the change stream says that everything may have changed, which the Core says once a suspension begins, changes or ends.
+**The page.** `<vilicus-clock-notice>` in `web/src/clock-notice.ts` stands in the frame of the client, for whoever is signed in. It reads by itself, and again when the change stream says that everything may have changed, which the Core says once a suspension begins, changes or ends. The instance admin who came back and has still to confirm their destination (D196) has it as well, since that page may stay for long. Two pages have none, on purpose: `/admin-recovery` and `/check` are for whoever is not signed in, ask the instance nothing by themselves and say nothing of it, so that a stranger who opens them learns nothing of its clock.
 
 **Times that wall time alone counted.** `deadlines::has_lasted` counts on either clock: the 24 hours without a working destination (Story 8.1) the day in which the audit sink takes nothing (Story 11.6), and the times after which lost entries of the audit log are told again (D178).
 
@@ -78,7 +78,7 @@ The tables of `core.db` changed in place, and its version is still 1, since noth
 | Criterion | Result | Test that can fail |
 |---|---|---|
 | AC1, the delays are suspended and expiries end | **Pass** (Story 5.2) | `an_adult_acknowledges_the_jump_they_were_shown`, and the tests of `deadlines` |
-| AC1, every adult is alerted and the member web shows it | **Pass** | `every_page_is_told_of_a_clock_jump`, the browser tests "Story 11.9", of which one is that `/admin-recovery` shows nothing of it and asks nothing |
+| AC1, every adult is alerted and the member web shows it | **Pass** | `every_page_is_told_of_a_clock_jump`, the browser tests "Story 11.9", of which one is that `/admin-recovery` and `/check` show nothing of it and ask nothing |
 | AC2, that suspension and no other, nor after another doubt | **Pass** | `what_was_not_shown_is_not_acknowledged` |
 | AC2, each delay takes its whole time | **Pass** | `whoever_gains_by_the_delay_gains_no_time`, `a_wrong_clock_that_was_acknowledged_is_a_new_jump_once_it_is_right` |
 | AC2, every adult is told and the audit log has it | **Pass** | `an_adult_acknowledges_the_jump_they_were_shown` |

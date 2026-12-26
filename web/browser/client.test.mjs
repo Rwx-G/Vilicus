@@ -305,9 +305,10 @@ for (const browser of BROWSERS) {
         assert.equal(launched.version(), version);
       });
 
-      // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token.
+      // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token, nor
+      // that of the check before somebody uses their passkey.
       // Those of the instance admin say what the home page does, until somebody is signed in.
-      const SHOWN = { admin_recovery: "recovery.title", not_found: "page.not_found" };
+      const SHOWN = { admin_recovery: "recovery.title", check: "check.title", not_found: "page.not_found" };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
           const asked = [];
@@ -603,7 +604,7 @@ for (const browser of BROWSERS) {
         };
         const ofAdmin = ["clock.not_yours.admin", "clock.command"];
         for (const [setup, delays, shown, hidden] of [
-          [{ kind: "first_member" }, ["adult_veto"], [...ofAdmin, "clock.held"], ["clock.not_yours", "clock.held.none"]],
+          ...["first_member", "destination_again"].map((kind) => [{ kind }, ["adult_veto"], [...ofAdmin, "clock.held"], ["clock.not_yours", "clock.held.none"]]),
           [undefined, [], ["clock.not_yours", "clock.held.none"], [...ofAdmin, "clock.held"]],
         ]) {
           session = json(200, { member: "a", proof_minutes: 240, setup });
@@ -1074,8 +1075,10 @@ for (const browser of BROWSERS) {
           [
             { kind: "server", value: {} },
             { kind: "server", value: { number: "012345" } },
+            { kind: "signed_in" },
             { kind: "destination" },
             { kind: "backup_secret" },
+            { kind: "destination_again" },
             { kind: "first_member" },
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );

@@ -378,7 +378,7 @@ for (const browser of BROWSERS) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "check"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
@@ -1057,7 +1057,7 @@ for (const browser of BROWSERS) {
       assert.deepEqual(faults, []);
     });
 
-    test("Story 11.9: the page of the way back has no clock notice, and asks the instance nothing", async () => {
+    test("Story 11.9: the pages of the way back and of the check have no clock notice, and ask the instance nothing", async () => {
       const DAY_MS = 24 * 60 * 60 * 1000;
       const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
       const noticeOf = (where) => where.locator("vilicus-clock-notice");
@@ -1078,30 +1078,37 @@ for (const browser of BROWSERS) {
       await jumped(page).waitFor();
       await jumped(other).waitFor();
 
-      // As the buttons of the browser lead there, without a load.
-      await page.evaluate(() => {
-        history.pushState(null, "", "/admin-recovery");
-        dispatchEvent(new PopStateEvent("popstate"));
-      });
-      await title("recovery.title").waitFor();
-      assert.equal(await noticeOf(page).count(), 0);
-      await until("the stream of another page", () => requests.streams().every((where) => where !== page));
-      asked.length = 0;
-      await move(-1);
-      await noticeOf(other).getByText(text("clock.restored")).waitFor();
-      assert.equal(await noticeOf(page).count(), 0);
-      assert.deepEqual(asked, []);
+      for (const [path, name, days, told] of [
+        ["/admin-recovery", "recovery.title", -1, "clock.restored"],
+        ["/check", "check.title", 1, "clock.cause.clock_jump.ahead"],
+      ]) {
+        // As the buttons of the browser lead there, without a load.
+        await page.evaluate((path) => {
+          history.pushState(null, "", path);
+          dispatchEvent(new PopStateEvent("popstate"));
+        }, path);
+        await title(name).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        await until("the stream of another page", () => requests.streams().every((where) => where !== page));
+        asked.length = 0;
+        await move(days);
+        await noticeOf(other).getByText(text(told)).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        assert.deepEqual(asked, []);
 
-      await page.reload();
-      await title("recovery.title").waitFor();
-      assert.equal(await noticeOf(page).count(), 0);
-      assert.deepEqual(asked, []);
+        await page.reload();
+        await title(name).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        assert.deepEqual(asked, []);
+        await page.goto(`${ORIGIN}/`);
+        await jumped(page).waitFor();
+      }
 
       // The clock is right again for the tests after this one. Firefox asks for a passkey in the page in front alone.
       await other.close();
       await page.bringToFront();
-      await page.goto(`${ORIGIN}/`);
-      await jumped(page).waitFor();
+      await move(-1);
+      await noticeOf(page).getByText(text("clock.restored")).waitFor();
       await button("clock.check").click();
       await button("action.confirm").click();
       await title("confirm.done").waitFor();

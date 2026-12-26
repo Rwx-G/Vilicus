@@ -209,6 +209,8 @@ pub(crate) enum Authentication {
     /// An admin token was given, which lets a browser make the administrator another passkey. Whoever gives it shows
     /// no member.
     AdminRecovery,
+    /// The passkey of the administrator was checked while `vilicus bootstrap finish` ran, and opened no session (D196).
+    PasskeyCheck,
     /// A request came in their session, and not as their device signs them.
     Request,
     /// They showed with a passkey that it is still them, or failed to.
@@ -231,6 +233,7 @@ impl Authentication {
         Self::PasskeyAdded,
         Self::Setup,
         Self::AdminRecovery,
+        Self::PasskeyCheck,
         Self::Request,
         Self::SessionProof,
         Self::DeviceAdded,
@@ -248,6 +251,7 @@ impl Authentication {
             Self::PasskeyAdded => "member.add_passkey",
             Self::Setup => "bootstrap.open",
             Self::AdminRecovery => "administrator.open_recovery",
+            Self::PasskeyCheck => "administrator.check_passkey",
             Self::Request => "member.use_session",
             Self::SessionProof => "member.prove_session",
             Self::DeviceAdded => "member.add_device",
@@ -272,6 +276,7 @@ impl Authentication {
             | Self::PasskeyAdded
             | Self::Setup
             | Self::AdminRecovery
+            | Self::PasskeyCheck
             | Self::Request
             | Self::DeviceAdded => Standing::Ordinary,
         }

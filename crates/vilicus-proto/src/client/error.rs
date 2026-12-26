@@ -183,6 +183,12 @@ client_errors! {
         PasskeyChanged: "passkey.changed", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
+        /// The passkey is that of the administrator, and no command at the host waits for its number.
+        CheckNotAwaited: "check.not_awaited", NotRetryable;
+        /// The passkey given to the check signed, and is that of a member, not of the administrator.
+        CheckOfMember: "check.of_member", NotRetryable;
+        /// The passkey is that of the administrator, and its counter did not go up: there may be a copy of it.
+        CheckPasskeyCopied: "check.passkey_copied", NotRetryable;
         /// The registration is over, or was ended before.
         RegistrationExpired: "registration.expired", NotRetryable;
         /// The passkey cannot be registered. Which check refused it is in the audit log.

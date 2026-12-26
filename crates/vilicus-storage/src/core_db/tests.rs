@@ -959,8 +959,25 @@ fn the_instance_has_one_administrator() {
         Some(expected.clone())
     );
     within(&mut store, |tables| {
+        // There is a code when its check was passed over.
+        assert!(tables.set_check_passed_over(at(9)).is_err());
+        assert!(tables.set_sign_in_due(at(9)).is_err());
         tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.set_check_passed_over(at(10))?;
+        tables.set_sign_in_due(at(10))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.check_passed_over_at, Some(at(10)));
+        assert_eq!(row.sign_in_due_at, Some(at(10)));
         tables.set_recovery_code(&[2; 66], at(11))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.check_passed_over_at, None);
+        assert_eq!(row.sign_in_due_at, None);
+        tables.set_sign_in_due(at(11))?;
+        tables.end_sign_in_due(Some(at(12)))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.sign_in_due_at, None);
+        assert_eq!(row.sign_in_passed_over_at, Some(at(12)));
+        tables.end_sign_in_due(None)?;
         tables.set_destination_confirmed(at(12))?;
         tables.set_backup_key(&[3; 80], at(13))
     });
@@ -1011,9 +1028,16 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         assert_eq!(row.recovered_at, Some(at(20)));
         assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
         assert_eq!(row.destination_at, Some(at(12)));
+        assert_eq!(row.destination_again_at, Some(at(20)));
         tables.set_recovery_code(&[2; 66], at(30))?;
         let row = tables.administrator()?.expect("there is one");
         assert_eq!(row.recovered_at, None);
+        // The next code says nothing of where they are alerted.
+        assert_eq!(row.destination_again_at, Some(at(20)));
+        tables.set_destination_confirmed(at(35))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.destination_at, Some(at(35)));
+        assert_eq!(row.destination_again_at, None);
         Ok(())
     });
     // Nobody else comes back in their place.

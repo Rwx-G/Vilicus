@@ -7,9 +7,9 @@ use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
     DestinationToRemove, DeviceProof, Login, NewAdministrator, NewName, NewPasskey,
-    PasskeyAlgorithm, PasskeyAssertion, PushDestination, ReachedName, ReadyCertificate,
-    RetypedGroups, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet, StepUp,
-    TypedReference,
+    PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ReachedName,
+    ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet,
+    StepUp, TypedReference,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -251,6 +251,14 @@ pub fn login() -> Login {
 /// What a member shows again, by its form alone.
 pub fn session_proof() -> SessionProof {
     SessionProof {
+        token: ByteString(vec![5; 24]),
+        assertion: assertion(),
+    }
+}
+
+/// A passkey that is checked, by its form alone.
+pub fn passkey_check() -> PasskeyCheck {
+    PasskeyCheck {
         token: ByteString(vec![5; 24]),
         assertion: assertion(),
     }

@@ -250,7 +250,7 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
   hash kept elsewhere shows it. The Core keeps one in `core.db`, and tells the instance admin when the log has it no
   more. That misses the entries of about the last minute before a crash of the Core, and `core.db` and the log put back
-  together. Nothing leaves this host by itself: note the entry count and the head hash that
+  together. Unless a remote audit sink is set (below), nothing leaves this host by itself: note the entry count and the head hash that
   `vilicus audit verify` shows, off this host, and `vilicus audit compare` asks for them and checks that the log still
   has that entry. One that does not match may be mistyped: the command says that first, and what `vilicus audit verify`
   found last stays. A running writer sees a change of its files at the next
@@ -270,6 +270,57 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
   meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
   compared again.
+
+## The remote audit sink
+
+Whoever is root on this host can write another audit log that is whole. A server elsewhere, the **remote audit sink**,
+keeps the end that the log had every quarter of an hour: a log that is cut or written again afterwards no longer has
+those. The instance admin sets its URL in Vilicus, with a passkey, and every adult is told. There is none until then.
+
+**What it needs.** An HTTPS server with TLS 1.3, under a name whose certificate this host trusts. A sink on the network
+of the household is first named as a private destination, as for a push server. It takes a `POST` to the path of the
+URL, with a body of 512 bytes at most, and answers with a status of 200 to 299 once it has kept the record, and never
+before. For each record it adds one line to a file: the time by its own clock (RFC 3339), a space, and the body in
+hexadecimal.
+
+**It must only ever add.** Vilicus asks for no right to read, change or delete there: give it none. If the sink runs on
+this host, or if a key or a password on this host lets somebody delete there, it proves nothing.
+`/usr/share/doc/vilicus/examples/audit-sink.py` is such a receiver, for Python 3.11 or later. Copy it to the other
+host, choose a long random path, and put a web server with a certificate in front of it, which passes that path on and
+no other. Whoever knows the path can add lines, not change any: they are told apart from the records of this instance,
+and they fill the file. When the disk of the sink is full, it takes nothing more, says so, and Vilicus tells every
+adult after a day.
+
+**What its operator learns.** The address that your connection comes from, or that of this host if the sink is at home;
+when Vilicus runs, stops, and has no network; and when a backup is made, with its number and hash. Not when something
+happened in the household: a record goes at the same interval and with the same length whether or not anything was
+recorded, and what it says of the log is encrypted.
+
+**Without the instance key the copy is worth nothing**: it cannot be opened. Whoever loses this host needs a backup of
+the instance to use it.
+
+**To compare**, bring a copy of the sink's file to the host as `/path/to/records.txt`, and as root:
+
+```
+vilicus audit compare-sink
+```
+
+It asks for the path, checks the whole log as `vilicus audit verify` does, and says whether the log still has each
+place that the sink was sent. If one is missing, it gives the last record that holds and the first that does not, with
+the times of the sink: what was changed was changed after the second of the two was taken.
+
+- **After a break-in, do not ask the host that was broken into**: whoever is root there can have the command say
+  anything. Restore a copy of the data directory and of the keys on a clean host without a network, and compare there.
+- **What a result does not say.** Nothing of the entries after the last record: up to a quarter of an hour, or as long
+  as the sink was away. Nothing of what was written falsely while it happened: somebody who is root can have false
+  entries recorded, and false records sent, from then on. They hold the key of the records, so they can also make some
+  that look old. They cannot change what the sink has, nor the times and the order in which it took them, and the
+  command goes by those alone, not by the time that a record says of itself.
+- **Records missing from the file** are counted: each record names the last one that the sink said it took. A sink that
+  lost some, or says that it took what it did not, shows this way, as soon as a later record is there.
+- **When the sink takes nothing**, Vilicus goes on and tries again, for as long as it lasts. Nothing waits for it, and
+  nothing is kept for it: the next record says where the log is by then, which covers all that is before. Every adult
+  is told once it lasted a day.
 
 ## Removing
 

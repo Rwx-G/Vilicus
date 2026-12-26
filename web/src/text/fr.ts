@@ -353,7 +353,7 @@ export const fr = {
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",
-  "enroll.passphrase.method": "Laisse le hasard choisir\u202f: ouvre un dictionnaire cinq fois sans regarder et prends un mot à chaque fois, ou fais tirer 16\u00a0caractères par un gestionnaire de mots de passe. Ce qu’on invente soi-même est plus facile à deviner qu’il n’y paraît.",
+  "enroll.passphrase.method": "Laisse le hasard choisir\u202f: ouvre un dictionnaire cinq fois sans regarder et prends un mot à chaque fois. Ce qu’on invente soi-même est plus facile à deviner qu’il n’y paraît.",
   "enroll.passphrase.own": "Prends-en une que tu n’utilises nulle part ailleurs.",
   "enroll.passphrase.nobody": "Personne ne peut te la redonner, pas même qui administre Vilicus.",
   "enroll.passphrase.field": "Phrase secrète",

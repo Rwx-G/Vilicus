@@ -332,7 +332,7 @@ export const en = {
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
-  "enroll.passphrase.method": "Let chance choose: open a dictionary five times without looking and take a word each time, or have a password manager draw 16 characters. What you think up yourself is easier to guess than it seems.",
+  "enroll.passphrase.method": "Let chance choose: open a dictionary five times without looking and take a word each time. What you think up yourself is easier to guess than it seems.",
   "enroll.passphrase.own": "Take one that you use nowhere else.",
   "enroll.passphrase.nobody": "Nobody can give it back to you, not even whoever administers Vilicus.",
   "enroll.passphrase.field": "Passphrase",

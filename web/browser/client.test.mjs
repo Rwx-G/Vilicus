@@ -90,6 +90,8 @@ let confirmAnswered;
 let markGiven;
 /** What it answers to each step of the first administrator, by the path. */
 let ofAdministrator = {};
+/** A member who is signed in. */
+const ELLA = { kind: "member", value: { name: "Ella", language: "en" } };
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
@@ -647,7 +649,8 @@ for (const browser of BROWSERS) {
           ...["first_member", "destination_again"].map((kind) => [{ kind }, ["adult_veto"], [...ofAdmin, "clock.held"], ["clock.not_yours", "clock.held.none"]]),
           [undefined, [], ["clock.not_yours", "clock.held.none"], [...ofAdmin, "clock.held"]],
         ]) {
-          session = json(200, { member: "a", account: { kind: setup === undefined ? "member" : "administrator" }, proof_minutes: 240, setup });
+          const account = setup === undefined ? ELLA : { kind: "administrator" };
+          session = json(200, { member: "a", account, proof_minutes: 240, setup });
           ofAdministrator[`${routes.clock.path}?${byItself}`] = json(200, {
             now: "2026-12-25T13:00:00.000Z",
             suspended: { ...suspended, delays },
@@ -666,6 +669,42 @@ for (const browser of BROWSERS) {
             assert.equal(await says(key).count(), 0, key);
           }
         }
+        await assertClean();
+      });
+
+      test("Story 9.1: the pages of an enrollment say nothing of the clock, and the first page of the new member does", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const clock = `${routes.clock.path}?${byItself}`;
+        ofAdministrator[clock] = json(200, {
+          now: "2026-12-25T13:00:00.000Z",
+          suspended: {
+            suspension: "1",
+            last_doubt: "1",
+            cause: "clock_jump",
+            since: "2026-12-25T13:00:00.000Z",
+            before: "2026-12-25T12:00:00.000Z",
+            after: "2026-12-25T13:00:00.000Z",
+            is_measured: true,
+            delays: ["adult_veto"],
+            is_own: false,
+            may_acknowledge: true,
+          },
+        });
+        const notice = page.locator("vilicus-clock-notice");
+        const server = { host: "push.example.org", port: 443 };
+        for (const [enrollment, key] of [
+          [{ kind: "passphrase" }, "enroll.passphrase"],
+          [{ kind: "recovery_secret" }, "enroll.secret"],
+          [{ kind: "destination", value: { server } }, "enroll.destination"],
+        ]) {
+          session = json(200, { member: "a", account: ELLA, proof_minutes: 240, enrollment });
+          await page.goto(`${ANSWERED}/`);
+          await title(key).waitFor();
+          assert.equal(await notice.count(), 0, key);
+        }
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        await page.goto(`${ANSWERED}/`);
+        await notice.getByText(text("clock.check"), { exact: true }).waitFor();
         await assertClean();
       });
 

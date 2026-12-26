@@ -506,7 +506,7 @@ fn check_chain(
 ) -> Result<AuditFinding, AuditError> {
     let mut step = AuditCheckStep { after: None, noted };
     loop {
-        match Store::check_chain(store, step, AT_ONCE)? {
+        match Store::check_chain(store, step, AT_ONCE, "root")? {
             AuditAdminReply::CheckedTo(place) => step.after = Some(place),
             AuditAdminReply::Found(finding) => return Ok(finding),
             other @ AuditAdminReply::Status { .. } => panic!("{other:?}"),
@@ -646,7 +646,7 @@ fn a_log_that_is_gone_is_a_break_for_whoever_knew_it() {
         after: Some(places[1]),
         noted: None,
     };
-    let found = Store::check_chain(&later, step, AT_ONCE);
+    let found = Store::check_chain(&later, step, AT_ONCE, "root");
     assert_eq!(found, gone.map(AuditAdminReply::Found), "between two steps");
 
     fs::write(directory.join(AUDIT_FILE_NAME), b"").expect("emptied");
@@ -763,11 +763,11 @@ fn a_check_holds_the_store_for_its_time() {
     };
     let mut step = AuditCheckStep::default();
     for place in &places {
-        let answer = Store::check_chain(&store, step, times);
+        let answer = Store::check_chain(&store, step, times, "root");
         assert_eq!(answer, Ok(AuditAdminReply::CheckedTo(*place)));
         step.after = Some(*place);
     }
-    let answer = Store::check_chain(&store, step, times);
+    let answer = Store::check_chain(&store, step, times, "root");
     let is_whole = |head| matches!(head, AuditFinding::Whole { head, .. } if head == places[2]);
     assert!(matches!(answer, Ok(AuditAdminReply::Found(found)) if is_whole(found)));
 }
@@ -817,7 +817,8 @@ fn how_long_a_large_log_takes() {
             let (begun, mut steps, mut longest) = (Instant::now(), 0, Duration::ZERO);
             loop {
                 let step_begun = Instant::now();
-                let answer = Store::check_chain(&store, step, CheckTimes::WRITER).expect("checked");
+                let answer =
+                    Store::check_chain(&store, step, CheckTimes::WRITER, "root").expect("checked");
                 (steps, longest) = (steps + 1, longest.max(step_begun.elapsed()));
                 match answer {
                     AuditAdminReply::CheckedTo(place) => step.after = Some(place),

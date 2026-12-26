@@ -17,6 +17,7 @@
 //! `vilicus audit verify` has the whole chain checked, open or closed, in steps of [`AUDIT_CHECK_TIME`] that the
 //! client asks for one after the other (D174). The store is held for [`AUDIT_CHECK_HOLD`] at a time, so that an
 //! entry is recorded between two; what is added before the check reached the end is checked with the rest.
+//! The Core asks for the same once a week, over its own socket (D195).
 //! A break found that way does not close the log: what the household does goes on being recorded, after it.
 //! A log that is not there is broken when a place of it is known, to this process or from an operator's note.
 //! Without one, nothing tells it from a log that was never begun: that is no answer about a chain.
@@ -283,11 +284,25 @@ impl Store {
         self.opened()
     }
 
-    /// Answers the Core.
-    pub(crate) fn serve(
-        &mut self,
+    /// Answers the Core, which holds the store for as long as its request takes, or for one hold of a check at a time.
+    pub(crate) fn serve_core(
+        store: &Mutex<Self>,
         request: Request<AuditRequest>,
     ) -> Result<AuditReply, AuditError> {
+        let AuditRequest::CheckChain(after) = request.body else {
+            return Self::held(store).serve(request);
+        };
+        let step = AuditCheckStep { after, noted: None };
+        let answered = Self::check_chain(store, step, CheckTimes::WRITER, "the Core")?;
+        match answered {
+            AuditAdminReply::CheckedTo(place) => Ok(AuditReply::CheckedTo(place)),
+            AuditAdminReply::Found(finding) => Ok(AuditReply::Found(finding)),
+            AuditAdminReply::Status { .. } => Err(AuditError::NotChecked),
+        }
+    }
+
+    /// Answers the Core on anything but a check of the chain.
+    fn serve(&mut self, request: Request<AuditRequest>) -> Result<AuditReply, AuditError> {
         match request.body {
             AuditRequest::Append(entry) if request.call_id == Some(entry.id.into()) => {
                 self.append(entry)
@@ -297,6 +312,8 @@ impl Store {
                 .checked()
                 .map(|open| AuditReply::Ready(open.opening.log)),
             AuditRequest::Compare(seen) => self.compare(seen).map(AuditReply::Compared),
+            // Not under one hold of the store.
+            AuditRequest::CheckChain(_) => Err(AuditError::NotChecked),
         }
     }
 
@@ -373,7 +390,9 @@ impl Store {
     ) -> Result<AuditAdminReply, AuditError> {
         match request.body {
             AuditAdminRequest::Status => Self::held(store).status(),
-            AuditAdminRequest::Check(step) => Self::check_chain(store, step, CheckTimes::WRITER),
+            AuditAdminRequest::Check(step) => {
+                Self::check_chain(store, step, CheckTimes::WRITER, "root")
+            }
         }
     }
 
@@ -390,11 +409,12 @@ impl Store {
         })
     }
 
-    /// One step of the check of the chain.
+    /// One step of the check of the chain, which `who` asked for.
     fn check_chain(
         store: &Mutex<Self>,
         step: AuditCheckStep,
         times: CheckTimes,
+        who: &str,
     ) -> Result<AuditAdminReply, AuditError> {
         let noted = step.noted.as_ref().map(head);
         let mut after = step.after.as_ref().map(head);
@@ -431,16 +451,16 @@ impl Store {
         };
         match &finding {
             AuditFinding::Whole { log, head } => log::line(format_args!(
-                "root had the chain checked: the log {log} is whole, entries={}",
+                "{who} had the chain checked: the log {log} is whole, entries={}",
                 head.sequence
             )),
             AuditFinding::NotAsNoted { log, head } => log::line(format_args!(
-                "root had the chain checked: the log {log} is whole, entries={}, and has not the place that was \
+                "{who} had the chain checked: the log {log} is whole, entries={}, and has not the place that was \
                  noted",
                 head.sequence
             )),
             AuditFinding::Broken { sequence, flaw } => log::line(format_args!(
-                "root had the chain checked: it is broken at entry {sequence}: {flaw}. Keep {} as it is, \
+                "{who} had the chain checked: it is broken at entry {sequence}: {flaw}. Keep {} as it is, \
                  and find out what changed it",
                 Self::held(store).directory.display()
             )),

@@ -130,6 +130,8 @@ Code, name and check (Stories 8.2 and 8.3); passkey; `vilicus bootstrap finish`,
 | `web/`, `setup-admin`, `setup-destination`, `setup-secret`, `session` | The pages |
 | `ci/vm/gates/administrator.sh` | The gate `package-setup-makes-the-administrator`: the whole setup on the shipped package, with the shipped push stage of the Core and the shipped egress proxy to a push server at home |
 
+`NotSent` has one text that names each cause that is likely, since the Core does not say which one it was. The page asks by itself whether the push server is at home, and then leads to naming it first.
+
 **What the next stories connect:**
 
 | Story | What it needs |

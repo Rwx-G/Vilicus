@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::timeout;
 
 use super::*;
+use crate::test_support::one_loop_hangs;
 
-/// It is told often within its time while the loops answer, and never again once one hangs.
+/// It is told often within its time while the loops answer, and never again once one hangs or has ended.
 #[test]
 fn systemd_is_told_while_the_loops_answer() {
     const WATCHDOG: Duration = Duration::from_millis(200);
@@ -24,10 +25,16 @@ fn systemd_is_told_while_the_loops_answer() {
         assert!(timeout(WATCHDOG * 2, answers).await.is_err());
         assert!(told.swap(0, Ordering::SeqCst) > 1);
 
-        let (asks, _held) = tokio::sync::mpsc::channel(1);
-        let hangs = server::Pulse::of(vec![(listener::Kind::Https, asks)]);
-        let hangs = keep_alive(hangs, WATCHDOG, tell);
-        assert!(timeout(WATCHDOG * 2, hangs).await.is_err());
+        for hanging in 0..2 {
+            let (hangs, asked) = one_loop_hangs(hanging);
+            let hangs = keep_alive(hangs, WATCHDOG, tell);
+            assert!(timeout(WATCHDOG * 2, hangs).await.is_err());
+            drop(asked);
+            // One that has ended takes nobody either.
+            let (ended, _) = one_loop_hangs(hanging);
+            let ended = keep_alive(ended, WATCHDOG, tell);
+            assert!(timeout(WATCHDOG * 2, ended).await.is_err());
+        }
     });
     assert_eq!(told.into_inner(), 0);
 }

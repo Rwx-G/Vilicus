@@ -197,7 +197,8 @@ impl Pulse {
     }
 
     /// Whether each listener takes its clients now, and has a place for one. It returns once every loop answered, so
-    /// never while one of them hangs. The listener of the setup leaves as the setup ends, and is asked no more.
+    /// never while one of them hangs, nor once one has ended: the Gateway is to be started again for either. The
+    /// listener of the setup alone leaves in order, as the setup ends, and is asked no more.
     pub(crate) async fn beat(&mut self) -> bool {
         let mut takes_clients = true;
         let mut ended = Vec::new();
@@ -210,7 +211,7 @@ impl Pulse {
             match answer {
                 Some(has_place) => takes_clients &= has_place,
                 None if *kind == Kind::Setup => ended.push(place),
-                None => takes_clients = false,
+                None => std::future::pending().await,
             }
         }
         for place in ended.into_iter().rev() {

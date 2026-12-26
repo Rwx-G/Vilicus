@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::mpsc;
+
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivateSec1KeyDer, ServerName};
 use rustls::{
@@ -38,6 +40,8 @@ use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
 
 use crate::certificate::Given;
+use crate::listener::Kind;
+use crate::server::{Asker, Pulse};
 use crate::tls::Instance;
 
 /// How long a test waits for what must come.
@@ -52,6 +56,29 @@ pub(crate) fn scratch() -> PathBuf {
     let _ = fs::remove_dir_all(&path);
     fs::create_dir(&path).expect("made");
     path
+}
+
+/// The pulse of two listeners, whose loops answer but for the one at `hanging`, whose questions nobody reads: they are
+/// given back.
+pub(crate) fn one_loop_hangs(hanging: usize) -> (Pulse, mpsc::Receiver<Asker>) {
+    let loops = [Kind::Https, Kind::Content].map(|kind| (kind, mpsc::channel(1)));
+    let (mut listeners, mut hangs) = (Vec::new(), None);
+    for (place, (kind, (asks, asked))) in loops.into_iter().enumerate() {
+        listeners.push((kind, asks));
+        if place == hanging {
+            hangs = Some(asked);
+        } else {
+            tokio::spawn(answers(asked));
+        }
+    }
+    (Pulse::of(listeners), hangs.expect("one of the two"))
+}
+
+/// A loop that takes clients.
+pub(crate) async fn answers(mut asked: mpsc::Receiver<Asker>) {
+    while let Some(asker) = asked.recv().await {
+        let _ = asker.send(true);
+    }
 }
 
 /// A unit file of the package.

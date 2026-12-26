@@ -26,8 +26,8 @@ use crate::client::{
 };
 use crate::pages;
 use crate::test_support::{
-    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, Says, connect, exchange, get, get_of,
-    loopback, member, scratch, session_lines, session_lines_of, wait_until,
+    Certificate, FakeCore, Got, NOT_SET_UP, Offer, SOON, Says, answers, connect, exchange, get,
+    get_of, loopback, member, one_loop_hangs, scratch, session_lines, session_lines_of, wait_until,
 };
 
 const INSTANCE: &str = "/api/v1/instance";
@@ -1279,7 +1279,8 @@ fn only_a_loop_that_answers_has_a_pulse() {
 
         serving.abort();
         assert!(serving.await.is_err());
-        assert!(!pulse.beat().await, "it takes nobody any more");
+        let ended = timeout(ACCEPT_AGAIN, pulse.beat()).await;
+        assert!(ended.is_err(), "it takes nobody any more");
         let mut of_setup = pulse_of(Kind::Setup, &asks);
         assert!(of_setup.beat().await, "it is over in order");
         assert!(of_setup.listeners.is_empty());
@@ -1311,6 +1312,30 @@ fn the_core_hears_that_the_gateway_is_alive() {
     assert_eq!(report.name.as_str(), "other.example.org");
     assert_eq!(report.finding, CertificateFinding::OtherName);
     drop(gateway);
+}
+
+/// The Core hears nothing while one loop hangs, whichever it is, though the others answer.
+#[test]
+fn the_core_hears_nothing_while_a_loop_hangs() {
+    for hanging in 0..2 {
+        let core = FakeCore::new(NOT_SET_UP);
+        let words = || core.alive.lock().expect("the words").len();
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (pulse, asked) = one_loop_hangs(hanging);
+        let (_tell, known) = watch::channel(Known::default());
+        let has = Has {
+            given: Given::Nothing,
+            has_proxy: false,
+        };
+        let asks = Arc::new(Core::at(core.socket.clone(), SOON));
+        runtime.spawn(say_alive(asks, pulse, Arc::new(has), known, LIMITS));
+        // What must not happen is waited for a little.
+        std::thread::sleep(10 * LIMITS.alive_soon);
+        assert_eq!(words(), 0, "{hanging}");
+        runtime.spawn(answers(asked));
+        wait_until("it hears it once all answer", || words() > 0);
+    }
 }
 
 /// Nor does it wait with a name that it learned: root who asks just after a start would be told that it knows none.

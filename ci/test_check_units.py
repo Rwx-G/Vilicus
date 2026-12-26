@@ -533,6 +533,20 @@ class RulesTest(unittest.TestCase):
             violations = cu.check(cu.UNITS_DIR, config, ARCHITECTURE, REFERENCE)
             self.assertTrue(any(f"{name}: MaxConnections=" in violation for violation in violations), name)
 
+    def test_a_unit_with_a_credential_waits_for_the_check_of_the_host_secret(self) -> None:
+        """D197: also one whose table was changed with it, or that is new."""
+        with_one = [name for name, lines in DECLARED.items() if cu.credential_violations({name: {**lines, ("Unit", "Requires"): []}})]
+        self.assertEqual(sorted(with_one), ["vilicus-audit.service", CORE, GATEWAY])
+        for name in with_one:
+            for key in ("Requires", "After"):
+                units = copy.deepcopy(DECLARED)
+                units[name][("Unit", key)] = [value.replace(cu.HOST_SECRET, "") for value in units[name][("Unit", key)]]
+                [violation] = cu.credential_violations(units)
+                self.assertIn(name, violation)
+                self.assertIn(f"{key}=", violation)
+        for key in ("LoadCredential", "LoadCredentialEncrypted", "SetCredentialEncrypted", "ImportCredential"):
+            self.assertEqual(len(cu.credential_violations({"new.service": {("Service", key): ["key"]}})), 2, key)
+
     def test_two_services_never_share_a_user(self) -> None:
         units = copy.deepcopy(DECLARED)
         self.assertEqual(cu.users_violations(units), [])

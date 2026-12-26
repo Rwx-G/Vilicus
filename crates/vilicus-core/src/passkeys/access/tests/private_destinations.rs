@@ -240,10 +240,20 @@ fn a_destination_named_again_is_another_alert() {
         .expect("done");
     home.core.clocks.pass(Duration::from_secs(1));
     name();
+    home.core.clocks.pass(Duration::from_secs(1));
+    name();
     let core_db = home.core.core_db.get().expect("open");
     let queued = home.core.wait(core_db.alerts()).expect("read");
     let times: Vec<u32> = queued.iter().map(|one| one.times).collect();
-    assert_eq!(times, [1, 1, 1]);
+    assert_eq!(times, [1, 1, 1, 1]);
+    // The same range takes the place of no other.
+    let replaces_nothing = |alert: &Alert| {
+        matches!(
+            alert,
+            Alert::EveryAdult(AdultsAlert::PrivateDestinationNamed { replaced: None, .. })
+        )
+    };
+    assert!(replaces_nothing(&queued[3].alert), "{:?}", queued[3].alert);
 }
 
 /// The number is bounded as they are asked, and again as they are done.

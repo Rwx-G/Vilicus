@@ -386,21 +386,54 @@ its files in their order first: otherwise the first record of the new one names 
 
 A log that has every place may still not be well. The command ends with status 5 when the file is not what a host and a sink
 that always run leave behind: more than half an hour without a record, the same entry named for more than a day, records that
-go back, that name no place any more, that are there twice or are missing. **A hole counts like the end of the file**: what was
-changed in the log of that time is not found. A host that was off, an outage of the network or a holiday are good explanations.
-Look for the one that fits the times.
+go back, that name no place any more, that are there twice or are missing, or a file that ends long before the log does. It
+says how many of each there are, and shows each up to a bound, the longest times first of all. **A hole counts like the end
+of the file**: what was changed in the log of that time is not found. A host that was off, an outage of the network, a holiday
+or the time since the file was copied are good explanations. Look for one for **each** of the times, not for the longest alone.
+
+A shorter hole or stay is not one of those, but the command always shows the longest of each, and how many entries the log
+has after the last one that the file names.
+
+**A difference stays** once it was found: `vilicus audit verify` cannot see it, and does not end it. What ends it is a
+comparison with a file that has that entry again and in which nothing needs an explanation, or `vilicus audit acknowledge`
+at a terminal, once you know the reason.
 
 - **After a break-in, do not trust the answer of that host**: whoever is root there can have the command say anything.
-  Copy `/var/lib/vilicus` and `/etc/credstore.encrypted` away first, with the owners and the modes. Then compare on a system that
-  was not broken into, without a network, with this package installed and those copies in their places. Which system can
-  open the keys depends on how they were sealed ("The two keys" above):
+  Compare on a system that was not broken into. Which one can open the keys depends on how they were sealed ("The two keys"
+  above):
   - *With a TPM*, this very machine and no other, started from a clean medium in the state of Secure Boot in which the keys
-    were made, such as a live image of the same distribution.
-  - *Without one*, any clean host that also has the `/var/lib/systemd/credential.secret` of this one.
+    were made, such as a live image of the same distribution. This way was not tried with this version yet.
+  - *Without one*, any clean host of the same distribution, with the steps below.
   - *If neither is possible*, there is no comparison that proves the log whole: another host in the place of one with a TPM
     needs a backup, which this version does not make. Keep the copies and the file of the sink.
+- **Without a TPM, on a clean host.** It is for this alone: it takes the machine id of the suspect host, so the two are never on
+  one network, and it is erased afterwards. The steps were not tried with this version yet. Best is to take the copy from the disk while another system runs. On the suspect host itself:
 
-  Neither way was tried with this version yet.
+  ```
+  systemctl stop vilicus.target
+  tar -C / -cpf /path/to/away.tar var/lib/vilicus etc/credstore.encrypted etc/machine-id var/lib/systemd/credential.secret
+  ```
+
+  Whoever has that file can open the household as root of that host can: keep it as you would keep the keys. On the clean host, as
+  root, with the package, that file and the copy of the file of the sink:
+
+  ```
+  DEBIAN_FRONTEND=noninteractive apt install ./vilicus_<version>.deb
+  systemctl stop vilicus.target
+  ```
+
+  Take it off the network now, before Vilicus runs with the copies: it would send records of its own to the sink. Then:
+
+  ```
+  mv /var/lib/vilicus /var/lib/vilicus.empty
+  tar -C / --same-owner -xpf /path/to/away.tar
+  systemctl start vilicus.target
+  vilicus audit compare-sink
+  ```
+
+  The package has to be there first: its users have other numbers on each host, and `tar` gives the files to the users of those
+  **names**, which it can only if there are any. Without the machine id the keys do not open, and the Core does not start. That
+  the file ends some time before the log is to be expected here: the time since the copy of it was made is the explanation.
 - **A comparison on the suspect host itself** can only accuse. A difference, or a hole that nobody can explain, is a reason to
   act on, since nobody who hides a change shows one. That it finds nothing proves nothing.
 - **What a result does not say.** Nothing of the entries after the last record, nor of those in a hole: up to a quarter of
@@ -409,7 +442,7 @@ Look for the one that fits the times.
   that look old. They cannot change what the sink has, nor the times and the order in which it took them, and the
   command goes by those alone, not by the time that a record says of itself.
 - **Records missing from the file** are counted: each record names the last one that the sink said it took. A sink that
-  lost some, or says that it took what it did not, shows this way, as soon as a later record is there.
+  lost some, or says that it took what it did not, shows this way, as soon as a later record is there. Only the record that Vilicus sends at its stop is named by none.
 - **When the sink takes nothing**, Vilicus goes on and tries again, for as long as it lasts. Nothing waits for it, and
   nothing is kept for it: the next record says where the log is by then, which covers all that is before. Every adult
   is told once it lasted a day.
@@ -552,7 +585,8 @@ suspended, and the clock of the host: set that clock right first. If the clock m
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 `vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
-comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed:
+comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed. That the log
+is not what the remote audit sink was sent has a question of its own, after that:
 when the log loses entries again while the question waits, the command says so, and that loss waits for an
 acknowledgement of its own. If the Core restarts meanwhile as well, nothing is acknowledged. Either way, run the
 command again.

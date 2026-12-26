@@ -895,7 +895,11 @@ async function ownDevices() {
 }
 async function forgetMember() {
   try {
-    await kept.forgetDevice("member");
+    await alone(async () => {
+      if ((await kept.session())?.owner === "administrator") {
+        await kept.forgetDevice("member");
+      }
+    });
   } catch {
   }
 }
@@ -1012,11 +1016,14 @@ async function change(route, body, isAnswer, callId = newCallId()) {
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
-async function changeSession({ method, path }, body, isAnswer, owner) {
+async function changeSession({ method, path }, body, isAnswer, owner, keep) {
   const call = { call_id: newCallId(), body };
   const limit = () => within(never, ANSWER_MS);
   try {
     return await inTurn(async (turn) => {
+      if (!await keep()) {
+        return { kind: "unsigned", why: "no_storage" };
+      }
       const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
       if (sent.kind === "unsigned") {
         return sent;
@@ -1741,8 +1748,8 @@ var en = {
   "enroll.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a recovery secret again, the one on your paper is good for nothing: start again with a new one.",
   "enroll.destination": "Choose where Vilicus alerts you",
   "enroll.destination.explanation": "This is the last step. Vilicus alerts you there as a member, for example when somebody adds a passkey to your account. It stays apart from the alerts of the administration.",
-  "alerts.server.offered": "The server that the administration uses: {host:text}",
-  "alerts.server.offered.explanation": "There is nothing to install. Subscribe to a topic of your own there.",
+  "alerts.server.offered": "The server that the administration uses",
+  "alerts.server.offered.explanation": "It is {host:text}. You subscribe to a topic of your own there.",
   "alerts.home.by_administrator": "Vilicus reaches only servers that the administration has named. If yours is not among them, take another one.",
   "session.signed_out": "You are not signed in",
   "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
@@ -2176,8 +2183,8 @@ var fr = {
   "enroll.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose à nouveau de montrer un secret de secours, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
   "enroll.destination": "Choisis où Vilicus t’alerte",
   "enroll.destination.explanation": "C’est la dernière étape. Vilicus t’y alerte comme membre, par exemple quand quelqu’un ajoute une clé d’accès à ton compte. Ces alertes sont à part de celles de l’administration.",
-  "alerts.server.offered": "Le serveur de l’administration : {host:text}",
-  "alerts.server.offered.explanation": "Rien à installer. Abonne-toi là-bas à un sujet à toi.",
+  "alerts.server.offered": "Le serveur de l’administration",
+  "alerts.server.offered.explanation": "C’est {host:text}. Tu t’y abonnes à un sujet à toi.",
   "alerts.home.by_administrator": "Vilicus ne joint que les serveurs nommés par l’administration. Si le tien n’en est pas, prends-en un autre.",
   "session.signed_out": "Aucune session ouverte",
   "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
@@ -2586,11 +2593,6 @@ async function makePasskey(owner, begin, nameAt) {
     return made;
   }
   const device = await newDevice(bytesFromBase64Url(registration));
-  try {
-    await device.keep(owner, { id, userHandle });
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
   const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
   return {
     kind: "made",
@@ -2600,6 +2602,14 @@ async function makePasskey(owner, begin, nameAt) {
       attestation_object: encoded(made.attestationObject),
       device_key: device.key,
       device_proof: device.proof
+    },
+    keep: async () => {
+      try {
+        await device.keep(owner, { id, userHandle });
+        return true;
+      } catch {
+        return false;
+      }
     }
   };
 }
@@ -2609,7 +2619,10 @@ async function makeAdministrator() {
     () => read(routes.beginAdministrator, isNewPasskey),
     (host) => text("passkey.name.administration", { host })
   );
-  return given.kind === "made" ? change(routes.makeAdministrator, given.made, isSetupEnd) : given;
+  if (given.kind !== "made") {
+    return given;
+  }
+  return await given.keep() ? change(routes.makeAdministrator, given.made, isSetupEnd) : { kind: "unsigned", why: "no_storage" };
 }
 async function beginMember(member) {
   const given = await makePasskey(
@@ -2620,7 +2633,7 @@ async function beginMember(member) {
   if (given.kind !== "made") {
     return given;
   }
-  const opened2 = await changeSession(routes.openEnrollment, given.made, isLoggedIn, "member");
+  const opened2 = await changeSession(routes.openEnrollment, given.made, isLoggedIn, "member", given.keep);
   return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
 }
 async function proveSession() {
@@ -4422,9 +4435,9 @@ var SetupDestination = class extends Component {
     return b2`
       <label class="choice" for="offered">
         <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
-        <span>${text("alerts.server.offered", { host })}</span>
+        <span>${text("alerts.server.offered")}</span>
       </label>
-      <p class="quiet">${text("alerts.server.offered.explanation")}</p>
+      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
     `;
   }
   namedByAdministrator() {

@@ -235,10 +235,17 @@ export async function ownDevices(): Promise<
   }
 }
 
-/** Forgets the key of a member who was not enrolled in the end: nobody signs in with it. */
+/**
+ * Forgets the key of a member who was not enrolled in the end: the Core said in the session of the administrator that there
+ * is no member. Another tab may have gone on to enroll one since, whose session is the one there is then.
+ */
 export async function forgetMember(): Promise<void> {
   try {
-    await kept.forgetDevice("member");
+    await alone(async () => {
+      if ((await kept.session())?.owner === "administrator") {
+        await kept.forgetDevice("member");
+      }
+    });
   } catch {
     // It opens nothing either way.
   }

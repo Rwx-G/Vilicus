@@ -954,7 +954,9 @@ for (const browser of BROWSERS) {
 
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
         answer = json(200, { bootstrap_complete: true });
-        const release = await openHeld(`${SET}/`, { locale: "en-GB" });
+        const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
+        const account = { kind: "member", value: { name: "Ella", language: "fr" } };
+        session = json(200, { member: "a", account, proof_minutes: 240 });
         try {
           await page.evaluate(() => {
             const { shadowRoot } = document.querySelector("vilicus-shell");
@@ -965,15 +967,13 @@ for (const browser of BROWSERS) {
               characterData: true,
               subtree: true,
             });
-            // As the first answer that tells who the member is would do.
-            globalThis.setLanguage("fr");
           });
           release();
-          await title("session.signed_out", "fr").waitFor();
+          await title("session.signed_in", "fr").waitFor();
           const said = (await page.evaluate(() => globalThis.said)).filter((words) => words !== "");
           assert.ok(said.length > 0);
           for (const words of said) {
-            assert.ok(words.startsWith(textIn("fr", "session.signed_out")), words);
+            assert.ok(words.startsWith(textIn("fr", "session.signed_in")), words);
           }
           await assertClean();
         } finally {

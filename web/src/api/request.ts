@@ -218,11 +218,16 @@ export async function changeSession<Body>(
   body: Body,
   isAnswer: (value: unknown) => value is LoggedIn,
   owner: Owner,
+  /** Keeps what the new session is signed with, before anything is sent. Whether it could. */
+  keep: () => Promise<boolean>,
 ): Promise<Outcome<LoggedIn>> {
   const call: Call<Body> = { call_id: newCallId(), body };
   const limit = () => within(never, ANSWER_MS);
   try {
-    return await inTurn(async (turn) => {
+    return await inTurn(async (turn): Promise<Outcome<LoggedIn>> => {
+      if (!(await keep())) {
+        return { kind: "unsigned", why: "no_storage" };
+      }
       const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
       if (sent.kind === "unsigned") {
         return sent;

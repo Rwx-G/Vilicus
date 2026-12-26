@@ -320,9 +320,9 @@ class SetupDestination extends Component {
     return html`
       <label class="choice" for="offered">
         <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
-        <span>${text("alerts.server.offered", { host })}</span>
+        <span>${text("alerts.server.offered")}</span>
       </label>
-      <p class="quiet">${text("alerts.server.offered.explanation")}</p>
+      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
     `;
   }
 

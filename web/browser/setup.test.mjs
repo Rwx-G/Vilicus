@@ -330,7 +330,7 @@ async function enrollFirstMember() {
 
   // AC3: the server of the administrator is offered, and nothing is stored before the reference is typed.
   const before = (await host({ pushed: {} })).length;
-  await page.getByRole("radio", { name: said("alerts.server.offered", { host: "push.example.org" }), exact: true }).check();
+  await page.getByRole("radio", { name: said("alerts.server.offered"), exact: true }).check();
   const topic = await page.locator("code").textContent();
   await shoot("enroll-destination");
   await pressed("alerts.send").click();

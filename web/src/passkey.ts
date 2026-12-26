@@ -171,12 +171,19 @@ async function created(asked: NewPasskey, label: string): Promise<AuthenticatorA
   }
 }
 
-/** Makes the passkey that `begin` asks for and the key of this browser for `owner`, and keeps the key. */
+interface Made {
+  readonly kind: "made";
+  readonly made: MadePasskey;
+  /** Keeps the key of this browser, in the place of the one there was. Whether the browser did. */
+  readonly keep: () => Promise<boolean>;
+}
+
+/** Makes the passkey that `begin` asks for and the key of this browser for `owner`. */
 async function makePasskey(
   owner: Owner,
   begin: () => Promise<Outcome<NewPasskey>>,
   nameAt: (host: string) => string,
-): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | { readonly kind: "made"; readonly made: MadePasskey }> {
+): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
@@ -195,11 +202,6 @@ async function makePasskey(
     return made;
   }
   const device = await newDevice(bytesFromBase64Url(registration));
-  try {
-    await device.keep(owner, { id, userHandle });
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
   const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
   return {
     kind: "made",
@@ -209,6 +211,14 @@ async function makePasskey(
       attestation_object: encoded(made.attestationObject),
       device_key: device.key,
       device_proof: device.proof,
+    },
+    keep: async () => {
+      try {
+        await device.keep(owner, { id, userHandle });
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }
@@ -223,12 +233,18 @@ export async function makeAdministrator(): Promise<Outcome<SetupEnd> | NoAsserti
     () => read(routes.beginAdministrator, isNewPasskey),
     (host) => text("passkey.name.administration", { host }),
   );
-  return given.kind === "made" ? change(routes.makeAdministrator, given.made, isSetupEnd) : given;
+  if (given.kind !== "made") {
+    return given;
+  }
+  return (await given.keep())
+    ? change(routes.makeAdministrator, given.made, isSetupEnd)
+    : { kind: "unsigned", why: "no_storage" };
 }
 
 /**
  * Makes the passkey of the new `member` and the key this browser has for them. The session of the administrator ends
- * with it, and that of the enrollment takes its place.
+ * with it, and that of the enrollment takes its place. A key that was here for a member is good for nothing by then: the
+ * Core begins this only while there is none. It would not do for a member who joins a household.
  */
 export async function beginMember(member: NewMember): Promise<Outcome<SessionState> | NoAssertion> {
   const given = await makePasskey(
@@ -239,7 +255,7 @@ export async function beginMember(member: NewMember): Promise<Outcome<SessionSta
   if (given.kind !== "made") {
     return given;
   }
-  const opened = await changeSession(routes.openEnrollment, given.made, isLoggedIn, "member");
+  const opened = await changeSession(routes.openEnrollment, given.made, isLoggedIn, "member", given.keep);
   return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
 }
 

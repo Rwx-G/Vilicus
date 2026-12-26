@@ -123,14 +123,14 @@ root_runs "without a terminal" 1 bootstrap finish
 shows "no terminal"
 
 # --- AC5 and AC11: at a terminal of root, with a Gateway that was started again
-number="python3 $here/administrator_browser.py $work/browser $setup $authority number"
+browser_of="python3 $here/administrator_browser.py $work/browser $setup $authority"
 group="python3 $here/administrator_browser.py group"
 finish="-- /usr/bin/vilicus bootstrap finish"
 before=$(main_pid $gateway)
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" \
-  answer "/usr/bin/vilicus bootstrap finish </dev/null >$work/second 2>&1; true" answer "$number" \
+  answer "/usr/bin/vilicus bootstrap finish </dev/null >$work/second 2>&1; true" answer "$browser_of check" \
   expect "admin recovery code" expect "Press Enter" send '\x03' $finish) || failed "finish, cut short: $shown"
 echo "$shown" | grep -vE '([0-9A-Z]{5}-)+[0-9A-Z]{5}'
 left=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
@@ -141,11 +141,18 @@ shown=$(cat "$work/second")
 shows "the setup is being finished, or the administrator brought back, at another terminal"
 root_runs "vilicus status, after the command was cut short" 0 status
 shows "sudo vilicus bootstrap finish"
-# Root finishes at the terminal: the code that is good from then on is in `kept`.
+# Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
+# signs in at the end; or, with `unchecked`, root has the check passed over and types the number of a session.
 finishes() {
-  shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" answer "$number" \
+  local check=(answer "$browser_of check") last=(expect "One thing is left" expect "Press Enter once" answer "$browser_of enter")
+  if [ "${1:-}" = unchecked ]; then
+    check=(send '\n' expect "NO PAGE OF VILICUS" expect "back to the number: " send 'nobody checked that this passkey is mine\n' \
+      expect "The number, or Enter" answer "$browser_of number")
+    last=()
+  fi
+  shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" "${check[@]}" \
     expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
-    expect "Read group" answer "$group" expect "good from now on" $finish) || failed "finish: $shown"
+    expect "Read group" answer "$group" "${last[@]}" expect "good from now on" $finish) || failed "finish: $shown"
   echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
   kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
 }
@@ -197,7 +204,11 @@ root_runs "root alone makes none" 1 bootstrap finish
 gets "they confirm it" 200 done confirm "${came#* }"
 root_runs "vilicus status" 0 status
 shows "THE ADMIN RECOVERY CODE IS TO BE REPLACED"
-finishes
+does check
+case $came in "404 "*check.not_awaited*) echo "ok: a passkey that is checked while nothing asks for it gives no number" ;; *) failed "$came" ;; esac
+finishes unchecked
+root_runs "vilicus status, after the check was passed over" 0 status
+shows "NOBODY CHECKED THAT THE PASSKEY OF THE ADMINISTRATOR IS THEIRS"
 test "$kept" != "$former" || failed "the same code came again"
 echo "ok: another admin recovery code was made"
 
@@ -229,13 +240,14 @@ gets "the new one signs in" 200 '"kind":"server"' sign-in
 gets "and can do nothing before root checked it" 404 not_found signed GET /api/v1/private-destinations
 root_runs "vilicus status" 0 status
 shows "sudo vilicus bootstrap finish"
-number="python3 $here/administrator_browser.py $others number"
+browser_of="python3 $here/administrator_browser.py $others"
 spent=$kept
 finishes
 gets "the administrator is back" 200 '"kind":"destination_again"' signed GET /api/v1/session
 gets "with what is theirs" 200 "$push" signed GET /api/v1/private-destinations
 root_runs "vilicus status" 0 status
 shows "DID NOT CONFIRM YET WHERE THEY ARE ALERTED"
+is "their passkey was checked this time" "$(echo "$shown" | grep -c "NOBODY CHECKED" || true)" 0
 gets "a test goes where they are alerted" 200 typed signed POST /api/v1/admin/destination/again
 wait_for "the second test" has_tests 2
 reference=$(last_reference)

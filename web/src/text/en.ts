@@ -228,6 +228,29 @@ export const en = {
     "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told":
     "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "sink.title": "A copy of the end of the audit log",
+  "sink.explanation":
+    "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
+  "sink.learns":
+    "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
+  "sink.key":
+    "Only a backup of this Vilicus can read that copy. If you lose this server and every backup, it is worth nothing.",
+  "sink.none": "There is none yet: a log that is written again by whoever controls this server would not be noticed.",
+  "sink.now": "The sink there is now",
+  "sink.since": "Set on {when:instant}.",
+  "sink.taken": "It last said that it kept a record on {when:instant}.",
+  "sink.taken.none": "It has kept no record yet.",
+  "sink.failing": "It has kept nothing since {when:instant}. Vilicus goes on trying.",
+  "sink.url": "Address of the sink",
+  "sink.url.hint":
+    "It begins with https:// and ends with a long path that is hard to guess. If the server is at home, name it first among the servers on the household network.",
+  "sink.set": "Send it there",
+  "sink.remove": "Remove this sink",
+  "sink.back": "Back",
+  "sink.confirm.set": "Vilicus will send the end of its audit log to this address, every quarter of an hour:",
+  "sink.confirm.replaces": "If there is a sink already, it gets nothing more. Keep the copy it has.",
+  "sink.confirm.remove":
+    "Nothing is sent to this server any more. A change of the audit log by whoever controls the server of Vilicus can then not be found. Keep the copy it has:",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -353,6 +376,9 @@ export const en = {
     "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
+  "error.audit_sink.url":
+    "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
+  "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",

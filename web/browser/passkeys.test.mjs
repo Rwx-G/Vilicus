@@ -130,6 +130,7 @@ async function cuttingProxy() {
 let changing;
 let confirming;
 let destinations;
+let auditSink;
 /** The instance admin, once there is one: each browser has a passkey of theirs. */
 let admin;
 let pairing;
@@ -138,6 +139,7 @@ before(async () => {
   changing = await moduleOf("changing");
   confirming = await moduleOf("confirming");
   destinations = await moduleOf("destinations");
+  auditSink = await moduleOf("audit-sink");
   pairing = await moduleOf("pairing");
   elsewhere = await witness(9444, { "/": { type: "text/html", body: "<title>another origin</title>" } });
 });
@@ -903,6 +905,83 @@ for (const browser of BROWSERS) {
       await title("confirm.done").waitFor();
       await button("private.back").click();
       await page.getByText(text("private.none")).waitFor();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 11.6, AC1: the instance admin sets the audit sink and removes it, each with a passkey", async () => {
+      const serve = () =>
+        page.route(/\/assets\/client-.*\.js$/, (route) =>
+          route.fulfill({ contentType: "text/javascript", body: auditSink }),
+        );
+      const show = async () => {
+        await page.evaluate(() => globalThis.showAuditSink());
+        await title("sink.title").waitFor();
+      };
+      const url = "https://sink.example.org:8443/a-long-path";
+      const field = page.getByRole("textbox", { name: text("sink.url"), exact: true });
+      const shows = (words) => page.locator("vilicus-foreign-text bdi").getByText(words, { exact: true });
+      const entries = async (action) =>
+        (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${action} `)).length;
+
+      // It is for nobody else.
+      await serve();
+      await open();
+      await enrol();
+      await signIn();
+      await show();
+      await says("error.instance.admin_only");
+      await field.fill(url);
+      await button("sink.set").click();
+      await says("error.instance.admin_only");
+
+      await begin();
+      await serve();
+      await open();
+      if (admin === undefined) {
+        admin = newMember();
+        await answered({ make_admin: { member: admin } });
+      }
+      await addPasskey(admin);
+      await pair(admin);
+      await signIn();
+      await show();
+      await page.getByText(text("sink.none")).waitFor();
+      await page.getByText(text("sink.key")).waitFor();
+      for (const wrong of ["", "http://sink.example.org/", "https://192.0.2.10/", "https://sink.example.org/?a"]) {
+        await field.fill(wrong);
+        await button("sink.set").click();
+        await says("error.audit_sink.url");
+        assert.equal(await field.inputValue(), wrong);
+      }
+
+      const set = await entries("instance.set_audit_sink");
+      await field.fill(url);
+      await button("sink.set").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("sink.confirm.set")).waitFor();
+      await shows(url).waitFor();
+      // Without the passkey, nothing is set.
+      await button("sink.back").click();
+      await page.getByText(text("sink.none")).waitFor();
+      await field.fill(url);
+      await button("sink.set").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await shows("sink.example.org").waitFor();
+      await page.getByText(textIn("en", "private.port.is", { port: "8443" })).waitFor();
+      // The path is a password of a kind, and is not told again.
+      assert.equal(await page.getByText("a-long-path").count(), 0);
+      assert.equal(await entries("instance.set_audit_sink"), set + 1);
+
+      await button("sink.remove").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("sink.confirm.remove")).waitFor();
+      await shows("sink.example.org").waitFor();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await page.getByText(text("sink.none")).waitFor();
       assert.deepEqual(faults, []);
     });
 

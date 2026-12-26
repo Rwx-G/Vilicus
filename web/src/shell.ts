@@ -19,15 +19,17 @@ import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { otherDestination, proofView, sessionView, signedOut, signInView } from "./session.ts";
-import { administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import { otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
+import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./admin-recovery.ts";
+import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
 import "./setup-destination.ts";
 import "./setup-name.ts";
 import "./setup-secret.ts";
-import { text } from "./text.ts";
+import { type TextKey, text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
 const OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" } as const;
@@ -288,6 +290,15 @@ class Shell extends Component {
 
   private readonly administratorIsMade = (): Promise<void> => this.showSetup(async () => administratorMade);
 
+  /** The page of the recovery is done, and what comes next is that of the instance. */
+  private readonly administratorIsBack = (): Promise<void> => {
+    history.pushState(null, "", "/");
+    this.page = "home";
+    return this.showSetup(async () => administratorBack);
+  };
+
+  private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
+
   private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
 
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
@@ -338,8 +349,7 @@ class Shell extends Component {
 
   protected override updated(): void {
     followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
-    const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey()) });
   }
 
   protected override render(): TemplateResult {
@@ -353,7 +363,38 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.page === "home" ? this.home() : this.notFound()}</main>
+      <main>${this.shown()}</main>
+    `;
+  }
+
+  private titleKey(): TextKey {
+    switch (this.page) {
+      case "home":
+        return this.instance.title;
+      case "admin_recovery":
+        return "recovery.title";
+      default:
+        return "page.not_found";
+    }
+  }
+
+  private shown(): TemplateResult {
+    switch (this.page) {
+      case "home":
+        return this.home();
+      case "admin_recovery":
+        return this.recovery();
+      default:
+        return this.notFound();
+    }
+  }
+
+  /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
+  private recovery(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("recovery.title")}</h1>
+      <p>${text("recovery.explanation")}</p>
+      <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
   }
 
@@ -418,9 +459,16 @@ class Shell extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
         `;
+      case "replace_code":
+        return html`
+          <vilicus-replace-code @kept=${this.tryAgain}></vilicus-replace-code>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("replace.keep")}</button>
+        `;
       case "finished":
         return html`
+          <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
       default:

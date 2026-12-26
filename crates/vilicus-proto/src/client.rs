@@ -413,6 +413,16 @@ client_type! {
 }
 
 client_type! {
+    /// How far an administrator is who comes back with their recovery code.
+    RecoveryStep [
+        /// The admin token was good, and this browser may make them a passkey.
+        PasskeyNext => "passkey_next",
+        /// They have it, and nothing of what they had before is good any more.
+        Recovered => "recovered",
+    ]
+}
+
+client_type! {
     /// What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them.
     LoginChallenge {
         /// Comes back with the assertion.
@@ -507,6 +517,8 @@ client_type! {
     ServerStep {
         /// The number of this session, which the server asks for. Absent until the server waits for it.
         number: Option<String>,
+        /// Whether there is an admin recovery code, which works until the server has made the next one.
+        has_code: bool,
     }
 }
 

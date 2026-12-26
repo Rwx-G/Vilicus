@@ -73,16 +73,16 @@ impl Core {
     }
 
     /// What there is to tell of `held` now.
-    fn told(&self, held: &[HeldStream]) -> Vec<StreamNews> {
+    pub(super) fn told(&self, held: &[HeldStream]) -> Vec<StreamNews> {
         self.ask(held).answer().unwrap_or_default()
     }
 }
 
-const fn held(stream: StreamId, told: u64) -> HeldStream {
+pub(super) const fn held(stream: StreamId, told: u64) -> HeldStream {
     HeldStream { stream, told }
 }
 
-fn is_over(news: &[StreamNews]) -> bool {
+pub(super) fn is_over(news: &[StreamNews]) -> bool {
     !news.is_empty() && news.iter().all(|news| news.changed.is_none())
 }
 

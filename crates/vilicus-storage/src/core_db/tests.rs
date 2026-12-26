@@ -910,6 +910,80 @@ fn the_instance_has_one_administrator() {
     assert_eq!(kept, Some(expected));
 }
 
+/// Story 8.5, AC2: the administrator who comes back has the new passkey and device alone, and the others keep theirs.
+/// What else is stored of them stays, and the code is good until another is stored.
+#[test]
+fn an_administrator_who_comes_back_has_what_is_new_alone() {
+    let (_, mut store) = created("core-recovered");
+    let of = |member, row: PasskeyRow| PasskeyRow {
+        member: subject(member),
+        ..row
+    };
+    let device_of = |member, number| DeviceRow {
+        member: subject(member),
+        ..device(number)
+    };
+    within(&mut store, |tables| {
+        tables.insert_administrator(&administrator(1))?;
+        tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.set_destination_confirmed(at(12))?;
+        for row in [of(1, passkey(1)), of(1, passkey(2)), of(2, passkey(3))] {
+            assert!(tables.insert_passkey(&row)?);
+        }
+        for row in [device_of(1, 1), device_of(1, 2), device_of(2, 3)] {
+            assert!(tables.insert_device(&row)?);
+        }
+        // Neither may be there before.
+        for (passkey, device) in [
+            (of(1, passkey(3)), device_of(1, 4)),
+            (of(1, passkey(4)), device_of(1, 3)),
+        ] {
+            assert!(!tables.recover_administrator(&passkey, &device, at(20))?);
+        }
+        assert_eq!((tables.passkeys()?.len(), tables.devices()?.len()), (3, 3));
+        assert!(tables.recover_administrator(&of(1, passkey(4)), &device_of(1, 4), at(20))?);
+        assert_eq!(tables.passkeys()?, [of(2, passkey(3)), of(1, passkey(4))]);
+        assert_eq!(tables.devices()?, [device_of(2, 3), device_of(1, 4)]);
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.recovered_at, Some(at(20)));
+        assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
+        assert_eq!(row.destination_at, Some(at(12)));
+        tables.set_recovery_code(&[2; 66], at(30))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.recovered_at, None);
+        Ok(())
+    });
+    // Nobody else comes back in their place.
+    let other: Result<bool> = store.transaction(|tables| {
+        tables.recover_administrator(&of(2, passkey(5)), &device_of(2, 5), at(40))
+    });
+    assert!(matches!(other, Err(Error::CoreDbMixed)), "{other:?}");
+    assert_eq!(within(&mut store, |tables| tables.passkeys()).len(), 2);
+}
+
+/// Story 8.5, AC6: a code that is to be replaced is good until another is stored, and there is none to replace before
+/// the first.
+#[test]
+fn a_recovery_code_is_replaced_once_another_is_stored() {
+    let (_, mut store) = created("core-replacing");
+    within(&mut store, |tables| {
+        tables.insert_administrator(&administrator(1))
+    });
+    let too_early = store.transaction(|tables| tables.replace_recovery_code(at(5)));
+    assert!(too_early.is_err());
+    within(&mut store, |tables| {
+        tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.replace_recovery_code(at(20))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.replacing_at, Some(at(20)));
+        assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
+        tables.set_recovery_code(&[2; 66], at(30))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.replacing_at, None);
+        Ok(())
+    });
+}
+
 /// Story 7.6: the one name of the instance is kept, and another takes its place.
 #[test]
 fn the_name_of_the_instance_is_kept() {

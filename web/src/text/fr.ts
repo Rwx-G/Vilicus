@@ -73,7 +73,7 @@ export const fr = {
   "setup.admin_made.explanation":
     "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
   "setup.made.sign_in":
-    "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet, et connecte-toi. La page montre alors le nombre.",
+    "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une\u202f: cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation":
     "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place\u202f: ne continue pas cette configuration. Sur le serveur, «\u202fsudo vilicus status\u202f» dit quoi faire.",
@@ -131,6 +131,7 @@ export const fr = {
   "alerts.confirm":
     "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
+  "alerts.lost_phone": "Si tu as perdu le téléphone qui reçoit tes alertes, choisis un autre endroit pour elles.",
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation":
     "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
@@ -160,7 +161,60 @@ export const fr = {
   "setup.finished.explanation":
     "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
   "setup.second_passkey":
-    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir, et cette version ne l’accepte pas encore. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Elle ne sait pas non plus encore l’ajouter.",
+    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+  "recovery.title": "Revenir comme administrateur",
+  "recovery.explanation":
+    "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
+  "recovery.code_never_here":
+    "Ne tape jamais le code de secours de l’administrateur sur cette page. Il se tape uniquement sur le serveur.",
+  "recovery.command": "sudo vilicus admin recover",
+  "recovery.step.code": "Là-bas, tape le code de secours de l’administrateur, celui de ton papier.",
+  "recovery.step.token": "Le serveur montre alors un jeton d’administrateur. C’est ce jeton que tu tapes ici.",
+  "recovery.token": "Jeton d’administrateur",
+  "recovery.token.hint":
+    "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable.",
+  "recovery.token.give": "Continuer",
+  "recovery.token.trying": "Vérification du jeton.",
+  "recovery.token.is_code":
+    "On dirait le code de secours de l’administrateur. Il n’a pas été envoyé. Tape-le uniquement sur le serveur, qui te donne ensuite un jeton pour cette page.",
+  "recovery.token.mistyped":
+    "Ce n’est pas un jeton d’administrateur\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "recovery.token.refused":
+    "Vilicus n’attend pas ce jeton. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» t’en donne un.",
+  "recovery.token.expired":
+    "Ce jeton n’est plus valable. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» t’en donne un nouveau.",
+  "recovery.token.used":
+    "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "recovery.too_many_tries":
+    "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Le jeton reste valable pendant ce temps.",
+  "recovery.ended":
+    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» te donne un nouveau jeton.",
+  "recovery.in_doubt": "Vilicus n’a pas répondu. Réessaie.",
+  "recovery.passkey.in_doubt":
+    "Vilicus n’a pas répondu\u202f: on ne sait pas encore si ta nouvelle clé d’accès est enregistrée. Réessaie\u202f: Vilicus regarde alors cette même clé d’accès, et tu n’en crées pas d’autre.",
+  "recovery.passkey.not_known":
+    "On ne sait pas si ta nouvelle clé d’accès est enregistrée. Sur le serveur, «\u202fsudo vilicus status\u202f» dit si l’administrateur est revenu. Dans les deux cas, continue là-bas avec «\u202fsudo vilicus admin recover\u202f», avec le même code\u202f: tu reçois un nouveau jeton.",
+  "recovery.passkey": "Crée ta nouvelle clé d’accès",
+  "recovery.passkey.former":
+    "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux\u202f: prends la plus récente, et supprime l’ancienne.",
+  "recovery.passkey.browser":
+    "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
+  "recovery.passkey.member":
+    "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre\u202f: celui-ci ne serait plus reconnu pour ce membre.",
+  "recovery.made.explanation":
+    "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
+  "recovery.server.explanation":
+    "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
+  "replace.open": "Remplacer le code de secours de l’administrateur",
+  "replace.title": "Remplacer le code de secours de l’administrateur",
+  "replace.explanation": "Fais-le si son papier est perdu, ou si quelqu’un d’autre a pu le lire.",
+  "replace.works_until":
+    "Le code actuel reste valable jusqu’à ce que le serveur ait fait le suivant. Termine sur le serveur juste après.",
+  "replace.server": "Il te faut un terminal sur le serveur, et de quoi écrire sur papier.",
+  "replace.hand": "Ta clé d’accès le confirme, et les adultes du foyer sont prévenus.",
+  "replace.ask": "Demander un nouveau code",
+  "replace.keep": "Garder le code",
+  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse alors de marcher.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation":

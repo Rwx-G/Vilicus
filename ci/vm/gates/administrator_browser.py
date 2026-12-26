@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The browser of the operator, and a push server at home, for the gate on the first administrator (Story 8.4).
+"""The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5).
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
   group                      reads what a terminal showed, and prints the group of the code that was asked for last
@@ -9,6 +9,8 @@
 
   ask PATH [JSON]            a request of no session; with JSON, a call with that body
   passkey                    makes the passkey and the key of the browser
+  recover                    reads what a terminal showed, brings the token on it and makes another passkey; prints an
+                             empty line, for the Enter that the terminal waits for
   sign-in                    signs in with both
   number                     signs in, and prints the number the page then shows alone
   signed METHOD PATH [JSON]  a request of the session
@@ -38,7 +40,6 @@ import egress_probe
 
 PATIENCE = 60
 USER_PRESENT, USER_VERIFIED, NEW_CREDENTIAL = 1 << 0, 1 << 2, 1 << 6
-CREDENTIAL_ID = bytes([1]) * 32
 
 
 # --- The push server, and what reads the terminal --------------------------------------------------
@@ -86,6 +87,10 @@ def raw(value: str) -> bytes:
 
 def sized(part: bytes) -> bytes:
     return struct.pack(">I", len(part)) + part
+
+
+def sized_short(part: bytes) -> bytes:
+    return struct.pack(">H", len(part)) + part
 
 
 class Key:
@@ -178,14 +183,22 @@ class Browser:
     def authenticator_data(self, flags: int) -> bytes:
         return hashlib.sha256(self.host.encode()).digest() + bytes([USER_PRESENT | USER_VERIFIED | flags]) + bytes(4)
 
-    def make_passkey(self) -> tuple[int, dict]:
-        status, asked = self.ask("/api/v1/setup/administrator/challenge", method="POST")
+    def credential_id(self) -> bytes:
+        return hashlib.sha256(self.passkey.public()).digest()
+
+    def recover(self, shown: str) -> tuple[int, dict]:
+        token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
+        status, answer = self.ask("/api/v1/admin/recovery/open", json.dumps({"code": token}))
+        return self.make_passkey("/api/v1/admin/recovery") if status == 200 else (status, answer)
+
+    def make_passkey(self, path: str = "/api/v1/setup/administrator") -> tuple[int, dict]:
+        status, asked = self.ask(f"{path}/challenge", method="POST")
         if status != 200:
             return status, asked
         self.keep(device=asked["device"], user_handle=asked["user_handle"])
         point = self.passkey.public()
         cose = b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + point[1:33] + b"\x22\x58\x20" + point[33:]
-        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + struct.pack(">H", len(CREDENTIAL_ID)) + CREDENTIAL_ID + cose
+        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + sized_short(self.credential_id()) + cose
         attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58" + bytes([len(data)]) + data
         key = self.device.public()
         administrator = {
@@ -195,12 +208,12 @@ class Browser:
             "device_key": text(key),
             "device_proof": self.device.sign_plain(b"vilicus/v1/device-pop" + sized(raw(asked["registration"])) + key),
         }
-        return self.ask("/api/v1/setup/administrator", json.dumps(administrator))
+        return self.ask(path, json.dumps(administrator))
 
     def assertion(self, challenge: str) -> dict[str, str]:
         client_data, data = self.client_data("webauthn.get", challenge), self.authenticator_data(0)
         return {
-            "credential_id": text(CREDENTIAL_ID),
+            "credential_id": text(self.credential_id()),
             "client_data": text(client_data),
             "authenticator_data": text(data),
             "signature": text(self.passkey.sign(data + hashlib.sha256(client_data).digest())),
@@ -252,6 +265,11 @@ def main() -> None:
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print(answer["state"]["setup"]["value"]["number"])
+        case [directory, base, authority, "recover"]:
+            status, answer = Browser(directory, base, authority).recover(sys.stdin.read())
+            if status != 200:
+                sys.exit(f"{status} {answer}")
+            print()
         case [directory, base, authority, step, *arguments]:
             browser = Browser(directory, base, authority)
             steps = {

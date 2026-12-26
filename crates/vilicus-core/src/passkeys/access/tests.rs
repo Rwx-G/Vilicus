@@ -9,6 +9,7 @@ mod devices;
 mod finishing;
 mod first;
 mod private_destinations;
+pub(crate) mod recovery;
 mod requests;
 mod streams;
 
@@ -439,6 +440,9 @@ impl Access {
             streams: _,
             // The number of a session is drawn as it is asked for.
             finishing: _,
+            // An admin token and the wrong codes are of the tests of a recovery.
+            redemption: _,
+            wrong_codes: _,
             registering,
             entries: _,
             counters_told: _,

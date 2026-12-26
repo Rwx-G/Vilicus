@@ -608,6 +608,18 @@ var routes = {
    * the setup goes on.
    */
   makeAdministrator: { method: "POST", path: "/api/v1/setup/administrator", takesId: false, changesState: true, inSession: false },
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  openRecovery: { method: "POST", path: "/api/v1/admin/recovery/open", takesId: false, changesState: true, inSession: false },
+  /** Begins the registration of that passkey, for this browser alone. */
+  beginRecovery: { method: "POST", path: "/api/v1/admin/recovery/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -644,6 +656,11 @@ var routes = {
   beginBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret", takesId: false, changesState: false, inSession: true },
   /** Shows that it was written down. Only then backups are made for it. */
   confirmBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /**
+   * Asks to have the admin recovery code replaced, which was lost or read by somebody else. Nothing changes before
+   * the administrator confirmed it, and the code there is works until the server has made the next one.
+   */
+  replaceRecoveryCode: { method: "POST", path: "/api/v1/admin/recovery-code/replace", takesId: false, changesState: false, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -671,6 +688,7 @@ var signing = {
   sessionDomain: "vilicus/v1/session"
 };
 var byItself = "by-itself";
+var oneTimeTokenLength = 28;
 
 // src/api/values.ts
 var UINT64_END = 2n ** 64n;
@@ -1067,7 +1085,7 @@ function isSetupStep(value) {
   if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(STEP_KINDS, value["kind"])) {
     return false;
   }
-  return value["kind"] !== "server" || hasFields(value["value"]) && isOptionalText(value["value"]["number"]);
+  return value["kind"] !== "server" || hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean";
 }
 var isOptionalText = (value) => value === void 0 || typeof value === "string";
 function isShownSecret(value) {
@@ -1090,6 +1108,13 @@ var SETUP_KINDS = {
 };
 function isSetupEnd(value) {
   return hasFields(value) && value["kind"] === "ended";
+}
+var RECOVERY_KINDS = {
+  passkey_next: null,
+  recovered: null
+};
+function isRecoveryStep(value) {
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 function isNewPasskey(value) {
   return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
@@ -1461,7 +1486,7 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
@@ -1506,6 +1531,7 @@ var en = {
   "alerts.back": "Go back",
   "alerts.confirm": "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
+  "alerts.lost_phone": "If you lost the phone that gets your alerts, choose another place for them.",
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
@@ -1527,7 +1553,42 @@ var en = {
   "setup.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a backup secret again, the one on your paper is good for nothing: start again with a new one.",
   "setup.finished": "Vilicus is set up",
   "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next come the members of the household. This version cannot add them yet.",
-  "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back, and this version cannot take it yet. A second passkey on another device would be a safer one. It cannot add one yet either.",
+  "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
+  "recovery.title": "Come back as the administrator",
+  "recovery.explanation": "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
+  "recovery.code_never_here": "Never type the admin recovery code on this page. It is typed at the server only.",
+  "recovery.command": "sudo vilicus admin recover",
+  "recovery.step.code": "There, type the admin recovery code from your paper.",
+  "recovery.step.token": "The server then shows an admin token. Type that token here.",
+  "recovery.token": "Admin token",
+  "recovery.token.hint": "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long.",
+  "recovery.token.give": "Go on",
+  "recovery.token.trying": "Checking the token.",
+  "recovery.token.is_code": "That looks like the admin recovery code. It was not sent. Type it at the server only, which then gives you a token for this page.",
+  "recovery.token.mistyped": "This is not an admin token: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "recovery.token.refused": "This is not a token Vilicus is waiting for. On the server, “sudo vilicus admin recover” gives you one.",
+  "recovery.token.expired": "This token no longer works. On the server, “sudo vilicus admin recover” gives you a new one.",
+  "recovery.token.used": "This token was already used, and each works only once. On the server, “sudo vilicus admin recover” gives you a new one. If somebody else used this one, that also shuts them out.",
+  "recovery.too_many_tries": "Too many tries came from the address of this device. Wait half a minute, then try again. The token stays good meanwhile.",
+  "recovery.ended": "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus admin recover” gives you a new token.",
+  "recovery.in_doubt": "Vilicus did not answer. Try again.",
+  "recovery.passkey.in_doubt": "Vilicus did not answer, so it is not known yet whether your new passkey is stored. Try again: Vilicus then looks at this same passkey, and you make no other.",
+  "recovery.passkey.not_known": "It is not known whether your new passkey is stored. On the server, “sudo vilicus status” says whether the administrator came back. In both cases go on with “sudo vilicus admin recover” there, with the same code: it gives you a new token.",
+  "recovery.passkey": "Create your new passkey",
+  "recovery.passkey.former": "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told. A device that still has a former one may offer you both: take the newer, and delete the older.",
+  "recovery.passkey.browser": "Use the browser you will administer Vilicus with, and no private window.",
+  "recovery.passkey.member": "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
+  "recovery.made.explanation": "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
+  "recovery.server.explanation": "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
+  "replace.open": "Replace the admin recovery code",
+  "replace.title": "Replace the admin recovery code",
+  "replace.explanation": "Do this if its paper is lost, or if somebody else may have read it.",
+  "replace.works_until": "The code there is works until the server has made the next one. Finish at the server right after this.",
+  "replace.server": "You need a terminal at the server, and pen and paper.",
+  "replace.hand": "Your passkey confirms it, and the adults of the household are told.",
+  "replace.ask": "Ask for a new code",
+  "replace.keep": "Keep the code",
+  "replace.confirm": "The server makes another admin recovery code, and the one there is then stops working.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation": "This browser alone can now set up Vilicus. The household will open Vilicus at a name, with a certificate that browsers accept. An address in numbers is not enough: passkeys need a name.",
@@ -1835,7 +1896,7 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet, et connecte-toi. La page montre alors le nombre.",
+  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une : cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
@@ -1880,6 +1941,7 @@ var fr = {
   "alerts.back": "Revenir",
   "alerts.confirm": "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
+  "alerts.lost_phone": "Si tu as perdu le téléphone qui reçoit tes alertes, choisis un autre endroit pour elles.",
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation": "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
@@ -1901,7 +1963,42 @@ var fr = {
   "setup.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
   "setup.finished": "Vilicus est prêt",
   "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
-  "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir, et cette version ne l’accepte pas encore. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Elle ne sait pas non plus encore l’ajouter.",
+  "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+  "recovery.title": "Revenir comme administrateur",
+  "recovery.explanation": "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
+  "recovery.code_never_here": "Ne tape jamais le code de secours de l’administrateur sur cette page. Il se tape uniquement sur le serveur.",
+  "recovery.command": "sudo vilicus admin recover",
+  "recovery.step.code": "Là-bas, tape le code de secours de l’administrateur, celui de ton papier.",
+  "recovery.step.token": "Le serveur montre alors un jeton d’administrateur. C’est ce jeton que tu tapes ici.",
+  "recovery.token": "Jeton d’administrateur",
+  "recovery.token.hint": "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable.",
+  "recovery.token.give": "Continuer",
+  "recovery.token.trying": "Vérification du jeton.",
+  "recovery.token.is_code": "On dirait le code de secours de l’administrateur. Il n’a pas été envoyé. Tape-le uniquement sur le serveur, qui te donne ensuite un jeton pour cette page.",
+  "recovery.token.mistyped": "Ce n’est pas un jeton d’administrateur : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "recovery.token.refused": "Vilicus n’attend pas ce jeton. Sur le serveur, « sudo vilicus admin recover » t’en donne un.",
+  "recovery.token.expired": "Ce jeton n’est plus valable. Sur le serveur, « sudo vilicus admin recover » t’en donne un nouveau.",
+  "recovery.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus admin recover » t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "recovery.too_many_tries": "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Le jeton reste valable pendant ce temps.",
+  "recovery.ended": "Ce navigateur ne peut plus créer la clé d’accès : il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, « sudo vilicus admin recover » te donne un nouveau jeton.",
+  "recovery.in_doubt": "Vilicus n’a pas répondu. Réessaie.",
+  "recovery.passkey.in_doubt": "Vilicus n’a pas répondu : on ne sait pas encore si ta nouvelle clé d’accès est enregistrée. Réessaie : Vilicus regarde alors cette même clé d’accès, et tu n’en crées pas d’autre.",
+  "recovery.passkey.not_known": "On ne sait pas si ta nouvelle clé d’accès est enregistrée. Sur le serveur, « sudo vilicus status » dit si l’administrateur est revenu. Dans les deux cas, continue là-bas avec « sudo vilicus admin recover », avec le même code : tu reçois un nouveau jeton.",
+  "recovery.passkey": "Crée ta nouvelle clé d’accès",
+  "recovery.passkey.former": "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux : prends la plus récente, et supprime l’ancienne.",
+  "recovery.passkey.browser": "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
+  "recovery.passkey.member": "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre : celui-ci ne serait plus reconnu pour ce membre.",
+  "recovery.made.explanation": "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
+  "recovery.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
+  "replace.open": "Remplacer le code de secours de l’administrateur",
+  "replace.title": "Remplacer le code de secours de l’administrateur",
+  "replace.explanation": "Fais-le si son papier est perdu, ou si quelqu’un d’autre a pu le lire.",
+  "replace.works_until": "Le code actuel reste valable jusqu’à ce que le serveur ait fait le suivant. Termine sur le serveur juste après.",
+  "replace.server": "Il te faut un terminal sur le serveur, et de quoi écrire sur papier.",
+  "replace.hand": "Ta clé d’accès le confirme, et les adultes du foyer sont prévenus.",
+  "replace.ask": "Demander un nouveau code",
+  "replace.keep": "Garder le code",
+  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse alors de marcher.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation": "Seul ce navigateur peut maintenant configurer Vilicus. Le foyer ouvrira Vilicus à un nom, avec un certificat que les navigateurs acceptent. Une adresse en chiffres ne suffit pas : il faut un nom pour les clés d’accès.",
@@ -2265,7 +2362,7 @@ function unavailable(outcome) {
 }
 
 // src/pages.ts
-var pages = { "/": "home" };
+var pages = { "/": "home", "/admin-recovery": "admin_recovery" };
 function pageAt(path) {
   return isPath(path) ? pages[path] : "not_found";
 }
@@ -2361,7 +2458,7 @@ async function created(asked) {
     return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
   }
 }
-async function makeAdministrator() {
+async function made(route) {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
@@ -2369,30 +2466,66 @@ async function makeAdministrator() {
   if (refused !== null) {
     return refused;
   }
-  const begun = await read(routes.beginAdministrator, isNewPasskey);
+  const begun = await read(route, isNewPasskey);
   if (begun.kind !== "answered") {
     return begun;
   }
   const { registration, device: id } = begun.answer;
-  const made = await created(begun.answer);
-  if ("kind" in made) {
-    return made;
+  const passkey = await created(begun.answer);
+  if ("kind" in passkey) {
+    return passkey;
   }
   const device = await newDevice(bytesFromBase64Url(registration));
-  try {
-    await device.keep(id);
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
   const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
   const administrator = {
     registration,
-    client_data: text2(made.clientDataJSON),
-    attestation_object: text2(made.attestationObject),
+    client_data: text2(passkey.clientDataJSON),
+    attestation_object: text2(passkey.attestationObject),
     device_key: device.key,
     device_proof: device.proof
   };
-  return change(routes.makeAdministrator, administrator, isSetupEnd);
+  return { kind: "made", administrator, device, id };
+}
+async function makeAdministrator() {
+  const first = await made(routes.beginAdministrator);
+  if (first.kind !== "made") {
+    return first;
+  }
+  try {
+    await first.device.keep(first.id);
+  } catch {
+    return { kind: "unsigned", why: "no_storage" };
+  }
+  return change(routes.makeAdministrator, first.administrator, isSetupEnd);
+}
+var isSettled = (outcome) => outcome.kind === "answered" || outcome.kind === "refused" && !/^(gateway|core)\./.test(outcome.error.code);
+async function comeBack(before) {
+  const next = before ?? await made(routes.beginRecovery);
+  if (next.kind !== "made") {
+    return next;
+  }
+  const send = () => change(routes.recover, next.administrator, isRecoveryStep);
+  let stored = await send();
+  const isInDoubt2 = stored.kind === "no_answer" || stored.kind === "refused" && stored.error.retry_class === "unknown_outcome";
+  if (isInDoubt2) {
+    stored = await send();
+  }
+  if (isInDoubt2 || before !== null) {
+    if (stored.kind === "refused" && stored.error.code === "setup.session_ended") {
+      return { kind: "unsettled", made: next, why: "over" };
+    }
+    if (!isSettled(stored)) {
+      return { kind: "unsettled", made: next, why: "no_answer" };
+    }
+  }
+  if (stored.kind === "answered") {
+    try {
+      await next.device.keep(next.id);
+    } catch {
+      return { kind: "unsigned", why: "no_storage" };
+    }
+  }
+  return stored;
 }
 async function proveSession() {
   const begun = await read(routes.proofChallenge, isLoginChallenge);
@@ -2448,8 +2581,8 @@ var signedIn = ({ proof_minutes, setup }) => setup ? stepView(setup, proof_minut
 function stepView(step, proofMinutes) {
   switch (step.kind) {
     case "server": {
-      const { number } = step.value;
-      return number === void 0 ? { title: "setup.server", explanation: "setup.server.explanation", again: "by_itself", offer: "setup_server" } : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
+      const { number, has_code } = step.value;
+      return number === void 0 ? { title: "setup.server", explanation: has_code ? "recovery.server.explanation" : "setup.server.explanation", again: "by_itself", offer: "setup_server" } : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
     }
     case "destination":
       return {
@@ -2477,6 +2610,12 @@ var otherDestination = {
   explanation: "alerts.change.explanation",
   again: "never",
   offer: "change_destination"
+};
+var replaceCode = {
+  title: "replace.title",
+  explanation: "replace.explanation",
+  again: "never",
+  offer: "replace_code"
 };
 var unproven = {
   title: "session.unproven",
@@ -2584,6 +2723,12 @@ var adminNeeded = {
 var administratorMade = {
   title: "setup.admin_made",
   explanation: "setup.admin_made.explanation",
+  again: "never",
+  offer: "setup_made"
+};
+var administratorBack = {
+  title: "setup.admin_made",
+  explanation: "recovery.made.explanation",
   again: "never",
   offer: "setup_made"
 };
@@ -2699,6 +2844,51 @@ function refusedKey(outcome) {
   }
 }
 
+// src/recovery.ts
+var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
+var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
+var READ_AS = { I: "1", L: "1", O: "0" };
+var CHECK = 4093n;
+var CHECK_BITS = 12n;
+function isToken(typed) {
+  const digits = counted(typed).toUpperCase();
+  if (digits.length !== oneTimeTokenLength) {
+    return false;
+  }
+  let number = 0n;
+  for (const digit of digits) {
+    const value = DIGITS.get(READ_AS[digit] ?? digit);
+    if (value === void 0) {
+      return false;
+    }
+    number = number * BigInt(DIGITS.size) + value;
+  }
+  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
+}
+var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
+var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
+function recoveryErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "recovery.token.mistyped";
+      case "setup.code_refused":
+        return "recovery.token.refused";
+      case "setup.code_expired":
+        return "recovery.token.expired";
+      case "setup.code_used":
+        return "recovery.token.used";
+      case "setup.session_ended":
+        return "recovery.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
+}
+var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
+
 // src/setup-style.ts
 var steps = i`
   :host {
@@ -2792,284 +2982,95 @@ var steps = i`
   }
 `;
 
-// src/setup-admin.ts
-var SetupAdmin = class extends Component {
+// src/admin-recovery.ts
+var AdminRecovery = class extends Component {
   static properties = {
     error: { state: true },
-    isMaking: { state: true }
+    isBusy: { state: true },
+    isOpen: { state: true }
   };
   static styles = [controls, steps];
+  /** The passkey that was made and sent, of which it is not known whether it is stored. */
+  unsettled = null;
   constructor() {
     super();
     this.error = null;
-    this.isMaking = false;
+    this.isBusy = false;
+    this.isOpen = false;
   }
-  make = async () => {
-    if (this.isMaking) {
-      return;
-    }
-    this.isMaking = true;
-    this.error = null;
-    this.error = await this.whatFailed();
-    this.isMaking = false;
-    if (this.error === null) {
-      this.dispatchEvent(new Event("made"));
-    }
-  };
-  /** Makes it. What went wrong, or `null`. */
-  async whatFailed() {
-    const made = await makeAdministrator();
-    if (made.kind === "answered") {
-      return null;
-    }
-    return await this.isStored(made) ? null : administratorErrorKey(made);
-  }
-  /** Whether the instance has its administrator although this browser was not told so. The sign-in then says whose. */
-  async isStored(failure) {
-    const mayBe = failure.kind === "refused" ? isInDoubt(failure) || failure.error.code === "gateway.not_found" : failure.kind === "no_answer";
-    if (!mayBe) {
-      return false;
-    }
-    const instance = await read(routes.instance, isInstanceState);
-    return instance.kind === "answered" && instance.answer.bootstrap_complete;
-  }
-  render() {
-    return b2`
-      <h2>${text("setup.admin.before")}</h2>
-      <ul>
-        <li>${text("setup.admin.browser")}</li>
-        <li>${text("setup.admin.device")}</li>
-        <li>${text("setup.admin.server")}</li>
-      </ul>
-      <div class="said" role="status">${this.said()}</div>
-      <button type="button" ?disabled=${this.isMaking} @click=${this.make}>${text("setup.admin.make")}</button>
-    `;
-  }
-  said() {
-    if (this.isMaking) {
-      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
-    }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
-  }
-};
-customElements.define("vilicus-setup-admin", SetupAdmin);
-
-// src/setup-policy.ts
-var LOOKS = 10;
-var LOOK_MS = 500;
-async function isAskingAllowed(host) {
-  for (let look = 0; look < LOOKS; look += 1) {
-    if (await isInPolicy(` https://${host};`)) {
-      return true;
-    }
-    await new Promise((resolve) => {
-      setTimeout(() => {
-        resolve();
-      }, LOOK_MS);
-    });
-  }
-  return false;
-}
-async function isInPolicy(source) {
-  try {
-    const page = await fetch("/", { cache: "no-store" });
-    return page.headers.get("content-security-policy")?.includes(source) ?? false;
-  } catch {
-    return false;
-  }
-}
-
-// src/setup-check.ts
-var TOLD_MS = 200;
-var FINDINGS = {
-  behind_proxy: "setup.finding.behind_proxy",
-  ready: "setup.finding.ready",
-  missing: "setup.finding.missing",
-  incomplete: "setup.finding.incomplete",
-  unreadable: "setup.finding.unreadable",
-  other_key: "setup.finding.other_key",
-  other_name: "setup.finding.other_name",
-  expired: "setup.finding.expired",
-  not_yet_valid: "setup.finding.not_yet_valid",
-  chain_incomplete: "setup.finding.chain_incomplete",
-  refused: "setup.finding.refused"
-};
-var SetupCheck = class extends Component {
-  static properties = {
-    chosen: { attribute: false },
-    error: { state: true },
-    isChecking: { state: true }
-  };
-  static styles = [controls, steps];
-  /** The policy of this page kept it from asking. */
-  isStopped = false;
-  constructor() {
-    super();
-    this.error = null;
-    this.isChecking = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    document.addEventListener("securitypolicyviolation", this.stopped);
-  }
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    document.removeEventListener("securitypolicyviolation", this.stopped);
-  }
-  stopped = () => {
-    this.isStopped = true;
-  };
-  /** The browser says that it stopped a request after it failed it, and in no order that is declared. */
-  stopIsTold() {
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        resolve();
-      }, TOLD_MS);
-    });
-  }
-  rename = () => {
-    this.dispatchEvent(new Event("renaming"));
-  };
-  runCheck = async () => {
-    if (this.isChecking) {
-      return;
-    }
-    this.isChecking = true;
-    this.error = null;
-    this.error = await this.takeName();
-    this.isChecking = false;
-    if (this.error === null) {
-      this.dispatchEvent(new Event("named"));
-    }
-  };
-  /** Checks the name, and gives it to the instance if this browser reaches it so. What went wrong, or `null`. */
-  async takeName() {
-    const setup = await read(routes.setup, isSetupState);
-    if (setup.kind !== "answered") {
-      return nameErrorKey(setup);
-    }
-    const { answer } = setup;
-    if (answer.kind !== "name_chosen") {
-      return answer.kind === "named" ? null : "error.setup.session_ended";
-    }
-    this.chosen = answer.value;
-    const { name: host, can_be_checked: canBeChecked } = this.chosen;
-    if (!canBeChecked || !await isAskingAllowed(host)) {
-      return "setup.check.not_yet";
-    }
-    const reached = await readAtName(host, routes.setupMark, isSetupMark);
-    if (reached.kind !== "answered") {
-      await this.stopIsTold();
-      if (this.isStopped) {
-        location.reload();
-      }
-      return markErrorKey(reached);
-    }
-    const { mark } = reached.answer;
-    const confirmed = await change(routes.confirmName, { name: host, mark }, isSetupState);
-    return confirmed.kind === "answered" ? null : nameErrorKey(confirmed);
-  }
-  render() {
-    const { name: host, certificate_source: source, certificate } = this.chosen;
-    return b2`
-      <p><strong>${text("setup.address", { host })}</strong></p>
-      <button type="button" class="other" ?disabled=${this.isChecking} @click=${this.rename}>
-        ${text("setup.name.another")}
-      </button>
-      <h2>${text("setup.certificate")}</h2>
-      ${source === "proxy" ? this.proxySteps() : this.fileSteps()}
-      <div class="said" role="status">${certificate ? this.finding(certificate) : A}</div>
-      <h2>${text("setup.check")}</h2>
-      <p>${text("setup.check.explanation")}</p>
-      ${source === "proxy" ? b2`<p>${text("setup.check.proxy")}</p>` : A}
-      <p>${text("setup.check.browser")}</p>
-      <p>${text("setup.check.device", { host })}</p>
-      <div class="said" role="status">${this.said()}</div>
-      <button type="button" ?disabled=${this.isChecking} @click=${this.runCheck}>${text("setup.check.run")}</button>
-    `;
-  }
-  fileSteps() {
-    return b2`
-      <p>${text("setup.files.explanation")}</p>
-      <ol>
-        <li>${text("setup.files.certificate")} <code>${text("setup.command.certificate")}</code></li>
-        <li>${text("setup.files.key")} <code>${text("setup.command.key")}</code></li>
-        <li>${text("setup.files.restart")} <code>${text("setup.command.gateway")}</code></li>
-      </ol>
-      <p>${text("setup.files.renewal")}</p>
-    `;
-  }
-  proxySteps() {
-    return b2`
-      <ul>
-        <li>${text("setup.proxy.ports")}</li>
-        <li>${text("setup.proxy.host")}</li>
-        <li>${text("setup.proxy.closed")}</li>
-      </ul>
-      <p>${text("setup.proxy.guide")}</p>
-    `;
-  }
-  finding(finding) {
-    if (finding.kind !== "ready") {
-      const mood = finding.kind === "behind_proxy" ? "quiet" : "wrong";
-      return b2`<p class=${mood}>${text(FINDINGS[finding.kind])}</p>`;
-    }
-    const { valid_until: until, has_own_authority: isOwn } = finding.value;
-    return b2`
-      <p>${text("setup.finding.ready", { until: dateFromTimestamp(until) })}</p>
-      ${isOwn ? b2`<p>${text("setup.finding.own_authority")}</p>` : A}
-    `;
-  }
-  said() {
-    if (this.isChecking) {
-      return b2`<p class="quiet">${text("setup.checking")}</p>`;
-    }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
-  }
-};
-customElements.define("vilicus-setup-check", SetupCheck);
-
-// src/setup-code.ts
-var SetupCode = class extends Component {
-  static properties = {
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [controls, steps];
-  constructor() {
-    super();
-    this.error = null;
-    this.isTrying = false;
-  }
-  giveCode = async (submit) => {
+  giveToken = async (submit) => {
     submit.preventDefault();
     const field = this.renderRoot.querySelector("input");
-    if (this.isTrying || field === null) {
+    if (this.isBusy || field === null) {
       return;
     }
-    this.isTrying = true;
-    const outcome = await change(routes.openSetup, { code: field.value }, isSetupState);
-    const isOpened = outcome.kind === "answered" || mayHaveOpened(outcome) && await this.hasTheSetup();
-    this.isTrying = false;
-    if (outcome.kind === "answered" || isOpened) {
-      this.dispatchEvent(new Event("opened"));
-      return;
+    const typed = field.value;
+    if (isRecoveryCode(typed)) {
+      field.value = "";
+      this.error = "recovery.token.is_code";
+    } else if (!isToken(typed)) {
+      if (isTooLong(typed)) {
+        field.value = "";
+      }
+      this.error = "recovery.token.mistyped";
+    } else {
+      this.isBusy = true;
+      this.error = await this.whatKeptShut(typed);
+      this.isBusy = false;
+      this.isOpen = this.error === null;
     }
-    this.error = codeErrorKey(outcome);
     await this.updateComplete;
-    field.focus();
+    if (this.isOpen) {
+      this.renderRoot.querySelector("h2")?.focus();
+    } else {
+      field.focus();
+    }
   };
-  async hasTheSetup() {
-    const setup = await read(routes.setup, isSetupState);
-    return setup.kind === "answered" && setup.answer.kind !== "code_needed";
+  async whatKeptShut(code) {
+    const outcome = await change(routes.openRecovery, { code }, isRecoveryStep);
+    if (outcome.kind === "answered") {
+      return null;
+    }
+    const isOpened = mayHaveOpened(outcome) && (await read(routes.beginRecovery, isNewPasskey)).kind === "answered";
+    return isOpened ? null : recoveryErrorKey(outcome);
   }
+  make = async () => {
+    if (this.isBusy) {
+      return;
+    }
+    this.isBusy = true;
+    this.error = null;
+    const made2 = await comeBack(this.unsettled);
+    this.isBusy = false;
+    this.unsettled = null;
+    if (made2.kind === "unsettled") {
+      this.error = unsettledKey(made2);
+      this.isOpen = made2.why === "no_answer";
+      this.unsettled = this.isOpen ? made2.made : null;
+      return;
+    }
+    if (made2.kind === "answered") {
+      this.dispatchEvent(new Event("made"));
+      return;
+    }
+    this.error = recoveryErrorKey(made2);
+    this.isOpen = !(made2.kind === "refused" && made2.error.code === "setup.session_ended");
+  };
   render() {
+    return this.isOpen ? this.passkey() : this.token();
+  }
+  token() {
     return b2`
-      ${isAtName() ? this.stepsAtName() : b2`${this.atHand()}${this.stepsAtAddress()}`}
-      <form @submit=${this.giveCode}>
-        <label for="code">${text("setup.code")}</label>
+      <p><strong>${text("recovery.code_never_here")}</strong></p>
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("recovery.command")}</code></li>
+        <li>${text("recovery.step.code")}</li>
+        <li>${text("recovery.step.token")}</li>
+      </ol>
+      <form @submit=${this.giveToken}>
+        <label for="token">${text("recovery.token")}</label>
         <input
-          id="code"
+          id="token"
           type="text"
           autocomplete="off"
           autocapitalize="characters"
@@ -3077,58 +3078,36 @@ var SetupCode = class extends Component {
           aria-describedby="said"
           aria-invalid=${this.error === null ? "false" : "true"}
         />
-        <div id="said" class="said" role="status">${this.said()}</div>
-        <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
+        <div id="said" class="said" role="status">${this.said("recovery.token.hint", "recovery.token.trying")}</div>
+        <button type="submit" ?disabled=${this.isBusy}>${text("recovery.token.give")}</button>
       </form>
     `;
   }
-  /** What the end of the setup asks for is said at its beginning. */
-  atHand() {
+  passkey() {
     return b2`
-      <h2>${text("setup.hand")}</h2>
+      <h2 tabindex="-1">${text("recovery.passkey")}</h2>
       <ul>
-        <li>${text("setup.hand.name")}</li>
-        <li>${text("setup.hand.device")}</li>
-        <li>${text("setup.hand.phone")}</li>
-        <li>${text("setup.hand.paper")}</li>
+        <li>${text("recovery.passkey.former")}</li>
+        <li>${text("recovery.passkey.browser")}</li>
+        <li>${text("recovery.passkey.member")}</li>
+        <li>${text("setup.admin.device")}</li>
       </ul>
+      <div class="said" role="status">${this.said(null, "passkey.asking")}</div>
+      <button type="button" ?disabled=${this.isBusy} @click=${this.make}>${text("setup.admin.make")}</button>
     `;
   }
-  /** The browser took the certificate of the name, so there is nothing to compare. */
-  stepsAtName() {
-    return b2`
-      <ol>
-        <li>${text("setup.step.command")} <code>${text("setup.command.token")}</code></li>
-        <li>${text("setup.step.code")}</li>
-      </ol>
-    `;
-  }
-  stepsAtAddress() {
-    return b2`
-      <ol>
-        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
-        <li>
-          <span>${text("setup.step.fingerprint")}</span>
-          <details>
-            <summary>${text("setup.fingerprint.how")}</summary>
-            <p>${text("setup.fingerprint.where")}</p>
-            <p>${text("setup.fingerprint.compare")}</p>
-            <p>${text("setup.fingerprint.chrome")}</p>
-            <p>${text("setup.fingerprint.firefox")}</p>
-          </details>
-        </li>
-        <li>${text("setup.step.code")}</li>
-      </ol>
-    `;
-  }
-  said() {
-    if (this.isTrying) {
-      return b2`<p class="quiet">${text("setup.trying")}</p>`;
+  /** What there is to say at a step: what it waits for, what went wrong, or else `hint`. */
+  said(hint, waiting2) {
+    if (this.isBusy) {
+      return b2`<p class="quiet">${text(waiting2)}</p>`;
     }
-    return this.error === null ? b2`<p class="quiet">${text("setup.code.hint")}</p>` : b2`<p class="wrong">${text(this.error)}</p>`;
+    if (this.error !== null) {
+      return b2`<p class="wrong">${text(this.error)}</p>`;
+    }
+    return hint === null ? b2`` : b2`<p class="quiet">${text(hint)}</p>`;
   }
 };
-customElements.define("vilicus-setup-code", SetupCode);
+customElements.define("vilicus-admin-recovery", AdminRecovery);
 
 // src/api/cbor.ts
 var MAX_DEPTH = 32;
@@ -3474,6 +3453,408 @@ var Confirm = class extends Component {
     `;
   }
 };
+
+// src/replace-code.ts
+var ConfirmReplacing = class extends Confirm {
+  actionName = "administrator.replace_code";
+  understand(parameters) {
+    fieldsOf(parameters, []);
+    return null;
+  }
+  describe() {
+    return b2`
+      <p>${text("replace.confirm")}</p>
+      <p>${text("replace.works_until")}</p>
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-confirm-replacing", ConfirmReplacing);
+var ReplaceCode = class extends Component {
+  static properties = {
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [controls, steps];
+  constructor() {
+    super();
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  ask = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await read(routes.replaceRecoveryCode, isStepUpPrompt);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.asked = outcome.answer;
+    } else {
+      this.error = secretErrorKey(outcome);
+    }
+  };
+  done = () => {
+    this.dispatchEvent(new Event("kept"));
+  };
+  render() {
+    if (this.asked !== null) {
+      return b2`<vilicus-confirm-replacing .asked=${this.asked} @confirmed=${this.done}></vilicus-confirm-replacing>`;
+    }
+    return b2`
+      <ul>
+        <li>${text("replace.works_until")}</li>
+        <li>${text("replace.server")}</li>
+        <li>${text("replace.hand")}</li>
+      </ul>
+      <div class="said" role="status">
+        ${this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`}
+      </div>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.ask}>${text("replace.ask")}</button>
+    `;
+  }
+};
+customElements.define("vilicus-replace-code", ReplaceCode);
+
+// src/setup-admin.ts
+var SetupAdmin = class extends Component {
+  static properties = {
+    error: { state: true },
+    isMaking: { state: true }
+  };
+  static styles = [controls, steps];
+  constructor() {
+    super();
+    this.error = null;
+    this.isMaking = false;
+  }
+  make = async () => {
+    if (this.isMaking) {
+      return;
+    }
+    this.isMaking = true;
+    this.error = null;
+    this.error = await this.whatFailed();
+    this.isMaking = false;
+    if (this.error === null) {
+      this.dispatchEvent(new Event("made"));
+    }
+  };
+  /** Makes it. What went wrong, or `null`. */
+  async whatFailed() {
+    const made2 = await makeAdministrator();
+    if (made2.kind === "answered") {
+      return null;
+    }
+    return await this.isStored(made2) ? null : administratorErrorKey(made2);
+  }
+  /** Whether the instance has its administrator although this browser was not told so. The sign-in then says whose. */
+  async isStored(failure) {
+    const mayBe = failure.kind === "refused" ? isInDoubt(failure) || failure.error.code === "gateway.not_found" : failure.kind === "no_answer";
+    if (!mayBe) {
+      return false;
+    }
+    const instance = await read(routes.instance, isInstanceState);
+    return instance.kind === "answered" && instance.answer.bootstrap_complete;
+  }
+  render() {
+    return b2`
+      <h2>${text("setup.admin.before")}</h2>
+      <ul>
+        <li>${text("setup.admin.browser")}</li>
+        <li>${text("setup.admin.device")}</li>
+        <li>${text("setup.admin.server")}</li>
+      </ul>
+      <div class="said" role="status">${this.said()}</div>
+      <button type="button" ?disabled=${this.isMaking} @click=${this.make}>${text("setup.admin.make")}</button>
+    `;
+  }
+  said() {
+    if (this.isMaking) {
+      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-admin", SetupAdmin);
+
+// src/setup-policy.ts
+var LOOKS = 10;
+var LOOK_MS = 500;
+async function isAskingAllowed(host) {
+  for (let look = 0; look < LOOKS; look += 1) {
+    if (await isInPolicy(` https://${host};`)) {
+      return true;
+    }
+    await new Promise((resolve) => {
+      setTimeout(() => {
+        resolve();
+      }, LOOK_MS);
+    });
+  }
+  return false;
+}
+async function isInPolicy(source) {
+  try {
+    const page = await fetch("/", { cache: "no-store" });
+    return page.headers.get("content-security-policy")?.includes(source) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+// src/setup-check.ts
+var TOLD_MS = 200;
+var FINDINGS = {
+  behind_proxy: "setup.finding.behind_proxy",
+  ready: "setup.finding.ready",
+  missing: "setup.finding.missing",
+  incomplete: "setup.finding.incomplete",
+  unreadable: "setup.finding.unreadable",
+  other_key: "setup.finding.other_key",
+  other_name: "setup.finding.other_name",
+  expired: "setup.finding.expired",
+  not_yet_valid: "setup.finding.not_yet_valid",
+  chain_incomplete: "setup.finding.chain_incomplete",
+  refused: "setup.finding.refused"
+};
+var SetupCheck = class extends Component {
+  static properties = {
+    chosen: { attribute: false },
+    error: { state: true },
+    isChecking: { state: true }
+  };
+  static styles = [controls, steps];
+  /** The policy of this page kept it from asking. */
+  isStopped = false;
+  constructor() {
+    super();
+    this.error = null;
+    this.isChecking = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    document.addEventListener("securitypolicyviolation", this.stopped);
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    document.removeEventListener("securitypolicyviolation", this.stopped);
+  }
+  stopped = () => {
+    this.isStopped = true;
+  };
+  /** The browser says that it stopped a request after it failed it, and in no order that is declared. */
+  stopIsTold() {
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        resolve();
+      }, TOLD_MS);
+    });
+  }
+  rename = () => {
+    this.dispatchEvent(new Event("renaming"));
+  };
+  runCheck = async () => {
+    if (this.isChecking) {
+      return;
+    }
+    this.isChecking = true;
+    this.error = null;
+    this.error = await this.takeName();
+    this.isChecking = false;
+    if (this.error === null) {
+      this.dispatchEvent(new Event("named"));
+    }
+  };
+  /** Checks the name, and gives it to the instance if this browser reaches it so. What went wrong, or `null`. */
+  async takeName() {
+    const setup = await read(routes.setup, isSetupState);
+    if (setup.kind !== "answered") {
+      return nameErrorKey(setup);
+    }
+    const { answer } = setup;
+    if (answer.kind !== "name_chosen") {
+      return answer.kind === "named" ? null : "error.setup.session_ended";
+    }
+    this.chosen = answer.value;
+    const { name: host, can_be_checked: canBeChecked } = this.chosen;
+    if (!canBeChecked || !await isAskingAllowed(host)) {
+      return "setup.check.not_yet";
+    }
+    const reached = await readAtName(host, routes.setupMark, isSetupMark);
+    if (reached.kind !== "answered") {
+      await this.stopIsTold();
+      if (this.isStopped) {
+        location.reload();
+      }
+      return markErrorKey(reached);
+    }
+    const { mark } = reached.answer;
+    const confirmed = await change(routes.confirmName, { name: host, mark }, isSetupState);
+    return confirmed.kind === "answered" ? null : nameErrorKey(confirmed);
+  }
+  render() {
+    const { name: host, certificate_source: source, certificate } = this.chosen;
+    return b2`
+      <p><strong>${text("setup.address", { host })}</strong></p>
+      <button type="button" class="other" ?disabled=${this.isChecking} @click=${this.rename}>
+        ${text("setup.name.another")}
+      </button>
+      <h2>${text("setup.certificate")}</h2>
+      ${source === "proxy" ? this.proxySteps() : this.fileSteps()}
+      <div class="said" role="status">${certificate ? this.finding(certificate) : A}</div>
+      <h2>${text("setup.check")}</h2>
+      <p>${text("setup.check.explanation")}</p>
+      ${source === "proxy" ? b2`<p>${text("setup.check.proxy")}</p>` : A}
+      <p>${text("setup.check.browser")}</p>
+      <p>${text("setup.check.device", { host })}</p>
+      <div class="said" role="status">${this.said()}</div>
+      <button type="button" ?disabled=${this.isChecking} @click=${this.runCheck}>${text("setup.check.run")}</button>
+    `;
+  }
+  fileSteps() {
+    return b2`
+      <p>${text("setup.files.explanation")}</p>
+      <ol>
+        <li>${text("setup.files.certificate")} <code>${text("setup.command.certificate")}</code></li>
+        <li>${text("setup.files.key")} <code>${text("setup.command.key")}</code></li>
+        <li>${text("setup.files.restart")} <code>${text("setup.command.gateway")}</code></li>
+      </ol>
+      <p>${text("setup.files.renewal")}</p>
+    `;
+  }
+  proxySteps() {
+    return b2`
+      <ul>
+        <li>${text("setup.proxy.ports")}</li>
+        <li>${text("setup.proxy.host")}</li>
+        <li>${text("setup.proxy.closed")}</li>
+      </ul>
+      <p>${text("setup.proxy.guide")}</p>
+    `;
+  }
+  finding(finding) {
+    if (finding.kind !== "ready") {
+      const mood = finding.kind === "behind_proxy" ? "quiet" : "wrong";
+      return b2`<p class=${mood}>${text(FINDINGS[finding.kind])}</p>`;
+    }
+    const { valid_until: until, has_own_authority: isOwn } = finding.value;
+    return b2`
+      <p>${text("setup.finding.ready", { until: dateFromTimestamp(until) })}</p>
+      ${isOwn ? b2`<p>${text("setup.finding.own_authority")}</p>` : A}
+    `;
+  }
+  said() {
+    if (this.isChecking) {
+      return b2`<p class="quiet">${text("setup.checking")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-check", SetupCheck);
+
+// src/setup-code.ts
+var SetupCode = class extends Component {
+  static properties = {
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [controls, steps];
+  constructor() {
+    super();
+    this.error = null;
+    this.isTrying = false;
+  }
+  giveCode = async (submit) => {
+    submit.preventDefault();
+    const field = this.renderRoot.querySelector("input");
+    if (this.isTrying || field === null) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(routes.openSetup, { code: field.value }, isSetupState);
+    const isOpened = outcome.kind === "answered" || mayHaveOpened(outcome) && await this.hasTheSetup();
+    this.isTrying = false;
+    if (outcome.kind === "answered" || isOpened) {
+      this.dispatchEvent(new Event("opened"));
+      return;
+    }
+    this.error = codeErrorKey(outcome);
+    await this.updateComplete;
+    field.focus();
+  };
+  async hasTheSetup() {
+    const setup = await read(routes.setup, isSetupState);
+    return setup.kind === "answered" && setup.answer.kind !== "code_needed";
+  }
+  render() {
+    return b2`
+      ${isAtName() ? this.stepsAtName() : b2`${this.atHand()}${this.stepsAtAddress()}`}
+      <form @submit=${this.giveCode}>
+        <label for="code">${text("setup.code")}</label>
+        <input
+          id="code"
+          type="text"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          aria-describedby="said"
+          aria-invalid=${this.error === null ? "false" : "true"}
+        />
+        <div id="said" class="said" role="status">${this.said()}</div>
+        <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
+      </form>
+    `;
+  }
+  /** What the end of the setup asks for is said at its beginning. */
+  atHand() {
+    return b2`
+      <h2>${text("setup.hand")}</h2>
+      <ul>
+        <li>${text("setup.hand.name")}</li>
+        <li>${text("setup.hand.device")}</li>
+        <li>${text("setup.hand.phone")}</li>
+        <li>${text("setup.hand.paper")}</li>
+      </ul>
+    `;
+  }
+  /** The browser took the certificate of the name, so there is nothing to compare. */
+  stepsAtName() {
+    return b2`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.token")}</code></li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
+    `;
+  }
+  stepsAtAddress() {
+    return b2`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.status")}</code></li>
+        <li>
+          <span>${text("setup.step.fingerprint")}</span>
+          <details>
+            <summary>${text("setup.fingerprint.how")}</summary>
+            <p>${text("setup.fingerprint.where")}</p>
+            <p>${text("setup.fingerprint.compare")}</p>
+            <p>${text("setup.fingerprint.chrome")}</p>
+            <p>${text("setup.fingerprint.firefox")}</p>
+          </details>
+        </li>
+        <li>${text("setup.step.code")}</li>
+      </ol>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.trying")}</p>`;
+    }
+    return this.error === null ? b2`<p class="quiet">${text("setup.code.hint")}</p>` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-code", SetupCode);
 
 // src/private-destinations.ts
 function portOf(value) {
@@ -4456,6 +4837,13 @@ var Shell = class extends Component {
     return this.showSetup(async () => chosen ? named(chosen.name) : this.instance);
   };
   administratorIsMade = () => this.showSetup(async () => administratorMade);
+  /** The page of the recovery is done, and what comes next is that of the instance. */
+  administratorIsBack = () => {
+    history.pushState(null, "", "/");
+    this.page = "home";
+    return this.showSetup(async () => administratorBack);
+  };
+  replaceCode = () => this.showSetup(async () => replaceCode);
   changeDestination = () => this.showSetup(async () => otherDestination);
   async showSetup(next) {
     this.signings += 1;
@@ -4499,8 +4887,7 @@ var Shell = class extends Component {
   };
   updated() {
     followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
-    const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey()) });
   }
   render() {
     return b2`
@@ -4513,7 +4900,35 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.page === "home" ? this.home() : this.notFound()}</main>
+      <main>${this.shown()}</main>
+    `;
+  }
+  titleKey() {
+    switch (this.page) {
+      case "home":
+        return this.instance.title;
+      case "admin_recovery":
+        return "recovery.title";
+      default:
+        return "page.not_found";
+    }
+  }
+  shown() {
+    switch (this.page) {
+      case "home":
+        return this.home();
+      case "admin_recovery":
+        return this.recovery();
+      default:
+        return this.notFound();
+    }
+  }
+  /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
+  recovery() {
+    return b2`
+      <h1 tabindex="-1">${text("recovery.title")}</h1>
+      <p>${text("recovery.explanation")}</p>
+      <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
   }
   home() {
@@ -4569,9 +4984,16 @@ var Shell = class extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
         `;
+      case "replace_code":
+        return b2`
+          <vilicus-replace-code @kept=${this.tryAgain}></vilicus-replace-code>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("replace.keep")}</button>
+        `;
       case "finished":
         return b2`
+          <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
       default:
@@ -4623,3 +5045,16 @@ var Shell = class extends Component {
   }
 };
 customElements.define("vilicus-shell", Shell);
+
+// src/workers.ts
+async function endWorkers() {
+  try {
+    for (const left of await navigator.serviceWorker.getRegistrations()) {
+      await left.unregister();
+    }
+  } catch {
+  }
+}
+
+// src/main.ts
+void endWorkers();

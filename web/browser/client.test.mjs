@@ -9,7 +9,7 @@ import { errorsOfApi } from "../catalogs.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
-import { pages } from "../src/pages.ts";
+import { pageAt, pages } from "../src/pages.ts";
 import { en } from "../src/text/en.ts";
 import { textIn } from "../src/text.ts";
 import { BROWSERS, launch } from "./browsers.mjs";
@@ -96,6 +96,8 @@ let nameAllowed;
 let isScriptGone = false;
 /** Whether somebody else has the origin of `TAKEN`: a page of theirs, a worker, and a script at the client's address. */
 let isTaken = false;
+/** How often a browser asked the honest origin of `TAKEN` for the script of the worker that the HTTP cache keeps. */
+let keptAsked = 0;
 /** What the answer of the Core waits for. */
 let held = Promise.resolve();
 
@@ -170,11 +172,15 @@ before(async () => {
   const script = 'navigator.serviceWorker.register("/worker.js").then(() => { document.body.append("kept"); });';
   await proxy(9448, (path, own) => {
     if (!isTaken) {
+      keptAsked += path === "/kept.js" ? 1 : 0;
       return own;
     }
     const as = (type, body, kept = "no-store") => ({ status: 200, headers: { "content-type": type, "cache-control": kept }, body });
     if (isModule(path)) {
       return as("text/javascript", 'document.title = "theirs";', "max-age=31536000");
+    }
+    if (path === "/kept.js") {
+      return as("text/javascript", 'addEventListener("install", () => skipWaiting());', "max-age=31536000");
     }
     return { "/worker.js": as("text/javascript", worker), "/theirs.js": as("text/javascript", script) }[path] ?? as("text/html", theirs);
   }, true);
@@ -299,14 +305,19 @@ for (const browser of BROWSERS) {
         assert.equal(launched.version(), version);
       });
 
+      // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token.
+      const SHOWN = { home: "instance.unavailable", admin_recovery: "recovery.title", not_found: "page.not_found" };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
+          const asked = [];
+          page.on("request", (request) => asked.push(new URL(request.url()).pathname));
           const response = await page.goto(GATEWAY + path);
           const isPage = Object.hasOwn(pages, path.split("?")[0]);
           assert.equal(response.status(), isPage ? 200 : 404);
           assert.match(response.headers()["content-security-policy"], /require-trusted-types-for 'script'/);
-          // No Core runs beside this Gateway.
-          await title(isPage ? "instance.unavailable" : "page.not_found").waitFor();
+          const shown = pageAt(path.split("?")[0]);
+          await title(SHOWN[shown]).waitFor();
+          assert.equal(asked.some((one) => one.startsWith("/api/")), shown === "home", String(asked));
           assert.equal(await page.getByRole("img").or(page.locator("img")).evaluate((image) => image.naturalWidth > 0), true);
           assert.equal(await page.locator("body").evaluate((body) => getComputedStyle(body).marginTop), "0px");
           const isShown = (shell) => {
@@ -1156,6 +1167,40 @@ for (const browser of BROWSERS) {
           await opened.waitForLoadState();
           assert.notEqual(await opened.title(), "theirs");
           assert.equal(await opened.evaluate(async (path) => (await fetch(path)).text(), module), 'document.title = "theirs";');
+        } finally {
+          isTaken = false;
+          await own.close();
+        }
+      });
+
+      test("Story 8.5: the client ends a worker whose script the browser keeps, and of which it asks nobody", async () => {
+        const own = await launched.newContext(options);
+        try {
+          isTaken = true;
+          const theirs = await own.newPage();
+          await theirs.goto(`${TAKEN}/`);
+          await theirs.getByText("kept").waitFor();
+          const count = (where) => where.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+          await theirs.evaluate(async () => {
+            const [before] = await navigator.serviceWorker.getRegistrations();
+            await before.unregister();
+            const { installing } = await navigator.serviceWorker.register("/kept.js", { updateViaCache: "all" });
+            await new Promise((resolve) => {
+              installing.addEventListener("statechange", () => installing.state === "activated" && resolve());
+            });
+          });
+          assert.equal(await count(theirs), 1);
+          isTaken = false;
+          keptAsked = 0;
+          await theirs.close();
+          const opened = await own.newPage();
+          await opened.goto(`${TAKEN}/`);
+          await opened.locator("vilicus-shell").waitFor({ state: "attached" });
+          for (let tries = 0; (await count(opened)) > 0; tries += 1) {
+            assert.ok(tries < 100, "it is still there");
+            await opened.waitForTimeout(100);
+          }
+          assert.equal(keptAsked, 0, "the Gateway ended it");
         } finally {
           isTaken = false;
           await own.close();

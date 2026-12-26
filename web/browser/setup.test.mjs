@@ -1,6 +1,7 @@
 // Story 8.4 in a real browser, with a virtual authenticator (web/browser/run.sh): the whole way from the setup code to an
-// instance that is set up, through the shipped Gateway, before a Core of the testbed that plays root at the host. An
-// instance is set up once, so each browser has a Gateway and a Core of its own.
+// instance that is set up, and Story 8.5: another recovery code, and the way back with it. All of it goes through the
+// shipped Gateway, before a Core of the testbed that plays root at the host. An instance is set up once, so each browser
+// has a Gateway and a Core of its own.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import net from "node:net";
@@ -70,6 +71,8 @@ after(async () => {
 const title = (key, where = page) => where.getByRole("heading", { level: 1, name: text(key), exact: true });
 const button = (key) => page.getByRole("button", { name: text(key), exact: true });
 const says = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+/** The admin recovery code, once root has one. */
+let recoveryCode;
 let shots = 0;
 const shoot = (name) => {
   shots += 1;
@@ -90,6 +93,41 @@ const lose = (path) =>
       throw new TypeError("lost");
     };
   }, path);
+
+/** The next `count` requests to `path` do not reach the Core. */
+const cut = (path, count) =>
+  page.evaluate(
+    ([lost, times]) => {
+      const real = globalThis.fetch;
+      let left = times;
+      globalThis.fetch = async (path, options) => {
+        if (path !== lost) {
+          return real(path, options);
+        }
+        left -= 1;
+        globalThis.fetch = left === 0 ? real : globalThis.fetch;
+        throw new TypeError("cut");
+      };
+    },
+    [path, count],
+  );
+
+/** The id that this browser's key has for the Core. */
+const deviceId = () =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const opening = indexedDB.open("vilicus");
+        opening.onsuccess = () => {
+          const [store] = opening.result.objectStoreNames;
+          const asked = opening.result.transaction(store).objectStore(store).get("device");
+          asked.onsuccess = () => {
+            opening.result.close();
+            resolve(String(asked.result?.id));
+          };
+        };
+      }),
+  );
 
 /** The reference of the last of `count` notifications, which came to `topic`. */
 async function arrivedAt(topic, count) {
@@ -256,5 +294,139 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("session.signed_out").waitFor();
   await button("action.sign_in").click();
   await title("setup.finished").waitFor();
+  recoveryCode = admin.secret;
+  assert.deepEqual(faults, []);
+});
+
+/** Root runs `vilicus bootstrap finish`, and the administrator signs in for it. The next admin recovery code. */
+async function finishAtTheHost() {
+  assert.equal(await host({ finish_begin: {} }), "done");
+  await title("session.signed_out").waitFor(BY_ITSELF);
+  await button("action.sign_in").click();
+  await title("setup.number").waitFor();
+  const { secret, groups } = await host({ finish_number: { number: await page.locator(".number").textContent() } });
+  const typed = groups.map((group) => secret.split("-")[group - 1]);
+  assert.equal(await host({ finish_copied: { groups: typed } }), "done");
+  await title("setup.finished").waitFor(BY_ITSELF);
+  return secret;
+}
+
+test(`Story 8.5, AC6: the administrator and root replace the recovery code, in ${browser?.name}`, async () => {
+  await button("replace.open").click();
+  await title("replace.title").waitFor();
+  await shoot("replace");
+  await button("replace.keep").click();
+  await title("setup.finished").waitFor();
+  await button("replace.open").click();
+  await button("replace.ask").click();
+  await title("confirm.waiting").waitFor();
+  await page.getByText(text("replace.confirm"), { exact: true }).waitFor();
+  await shoot("replace-confirm");
+  await button("action.confirm").click();
+  await title("setup.server").waitFor();
+  await says("recovery.server.explanation");
+  await shoot("replace-server");
+  const next = await finishAtTheHost();
+  assert.notEqual(next, recoveryCode);
+  assert.equal(await host({ recover: { code: recoveryCode } }), "wrong");
+  recoveryCode = next;
+  assert.deepEqual(faults, []);
+});
+
+test(`Story 8.5: an administrator who lost their passkey comes back, in ${browser?.name}`, async () => {
+  const sent = [];
+  page.on("request", (request) => sent.push(request.postData() ?? ""));
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.plug();
+  await page.goto(`${ORIGIN}/admin-recovery`);
+  await title("recovery.title").waitFor();
+  assert.equal(await page.title(), text("page.title", { page: text("recovery.title") }));
+  await page.getByText(text("recovery.code_never_here"), { exact: true }).waitFor();
+  await shoot("recovery");
+
+  // AC3: who types the code here is told where it goes, and it does not leave the page.
+  const field = page.getByRole("textbox", { name: text("recovery.token"), exact: true });
+  await field.fill(recoveryCode);
+  await button("recovery.token.give").click();
+  await says("recovery.token.is_code");
+  assert.equal(await field.inputValue(), "");
+  await shoot("recovery-code-typed");
+  // Nor what is as long as a token, or a code whose first letter is wrong, which does not stay on the screen.
+  await field.fill(recoveryCode.replaceAll("-", "").slice(0, 28));
+  await button("recovery.token.give").click();
+  await says("recovery.token.mistyped");
+  await field.fill(`K${recoveryCode.slice(1)}`);
+  await button("recovery.token.give").click();
+  await page.waitForFunction(() => document.activeElement !== null);
+  await says("recovery.token.mistyped");
+  assert.equal(await field.inputValue(), "");
+  assert.ok(!sent.some((body) => body.includes(recoveryCode.slice(2, 12))), "it left the page");
+  // A token of the right form, while none is out.
+  await field.fill("000G-40R4-0M30-E209-185G-R38E-1XHC");
+  await button("recovery.token.give").click();
+  await says("recovery.token.refused");
+
+  // The answer to the token is lost, and that to the passkey too.
+  let token = await host({ recover: { code: recoveryCode } });
+  // A second after the wrong code before, the Core looks at the next one.
+  while (token === "wrong") {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    token = await host({ recover: { code: recoveryCode } });
+  }
+  await lose(routes.openRecovery.path);
+  await field.fill(token.toLowerCase());
+  await button("recovery.token.give").click();
+  await page.getByRole("heading", { level: 2, name: text("recovery.passkey"), exact: true }).waitFor();
+  await shoot("recovery-passkey");
+
+  // The passkey does not reach the Core: the page says that it does not know, and keeps the key this browser had.
+  const before = await deviceId();
+  assert.match(before, /\w{8}/);
+  await cut(routes.recover.path, 3);
+  await button("setup.admin.make").click();
+  await says("recovery.passkey.in_doubt");
+  await shoot("recovery-in-doubt");
+  // Root has another token made, so nothing says any more what became of it.
+  token = await host({ recover: { code: recoveryCode } });
+  await button("setup.admin.make").click();
+  await says("recovery.passkey.not_known");
+  await shoot("recovery-not-known");
+  assert.equal(new URL(page.url()).pathname, "/admin-recovery");
+  assert.equal(await deviceId(), before);
+
+  // It arrives at the second try, and its answer is lost: the third says that it is stored.
+  await held.plug();
+  await field.fill(token);
+  await button("recovery.token.give").click();
+  await page.getByRole("heading", { level: 2, name: text("recovery.passkey"), exact: true }).waitFor();
+  await cut(routes.recover.path, 2);
+  await button("setup.admin.make").click();
+  await says("recovery.passkey.in_doubt");
+  await lose(routes.recover.path);
+  await button("setup.admin.make").click();
+  await title("setup.admin_made").waitFor();
+  assert.equal(new URL(page.url()).pathname, "/");
+  await page.getByText(text("recovery.made.explanation"), { exact: true }).waitFor();
+  assert.notEqual(await deviceId(), before);
+  await shoot("recovered");
+
+  // They are signed in, in a new page, and can do nothing before root checked them.
+  assert.equal(await button("action.sign_in").count(), 0);
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_in").click();
+  await title("setup.server").waitFor();
+  await says("recovery.server.explanation");
+  assert.equal(await button("replace.open").count(), 0);
+  const next = await finishAtTheHost();
+  assert.notEqual(next, recoveryCode);
+  const log = String(await host({ audited: {} }));
+  for (const action of ["administrator.recover", "administrator.open_recovery", "administrator.recovered", "administrator.replace_code"]) {
+    assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
+  }
+  for (const secret of [recoveryCode, next, token]) {
+    assert.ok(!log.includes(secret));
+    assert.ok(!answers.join().includes(secret));
+  }
   assert.deepEqual(faults, []);
 });

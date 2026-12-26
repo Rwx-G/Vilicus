@@ -27,9 +27,9 @@ const signedIn = ({ proof_minutes, setup }: SessionState): InstanceView =>
 function stepView(step: SetupStep, proofMinutes: number): InstanceView {
   switch (step.kind) {
     case "server": {
-      const { number } = step.value;
+      const { number, has_code } = step.value;
       return number === undefined
-        ? { title: "setup.server", explanation: "setup.server.explanation", again: "by_itself", offer: "setup_server" }
+        ? { title: "setup.server", explanation: has_code ? "recovery.server.explanation" : "setup.server.explanation", again: "by_itself", offer: "setup_server" }
         : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
     }
     case "destination":
@@ -61,6 +61,14 @@ export const otherDestination: InstanceView = {
   explanation: "alerts.change.explanation",
   again: "never",
   offer: "change_destination",
+};
+
+/** The administrator has their recovery code replaced. */
+export const replaceCode: InstanceView = {
+  title: "replace.title",
+  explanation: "replace.explanation",
+  again: "never",
+  offer: "replace_code",
 };
 
 /** The member has to show that it is still them. */

@@ -1,4 +1,4 @@
-//! Story 5.6 on a command that takes a secret, which no command of this version does: a double of one,
+//! Story 5.6 on a command that takes a secret, as `vilicus admin recover` does: a double of one,
 //! run by the framework of the executable itself on a pseudo-terminal, with `ci/vm/gates/pty_driver.py` for
 //! the operator. The secret comes from the prompt and from nowhere else (AC2).
 //!
@@ -96,10 +96,11 @@ const TESTS: &[(&str, fn())] = &[
 
 fn main() -> ExitCode {
     if std::env::var_os(IS_CLI).is_some() {
-        return match cli::parse(std::env::args_os().skip(1), DOUBLES) {
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        return match cli::parse(arguments.iter().cloned(), DOUBLES) {
             Some(cli::Command::Host(command)) => cli::run(command),
             _ => {
-                eprint!("{}", cli::usage(DOUBLES));
+                eprint!("{}", cli::refused(&arguments, DOUBLES));
                 ExitCode::from(cli::USAGE_ERROR)
             }
         };

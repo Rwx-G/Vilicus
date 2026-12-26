@@ -11,6 +11,7 @@ import type {
   LogoutScope,
   NewPasskey,
   NamedDestinations,
+  RecoveryStep,
   SessionId,
   SessionState,
   SetupEnd,
@@ -358,7 +359,7 @@ function isSetupStep(value: unknown): value is SetupStep {
   if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(STEP_KINDS, value["kind"])) {
     return false;
   }
-  return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]));
+  return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean");
 }
 
 const isOptionalText = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
@@ -394,6 +395,16 @@ const SETUP_KINDS = {
 
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";
+}
+
+/** Each kind of a `RecoveryStep`, or this does not compile. */
+const RECOVERY_KINDS = {
+  passkey_next: null,
+  recovered: null,
+} satisfies Record<RecoveryStep["kind"], null>;
+
+export function isRecoveryStep(value: unknown): value is RecoveryStep {
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 
 export function isNewPasskey(value: unknown): value is NewPasskey {

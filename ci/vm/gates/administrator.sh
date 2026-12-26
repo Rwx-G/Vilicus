@@ -249,7 +249,7 @@ wait_for "the name answers" answers
 gets "the administrator signs in after a restart" 200 '"kind":"first_member"' sign-in
 
 # --- Story 9.1: the first member, in the same browser, with a passkey and a key of their own
-administration=$work/browser
+administration=$work/browser-again
 of_administration=("${browser[@]}")
 of_member=(python3 "$here/administrator_browser.py" "$work/member")
 files_of_partitions() { sudo find $data -name '*.*.db' | wc -l; }

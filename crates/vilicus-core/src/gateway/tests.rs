@@ -482,6 +482,7 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::ReplaceRecoveryCode,
         SessionRequest::ConfirmBackupSecret(RetypedGroups { groups: Vec::new() }),
         SessionRequest::TestDestination(vilicus_proto::client::sample::push_destination()),
+        SessionRequest::TestDestinationAgain,
         SessionRequest::ConfirmDestination(TypedReference {
             reference: "AAAA".to_owned(),
         }),

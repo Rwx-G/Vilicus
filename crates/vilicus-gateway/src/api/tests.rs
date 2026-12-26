@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, BY_ITSELF, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
+    Asked, BY_ITSELF, Changed, CheckNumber, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
     LoginChallenge, LogoutScope, Made, Method as RouteMethod, NamedDestinations, NewPasskey,
     RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
     StepUpPrompt, StepUpResult,
@@ -642,6 +642,10 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::DeviceNonce(DeviceNonce {
             token: ByteString(Vec::new()),
             nonce: ByteString(Vec::new()),
+        }),
+        GatewayReply::CheckChallenge(crate::test_support::login_challenge()),
+        GatewayReply::PasskeyChecked(CheckNumber {
+            number: "004217".to_owned(),
         }),
         GatewayReply::ProofChallenge(LoginChallenge {
             token: ByteString(Vec::new()),

@@ -34,14 +34,15 @@ use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination,
-    NamedDestinations, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
-    PushDestination, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups,
-    ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName,
-    SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp,
-    StepUpPrompt, StepUpResult, TypedReference, from_json, read_signed, to_json,
+    Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof,
+    ExternalLink, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
+    Method, NamedDestination, NamedDestinations, NewAdministrator, NewName, NewPasskey,
+    PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ROUTES, ReachedName,
+    ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep, ShownSecret,
+    SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult,
+    TypedReference, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1410,6 +1411,8 @@ closed_types!(
     SessionProof,
     PasskeyAssertion,
     Login,
+    PasskeyCheck,
+    CheckNumber,
     LogoutScope,
     StepUpPrompt,
     StepUp,

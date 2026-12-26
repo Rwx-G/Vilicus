@@ -33,6 +33,16 @@ pub enum AdminRequest {
         /// Its digits.
         number: String,
     },
+    /// The passkey of the administrator cannot be checked in another window: the number of a browser that is signed in
+    /// is taken from now on (D196).
+    FinishPassOver,
+    /// The operator says that the page of the check refused their passkey: it is not passed over in this run (D196).
+    FinishRefused,
+    /// Whether the administrator signed in since [`Self::FinishBegin`], with a key of a browser that is paired with them.
+    /// If they did, the setup waits for that no more.
+    FinishSignedIn,
+    /// Go on without that sign-in, while nobody is signed in as the administrator.
+    FinishWithoutSignIn,
     /// The operator wrote the code down. It is good from then on.
     FinishCopied {
         /// The groups that were asked for.
@@ -107,6 +117,10 @@ impl RequestBody for AdminRequest {
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
+            | Self::FinishPassOver
+            | Self::FinishRefused
+            | Self::FinishSignedIn
+            | Self::FinishWithoutSignIn
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
@@ -135,6 +149,10 @@ impl Wire for AdminRequest {
                 "finish_number",
                 wire::record([("number", number.to_cbor())]),
             ),
+            Self::FinishPassOver => Cbor::from("finish_pass_over"),
+            Self::FinishRefused => Cbor::from("finish_refused"),
+            Self::FinishSignedIn => Cbor::from("finish_signed_in"),
+            Self::FinishWithoutSignIn => Cbor::from("finish_without_sign_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
             Self::ClockState => Cbor::from("clock_state"),
@@ -196,6 +214,10 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::FinishNumber { number })
             }
+            "finish_pass_over" => read.no_payload(TYPE).map(|()| Self::FinishPassOver),
+            "finish_refused" => read.no_payload(TYPE).map(|()| Self::FinishRefused),
+            "finish_signed_in" => read.no_payload(TYPE).map(|()| Self::FinishSignedIn),
+            "finish_without_sign_in" => read.no_payload(TYPE).map(|()| Self::FinishWithoutSignIn),
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
@@ -267,6 +289,14 @@ pub enum AdminReply {
     FinishBegun,
     /// To [`AdminRequest::FinishNumber`]: the one message that carries the code, to root on this host.
     AdminCode(ShownSecret),
+    /// To [`AdminRequest::FinishPassOver`].
+    CheckPassedOver,
+    /// To [`AdminRequest::FinishRefused`].
+    CheckClosed,
+    /// To [`AdminRequest::FinishWithoutSignIn`].
+    SignInPassedOver,
+    /// To [`AdminRequest::FinishSignedIn`]: whether they did.
+    SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
     /// To [`AdminRequest::Recover`]: the code is right, and the token waits.
@@ -382,6 +412,10 @@ impl Wire for AdminReply {
             Self::BootstrapRestarted => Cbor::from("bootstrap_restarted"),
             Self::FinishBegun => Cbor::from("finish_begun"),
             Self::AdminCode(code) => wire::tagged("admin_code", code.to_cbor()),
+            Self::CheckPassedOver => Cbor::from("check_passed_over"),
+            Self::CheckClosed => Cbor::from("check_closed"),
+            Self::SignInPassedOver => Cbor::from("sign_in_passed_over"),
+            Self::SignedIn(is_signed_in) => wire::tagged("signed_in", is_signed_in.to_cbor()),
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
@@ -437,6 +471,10 @@ impl Wire for AdminReply {
             "bootstrap_restarted" => read.no_payload(TYPE).map(|()| Self::BootstrapRestarted),
             "finish_begun" => read.no_payload(TYPE).map(|()| Self::FinishBegun),
             "admin_code" => ShownSecret::from_cbor(read.payload(TYPE)?).map(Self::AdminCode),
+            "check_passed_over" => read.no_payload(TYPE).map(|()| Self::CheckPassedOver),
+            "check_closed" => read.no_payload(TYPE).map(|()| Self::CheckClosed),
+            "sign_in_passed_over" => read.no_payload(TYPE).map(|()| Self::SignInPassedOver),
+            "signed_in" => bool::from_cbor(read.payload(TYPE)?).map(Self::SignedIn),
             "admin_code_kept" => read.no_payload(TYPE).map(|()| Self::AdminCodeKept),
             "admin_token" => AdminToken::from_cbor(read.payload(TYPE)?).map(Self::AdminToken),
             "admin_code_refused" => {
@@ -659,6 +697,21 @@ pub struct AdministratorStatus {
     pub recovered_at: Option<UtcMillis>,
     /// When they asked for another code, until it is made. The one before is good until then.
     pub replacing_at: Option<UtcMillis>,
+    /// When they came back with their recovery code, until they confirmed again where they are alerted.
+    pub destination_again_at: Option<UtcMillis>,
+    /// When their recovery code was made without their passkey having been checked, until the next one is (D196).
+    pub check_passed_over_at: Option<UtcMillis>,
+    /// When the operator last said that the page of the check refused their passkey, since the Core started and until a
+    /// check succeeded.
+    pub check_refused_at: Option<UtcMillis>,
+    /// When the check of the run that goes on last refused a passkey. Anybody who reaches the instance can cause that.
+    pub check_refusal_seen_at: Option<UtcMillis>,
+    /// Since when their sign-in with their own browser is awaited, which the last run ends with (D196).
+    pub sign_in_due_at: Option<UtcMillis>,
+    /// When root went on without that sign-in, until the next code.
+    pub sign_in_passed_over_at: Option<UtcMillis>,
+    /// Whether somebody is signed in as the administrator now.
+    pub is_signed_in: bool,
     /// The admin token that was made since the Core started, if no passkey came of it.
     pub token: Option<AdminTokenStatus>,
 }
@@ -676,12 +729,33 @@ impl Wire for AdministratorStatus {
         let recovered_at = recovered_at.map(|at| ("recovered_at", at.to_cbor()));
         let replacing_at = self.replacing_at.as_ref();
         let replacing_at = replacing_at.map(|at| ("replacing_at", at.to_cbor()));
+        let destination_again_at = self.destination_again_at.as_ref();
+        let destination_again_at =
+            destination_again_at.map(|at| ("destination_again_at", at.to_cbor()));
+        let passed_over_at = self.check_passed_over_at.as_ref();
+        let passed_over_at = passed_over_at.map(|at| ("check_passed_over_at", at.to_cbor()));
+        let refused_at = self.check_refused_at.as_ref();
+        let refused_at = refused_at.map(|at| ("check_refused_at", at.to_cbor()));
+        let seen_at = self.check_refusal_seen_at.as_ref();
+        let seen_at = seen_at.map(|at| ("check_refusal_seen_at", at.to_cbor()));
+        let sign_in_due_at = self.sign_in_due_at.as_ref();
+        let sign_in_due_at = sign_in_due_at.map(|at| ("sign_in_due_at", at.to_cbor()));
+        let without_at = self.sign_in_passed_over_at.as_ref();
+        let without_at = without_at.map(|at| ("sign_in_passed_over_at", at.to_cbor()));
+        let signed_in = [("is_signed_in", self.is_signed_in.to_cbor())];
         let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
         let when_there = open
             .into_iter()
             .chain(name)
             .chain(recovered_at)
             .chain(replacing_at)
+            .chain(destination_again_at)
+            .chain(passed_over_at)
+            .chain(refused_at)
+            .chain(seen_at)
+            .chain(sign_in_due_at)
+            .chain(without_at)
+            .chain(signed_in)
             .chain(token);
         wire::record(fields.into_iter().chain(when_there))
     }
@@ -696,6 +770,13 @@ impl Wire for AdministratorStatus {
             passkeys: fields.required("passkeys")?,
             recovered_at: fields.optional("recovered_at")?,
             replacing_at: fields.optional("replacing_at")?,
+            destination_again_at: fields.optional("destination_again_at")?,
+            check_passed_over_at: fields.optional("check_passed_over_at")?,
+            check_refused_at: fields.optional("check_refused_at")?,
+            check_refusal_seen_at: fields.optional("check_refusal_seen_at")?,
+            sign_in_due_at: fields.optional("sign_in_due_at")?,
+            sign_in_passed_over_at: fields.optional("sign_in_passed_over_at")?,
+            is_signed_in: fields.required("is_signed_in")?,
             token: fields.optional("token")?,
         };
         fields.finish()?;
@@ -708,18 +789,25 @@ impl Wire for AdministratorStatus {
 pub enum OpenStep {
     /// The admin recovery code, which root has made at the host.
     RecoveryCode,
+    /// The sign-in of the administrator with their own browser, which the command at the host waits for (D196).
+    SignIn,
     /// The out-of-browser destination, in the browser.
     Destination,
     /// The backup secret, in the browser.
     BackupSecret,
+    /// After a recovery, the destination there is, or another, in the browser. It is the last one, since a server that is
+    /// away can keep it open for days.
+    DestinationAgain,
 }
 
 impl Wire for OpenStep {
     fn to_cbor(&self) -> Cbor {
         Cbor::from(match self {
             Self::RecoveryCode => "recovery_code",
+            Self::SignIn => "sign_in",
             Self::Destination => "destination",
             Self::BackupSecret => "backup_secret",
+            Self::DestinationAgain => "destination_again",
         })
     }
 
@@ -728,8 +816,10 @@ impl Wire for OpenStep {
         let read = wire::variant(value, TYPE)?;
         let step = match read.name {
             "recovery_code" => Self::RecoveryCode,
+            "sign_in" => Self::SignIn,
             "destination" => Self::Destination,
             "backup_secret" => Self::BackupSecret,
+            "destination_again" => Self::DestinationAgain,
             _ => return Err(read.unknown(TYPE)),
         };
         read.no_payload(TYPE).map(|()| step)
@@ -1124,6 +1214,10 @@ mod tests {
                 },
                 true,
             ),
+            (AdminRequest::FinishPassOver, true),
+            (AdminRequest::FinishRefused, true),
+            (AdminRequest::FinishSignedIn, true),
+            (AdminRequest::FinishWithoutSignIn, true),
             (AdminRequest::Recover, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
@@ -1312,8 +1406,10 @@ mod tests {
         let open = [
             None,
             Some(OpenStep::RecoveryCode),
+            Some(OpenStep::SignIn),
             Some(OpenStep::Destination),
             Some(OpenStep::BackupSecret),
+            Some(OpenStep::DestinationAgain),
         ];
         let administrators = open.into_iter().map(|open| AdministratorStatus {
             made_at: UtcMillis::UNIX_EPOCH,
@@ -1328,12 +1424,21 @@ mod tests {
                 .to_vec(),
             recovered_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             replacing_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            destination_again_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_passed_over_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_refused_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_refusal_seen_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            sign_in_due_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            sign_in_passed_over_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            is_signed_in: open.is_some(),
             token: open.map(|step| AdminTokenStatus {
                 made_at: UtcMillis::UNIX_EPOCH,
                 state: match step {
                     OpenStep::RecoveryCode => AdminTokenState::Waiting,
                     OpenStep::Destination => AdminTokenState::InUse,
-                    OpenStep::BackupSecret => AdminTokenState::Over,
+                    OpenStep::SignIn | OpenStep::BackupSecret | OpenStep::DestinationAgain => {
+                        AdminTokenState::Over
+                    }
                 },
             }),
         });
@@ -1358,6 +1463,11 @@ mod tests {
                 AdminReply::FinishBegun,
                 AdminReply::AdminCode(sample::shown_secret()),
                 AdminReply::AdminCodeKept,
+                AdminReply::CheckPassedOver,
+                AdminReply::CheckClosed,
+                AdminReply::SignInPassedOver,
+                AdminReply::SignedIn(true),
+                AdminReply::SignedIn(false),
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

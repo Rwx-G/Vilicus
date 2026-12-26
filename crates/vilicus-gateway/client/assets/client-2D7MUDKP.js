@@ -626,6 +626,13 @@ var routes = {
   deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  checkChallenge: { method: "POST", path: "/api/v1/check/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  checkPasskey: { method: "POST", path: "/api/v1/check", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
   /**
@@ -647,6 +654,11 @@ var routes = {
    * takes, and nothing is kept before its reference came back.
    */
   testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
@@ -1086,8 +1098,10 @@ function isSessionState(value) {
 }
 var STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null
 };
 function isSetupStep(value) {
@@ -1115,6 +1129,9 @@ var SETUP_KINDS = {
   name_chosen: null,
   named: null
 };
+function isCheckNumber(value) {
+  return hasFields(value) && typeof value["number"] === "string";
+}
 function isSetupEnd(value) {
   return hasFields(value) && value["kind"] === "ended";
 }
@@ -1499,11 +1516,12 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
+  "setup.made.sign_in": "The server first has you check your passkey in a private window. Close every tab of Vilicus here, this one too. At the end, it has you sign in with this browser: open the address of Vilicus in a new tab, and reload it there with the browser’s own button, with the Shift key held if you have one. That gets rid of an old page your browser may have kept.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation": "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
+  "setup.signed_in.explanation": "The server only waits for you to sign in here, and you just did. Go on with the command there. If it does not run any more, run it again: it asks for nothing else.",
   "setup.number": "Type this number at the server",
   "setup.number.explanation": "The command that runs at the server asks for the number this page shows. Then it shows you the admin recovery code.",
   "setup.number.words": "{number:text}",
@@ -1548,6 +1566,14 @@ var en = {
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
+  "setup.destination_again": "Do your alerts still reach you?",
+  "setup.destination_again.explanation": "You came back with the admin recovery code. Vilicus still alerts you where it did before, perhaps on a phone you lost. Check that place, or choose another one. You can use everything else meanwhile.",
+  "setup.destination_again.else": "Or first",
+  "alerts.there": "The place where your alerts go now",
+  "alerts.there.explanation": "Vilicus sends a test there. If it reaches you, type what it shows.",
+  "alerts.there.send": "Send a test there",
+  "alerts.there.other": "Choose another place",
+  "alerts.there.nothing": "The phone may be lost, or its push server may be away. Go back to try again, or to choose another place. You can also do this later: Vilicus keeps trying to alert you at the place there is.",
   "setup.secret": "Write down the backup secret",
   "setup.secret.explanation": "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",
   "setup.secret.paper": "Have pen and paper ready. Vilicus shows the secret once, and asks for parts of it afterwards.",
@@ -1593,6 +1619,14 @@ var en = {
   "recovery.passkey.member": "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation": "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
   "recovery.server.explanation": "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
+  "check.title": "Check your passkey",
+  "check.explanation": "This page is for the command “sudo vilicus bootstrap finish”, while it runs at the server. Open it in a private window, and use the passkey you created for Vilicus. You do not sign in here.",
+  "check.use": "Use my passkey",
+  "check.number": "This passkey is the administrator’s. Type this number at the server now:",
+  "check.number.for_whom": "Give it to nobody. Then close this window.",
+  "check.known_browser": "This browser already knows Vilicus, so the check would prove nothing. Close every private window, open a new one, and go to this address there.",
+  "check.not_given": "This window gave no passkey. You cancelled, it took too long, or it does not have your passkey. Try again, or on a device that has it.",
+  "check.refused": "This is not the administrator’s passkey. If it is the one you created for this Vilicus, somebody else may have put theirs in its place: do not go on. If you took another one by mistake, use the right one here.",
   "replace.open": "Replace the admin recovery code",
   "replace.title": "Replace the admin recovery code",
   "replace.explanation": "Do this if its paper is lost, or if somebody else may have read it.",
@@ -1836,6 +1870,9 @@ var en = {
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.check.of_member": "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
+  "error.check.passkey_copied": "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
+  "error.check.not_awaited": "Your passkey is right, but the server is waiting for no number. Run the command there, and use your passkey here once it asks for the number.",
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
   "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
   "error.session.ended": "Your session is over. Sign in again.",
@@ -1929,11 +1966,12 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une : cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
+  "setup.made.sign_in": "Le serveur te fait d’abord vérifier ta clé d’accès dans une fenêtre privée. Ferme ici tous les onglets de Vilicus, celui-ci aussi. À la fin, il te demande de te connecter avec ce navigateur : ouvre l’adresse de Vilicus dans un nouvel onglet, et recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une. Cela écarte une ancienne page que ton navigateur a pu garder.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur : sans lui, rien ne remplace une clé d’accès perdue.",
+  "setup.signed_in.explanation": "Le serveur attendait seulement que tu te connectes ici, et c’est fait. Continue avec la commande sur le serveur. Si elle ne tourne plus, relance-la : elle ne demandera rien d’autre.",
   "setup.number": "Tape ce nombre sur le serveur",
   "setup.number.explanation": "La commande lancée sur le serveur demande le nombre affiché sur cette page. Elle montre ensuite le code de secours de l’administrateur.",
   "setup.number.words": "{number:text}",
@@ -1978,6 +2016,14 @@ var fr = {
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation": "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
+  "setup.destination_again": "Tu reçois bien tes alertes ?",
+  "setup.destination_again.explanation": "Le code de secours de l’administrateur t’a permis de revenir. Vilicus t’alerte toujours au même endroit qu’avant, peut-être sur un téléphone que tu as perdu. Vérifie cet endroit, ou choisis-en un autre. En attendant, tu peux te servir de tout le reste.",
+  "setup.destination_again.else": "Ou d’abord",
+  "alerts.there": "L’endroit où vont tes alertes",
+  "alerts.there.explanation": "Vilicus y envoie un test. S’il t’arrive, tape ce qu’il montre.",
+  "alerts.there.send": "Y envoyer un test",
+  "alerts.there.other": "Choisir un autre endroit",
+  "alerts.there.nothing": "Le téléphone est peut-être perdu, ou son serveur de notifications ne répond pas. Reviens en arrière pour réessayer ou choisir un autre endroit. Tu peux aussi le faire plus tard : d’ici là, Vilicus continue d’essayer de t’alerter à l’endroit actuel.",
   "setup.secret": "Note le secret de sauvegarde",
   "setup.secret.explanation": "Les sauvegardes de Vilicus sont chiffrées. Si le serveur est perdu, seul ce secret les ouvre : garde-le ailleurs que sur le serveur.",
   "setup.secret.paper": "Prépare de quoi écrire sur papier. Vilicus montre le secret une seule fois, puis t’en demande des morceaux.",
@@ -2023,6 +2069,14 @@ var fr = {
   "recovery.passkey.member": "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre : celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation": "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
   "recovery.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
+  "check.title": "Vérifie ta clé d’accès",
+  "check.explanation": "Cette page sert à la commande « sudo vilicus bootstrap finish », pendant qu’elle tourne sur le serveur. Ouvre-la dans une fenêtre privée, et utilise la clé d’accès que tu as créée pour Vilicus. Ici, tu ne te connectes pas.",
+  "check.use": "Utiliser ma clé d’accès",
+  "check.number": "C’est bien la clé d’accès de l’administrateur. Tape maintenant ce nombre sur le serveur :",
+  "check.number.for_whom": "Ne le donne à personne. Ferme ensuite cette fenêtre.",
+  "check.known_browser": "Ce navigateur connaît déjà Vilicus, donc la vérification ne prouverait rien. Ferme toutes les fenêtres privées, ouvres-en une nouvelle, et va à cette adresse.",
+  "check.not_given": "Cette fenêtre n’a donné aucune clé d’accès. Tu as annulé, cela a pris trop de temps, ou elle n’a pas la tienne. Essaie encore, ou sur un appareil qui l’a.",
+  "check.refused": "Ce n’est pas la clé d’accès de l’administrateur. Si c’est bien celle que tu as créée pour ce Vilicus, quelqu’un d’autre a peut-être mis la sienne à sa place : ne va pas plus loin. Si tu en as pris une autre par erreur, utilise la bonne ici.",
   "replace.open": "Remplacer le code de secours de l’administrateur",
   "replace.title": "Remplacer le code de secours de l’administrateur",
   "replace.explanation": "Fais-le si son papier est perdu, ou si quelqu’un d’autre a pu le lire.",
@@ -2269,6 +2323,9 @@ var fr = {
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.check.of_member": "C’est la clé d’accès d’un membre du foyer, pas celle de l’administrateur. Si les deux sont à toi, réessaie avec celle de l’administrateur. Si tu n’as que celle-ci, arrête-toi là.",
+  "error.check.passkey_copied": "C’est bien la clé d’accès de l’administrateur, mais son compteur est revenu en arrière : il en existe peut-être une copie, donc elle n’est pas acceptée. Si tu as le code de secours de l’administrateur, reviens avec lui sur le serveur. Sinon, recommence l’installation.",
+  "error.check.not_awaited": "Ta clé d’accès est la bonne, mais le serveur n’attend aucun nombre. Lance la commande sur le serveur, puis utilise ta clé d’accès ici quand elle demande le nombre.",
   "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
   "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
   "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
@@ -2418,6 +2475,7 @@ function unavailable(outcome) {
 var pages = {
   "/": "home",
   "/admin-recovery": "admin_recovery",
+  "/check": "check",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink"
 };
@@ -2491,6 +2549,20 @@ async function signIn() {
   } catch {
     return { kind: "unsigned", why: "no_storage" };
   }
+}
+async function checkPasskey() {
+  if ((await ownDevice()).kind === "paired") {
+    return { kind: "known_browser" };
+  }
+  const begun = await read(routes.checkChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
 }
 var algorithms = { es256: -7, rs256: -257 };
 async function created(asked) {
@@ -2642,6 +2714,8 @@ function stepView(step, proofMinutes) {
       const { number, has_code } = step.value;
       return number === void 0 ? { title: "setup.server", explanation: has_code ? "recovery.server.explanation" : "setup.server.explanation", again: "by_itself", offer: "setup_server" } : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
     }
+    case "signed_in":
+      return { title: "setup.server", explanation: "setup.signed_in.explanation", again: "by_itself", offer: "setup_server" };
     case "destination":
       return {
         title: "setup.destination",
@@ -2652,6 +2726,13 @@ function stepView(step, proofMinutes) {
       };
     case "backup_secret":
       return { title: "setup.secret", explanation: "setup.secret.explanation", again: "never", offer: "setup_secret" };
+    case "destination_again":
+      return {
+        title: "setup.destination_again",
+        explanation: "setup.destination_again.explanation",
+        again: "never",
+        offer: "destination_again"
+      };
     case "first_member":
       return {
         title: "setup.finished",
@@ -3695,6 +3776,84 @@ var AuditSink = class extends Component {
 };
 customElements.define("vilicus-audit-sink", AuditSink);
 
+// src/check.ts
+function checkErrorKey(failure) {
+  switch (failure.kind) {
+    case "known_browser":
+      return "check.known_browser";
+    case "not_given":
+      return "check.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    // None of these is a request of a session.
+    case "unsigned":
+    case "no_answer":
+      return "error.gateway.core_unavailable";
+    case "refused":
+      return failure.error.code === "login.refused" ? "check.refused" : errorTextKey(failure.error);
+  }
+}
+
+// src/passkey-check.ts
+var PasskeyCheck = class extends Component {
+  static properties = {
+    error: { state: true },
+    isBusy: { state: true },
+    number: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      .number {
+        font: 600 2.5rem / 1.3 ui-monospace, monospace;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.error = null;
+    this.isBusy = false;
+    this.number = null;
+  }
+  askForPasskey = async () => {
+    if (this.isBusy) {
+      return;
+    }
+    this.isBusy = true;
+    this.error = null;
+    const checked = await checkPasskey();
+    this.isBusy = false;
+    if (checked.kind === "answered") {
+      this.number = checked.answer.number;
+    } else {
+      this.error = checkErrorKey(checked);
+    }
+  };
+  render() {
+    return b2`
+      <div class="said" role="status">${this.said()}</div>
+      ${this.number === null ? b2`<button type="button" ?disabled=${this.isBusy} @click=${this.askForPasskey}>${text("check.use")}</button>` : A}
+    `;
+  }
+  said() {
+    if (this.isBusy) {
+      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
+    if (this.number !== null) {
+      return b2`
+        <p>${text("check.number")}</p>
+        <p class="number">${text("setup.number.words", { number: this.number })}</p>
+        <p>${text("check.number.for_whom")}</p>
+      `;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-passkey-check", PasskeyCheck);
+
 // src/private-destinations.ts
 function portOf(value) {
   if (typeof value !== "bigint") {
@@ -4347,6 +4506,8 @@ var HOST = "ntfy.sh";
 var PORT = 443;
 var TOPIC = "vilicus-topic";
 var SENT = "vilicus-test-sent";
+var ELSEWHERE = "";
+var THERE = "there";
 function keptTopic() {
   const kept2 = sessionStorage.getItem(TOPIC);
   if (kept2 !== null) {
@@ -4383,6 +4544,8 @@ var ConfirmDestination = class extends Confirm {
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 var SetupDestination = class extends Component {
   static properties = {
+    isAgain: { attribute: false },
+    isElsewhere: { state: true },
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
@@ -4394,6 +4557,8 @@ var SetupDestination = class extends Component {
   topic;
   constructor() {
     super();
+    this.isAgain = false;
+    this.isElsewhere = sessionStorage.getItem(SENT) === ELSEWHERE;
     this.topic = keptTopic();
     this.isSent = sessionStorage.getItem(SENT) !== null;
     this.asked = null;
@@ -4424,12 +4589,18 @@ var SetupDestination = class extends Component {
   }
   sendTest = async (submit) => {
     submit.preventDefault();
+    await this.test(() => change(routes.testDestination, this.place(), isDestinationNext));
+  };
+  sendThere = async () => {
+    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+  };
+  async test(send) {
     if (this.isTrying) {
       return;
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.testDestination, this.place(), isDestinationNext);
+    const outcome = await send();
     this.isTrying = false;
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
@@ -4445,9 +4616,9 @@ var SetupDestination = class extends Component {
       return;
     }
     this.error = alertsErrorKey(outcome);
-  };
+  }
   testWent = async () => {
-    sessionStorage.setItem(SENT, "");
+    sessionStorage.setItem(SENT, this.asksWhere() ? THERE : ELSEWHERE);
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
@@ -4458,6 +4629,12 @@ var SetupDestination = class extends Component {
     this.isNaming = false;
     this.isSent = false;
     this.error = null;
+    this.isElsewhere = false;
+    await this.showFrom("h2");
+  };
+  chooseAnother = async () => {
+    this.error = null;
+    this.isElsewhere = true;
     await this.showFrom("h2");
   };
   nameServers = () => {
@@ -4511,9 +4688,23 @@ var SetupDestination = class extends Component {
       `;
     }
     return b2`
-      ${this.isSent ? this.received() : this.given()}
+      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
       <div class="said" role="status">${this.said()}</div>
       ${this.isSent ? this.nothingCame() : A}
+    `;
+  }
+  asksWhere() {
+    return this.isAgain && !this.isElsewhere;
+  }
+  /** The place there is, for who came back. */
+  there() {
+    return b2`
+      <h2 tabindex="-1">${text("alerts.there")}</h2>
+      <p>${text("alerts.there.explanation")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
+        ${text("alerts.there.other")}
+      </button>
     `;
   }
   given() {
@@ -4540,6 +4731,7 @@ var SetupDestination = class extends Component {
         ${this.server === "home" ? this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
+      ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
     `;
   }
   onPhone(isOwn) {
@@ -4599,7 +4791,7 @@ var SetupDestination = class extends Component {
   nothingCame() {
     return b2`
       <h2>${text("alerts.nothing")}</h2>
-      <p>${text("alerts.nothing.explanation")}</p>
+      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
       <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
     `;
   }
@@ -4974,7 +5166,7 @@ var Shell = class extends Component {
   };
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   get isOfInstance() {
-    return this.page !== "admin_recovery" && this.page !== "not_found";
+    return this.page !== "admin_recovery" && this.page !== "check" && this.page !== "not_found";
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   look(isByItself) {
@@ -5126,7 +5318,7 @@ var Shell = class extends Component {
    */
   get shown() {
     const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
+    const isAdmin = offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
     if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
@@ -5138,6 +5330,8 @@ var Shell = class extends Component {
         return this.instance.title;
       case "admin_recovery":
         return "recovery.title";
+      case "check":
+        return "check.title";
       case "not_found":
         return "page.not_found";
       default:
@@ -5183,12 +5377,22 @@ var Shell = class extends Component {
       <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
   }
+  /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
+  checking() {
+    return b2`
+      <h1 tabindex="-1">${text("check.title")}</h1>
+      <p>${text("check.explanation")}</p>
+      <vilicus-passkey-check></vilicus-passkey-check>
+    `;
+  }
   pageShown() {
     switch (this.shown) {
       case "home":
         return this.home();
       case "admin_recovery":
         return this.recovery();
+      case "check":
+        return this.checking();
       case "not_found":
         return this.notFound();
       case "private_destinations":
@@ -5226,6 +5430,14 @@ var Shell = class extends Component {
           </button>`}
     `;
   }
+  linksOfAdmin() {
+    return b2`
+      <ul>
+        <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
+        <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+      </ul>
+    `;
+  }
   offered(offer) {
     const { chosen, host } = this.instance;
     switch (offer) {
@@ -5254,6 +5466,14 @@ var Shell = class extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
+      case "destination_again":
+        return b2`
+          <vilicus-setup-destination .isAgain=${true} @kept=${this.tryAgain}></vilicus-setup-destination>
+          <h2>${text("setup.destination_again.else")}</h2>
+          ${this.linksOfAdmin()}
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       case "change_destination":
         return b2`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
@@ -5266,10 +5486,7 @@ var Shell = class extends Component {
         `;
       case "finished":
         return b2`
-          <ul>
-            <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
-            <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
-          </ul>
+          ${this.linksOfAdmin()}
           <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>

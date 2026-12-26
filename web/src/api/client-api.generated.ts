@@ -94,6 +94,9 @@ export type ErrorCode =
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
+  | "check.not_awaited"
+  | "check.of_member"
+  | "check.passkey_copied"
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
@@ -168,6 +171,9 @@ export type ErrorMessageKey =
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
+  | "error.check.not_awaited"
+  | "error.check.of_member"
+  | "error.check.passkey_copied"
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
@@ -405,7 +411,7 @@ export interface DeviceNonce {
 
 /** What the administrator does at the server. */
 export interface ServerStep {
-  /** The number of this session, which the server asks for. Absent until the server waits for it. */
+  /** The number of this session. Absent until the server waits for one of a session (D196). */
   readonly number?: string;
   /** Whether there is an admin recovery code, which works until the server has made the next one. */
   readonly has_code: boolean;
@@ -415,10 +421,17 @@ export interface ServerStep {
 export type SetupStep =
   /** The administrator goes on at the server, which makes the admin recovery code. */
   | { readonly kind: "server"; readonly value: ServerStep }
+  /** The command at the server looks whether the administrator signed in with this browser, and ends there. */
+  | { readonly kind: "signed_in" }
   /** Where Vilicus alerts the administrator when no page is open. */
   | { readonly kind: "destination" }
   /** The secret that opens the backups. */
   | { readonly kind: "backup_secret" }
+  /**
+   * After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+   * is to be. It takes nothing from them meanwhile.
+   */
+  | { readonly kind: "destination_again" }
   /** The first member of the household. */
   | { readonly kind: "first_member" };
 
@@ -472,6 +485,23 @@ export interface Login {
   readonly assertion: PasskeyAssertion;
   /** What the device gave. */
   readonly device: DeviceProof;
+}
+
+/** That the passkey is that of the administrator. */
+export interface CheckNumber {
+  /** What the command at the host asks for. */
+  readonly number: string;
+}
+
+/**
+ * A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+ * (D196). It opens no session.
+ */
+export interface PasskeyCheck {
+  /** The token of the challenge. */
+  readonly token: Base64Url;
+  /** What the passkey gave for it. */
+  readonly assertion: PasskeyAssertion;
 }
 
 /** The id of a session, for the device that signed for the one it had before. */
@@ -745,6 +775,13 @@ export const routes = {
   deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  checkChallenge: { method: "POST", path: "/api/v1/check/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  checkPasskey: { method: "POST", path: "/api/v1/check", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
   /**
@@ -766,6 +803,11 @@ export const routes = {
    * takes, and nothing is kept before its reference came back.
    */
   testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
@@ -837,6 +879,11 @@ export interface Calls {
   readonly recover: Call<NewAdministrator>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  readonly checkPasskey: Call<PasskeyCheck>;
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
   /**
@@ -913,6 +960,13 @@ export interface Answers {
   readonly deviceNonce: DeviceNonce;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: LoggedIn;
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  readonly checkChallenge: LoginChallenge;
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  readonly checkPasskey: CheckNumber;
   /** Who is logged in. It does not make the session last longer. */
   readonly session: SessionState;
   /**
@@ -934,6 +988,11 @@ export interface Answers {
    * takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: DestinationNext;
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  readonly testDestinationAgain: DestinationNext;
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   readonly confirmDestination: SessionState;
   /**

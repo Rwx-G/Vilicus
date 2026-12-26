@@ -132,6 +132,10 @@ enum Asked {
     FinishNumber {
         number: String,
     },
+    FinishPassOver {},
+    FinishRefused {},
+    FinishSignedIn {},
+    FinishWithoutSignIn {},
     FinishCopied {
         groups: Vec<String>,
     },
@@ -141,6 +145,10 @@ enum Asked {
     },
     /// The notifications that the phone of the administrator shows, by their topics.
     Pushed {},
+    /// The push server of the administrator is away from now on, or is there again.
+    PushServer {
+        is_away: bool,
+    },
 }
 
 struct Test {
@@ -213,6 +221,7 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
         Ok(AdminReply::AdminCode(code)) => json!({ "secret": code.secret, "groups": code.groups }),
         Ok(AdminReply::AdminToken(given)) => given.token.to_text().into(),
         Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
+        Ok(AdminReply::SignedIn(is_signed_in)) => is_signed_in.into(),
         Ok(_) => "done".into(),
         Err(refused) => json!({ "refused": refused.to_string() }),
     }
@@ -310,6 +319,12 @@ impl Test {
                 self.at_the_host(AdminRequest::FinishNumber { number })
                     .await
             }
+            Asked::FinishPassOver {} => self.at_the_host(AdminRequest::FinishPassOver).await,
+            Asked::FinishRefused {} => self.at_the_host(AdminRequest::FinishRefused).await,
+            Asked::FinishSignedIn {} => self.at_the_host(AdminRequest::FinishSignedIn).await,
+            Asked::FinishWithoutSignIn {} => {
+                self.at_the_host(AdminRequest::FinishWithoutSignIn).await
+            }
             Asked::FinishCopied { groups } => {
                 let groups = RetypedGroups { groups };
                 self.at_the_host(AdminRequest::FinishCopied { groups })
@@ -318,6 +333,11 @@ impl Test {
             Asked::Recover { code } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 said(host.recover(&code).await)
+            }
+            Asked::PushServer { is_away } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                host.phone().set_away(is_away);
+                json!("done")
             }
             Asked::Pushed {} => {
                 let host = self.host.as_ref().expect("an instance to set up");

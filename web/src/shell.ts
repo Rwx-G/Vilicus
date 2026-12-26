@@ -23,6 +23,7 @@ import { otherDestination, proofView, replaceCode, sessionView, signedOut, signI
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
+import "./passkey-check.ts";
 import "./private-destinations.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
@@ -172,7 +173,7 @@ class Shell extends Component {
 
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   private get isOfInstance(): boolean {
-    return this.page !== "admin_recovery" && this.page !== "not_found";
+    return this.page !== "admin_recovery" && this.page !== "check" && this.page !== "not_found";
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -350,7 +351,7 @@ class Shell extends Component {
    */
   private get shown(): Page {
     const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
+    const isAdmin = offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
     if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
@@ -363,6 +364,8 @@ class Shell extends Component {
         return this.instance.title;
       case "admin_recovery":
         return "recovery.title";
+      case "check":
+        return "check.title";
       case "not_found":
         return "page.not_found";
       default:
@@ -414,12 +417,23 @@ class Shell extends Component {
     `;
   }
 
+  /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
+  private checking(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("check.title")}</h1>
+      <p>${text("check.explanation")}</p>
+      <vilicus-passkey-check></vilicus-passkey-check>
+    `;
+  }
+
   private pageShown(): TemplateResult {
     switch (this.shown) {
       case "home":
         return this.home();
       case "admin_recovery":
         return this.recovery();
+      case "check":
+        return this.checking();
       case "not_found":
         return this.notFound();
       case "private_destinations":
@@ -467,6 +481,15 @@ class Shell extends Component {
     `;
   }
 
+  private linksOfAdmin(): TemplateResult {
+    return html`
+      <ul>
+        <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
+        <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+      </ul>
+    `;
+  }
+
   private offered(offer: NonNullable<InstanceView["offer"]>): TemplateResult {
     const { chosen, host } = this.instance;
     switch (offer) {
@@ -495,6 +518,14 @@ class Shell extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
+      case "destination_again":
+        return html`
+          <vilicus-setup-destination .isAgain=${true} @kept=${this.tryAgain}></vilicus-setup-destination>
+          <h2>${text("setup.destination_again.else")}</h2>
+          ${this.linksOfAdmin()}
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       case "change_destination":
         return html`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
@@ -507,10 +538,7 @@ class Shell extends Component {
         `;
       case "finished":
         return html`
-          <ul>
-            <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
-            <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
-          </ul>
+          ${this.linksOfAdmin()}
           <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>

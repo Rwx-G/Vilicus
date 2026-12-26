@@ -241,6 +241,10 @@ const SCHEMA: &str = "
         recovery_code BLOB,
         recovery_code_at INTEGER CHECK ((recovery_code IS NULL) = (recovery_code_at IS NULL)),
         destination_at INTEGER,
+        destination_again_at INTEGER CHECK (destination_again_at IS NULL OR destination_at IS NOT NULL),
+        check_passed_over_at INTEGER CHECK (check_passed_over_at IS NULL OR recovery_code IS NOT NULL),
+        sign_in_due_at INTEGER CHECK (sign_in_due_at IS NULL OR recovery_code IS NOT NULL),
+        sign_in_passed_over_at INTEGER CHECK (sign_in_passed_over_at IS NULL OR recovery_code IS NOT NULL),
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
         recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
@@ -595,6 +599,16 @@ pub struct AdministratorRow {
     pub recovery_code: Option<(Vec<u8>, UtcMillis)>,
     /// When their out-of-browser destination was confirmed.
     pub destination_at: Option<UtcMillis>,
+    /// When they came back with their recovery code, until they confirmed that destination again, or another (D196). They
+    /// are alerted there meanwhile.
+    pub destination_again_at: Option<UtcMillis>,
+    /// When their code was stored without their passkey having been checked, until the next code is (D196).
+    pub check_passed_over_at: Option<UtcMillis>,
+    /// When their code was stored for a passkey that was checked, until the Core saw them sign in with a browser that is
+    /// paired with them, or root went on without (D196).
+    pub sign_in_due_at: Option<UtcMillis>,
+    /// When root went on without that sign-in, until the next code.
+    pub sign_in_passed_over_at: Option<UtcMillis>,
     /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
     pub backup_key: Option<(Vec<u8>, UtcMillis)>,
     /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
@@ -1185,6 +1199,10 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         backup_key: made(5, "backup_key_at")?,
         recovered_at: at(7, "recovered_at")?,
         replacing_at: at(8, "replacing_at")?,
+        destination_again_at: at(9, "destination_again_at")?,
+        check_passed_over_at: at(10, "check_passed_over_at")?,
+        sign_in_due_at: at(11, "sign_in_due_at")?,
+        sign_in_passed_over_at: at(12, "sign_in_passed_over_at")?,
     })
 }
 
@@ -1280,6 +1298,10 @@ impl AdministratorRow {
             backup_key: None,
             recovered_at: None,
             replacing_at: None,
+            destination_again_at: None,
+            check_passed_over_at: None,
+            sign_in_due_at: None,
+            sign_in_passed_over_at: None,
         }
     }
 }
@@ -1462,7 +1484,7 @@ impl CoreTables<'_> {
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
             "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
-             recovered_at, replacing_at FROM administrator",
+             recovered_at, replacing_at, destination_again_at, check_passed_over_at, sign_in_due_at, sign_in_passed_over_at FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1473,8 +1495,35 @@ impl CoreTables<'_> {
     pub fn set_recovery_code(&self, hash: &[u8], at: UtcMillis) -> Result<()> {
         self.change_one(
             "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2, recovered_at = NULL, \
-             replacing_at = NULL",
+             replacing_at = NULL, check_passed_over_at = NULL, sign_in_due_at = NULL,
+             sign_in_passed_over_at = NULL",
             rusqlite::params![hash, at.as_millis()],
+        )
+    }
+
+    /// Stores that the recovery code there is was made at `at` without the passkey of the administrator having been
+    /// checked. The next code takes it away.
+    pub fn set_check_passed_over(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET check_passed_over_at = ?1",
+            rusqlite::params![at.as_millis()],
+        )
+    }
+
+    /// Stores that the administrator is to sign in with their own browser, since the recovery code there is was made at `at`
+    /// for their passkey alone.
+    pub fn set_sign_in_due(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET sign_in_due_at = ?1",
+            rusqlite::params![at.as_millis()],
+        )
+    }
+
+    /// Stores that nothing waits for that any more, and when root went on without it, if they did.
+    pub fn end_sign_in_due(&self, passed_over_at: Option<UtcMillis>) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET sign_in_due_at = NULL, sign_in_passed_over_at = ?1",
+            rusqlite::params![passed_over_at.map(UtcMillis::as_millis)],
         )
     }
 
@@ -1487,8 +1536,8 @@ impl CoreTables<'_> {
     }
 
     /// Has the administrator come back at `at` with `passkey` and `device`, which are theirs and take the place of every
-    /// passkey and device they had. Whatever else is stored of them stays. False, and nothing changes, when `passkey` or
-    /// `device` is there already.
+    /// passkey and device they had. Whatever else is stored of them stays, and a destination that they had is to be
+    /// confirmed again. False, and nothing changes, when `passkey` or `device` is there already.
     pub fn recover_administrator(
         &self,
         passkey: &PasskeyRow,
@@ -1518,7 +1567,8 @@ impl CoreTables<'_> {
         self.insert_passkey(passkey)?;
         self.insert_device(device)?;
         self.change_one(
-            "UPDATE administrator SET recovered_at = ?2 WHERE member = ?1",
+            "UPDATE administrator SET recovered_at = ?2, \
+             destination_again_at = CASE WHEN destination_at IS NULL THEN NULL ELSE ?2 END WHERE member = ?1",
             rusqlite::params![member, at.as_millis()],
         )?;
         Ok(true)
@@ -1527,7 +1577,7 @@ impl CoreTables<'_> {
     /// Stores that the out-of-browser destination of the administrator was confirmed at `at`.
     pub fn set_destination_confirmed(&self, at: UtcMillis) -> Result<()> {
         self.change_one(
-            "UPDATE administrator SET destination_at = ?1",
+            "UPDATE administrator SET destination_at = ?1, destination_again_at = NULL",
             rusqlite::params![at.as_millis()],
         )
     }

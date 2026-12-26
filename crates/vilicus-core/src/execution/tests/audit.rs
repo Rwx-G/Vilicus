@@ -67,9 +67,14 @@ kinds!(
     BootstrapRestart,
     FinishBegin,
     FinishNumber,
+    FinishPassOver,
+    FinishRefused,
+    FinishSignedIn,
+    FinishWithoutSignIn,
     FinishCopied,
     Recover,
     AdminRecovery,
+    PasskeyCheck,
     SetupStep,
     RequestRefusal,
     SessionProof,
@@ -96,6 +101,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
             Some(AdminRequest::FinishNumber { .. }) => Kind::FinishNumber,
+            Some(AdminRequest::FinishPassOver) => Kind::FinishPassOver,
+            Some(AdminRequest::FinishRefused) => Kind::FinishRefused,
+            Some(AdminRequest::FinishSignedIn) => Kind::FinishSignedIn,
+            Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -119,6 +128,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::PasskeyAdded => Kind::PasskeyAdded,
             Authentication::Setup => Kind::Setup,
             Authentication::AdminRecovery => Kind::AdminRecovery,
+            Authentication::PasskeyCheck => Kind::PasskeyCheck,
             Authentication::Request => Kind::RequestRefusal,
             Authentication::SessionProof => Kind::SessionProof,
             Authentication::DeviceAdded => Kind::DeviceAdded,
@@ -333,6 +343,9 @@ impl Core {
                 self.wait(trail.authenticated(None, how, done));
                 "administrator.open_recovery"
             }
+            Kind::PasskeyCheck => {
+                self.authenticate(Authentication::PasskeyCheck, "administrator.check_passkey")
+            }
             Kind::Recover => {
                 let secret = Some(secret_text("x"));
                 let asked = self.admin.answer_to(AdminRequest::Recover, secret);
@@ -365,6 +378,26 @@ impl Core {
                 let asked = self.admin.answer(AdminRequest::FinishNumber { number });
                 self.wait(asked).expect_err("not begun");
                 "administrator.code"
+            }
+            Kind::FinishPassOver => {
+                let asked = self.admin.answer(AdminRequest::FinishPassOver);
+                self.wait(asked).expect_err("not begun");
+                "administrator.pass_over_check"
+            }
+            Kind::FinishRefused => {
+                let asked = self.admin.answer(AdminRequest::FinishRefused);
+                self.wait(asked).expect("noted");
+                "administrator.check_refused"
+            }
+            Kind::FinishWithoutSignIn => {
+                let asked = self.admin.answer(AdminRequest::FinishWithoutSignIn);
+                self.wait(asked).expect_err("nothing waits");
+                "administrator.pass_over_sign_in"
+            }
+            Kind::FinishSignedIn => {
+                let asked = self.admin.answer(AdminRequest::FinishSignedIn);
+                self.wait(asked).expect_err("not begun");
+                "administrator.signed_in"
             }
             Kind::FinishCopied => {
                 let groups = vilicus_proto::client::RetypedGroups { groups: Vec::new() };
@@ -447,6 +480,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::PasskeyAdded
             | Kind::Setup
             | Kind::AdminRecovery
+            | Kind::PasskeyCheck
             | Kind::SetupStep
             | Kind::RequestRefusal
             | Kind::SessionProof
@@ -460,6 +494,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::BootstrapRestart
             | Kind::FinishBegin
             | Kind::FinishNumber
+            | Kind::FinishPassOver
+            | Kind::FinishRefused
+            | Kind::FinishSignedIn
+            | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
             | Kind::ClockState

@@ -2,6 +2,7 @@ import type {
   ApiError,
   Call,
   Changed,
+  CheckNumber,
   DestinationNext,
   DeviceNonce,
   Id,
@@ -351,8 +352,10 @@ export function isSessionState(value: unknown): value is SessionState {
 /** Each kind of a `SetupStep`, or this does not compile. */
 const STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null,
 } satisfies Record<SetupStep["kind"], null>;
 
@@ -393,6 +396,10 @@ const SETUP_KINDS = {
   name_chosen: null,
   named: null,
 } satisfies Record<SetupState["kind"], null>;
+
+export function isCheckNumber(value: unknown): value is CheckNumber {
+  return hasFields(value) && typeof value["number"] === "string";
+}
 
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";

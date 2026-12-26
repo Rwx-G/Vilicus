@@ -19,9 +19,9 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
-    NamedDestinations, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId, SessionState,
-    SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
+    ApiError, Changed, CheckNumber, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
+    LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId,
+    SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -361,7 +361,7 @@ pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
 }
 
-fn login_challenge() -> LoginChallenge {
+pub(crate) fn login_challenge() -> LoginChallenge {
     LoginChallenge {
         token: ByteString(vec![1; 24]),
         challenge: ByteString(vec![2; 32]),
@@ -425,6 +425,10 @@ impl FakeCore {
                     state: SetupState::NameNeeded,
                 }),
                 GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
+                GatewayRequest::CheckChallenge => GatewayReply::CheckChallenge(login_challenge()),
+                GatewayRequest::CheckPasskey(_) => GatewayReply::PasskeyChecked(CheckNumber {
+                    number: "004217".to_owned(),
+                }),
                 GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
                     secret: secret(),
                     told: LoggedIn {
@@ -444,7 +448,7 @@ impl FakeCore {
                             groups: vec![1],
                         })
                     }
-                    SessionRequest::TestDestination(_) => {
+                    SessionRequest::TestDestination(_) | SessionRequest::TestDestinationAgain => {
                         GatewayReply::DestinationTaken(DestinationNext::Typed)
                     }
                     SessionRequest::ConfirmDestination(_) => {

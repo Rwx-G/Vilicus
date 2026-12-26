@@ -459,6 +459,7 @@ impl GatewayService {
             | SessionRequest::ReplaceRecoveryCode
             | SessionRequest::ConfirmBackupSecret(_)
             | SessionRequest::TestDestination(_)
+            | SessionRequest::TestDestinationAgain
             | SessionRequest::ConfirmDestination(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::NameDestination(_)
@@ -559,6 +560,10 @@ impl GatewayService {
                 .to_its_end(async move { access.test_destination(&by, given).await })
                 .await
                 .map(GatewayReply::DestinationTaken),
+            SessionRequest::TestDestinationAgain => self
+                .to_its_end(async move { access.test_destination_again(&by).await })
+                .await
+                .map(GatewayReply::DestinationTaken),
             SessionRequest::ConfirmDestination(typed) => self
                 .to_its_end(async move { access.keep_destination(&by, &typed).await })
                 .await
@@ -657,6 +662,15 @@ impl Service for GatewayService {
                 .to_its_end(async move { access.login(&login).await })
                 .await
                 .map(GatewayReply::LoggedIn),
+            GatewayRequest::CheckChallenge => access
+                .begin_check()
+                .await
+                .map(GatewayReply::CheckChallenge)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::CheckPasskey(check) => self
+                .to_its_end(async move { access.check_passkey(&check).await })
+                .await
+                .map(GatewayReply::PasskeyChecked),
             GatewayRequest::InSession { signed, request } => {
                 let admitted = access.admit(&signed, &request, call_id);
                 let by = admitted.map_err(|refused| refused.to_client_error())?;

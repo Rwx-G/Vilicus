@@ -34,7 +34,7 @@
 //! the administrator is, the end of the bootstrap and the audit entry are in its transaction (D185, D190): without a
 //! paired device a passkey opens no session. The other two calls store nothing before that.
 //!
-//! What the instance needs after that is in [`finishing`].
+//! What the instance needs after that is in [`finishing`], and how the passkey is checked without a login in `checking`.
 //!
 //! # What the audit log has
 //!
@@ -89,6 +89,7 @@ use crate::push::destinations::Destinations;
 use finishing::Finishing;
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
+mod checking;
 mod devices;
 pub(crate) mod finishing;
 pub(crate) mod recovery;
@@ -235,6 +236,8 @@ enum Counted {
     Recoveries,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
+    /// The checks of the administrator's passkey, for the same reason. They take no room from the logins.
+    Checks,
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
     /// Everything else a member tries.
@@ -815,6 +818,7 @@ impl Access {
         let now = self.now();
         let of = match (how, failed.member) {
             (Authentication::Login, _) => Counted::Logins,
+            (Authentication::PasskeyCheck, _) => Counted::Checks,
             (Authentication::AdminRecovery, _) => Counted::Recoveries,
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),

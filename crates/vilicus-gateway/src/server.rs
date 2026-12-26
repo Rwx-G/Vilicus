@@ -321,6 +321,7 @@ fn let_in(
         peer,
         has_frame,
         has_setup: kind == Kind::Setup,
+        is_proxy_silent: false,
     };
     let shared = Arc::clone(shared);
     tokio::spawn(async move {

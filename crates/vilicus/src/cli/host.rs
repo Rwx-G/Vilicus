@@ -2,17 +2,21 @@
 //! run.
 
 use std::fmt;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::Arc;
 
 use vilicus_core::host_cli::{
     AdminClient, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest, AuditFlaw,
-    KeyMemoryError, PromptError, SecretText, Server, Terminal,
+    FINISH_COMMAND, KeyMemoryError, PromptError, SecretText, Server, Terminal, UtcMillis,
 };
 
 use vilicus_core::instance::InstanceError;
 
-use super::systemctl::Systemctl;
+use super::date;
+use super::systemctl::{self, Systemctl};
 
 /// What the operator types to go on.
 const CONFIRMED: &str = "yes";
@@ -55,6 +59,18 @@ pub(crate) enum Failure {
     Instance(InstanceError),
     /// No instance was made, for this reason and with this to do.
     NoInstance(String),
+    /// The administrator of this instance is not known to be its operator; what to do is said.
+    NotYours(String),
+    /// The setup of this instance ended, and it has no administrator; what to do is said.
+    NoAdministrator(String),
+    /// The admin recovery code that the operator wrote down was not stored.
+    CodeIsVoid(Box<Failure>),
+    /// Whether it was is not known.
+    CodeInDoubt(Box<Failure>),
+    /// The Gateway could not be started again.
+    Gateway,
+    /// It is not known whether another process does the same.
+    Lock(io::Error),
     /// The result could not be written.
     Output(io::Error),
     /// Nor could it here, after the change that is named was made.
@@ -96,7 +112,29 @@ impl fmt::Display for Failure {
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
-            Self::NoInstance(why) => formatter.write_str(why),
+            Self::NoInstance(why) | Self::NotYours(why) | Self::NoAdministrator(why) => {
+                formatter.write_str(why)
+            }
+            Self::CodeIsVoid(why) => write!(
+                formatter,
+                "THE CODE ON YOUR PAPER OPENS NOTHING: it was not stored. Destroy that paper, and clear this terminal. \
+                 Then run the command again, for another code.\n\nThe reason: {why}"
+            ),
+            Self::CodeInDoubt(why) => write!(
+                formatter,
+                "IT IS NOT KNOWN WHETHER THE CODE ON YOUR PAPER IS GOOD. Keep the paper, and run `sudo vilicus status`. \
+                 If it says that the admin recovery code comes next, that code opens nothing: destroy the paper, and run \
+                 `sudo {FINISH_COMMAND}` again. If it does not, the code is good. Clear this terminal in both cases.\n\n\
+                 The reason: {why}"
+            ),
+            Self::Lock(error) => write!(
+                formatter,
+                "the lock {FINISH_LOCK} could not be taken: {error}. Nothing was changed. Only root may do this."
+            ),
+            Self::Gateway => formatter.write_str(
+                "the Gateway could not be started again. Nothing was made. `systemctl status vilicus-gateway` says why. \
+                 Then run the command again.",
+            ),
             Self::Output(error) => write!(formatter, "the result could not be written: {error}."),
             Self::OutputAfter(done, error) => {
                 write!(formatter, "{done}, but the result could not be written: {error}.")
@@ -232,12 +270,45 @@ pub(crate) trait Host {
         request: AdminRequest,
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
+
+    /// Has no other process finish the setup beside this one, until this one ends however it does.
+    fn hold_finish(&mut self) -> Result<(), Failure>;
+
+    /// Starts the Gateway again, which is another process then.
+    fn restart_gateway(&mut self) -> Result<(), Failure>;
+
+    /// `at` as the clock of the host shows it, with its zone.
+    fn local_time(&mut self, at: UtcMillis) -> String;
+}
+
+/// Where nobody but root makes a file, and none outlives the run of the host.
+const FINISH_LOCK: &str = "/run/vilicus-finish.lock";
+
+/// The lock `path`, held.
+fn only_one(path: &Path) -> Result<File, Failure> {
+    let opened = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(Failure::Lock)?;
+    match opened.try_lock() {
+        Ok(()) => Ok(opened),
+        Err(TryLockError::WouldBlock) => Err(Failure::Nothing(
+            "the setup is being finished at another terminal. Go on there, or end the command there with Ctrl-C and run \
+             this one again.",
+        )),
+        Err(TryLockError::Error(error)) => Err(Failure::Lock(error)),
+    }
 }
 
 /// The terminal, the Core and the audit writer of this host.
 pub(crate) struct Session {
     core: AdminClient,
     audit_writer: AdminClient,
+    /// The lock of [`Host::hold_finish`], which the kernel lets go with the process.
+    finish: Option<File>,
 }
 
 impl Session {
@@ -245,6 +316,7 @@ impl Session {
         Self {
             core: AdminClient::installed(Server::Core, Arc::new(Systemctl)),
             audit_writer: AdminClient::installed(Server::AuditWriter, Arc::new(Systemctl)),
+            finish: None,
         }
     }
 }
@@ -291,5 +363,35 @@ impl Host for Session {
     ) -> Result<AdminReply, Failure> {
         let answer = self.core.ask_with_secret(request, secret);
         answer.map_err(|error| Failure::Asked(Server::Core, error))
+    }
+
+    fn hold_finish(&mut self) -> Result<(), Failure> {
+        self.finish = Some(only_one(Path::new(FINISH_LOCK))?);
+        Ok(())
+    }
+
+    fn restart_gateway(&mut self) -> Result<(), Failure> {
+        systemctl::restart_gateway().map_err(|_| Failure::Gateway)
+    }
+
+    fn local_time(&mut self, at: UtcMillis) -> String {
+        date::local_time(at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Story 8.4, AC10: two at once, and one after another that was killed.
+    #[test]
+    fn one_command_at_a_time_finishes_the_setup() {
+        let name = format!("vilicus-finish-{}.lock", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let first = only_one(&path).expect("held");
+        assert!(matches!(only_one(&path), Err(Failure::Nothing(_))));
+        drop(first);
+        only_one(&path).expect("held");
+        std::fs::remove_file(path).expect("removed");
     }
 }

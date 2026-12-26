@@ -183,6 +183,18 @@ mod tests {
             panic!("this command confirms and asks nothing else")
         }
 
+        fn hold_finish(&mut self) -> Result<(), Failure> {
+            panic!("this command finishes nothing")
+        }
+
+        fn restart_gateway(&mut self) -> Result<(), Failure> {
+            panic!("this command starts nothing again")
+        }
+
+        fn local_time(&mut self, _: UtcMillis) -> String {
+            panic!("this command tells no local time")
+        }
+
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
             panic!("this command has no use for a secret")
         }

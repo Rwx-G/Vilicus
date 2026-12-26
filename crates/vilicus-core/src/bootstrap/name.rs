@@ -36,19 +36,18 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{
     ApiError, ChosenName, NewName, ReachedName, SetupCode, SetupMark, SetupName, SetupState,
 };
 use vilicus_proto::gateway::NewSetupSession;
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
-use vilicus_proto::wire::{ByteString, Wire};
+use vilicus_proto::wire::ByteString;
 use vilicus_storage::SetupChoiceRow;
-use vilicus_types::{ActionName, InstanceName, Tier};
+use vilicus_types::{ActionName, InstanceName};
 
 use super::{Bootstrap, Hold, LOOK_AGAIN, NoToken, is_there, make_file};
-use crate::audit::{Audited, Event, OwedEntry, Standing};
+use crate::audit::OwedEntry;
 use crate::core_db::keep_entry;
 use crate::gateway::Setup;
 use crate::log;
@@ -65,7 +64,8 @@ pub const SETUP_ENDED_FILE: &str = "setup-ended";
 const CHOOSE: ActionName = ActionName::from_static("bootstrap.name");
 const NAME: ActionName = ActionName::from_static("instance.name");
 
-/// The setup of an instance until it has its name, with all that it is made of. Each clone is the same one.
+/// The setup of an instance until it has its administrator, with all that it is made of. How it gets that one is in
+/// [`super::administrator`]. Each clone is the same one.
 #[derive(Clone)]
 pub(crate) struct NameSetup {
     pub(crate) bootstrap: Bootstrap,
@@ -186,7 +186,7 @@ impl NameSetup {
         let name = name_of(&said.name)?;
         let hold = self.held(secret).await?;
         let session = hold.session();
-        let owed = self.entry(CHOOSE, said).await?;
+        let owed = self.bootstrap.entry(CHOOSE, said).await?;
         let (source, kept) = (said.certificate_source, owed.clone());
         let core_db = self.bootstrap.0.core_db.get();
         let core_db = core_db.ok_or(ApiError::StorageUnavailable)?;
@@ -206,7 +206,7 @@ impl NameSetup {
         if stored.await.map_err(|_| ApiError::StorageUnavailable)?? {
             // What was told for another name shows nothing of this one.
             self.bootstrap.spend_mark(session);
-            self.record(&owed).await;
+            self.bootstrap.record(&owed).await;
         }
         self.bootstrap.prolong(session);
         self.progress().await
@@ -246,7 +246,7 @@ impl NameSetup {
         if !self.bootstrap.take_mark(session, &reached.mark.0) {
             return Err(ApiError::SetupNameNotReached);
         }
-        let owed = self.entry(NAME, &name).await?;
+        let owed = self.bootstrap.entry(NAME, &name).await?;
         let (setup, kept) = (Arc::clone(&self.setup), owed.clone());
         let now = self.bootstrap.0.clocks.read().wall;
         let named = self.access.renamed(move |tables| {
@@ -271,7 +271,7 @@ impl NameSetup {
                 "the instance has its name, and {SETUP_ENDED_FILE} is made at the next start"
             ));
         }
-        self.record(&owed).await;
+        self.bootstrap.record(&owed).await;
         self.progress().await
     }
 
@@ -302,37 +302,6 @@ impl NameSetup {
             "root had the setup of this instance begin again: it has no name, and whoever had its setup lost it"
         ));
         Ok(())
-    }
-
-    /// The entry of a step with `parameters`, once the audit log has room for it.
-    async fn entry(
-        &self,
-        action: ActionName,
-        parameters: &impl Wire,
-    ) -> Result<OwedEntry, ApiError> {
-        let trail = &self.bootstrap.0.trail;
-        let ready = trail.ready(Tier::HumanOnly, Standing::Ordinary);
-        ready.await.map_err(|_| ApiError::NotRecorded)?;
-        let audited =
-            Audited::new(action, Tier::HumanOnly, parameters).map_err(|_| ApiError::NotRecorded)?;
-        let step = Event::SetupStep {
-            audited: &audited,
-            outcome: AuditOutcome::Done,
-        };
-        trail.made(step).map_err(|_| ApiError::NotRecorded)
-    }
-
-    /// Has the audit log take the entry of a step that is done, which `core.db` keeps until it did.
-    async fn record(&self, owed: &OwedEntry) {
-        let trail = &self.bootstrap.0.trail;
-        let is_recorded = trail.append(owed, Standing::Ordinary).await.is_ok()
-            && match self.bootstrap.0.core_db.get() {
-                Some(core_db) => core_db.entry_recorded(owed.entry().id).await.is_ok(),
-                None => false,
-            };
-        if !is_recorded {
-            trail.owes_core_entry();
-        }
     }
 }
 

@@ -65,6 +65,16 @@ export interface Sample {
 export interface InstanceState {
   /** Whether it has its first administrator: a client shows the setup page until then. */
   readonly bootstrap_complete: boolean;
+  /**
+   * Until then: that the reverse proxy in front of the Gateway does not say who comes, so that nobody from the
+   * internet is turned away here. The Gateway says it, and the Core never does.
+   */
+  readonly is_proxy_silent?: boolean;
+  /**
+   * Whether root did not confirm yet that its administrator is the operator: a passkey that is refused then says
+   * that somebody else may be. Whoever reaches the Gateway may know it, since they could see it from a sign-in.
+   */
+  readonly is_unconfirmed?: boolean;
 }
 
 /**

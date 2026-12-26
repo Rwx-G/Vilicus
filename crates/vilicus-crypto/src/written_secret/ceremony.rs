@@ -19,6 +19,10 @@
 //! private key of a restore, which gives no public key, from a [`BackupSecret`]
 //! ([`derive_backup_private_key`](crate::derive_backup_private_key)).
 //!
+//! For the admin recovery code (D101), the hash a host stores comes from a [`ConfirmedAdminCode`]
+//! ([`AdminCodeHash::of_new`](crate::AdminCodeHash::of_new)), and an [`AdminCode`] is what root types
+//! back.
+//!
 //! **Where a secret leaves the crate.** It must reach the person once, so [`NewSecret::show`] lends
 //! its text to the caller. Until then and from then on it is in the locked pool, and the crate never
 //! writes it anywhere else but in the locked working memory of its derivation. What the caller does
@@ -26,7 +30,7 @@
 //! (`doc/key-management.md` section 3), as is the buffer a typed secret arrives in, which its owner
 //! wipes.
 
-use super::{Backup, Recovery, SECRET_GROUPS, SecretKind, WrittenSecret};
+use super::{Administration, Backup, Recovery, SECRET_GROUPS, SecretKind, WrittenSecret};
 use crate::error::{CryptoError, WrittenSecretError};
 use crate::memory::os_random;
 
@@ -59,6 +63,18 @@ pub type ConfirmedBackupSecret = ConfirmedSecret<Backup>;
 /// A backup secret typed back at a restore or a content check. A recovery secret is not one, and is
 /// refused by its mark before anything is derived from it, as this one is in the other's place.
 pub type BackupSecret = TypedSecret<Backup>;
+
+/// A new admin recovery code.
+pub type NewAdminCode = NewSecret<Administration>;
+
+/// An admin recovery code shown at the host and not yet confirmed.
+pub type ShownAdminCode = ShownSecret<Administration>;
+
+/// A new admin recovery code whose asked groups were re-typed: what its stored hash is made from.
+pub type ConfirmedAdminCode = ConfirmedSecret<Administration>;
+
+/// An admin recovery code typed back at the host. A secret of another kind is not one.
+pub type AdminCode = TypedSecret<Administration>;
 
 /// Groups of a new secret the person re-types to show it was copied (FR-7, D160).
 pub const RETYPED_GROUPS: usize = 3;

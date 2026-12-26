@@ -9,6 +9,7 @@ and looks at the terminal once the command ended. The steps run in order:
 
   expect TEXT        TEXT comes, after what the step before took
   send TEXT          TEXT is typed; \\n and \\x03 are read as in Python
+  answer COMMAND     what COMMAND prints is typed; it reads what the terminal showed until then
   repeat COUNT,TEXT  TEXT is typed that many times at once
   echo on|off        the terminal comes to that state
   signal NAME        the command gets SIG<NAME>
@@ -30,6 +31,7 @@ import os
 import pty
 import select
 import signal
+import subprocess
 import sys
 import termios
 import time
@@ -151,6 +153,12 @@ class Person:
         text = text.encode()
         self.until(repr(text), lambda: self.shown.find(text, self.taken) >= 0)
         self.taken = self.shown.find(text, self.taken) + len(text)
+
+    def answer(self, command):
+        said = subprocess.run(command, shell=True, input=self.shown, stdout=subprocess.PIPE)
+        if said.returncode != 0:
+            self.fail(f"nothing to type: {command} ended with {said.returncode}")
+        self.send(said.stdout.decode())
 
     def repeat(self, argument):
         count, text = argument.split(",", 1)

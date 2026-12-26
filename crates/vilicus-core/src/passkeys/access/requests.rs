@@ -56,7 +56,11 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
-        SessionRequest::ExternalContent(_)
+        SessionRequest::BeginBackupSecret
+        | SessionRequest::TestDestination(_)
+        | SessionRequest::ConfirmDestination(_)
+        | SessionRequest::ConfirmBackupSecret(_)
+        | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
         | SessionRequest::NameDestination(_)
         | SessionRequest::RemoveDestination(_) => (Need::Proof, true),
@@ -132,8 +136,9 @@ impl Access {
     }
 
     /// Who is logged in.
-    pub(crate) fn session(&self, by: &Admitted) -> Result<SessionState, ApiError> {
-        self.lasting(by).map(state_of)
+    pub(crate) async fn session(&self, by: &Admitted) -> Result<SessionState, ApiError> {
+        let member = self.lasting(by)?;
+        self.state_in(by.handle, member).await
     }
 
     /// What the device signs in the requests of the session from now on.
@@ -166,7 +171,7 @@ impl Access {
             Ok(()) => {
                 let done = AuditOutcome::Done;
                 self.0.trail.authenticated(Some(member), how, done).await;
-                Ok(state_of(member))
+                self.state_in(by.handle, member).await
             }
             Err(failed) => Err(self.failed(
                 how,
@@ -249,12 +254,17 @@ impl Access {
         Ok(Admitted { handle, member })
     }
 
-    /// Makes `member` the instance admin, of a Core whose first passkey was registered as any other.
+    /// Makes `member` the instance admin, with an admin recovery code that nothing opens, of a Core whose first passkey
+    /// was registered as any other.
     #[cfg(any(test, feature = "testing"))]
     pub async fn make_admin_for_tests(&self, member: Id) -> Result<(), ApiError> {
-        let made = self
-            .core_db()?
-            .passkeys(move |tables| tables.set_instance_admin(member));
+        let at = self.0.clocks.read().wall;
+        let admin = AdministratorRow::new(member, at);
+        let core_db = self.core_db()?;
+        let made = core_db.passkeys(move |tables| {
+            tables.insert_administrator(&admin)?;
+            tables.set_recovery_code(b"of a test", at)
+        });
         made.await
             .map(drop)
             .map_err(|_| ApiError::StorageUnavailable)

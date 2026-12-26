@@ -14,6 +14,7 @@ fn at(kind: Kind) -> Entrance {
         peer: [10, 0, 0, 1].into(),
         has_frame: false,
         has_setup: false,
+        is_proxy_silent: false,
     }
 }
 
@@ -191,4 +192,38 @@ fn a_read_is_of_this_origin_or_of_the_address_bar() {
         assert!(!is_own(&get, &[], &[site]), "{site}");
     }
     assert!(!is_own(&get, &["https://attacker.example"], &[]));
+}
+
+/// Story 8.4, D190: the last address alone counts, which the proxy added; what cannot be read says nothing.
+#[test]
+fn a_proxy_says_who_comes_by_the_last_address() {
+    let of = |lines: &[&'static str]| {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append(FORWARDED_FOR, HeaderValue::from_static(line));
+        }
+        comes(&headers)
+    };
+    let cases: [(&[&'static str], Comes); 17] = [
+        (&[], Comes::Unsaid),
+        (&[""], Comes::Unsaid),
+        (&["unknown"], Comes::Unsaid),
+        (&["203.0.113.7, "], Comes::Unsaid),
+        (&["203.0.113.7"], Comes::FromOutside),
+        (&["2001:db8::7"], Comes::FromOutside),
+        (&["192.168.1.7,203.0.113.7"], Comes::FromOutside),
+        (&["192.168.1.7", "203.0.113.7"], Comes::FromOutside),
+        (&["203.0.113.7:50123"], Comes::FromOutside),
+        (&["[2001:db8::7]:50123"], Comes::FromOutside),
+        (&["[2001:db8::7]"], Comes::FromOutside),
+        (&["203.0.113.7", "192.168.1.7"], Comes::Near),
+        (&["203.0.113.7, 10.0.0.7"], Comes::Near),
+        (&["fd00::7"], Comes::Near),
+        (&["127.0.0.1"], Comes::Near),
+        (&["::ffff:192.168.1.7"], Comes::Near),
+        (&["100.64.0.7"], Comes::Near),
+    ];
+    for (lines, expected) in cases {
+        assert_eq!(of(lines), expected, "{lines:?}");
+    }
 }

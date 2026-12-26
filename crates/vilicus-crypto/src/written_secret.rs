@@ -1,6 +1,6 @@
 //! The text form of a secret the Core generates and a person writes down, then types back: the
-//! member recovery secret ([`Recovery`], Story 4.5) and the backup secret ([`Backup`], Story 4.8),
-//! each a kind of its own. The order in which a new one is shown, re-typed and used is `ceremony.rs`'s.
+//! member recovery secret ([`Recovery`], Story 4.5), the backup secret ([`Backup`], Story 4.8) and
+//! the admin recovery code ([`Administration`], Story 8.4), each a kind of its own. The order in which a new one is shown, re-typed and used is `ceremony.rs`'s.
 //!
 //! # Format
 //!
@@ -19,7 +19,7 @@
 //!   takes, so the same symbols under two marks give two keys.
 //! - **Entropy**: every symbol but the mark and the check symbols is drawn uniformly from the
 //!   alphabet: 27 symbols, 131 bits. The build refuses fewer than 128 (D106 for the backup secret,
-//!   `doc/key-management.md` section 3 for the recovery secret). Check symbols are computed from
+//!   D190 for the admin recovery code, `doc/key-management.md` section 3 for the recovery secret). Check symbols are computed from
 //!   the others and count for nothing.
 //! - **Check symbol**: the last symbol of each group, by the construction of ISBN-10 over the
 //!   prime 29 instead of 11: a group of symbols of values `v` at number `n`, counted from 1, is
@@ -75,9 +75,10 @@ use crate::memory::{TEXT_SLOT_LEN, TextSlot, WRITTEN_SECRET_LIMIT};
 mod ceremony;
 
 pub use ceremony::{
-    BackupSecret, ConfirmedBackupSecret, ConfirmedRecoverySecret, ConfirmedSecret, NewBackupSecret,
-    NewRecoverySecret, NewSecret, RETYPED_GROUPS, RecoverySecret, RetypeRefused, ShownBackupSecret,
-    ShownRecoverySecret, ShownSecret, TypedSecret,
+    AdminCode, BackupSecret, ConfirmedAdminCode, ConfirmedBackupSecret, ConfirmedRecoverySecret,
+    ConfirmedSecret, NewAdminCode, NewBackupSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS,
+    RecoverySecret, RetypeRefused, ShownAdminCode, ShownBackupSecret, ShownRecoverySecret,
+    ShownSecret, TypedSecret,
 };
 
 #[cfg(test)]
@@ -316,8 +317,22 @@ impl sealed::Kind for Backup {
 
 impl SecretKind for Backup {}
 
-// A secret of one kind is refused as one of the other by its mark, before any derivation.
-const _: () = assert!(<Recovery as sealed::Kind>::MARK != <Backup as sealed::Kind>::MARK);
+/// The admin recovery code, which protects no data: it lets root make another administrator (FR-5, D101).
+pub enum Administration {}
+
+impl sealed::Kind for Administration {
+    const MARK: u8 = b'A';
+}
+
+impl SecretKind for Administration {}
+
+// A secret of one kind is refused as one of another by its mark, before any derivation.
+const _: () = {
+    let recovery = <Recovery as sealed::Kind>::MARK;
+    let backup = <Backup as sealed::Kind>::MARK;
+    let administration = <Administration as sealed::Kind>::MARK;
+    assert!(recovery != backup && recovery != administration && backup != administration);
+};
 
 /// How many written secrets exist, and how many may.
 struct Places {

@@ -131,6 +131,9 @@ client_errors! {
         StorageUnavailable: "core.storage_unavailable", Retryable;
         /// The audit log cannot take the entry of the action now, so the action did not run.
         NotRecorded: "core.not_recorded", Retryable;
+        /// Until the instance has its administrator it serves no client from the internet, and the reverse proxy says that
+        /// this one is.
+        FromOutside: "setup.from_outside", NotRetryable;
         /// The instance has no name yet, and no passkey can be used before it has.
         NoInstanceName: "instance.no_name", NotRetryable;
         /// What was typed is no setup code: something in it was misread.
@@ -152,6 +155,27 @@ client_errors! {
         /// It is not shown that this browser reaches the instance under its name: what it brought is not of this setup,
         /// was used, or is of another name than the one chosen last.
         SetupNameNotReached: "setup.name_not_reached", NotRetryable;
+        /// What was typed is not what the secret has at that place. Nothing was stored, and the secret still waits.
+        SecretNotCopied: "setup.secret_not_copied", NotRetryable;
+        /// The secret that was shown is over: another one was made, or the server was started again. Nothing was stored.
+        SecretOver: "setup.secret_over", NotRetryable;
+        /// The push server has no name of the DNS, or a port that is none.
+        PushHostRefused: "push.host", NotRetryable;
+        /// The topic has characters that no topic has, or too many.
+        PushTopicRefused: "push.topic", NotRetryable;
+        /// The access token has characters that no token has, or too many.
+        PushTokenRefused: "push.token", NotRetryable;
+        /// Whoever guesses the topic on a server of the internet reads what comes there: it takes a token, or a long
+        /// name drawn at random.
+        PushTopicGuessable: "push.guessable", NotRetryable;
+        /// Too many test notifications were sent. The next one goes in a while.
+        PushTooMany: "push.too_many", Retryable;
+        /// The push server did not take the test notification, or could not be reached.
+        PushNotSent: "push.not_sent", Retryable;
+        /// No test notification waits for its reference any more: another one is sent.
+        PushTestOver: "push.over", NotRetryable;
+        /// The reference is not that of the test notification.
+        PushReferenceRefused: "push.reference", NotRetryable;
         /// The passkey is refused. Which check refused it is in the audit log.
         LoginRefused: "login.refused", NotRetryable;
         /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:

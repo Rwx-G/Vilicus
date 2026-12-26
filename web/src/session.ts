@@ -1,4 +1,4 @@
-import type { SessionState } from "./api/client-api.generated.ts";
+import type { SessionState, SetupStep } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import type { Unsigned } from "./device.ts";
 import { type InstanceView, unavailable } from "./instance.ts";
@@ -12,13 +12,56 @@ export const signedOut: InstanceView = {
   offer: "sign_in",
 };
 
-const signedIn = ({ proof_minutes }: SessionState): InstanceView => ({
-  title: "session.signed_in",
-  explanation: "session.signed_in.explanation",
-  again: "when_seen",
-  offer: "sign_out",
-  proofMinutes: proof_minutes,
-});
+const signedIn = ({ proof_minutes, setup }: SessionState): InstanceView =>
+  setup
+    ? stepView(setup, proof_minutes)
+    : {
+        title: "session.signed_in",
+        explanation: "session.signed_in.explanation",
+        again: "when_seen",
+        offer: "sign_out",
+        proofMinutes: proof_minutes,
+      };
+
+/** What the setup waits for, for the administrator: nothing else comes before it. */
+function stepView(step: SetupStep, proofMinutes: number): InstanceView {
+  switch (step.kind) {
+    case "server": {
+      const { number } = step.value;
+      return number === undefined
+        ? { title: "setup.server", explanation: "setup.server.explanation", again: "by_itself", offer: "setup_server" }
+        : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
+    }
+    case "destination":
+      return {
+        title: "setup.destination",
+        explanation: "setup.destination.explanation",
+        // What is typed does not go when the member comes back from the app.
+        again: "never",
+        offer: "setup_destination",
+      };
+    case "backup_secret":
+      // What is on paper by halves does not go when the page is seen again.
+      return { title: "setup.secret", explanation: "setup.secret.explanation", again: "never", offer: "setup_secret" };
+    case "first_member":
+      return {
+        title: "setup.finished",
+        explanation: "setup.finished.explanation",
+        again: "when_seen",
+        offer: "finished",
+        proofMinutes,
+        advice: "setup.second_passkey",
+      };
+  }
+}
+
+/** The administrator wants to be alerted elsewhere. Until the test arrived there, nothing changes. */
+export const otherDestination: InstanceView = {
+  title: "setup.destination",
+  explanation: "alerts.change.explanation",
+  again: "never",
+  offer: "change_destination",
+};
 
 /** The member has to show that it is still them. */
 export const unproven: InstanceView = {

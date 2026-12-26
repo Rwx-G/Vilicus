@@ -36,6 +36,48 @@ impl Content {
     }
 }
 
+/// The service worker that this instance has: one that ends. The client has none, so a browser that asks for one was given
+/// it by somebody else who had this origin, as a Gateway that was taken over (D190). Such a worker answers for the honest
+/// Gateway, for good, and the browser asks for its script alone past it. This one takes its place, forgets what it kept,
+/// goes, and has its pages come from here.
+const ENDING_WORKER: &str = r#"self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    for (const name of await caches.keys()) await caches.delete(name);
+    const pages = await self.clients.matchAll({ type: "window" });
+    await self.registration.unregister();
+    for (const page of pages) page.navigate(page.url).catch(() => {});
+  })());
+});
+"#;
+
+/// The policy of [`ENDING_WORKER`]. That of a file has `sandbox`, with which Chrome gives a worker an origin of its own,
+/// where it can neither end nor reach a page.
+const WORKER_POLICY: &str = "default-src 'none'";
+
+/// Whether a browser asks for the script of a service worker, as it says by itself and no page can (Service Workers,
+/// "Service-Worker").
+fn wants_worker(headers: &HeaderMap) -> bool {
+    headers
+        .get("service-worker")
+        .is_some_and(|value| value == "script")
+}
+
+/// [`ENDING_WORKER`], whatever its path was, for as many pages as the one before had.
+fn ending_worker() -> Response<Content> {
+    let mut response = written(
+        StatusCode::OK,
+        "text/javascript; charset=utf-8",
+        "no-store",
+        HeaderValue::from_static(WORKER_POLICY),
+        Bytes::from_static(ENDING_WORKER.as_bytes()),
+    );
+    let headers = response.headers_mut();
+    let scope = HeaderName::from_static("service-worker-allowed");
+    headers.insert(scope, HeaderValue::from_static("/"));
+    response
+}
+
 /// What the paths of the API and of the embedded files begin with. No page is there, whoever asks.
 const NOT_PAGES: [&str; 2] = ["/api/", "/assets/"];
 
@@ -62,8 +104,8 @@ const ASSET_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox"
 /// The answer to a request of a browser for the client, on a listener of `kind` that it called `host`; `None` when
 /// it is for something else. A browser that asks for a page there is none of gets the document, which says so. To a
 /// HEAD it is that to a GET, whose body hyper leaves out. A page is told by its path alone, as the client does it:
-/// a query is nothing to it, and other programs add one to a link. The page of the setup may ask the instance under the
-/// name `chosen` for it as well.
+/// a query is nothing to it, and other programs add one to a link. The script of a service worker is [`ENDING_WORKER`]
+/// at each path. The page of the setup may ask the instance under the name `chosen` for it as well.
 pub(crate) fn answer(
     kind: Kind,
     host: &Authority,
@@ -75,6 +117,9 @@ pub(crate) fn answer(
 ) -> Option<Response<Content>> {
     if !is_read(method) || has_body {
         return None;
+    }
+    if wants_worker(headers) {
+        return Some(ending_worker());
     }
     let target = uri.path_and_query()?.as_str();
     if let Some(asset) = ASSETS.iter().find(|asset| asset.path == target) {
@@ -200,8 +245,9 @@ fn document(
 }
 
 /// The policy of a document (AD-19): scripts, styles, images and requests of its own origin alone, one Trusted
-/// Types policy, that of Lit, and frames of `content` alone. The page of the setup asks the instance under the name
-/// `chosen` for it too, whether this browser reaches it so. That name is as the Core stored it, never as it was typed.
+/// Types policy, that of Lit, and frames of `content` alone. No worker, since one would outlive the page. The page of
+/// the setup asks the instance under the name `chosen` for it too, whether this browser reaches it so. That name is as
+/// the Core stored it, never as it was typed.
 ///
 /// It has no nonce. The one script of the document is allowed by its origin, and the browser tells a page its own
 /// policy, so any script could take the nonce and load a module of another origin, which Trusted Types do not see
@@ -211,8 +257,8 @@ fn policy(content: Option<&str>, chosen: Option<&InstanceName>) -> String {
     let chosen = chosen.map_or(String::new(), |name| format!(" {}", name.origin()));
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'{chosen}; frame-src {frames}; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; \
-         trusted-types lit-html; require-trusted-types-for 'script'"
+         connect-src 'self'{chosen}; worker-src 'none'; frame-src {frames}; form-action 'none'; base-uri 'none'; \
+         frame-ancestors 'none'; trusted-types lit-html; require-trusted-types-for 'script'"
     )
 }
 

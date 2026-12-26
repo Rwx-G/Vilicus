@@ -21,8 +21,8 @@ use std::process::ExitCode;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, Fingerprint, PendingDelay, PendingSetup,
-    SetupPage, SetupStatus, Suspension, TokenStatus,
+    AdminReply, AdminRequest, AdministratorStatus, AuditLoss, ClockState, Fingerprint, OpenStep,
+    PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus, Suspension, TokenStatus,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -32,12 +32,14 @@ use vilicus_proto::audit::{
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination, NamedDestinations,
-    NewName, PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate, SessionId, SessionProof,
-    SessionState, SetupCode, SetupMark, SetupName, SetupState, StepUp, StepUpPrompt, StepUpResult,
-    from_json, read_signed, to_json,
+    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DestinationNext,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks,
+    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination,
+    NamedDestinations, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
+    PushDestination, ROUTES, ReachedName, ReadyCertificate, RetypedGroups, ServerStep, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference, from_json, read_signed,
+    to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -64,7 +66,7 @@ use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
     ActionName, AuditFlaw, CallId, CertificateSource, ClientError, DataType, DeadlineKind,
-    ErrorCode, ExceptionClass, Id, InstanceName, MessageKey, ModuleName, OperatorSetting,
+    ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName, OperatorSetting,
     Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
 };
 
@@ -1018,6 +1020,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
     let records = samples.iter().map(to_json);
     let state = to_json(&InstanceState {
         bootstrap_complete: true,
+        is_proxy_silent: None,
+        is_unconfirmed: Some(true),
     });
     records
         .chain(choices)
@@ -1026,12 +1030,16 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::setup_code())),
             to_json(&call_of(sample::new_name())),
             to_json(&call_of(sample::reached_name())),
+            to_json(&call_of(sample::new_administrator())),
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
             to_json(&call_of(sample::destination_to_name())),
             to_json(&call_of(sample::destination_to_remove())),
             to_json(&call_of(sample::session_proof())),
+            to_json(&call_of(sample::retyped_groups())),
+            to_json(&call_of(sample::push_destination())),
+            to_json(&call_of(sample::typed_reference())),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1070,11 +1078,15 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SetupCode>>(data);
     json_as::<Call<NewName>>(data);
     json_as::<Call<ReachedName>>(data);
+    json_as::<Call<NewAdministrator>>(data);
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
     json_as::<Call<DestinationToName>>(data);
     json_as::<Call<DestinationToRemove>>(data);
+    json_as::<Call<RetypedGroups>>(data);
+    json_as::<Call<PushDestination>>(data);
+    json_as::<Call<TypedReference>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1266,6 +1278,9 @@ closed_types!(
     SuspensionCause,
     AdminRequest,
     AdminReply,
+    AdministratorStatus,
+    OpenStep,
+    PasskeyStatus,
     ClockState,
     Suspension,
     PendingDelay,
@@ -1334,6 +1349,18 @@ closed_types!(
     SetupMark,
     ReachedName,
     NewSetupSession,
+    NewPasskey,
+    PasskeyAlgorithm,
+    NewAdministrator,
+    SetupEnd,
+    SetupStep,
+    ServerStep,
+    ShownSecret,
+    RetypedGroups,
+    PushDestination,
+    DestinationNext,
+    TypedReference,
+    Language,
     Naming,
     NewSession,
     SessionSecret,
@@ -1481,12 +1508,16 @@ mod tests {
             read::<Call<SetupCode>>(&seeds),
             read::<Call<NewName>>(&seeds),
             read::<Call<ReachedName>>(&seeds),
+            read::<Call<NewAdministrator>>(&seeds),
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),
             read::<Call<SessionProof>>(&seeds),
             read::<Call<DestinationToName>>(&seeds),
             read::<Call<DestinationToRemove>>(&seeds),
+            read::<Call<RetypedGroups>>(&seeds),
+            read::<Call<PushDestination>>(&seeds),
+            read::<Call<TypedReference>>(&seeds),
         ];
         assert!(read.iter().all(|count| *count > 0), "{read:?}");
         assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");

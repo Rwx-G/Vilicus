@@ -39,7 +39,9 @@ pub(crate) fn of_egress(reason: EgressRefusalReason) -> AuditOutcome {
 /// Of a command of the CLI that gave no result.
 pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {
-        AdminRefused::CoreDbFailed => AuditOutcome::Failed(error.code()),
+        AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
+            AuditOutcome::Failed(error.code())
+        }
         AdminRefused::CoreDbNotOpen
         | AdminRefused::Busy
         | AdminRefused::NotSuspended
@@ -50,6 +52,11 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::LostAgain
         | AdminRefused::SetupDone
         | AdminRefused::NoToken
+        | AdminRefused::NoAdministrator
+        | AdminRefused::HasAdminCode
+        | AdminRefused::FinishNotBegun
+        | AdminRefused::OtherNumber
+        | AdminRefused::CodeNotCopied
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
     }
 }

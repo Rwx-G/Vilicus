@@ -2,7 +2,7 @@
 title: 'Instance admin passkey, destination and backup secret'
 epic: 8
 story: 4
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-4, FR-5, FR-53, FR-56, AD-52, D76, D101, D105, UJ-1, FR-50, D128, D135]
@@ -77,7 +77,7 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **And** a sign-in that fails, a second passkey, or no sign-in at that moment is told as a sign that somebody else made themselves the administrator, with what to do: purge the instance and set it up again, since the backup secret was not shown yet or is not to be trusted
 **And** a test registers another passkey in the place of the operator's: the operator's sign-in fails, and `vilicus status` shows no sign-in
 
-This catches a Gateway that was compromised as the passkey was made and is honest after its restart. It does not catch one that is taken over again after the restart, nor a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
+This catches a Gateway that was compromised as the passkey was made, is honest after its restart and left nothing in the operator's browser. It does not catch one that did: a page that is still open, a service worker or a page in the cache can show the number of another session. The command has every tab closed, the honest Gateway ends a worker that asks for its script, and the document names the digests of its files, which makes that narrower and does not close it (R157; open in D190). Nor does it catch one that is taken over again after the restart, or a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
 
 **AC12 (D184, D185)**
 **Given** the browser that creates the passkey of AC1
@@ -90,7 +90,7 @@ Without a paired device a passkey opens no session (Story 7.7). `Access::finish_
 
 The key stays in the storage of the page's origin, port included. The passkey is thus created at the address where the admin will sign in, `https://<name>`; on another port, in another browser or after a private window the browser is not paired (R122), and pairing it is Story 9.7.
 
-**Open (R137, from the review of Story 8.3):** behind a proxy the setup is at the instance name for whoever the proxy lets in. Until the bootstrap ended, the Gateway could refuse a client of which the proxy says, by the last address of `X-Forwarded-For`, that it is public, as a listener without a proxy does (D177). The header would be believed only from the proxy that the operator chose, and only to refuse, never to let somebody in. The refusal has to say why, since the router of some homes shows their public address to their own devices, and `packaging/README.md` how each proxy sends the header. To decide here, before the setup at the name leads to an administrator.
+**Settled (R137, from the review of Story 8.3; D190, point 8, Proposed):** until the bootstrap ended, the Gateway refuses a client whose last address in `X-Forwarded-For` is public, behind the proxy that the operator chose. The header is believed only to refuse, never to let somebody in, and the refusal says why. A proxy that passes on the header of its client can be lied to, so this stops a mistake and proves nothing. Without the header everybody is served as before, the setup code is asked for, and the page says that the proxy does not say who comes. `packaging/README.md` says how nginx and Caddy send it.
 
 **Dependencies:**
 - Story 8.3 (instance name and certificate)
@@ -104,3 +104,61 @@ The key stays in the storage of the page's origin, port included. The passkey is
 - `doc/architecture-spine.md` AD-31, AD-52
 - `doc/architecture.md` section 7.1
 - `doc/decisions.md` D76, D101, D105, D106, D128, D135, D184 (no session without a paired device: the browser of the instance admin is registered with the passkey, AC12), D188 (`Stage::test` and `Stage::confirm` of the Core)
+
+## The order, and what the operator has when something fails (AC10)
+
+Code, name and check (Stories 8.2 and 8.3); passkey; `vilicus bootstrap finish`, which starts the Gateway again, has the operator sign in and makes the admin recovery code; destination; backup secret; the offer of the first member. The table for the operator is in `packaging/README.md`, "The administrator". Each row that the Core decides has a test:
+
+| What failed | What there is then | How it goes on | Test |
+|---|---|---|---|
+| Before the passkey is stored | No administrator, and the setup | Another code | `tests/first.rs`: a device key that does not verify, a session that is over, and a store that fails leave the setup |
+| The answer, after it was stored | The administrator, with a device | They sign in | `web/browser/setup.test.mjs` cuts the answer |
+| The passkey is lost before the recovery code | An instance nobody can sign in to | A new one. `vilicus status` and the command say it with the commands | `cli/finish_tests.rs` |
+| Another passkey was stored | An instance of somebody else | The operator's sign-in fails, no code is made, a new instance | `tests/finishing.rs`, `cli/finish_tests.rs` |
+| `finish` is cut short, or the Core ends | No code | The same command, which makes another code | `tests/finishing.rs`; the gate of the VM |
+| The last answer of `finish` is an error or is lost | The code is good, or not | The command says that it is good, that the paper opens nothing, or that `vilicus status` tells | `cli/finish_tests.rs` |
+| `core.db` is lost, or an older one is put back | An instance whose setup ended, without an administrator | A copy from after the setup, or a new instance; `vilicus status` and the command say it | `cli/finish_tests.rs`, `cli/bootstrap.rs` |
+| A second `finish` at once | The first one goes on | It is refused, and says why | `cli/finish_tests.rs` |
+| The browser, at the destination or the backup secret | What is done stays done | The next sign-in goes on at the open step | `tests/finishing.rs`, `web/browser/setup.test.mjs` |
+| The test notification does not arrive | No destination | Another test or server | `tests/finishing.rs`, `web/browser/setup.test.mjs` |
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-storage`, `core_db` | One row for the instance admin: who, since when, the hash of the code, the confirmed destination, the backup key. It takes the place of the table `instance_admin` that Story 11.7 had made, and `CoreTables::instance_admin` reads it |
+| `vilicus-crypto` | The admin recovery code and its hash |
+| `vilicus-core`, `passkeys/access` | The passkey with the device key, in the transaction that ends the bootstrap |
+| `vilicus-core`, `passkeys/access/finishing` | The steps after it: the number, the code, the destination, the backup secret |
+| `vilicus`, `cli/finish` | `vilicus bootstrap finish`, and what `vilicus status` says from the passkey on |
+| `vilicus-gateway` | The routes, and who comes through the proxy |
+| `web/`, `setup-admin`, `setup-destination`, `setup-secret`, `session` | The pages |
+| `ci/vm/gates/administrator.sh` | The gate `package-setup-makes-the-administrator`: the whole setup on the shipped package, with the shipped push stage of the Core and the shipped egress proxy to a push server at home |
+
+`NotSent` has one text that names each cause that is likely, since the Core does not say which one it was. The page asks by itself whether the push server is at home, and then leads to naming it first.
+
+**What the next stories connect:**
+
+| Story | What it needs |
+|---|---|
+| 8.5 | `AdministratorRow::recovery_code` holds the hash. A code that was lost after the setup is replaced there: `vilicus bootstrap finish` makes one only while there is none |
+| 9.1 | `SetupStep::FirstMember` is what the session of the admin is told once all is done. The page then says that the instance is set up, where the enrollment is to be offered |
+| 9.9 | The second passkey (AC8): the page proposes it in words. `Access::test_destination` and `Access::keep_destination` serve the instance admin alone, and the elements of the page can be used again for a member |
+| 12.2 | `AdministratorRow::backup_key` is the public key that backups are sealed to |
+
+## Deviations
+
+- **AC6:** the enrollment of the first member is Story 9.1. The page says that the instance is set up and what comes next, and has no button for it.
+- **AC8:** the second passkey is proposed and cannot be added before Story 9.9. It says so.
+- **AC5, "on the host console":** it is the terminal of root. Over SSH that is a window of the device the operator sits at (R158).
+- **AC7:** the old destination is not told that it is over: Story 9.9, AC5 asks that for a member, and it is to do it for both.
+- **AC11:** no right is new. The command, which is root, has systemd start the Gateway again. The Core and the units helper have no part in it.
+- **The gate in the VM** plays the browser and the passkey in software. The real browsers, with virtual authenticators, are in `web/browser`, against the testbed. No real authenticator or phone was tried.
+
+## Choices made without the owner
+
+All are in D190, Proposed, each with what it gives up.
+
+## Decision
+
+D190, **Proposed**. New risks R156 to R161, new threats T160 to T165.

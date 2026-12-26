@@ -240,6 +240,20 @@ for (const browser of BROWSERS) {
       await addPairing(where);
     }
 
+    /** The page loads `body`, the client with an element of these tests. Its document names the digest of the client alone. */
+    async function loadWith(body) {
+      const served = await page.goto(`${ORIGIN}/`);
+      const document = (await served.text()).replaceAll(/ integrity="[^"]+"/g, "");
+      const headers = await served.allHeaders();
+      // Those of the body as it was sent.
+      delete headers["content-length"];
+      delete headers["content-encoding"];
+      await page.route(`${ORIGIN}/`, (route) => route.fulfill({ headers, body: document }));
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body }),
+      );
+    }
+
     const addPairing = (where = page) => addModule("pairing", pairing, where);
 
     async function addModule(name, body, where) {
@@ -414,9 +428,7 @@ for (const browser of BROWSERS) {
     });
 
     test("AC2 and AC3: what a member confirms is done once, and nothing else is", async () => {
-      await page.route(/\/assets\/client-.*\.js$/, (route) =>
-        route.fulfill({ contentType: "text/javascript", body: confirming }),
-      );
+      await loadWith(confirming);
       await open();
       const member = await enrol();
       const session = await signIn();
@@ -807,9 +819,7 @@ for (const browser of BROWSERS) {
     });
 
     test("Story 11.7, AC1: the instance admin names a private destination and removes it, each with a passkey", async () => {
-      await page.route(/\/assets\/client-.*\.js$/, (route) =>
-        route.fulfill({ contentType: "text/javascript", body: destinations }),
-      );
+      await loadWith(destinations);
       await open();
       await enrol();
       await signIn();
@@ -834,9 +844,7 @@ for (const browser of BROWSERS) {
       await button("private.name_it").click();
       await says("error.instance.admin_only");
       await begin();
-      await page.route(/\/assets\/client-.*\.js$/, (route) =>
-        route.fulfill({ contentType: "text/javascript", body: destinations }),
-      );
+      await loadWith(destinations);
       await open();
       if (admin === undefined) {
         admin = newMember();
@@ -907,9 +915,7 @@ for (const browser of BROWSERS) {
     });
 
     test("Story 7.7: what became of a request whose answer was lost is told as it is", async () => {
-      await page.route(/\/assets\/client-.*\.js$/, (route) =>
-        route.fulfill({ contentType: "text/javascript", body: confirming }),
-      );
+      await loadWith(confirming);
       await open();
       await enrol();
       const secret = await signIn();
@@ -955,9 +961,7 @@ for (const browser of BROWSERS) {
     });
 
     test("Story 7.7: nothing is said of a confirmation that the Core does not know", async () => {
-      await page.route(/\/assets\/client-.*\.js$/, (route) =>
-        route.fulfill({ contentType: "text/javascript", body: confirming }),
-      );
+      await loadWith(confirming);
       await open();
       await enrol();
       const asked = await answered({ begin_step_up: { session: await signIn(), text: "unknown" } });
@@ -971,9 +975,7 @@ for (const browser of BROWSERS) {
     });
 
     test("Story 7.7: right after each passkey the browser uses the new id of its session, and a copy gets none", async () => {
-      await page.route(/\/assets\/client-.*\.js$/, (route) =>
-        route.fulfill({ contentType: "text/javascript", body: confirming }),
-      );
+      await loadWith(confirming);
       await open();
       await enrol();
       const secret = await signIn();
@@ -1035,9 +1037,7 @@ for (const browser of BROWSERS) {
       const proxy = await cuttingProxy();
       try {
         await begin(proxy.options);
-        await page.route(/\/assets\/client-.*\.js$/, (route) =>
-          route.fulfill({ contentType: "text/javascript", body: confirming }),
-        );
+        await loadWith(confirming);
         await open();
         await enrol();
         const secret = await signIn();

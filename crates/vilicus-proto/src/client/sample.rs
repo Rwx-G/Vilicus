@@ -1,13 +1,14 @@
 //! A record that has every form of a value of the client API, whose own types do not have them all yet. The tests
 //! make the vectors of it, and the fuzz target of the JSON reads it. No release has it.
 
-use vilicus_types::{CallId, CertificateSource, Id, RetryClass, UtcMillis};
+use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMillis};
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, DestinationToName, DestinationToRemove, DeviceProof,
-    Login, NewName, PasskeyAssertion, ReachedName, ReadyCertificate, SessionProof, SetupCode,
-    StepUp,
+    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
+    PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
+    ShownSecret, StepUp, TypedReference,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -107,6 +108,63 @@ pub fn reached_name() -> ReachedName {
     ReachedName {
         name: new_name().name,
         mark: ByteString(vec![8; 32]),
+    }
+}
+
+/// Groups of a secret, by their form alone.
+pub fn retyped_groups() -> RetypedGroups {
+    RetypedGroups {
+        groups: ["K0000", "00001", "00002"].map(str::to_owned).to_vec(),
+    }
+}
+
+/// Where to alert the administrator, by its form alone.
+pub fn push_destination() -> PushDestination {
+    PushDestination {
+        host: "push.example.org".to_owned(),
+        port: 443,
+        topic: "a-topic".to_owned(),
+        token: Some("tk_1".to_owned()),
+        language: Language::English,
+    }
+}
+
+/// What a test notification shows, by its form alone.
+pub fn typed_reference() -> TypedReference {
+    TypedReference {
+        reference: "2222ABCD".to_owned(),
+    }
+}
+
+/// A secret to be written down, by its form alone.
+pub fn shown_secret() -> ShownSecret {
+    ShownSecret {
+        secret: "K0000-00000-00000".to_owned(),
+        groups: vec![1, 2, 3],
+    }
+}
+
+/// What the first passkey is made for, by its form alone.
+pub fn new_passkey() -> NewPasskey {
+    NewPasskey {
+        registration: new_administrator().registration,
+        challenge: ByteString(vec![3; 32]),
+        rp_id: new_name().name,
+        user_handle: ByteString(vec![4; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256, PasskeyAlgorithm::Rs256],
+        device: id(),
+        timeout_seconds: 300,
+    }
+}
+
+/// The first passkey and the key of its browser, by their form alone.
+pub fn new_administrator() -> NewAdministrator {
+    NewAdministrator {
+        registration: ByteString(vec![1; 16]),
+        client_data: ByteString(b"{}".to_vec()),
+        attestation_object: ByteString(vec![2; 200]),
+        device_key: ByteString(vec![4; 65]),
+        device_proof: ByteString(vec![9; 64]),
     }
 }
 

@@ -43,18 +43,18 @@ export const ALLOWED = {
   ],
   /** Members that the platform has on any of its objects: whose member one is, is not known here. */
   members: [
-    "abort", "aborted", "activeElement", "add", "addEventListener", "address", "altKey", "any", "at",
-    "authenticatorData", "body", "buffer", "button", "canParse", "challenge", "clientDataJSON", "clipboard", "clone",
+    "abort", "aborted", "abs", "activeElement", "add", "addEventListener", "address", "after", "altKey", "any", "at",
+    "authenticatorData", "before", "body", "buffer", "button", "canParse", "cause", "challenge", "clientDataJSON", "clipboard", "clone",
     "close", "code", "codePointAt", "composedPath", "counter", "createObjectStore", "credentials", "ctrlKey", "data",
     "decode", "define", "delete", "device", "digest", "disconnect", "dispatchEvent", "documentElement", "done",
     "encode", "entries", "error", "every", "exec", "exportKey", "filter", "find", "focus", "format", "from",
-    "fromBase64", "fromHex", "generateKey", "get", "getReader", "has", "hasOwn", "headers", "hidden", "host",
+    "fromBase64", "fromHex", "generateKey", "get", "getReader", "getTime", "has", "hasOwn", "headers", "hidden", "host",
     "hostname", "href", "id", "includes", "index", "instance", "isArray", "isConnected", "join", "json", "key",
     "kind", "lang", "length", "links", "locks", "login", "map", "mark", "matchAll", "metaKey", "method", "name",
     "next", "nonce", "now", "objectStore", "observe", "ok", "open", "origin", "padStart", "page", "parse",
     "password", "path", "pathname", "persist", "pop", "port", "postMessage", "preventDefault", "privateKey",
     "publicKey", "push", "pushState", "put", "querySelector", "random", "randomUUID", "range", "rawId", "read",
-    "reason", "reload", "removeEventListener", "replaceAll", "request", "response", "result", "select", "sessionId",
+    "reason", "reload", "removeEventListener", "replaceAll", "request", "response", "result", "round", "select", "sessionId",
     "set", "setBigUint64", "setUint32", "shadowRoot", "shiftKey", "sign", "signal", "signature", "size", "slice",
     "some", "split", "startsWith", "state", "stepUp", "storage", "stringify", "subtle", "target", "test", "timeout",
     "title", "toBase64", "toISOString", "toString", "toUpperCase", "transaction", "trim", "userHandle", "username",
@@ -63,8 +63,8 @@ export const ALLOWED = {
   /** In a template of Lit. */
   elements: [
     "a", "bdi", "button", "code", "details", "div", "fieldset", "form", "h1", "h2", "header", "iframe", "img",
-    "input", "label", "legend", "li", "main", "ol", "p", "picture", "source", "span", "strong", "summary", "ul",
-    "vilicus-confirm-audit-sink", "vilicus-confirm-audit-sink-removal",
+    "input", "label", "legend", "li", "main", "ol", "p", "picture", "section", "source", "span", "strong", "summary", "ul",
+    "vilicus-clock-notice", "vilicus-confirm-audit-sink", "vilicus-confirm-audit-sink-removal", "vilicus-confirm-clock",
     "vilicus-confirm-private-destination", "vilicus-confirm-private-destination-removal", "vilicus-foreign-text",
     "vilicus-private-place", "vilicus-setup-check", "vilicus-setup-code", "vilicus-setup-name",
   ],

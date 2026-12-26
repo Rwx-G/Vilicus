@@ -116,6 +116,8 @@ pub enum StartDeadline {
     AdultVeto {
         /// The pending change.
         change: Id,
+        /// The adult who asked for it.
+        by: Id,
     },
     /// The life of a pending request.
     RequestExpiry {
@@ -131,16 +133,35 @@ pub enum StartDeadline {
     },
 }
 
+/// What is stored of a deadline beside when it started.
+struct Parts {
+    kind: DeadlineKind,
+    subject: Id,
+    duration: Duration,
+    gained_by: Option<Id>,
+}
+
 impl StartDeadline {
-    fn parts(self) -> (DeadlineKind, Id, Duration) {
-        match self {
-            Self::AdultVeto { change } => (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY),
+    fn parts(self) -> Parts {
+        let (kind, subject, duration, gained_by) = match self {
+            Self::AdultVeto { change, by } => {
+                (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY, Some(by))
+            }
             Self::RequestExpiry { request } => {
-                (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME)
+                (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME, None)
             }
-            Self::UnlockWindow { member, length } => {
-                (DeadlineKind::UnlockWindow, member, length.as_duration())
-            }
+            Self::UnlockWindow { member, length } => (
+                DeadlineKind::UnlockWindow,
+                member,
+                length.as_duration(),
+                None,
+            ),
+        };
+        Parts {
+            kind,
+            subject,
+            duration,
+            gained_by,
         }
     }
 }
@@ -468,7 +489,8 @@ impl Timekeeper {
         now: ClockReading,
         start: StartDeadline,
     ) -> Result<Option<DeadlineId>> {
-        let (kind, subject, duration) = start.parts();
+        let parts = start.parts();
+        let Parts { kind, subject, .. } = parts;
         if kind == DeadlineKind::UnlockWindow {
             for row in tables.deadlines()? {
                 if row.deadline.kind == kind && row.deadline.subject == subject {
@@ -476,7 +498,7 @@ impl Timekeeper {
                 }
             }
         }
-        self.insert(tables, now, kind, subject, duration)
+        self.insert(tables, now, parts)
     }
 
     /// Stores both deadlines of the recovery of `member`, from `now`; `None` when one of them is kept, and
@@ -487,14 +509,16 @@ impl Timekeeper {
         now: ClockReading,
         member: Id,
     ) -> Result<Option<RecoveryDeadlines>> {
-        let wait = self.insert(
-            tables,
-            now,
-            DeadlineKind::RecoveryWait,
-            member,
-            RECOVERY_WAIT,
-        )?;
-        let cap = self.insert(tables, now, DeadlineKind::RecoveryCap, member, RECOVERY_CAP)?;
+        let of_member = |kind, duration| Parts {
+            kind,
+            subject: member,
+            duration,
+            gained_by: Some(member),
+        };
+        let wait = of_member(DeadlineKind::RecoveryWait, RECOVERY_WAIT);
+        let wait = self.insert(tables, now, wait)?;
+        let cap = of_member(DeadlineKind::RecoveryCap, RECOVERY_CAP);
+        let cap = self.insert(tables, now, cap)?;
         Ok(wait
             .zip(cap)
             .map(|(wait, cap)| RecoveryDeadlines { wait, cap }))
@@ -504,9 +528,12 @@ impl Timekeeper {
         &self,
         tables: &CoreTables<'_>,
         now: ClockReading,
-        kind: DeadlineKind,
-        subject: Id,
-        duration: Duration,
+        Parts {
+            kind,
+            subject,
+            duration,
+            gained_by,
+        }: Parts,
     ) -> Result<Option<DeadlineId>> {
         let duration = millis(duration);
         tables.insert_deadline(&NewDeadline {
@@ -515,22 +542,24 @@ impl Timekeeper {
             duration,
             wall_deadline: later(now.wall, duration),
             uptime_start: self.uptime(now),
+            gained_by,
         })
     }
 
-    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult; false, and nothing
-    /// changes, when it does not last.
+    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult, also whether a delay
+    /// that was held up `is_own` of theirs; false, and nothing changes, when it does not last.
     pub(crate) fn acknowledge(
         &self,
         tables: &CoreTables<'_>,
         now: ClockReading,
         id: SuspensionId,
         by: Acknowledger,
+        is_own: bool,
     ) -> Result<bool> {
         if !tables.acknowledge(id, now.wall, by)? {
             return Ok(false);
         }
-        let alert = AdultsAlert::SuspensionAcknowledged { by };
+        let alert = AdultsAlert::SuspensionAcknowledged { by, is_own };
         queue::raise(tables, &alert.into(), 1, now.wall)?;
         let uptime = self.uptime(now);
         for row in tables.deadlines()? {

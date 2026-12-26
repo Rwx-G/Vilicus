@@ -864,6 +864,9 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.name == "removeAuditSink" => {
                 Some(page.post(route.path, &sample::sink_to_remove()))
             }
+            Method::Post if route.name == "acknowledgeClock" => {
+                Some(page.post(route.path, &sample::clock_to_acknowledge()))
+            }
             Method::Post if route.path == "/api/v1/session/proof" => {
                 Some(page.post(route.path, &proof))
             }

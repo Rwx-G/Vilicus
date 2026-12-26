@@ -121,6 +121,16 @@ impl Parameter for Acknowledger {
     }
 }
 
+impl Parameter for bool {
+    fn write(&self) -> String {
+        self.to_string()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
+}
+
 impl Parameter for SocketName {
     fn write(&self) -> String {
         self.label()
@@ -217,7 +227,7 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
-        SuspensionAcknowledged = "suspension_acknowledged" { by },
+        SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
         WrappersUnchecked = "wrappers_unchecked" {},

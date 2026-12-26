@@ -742,7 +742,10 @@ fn the_loop_ends_the_deadlines_that_are_over() {
     ));
     let core_db = execution.core_db().expect("open");
     assert!(execution.clock_trust().is_trusted());
-    let veto = StartDeadline::AdultVeto { change: ella() };
+    let veto = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     runtime
         .block_on(core_db.start_deadline(veto))
         .expect("started");

@@ -74,6 +74,7 @@ pub mod settings;
 pub mod sockets;
 pub mod startup;
 pub mod strength;
+mod suspension;
 pub mod unlock;
 // The test builds of the Core compile it too, for the key text of their test files.
 #[cfg(any(test, feature = "testing"))]

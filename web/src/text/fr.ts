@@ -238,6 +238,61 @@ export const fr = {
     "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui\u202f:",
   "private.confirm.told":
     "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
+  "clock.title": "L’horloge du serveur est à vérifier",
+  "clock.cause.clock_jump": "L’horloge du serveur s’est déplacée, ou quelqu’un l’a changée.",
+  "clock.cause.clock_behind":
+    "Au démarrage de Vilicus, l’horloge du serveur était en retard sur la dernière heure qu’il avait vue.",
+  "clock.cause.delay_disagreement": "L’horloge du serveur et le temps compté par Vilicus ne concordent pas.",
+  "clock.before": "Avant, elle indiquait le {when:instant}.",
+  "clock.before.last": "Avant, Vilicus l’avait vue indiquer le {when:instant} pour la dernière fois.",
+  "clock.after": "Ensuite, elle indiquait le {when:instant}.",
+  "clock.restored": "Elle a été remise depuis, à moins d’une minute près.",
+  "clock.not_measured": "On ne sait pas de combien elle a bougé\u202f: Vilicus n’a pas tourné pendant tout ce temps.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "Cela fait environ {minutes:number}\u00a0minute.",
+      many: "Cela fait environ {minutes:number}\u00a0de minutes.",
+      other: "Cela fait environ {minutes:number}\u00a0minutes.",
+    },
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "Cela fait environ {hours:number}\u00a0heure.",
+      many: "Cela fait environ {hours:number}\u00a0d’heures.",
+      other: "Cela fait environ {hours:number}\u00a0heures.",
+    },
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "Cela fait environ {days:number}\u00a0jour.",
+      many: "Cela fait environ {days:number}\u00a0de jours.",
+      other: "Cela fait environ {days:number}\u00a0jours.",
+    },
+  },
+  "clock.held": "Tant qu’un adulte n’a pas regardé, ceci est en pause\u202f:",
+  "clock.held.adult_veto": "Le délai pendant lequel les adultes peuvent refuser un autre adulte",
+  "clock.held.recovery_wait": "L’attente avant la récupération d’un compte",
+  "clock.held.other": "Un autre délai qui protège le foyer",
+  "clock.own":
+    "L’un d’eux concerne une chose que tu as demandée. Chaque adulte saura que c’est toi qui as vérifié l’horloge.",
+  "clock.now": "Le serveur indique maintenant le {when:instant}.",
+  "clock.here": "Cet appareil indique le {when:instant}.",
+  "clock.differ":
+    "Il y a plus d’une minute d’écart\u202f: l’une des deux heures est fausse. Ne confirme pas avant de savoir laquelle.",
+  "clock.compare":
+    "Compare l’heure du serveur avec une montre ou un téléphone à l’heure. Si elle est fausse, fais-la d’abord régler par la personne qui s’occupe du serveur.",
+  "clock.check": "L’heure du serveur est juste",
+  "clock.not_yours":
+    "Tu ne peux pas le confirmer toi-même. Montre-le à un autre adulte, ou à la personne qui s’occupe du serveur.",
+  "clock.confirm":
+    "Au moment de la demande, l’horloge du serveur indiquait le {when:instant}. Tu confirmes que c’était juste.",
+  "clock.confirm.goes_on":
+    "Les délais reprennent alors. Aucun ne raccourcit\u202f: chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
+  "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
+  "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation":
     "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
@@ -388,6 +443,10 @@ export const fr = {
     "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
+  "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
+  "error.clock.moved_again":
+    "L’horloge a encore bougé, ou Vilicus a redémarré. Regarde l’heure à nouveau, puis confirme.",
+  "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url":
     "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",

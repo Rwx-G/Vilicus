@@ -116,6 +116,12 @@ enum Asked {
     ChangeRights {
         member: Id,
     },
+    /// The clock of the server moves by so much, while the change `change` that `by` asked for waits.
+    MoveClock {
+        change: Id,
+        by: Id,
+        millis: i64,
+    },
     /// Each member who is signed in has to show their passkey again.
     EndProofs {},
     Executed {},
@@ -231,6 +237,10 @@ impl Test {
             }
             Asked::ChangeRights { member } => {
                 self.access.rights_changed(member);
+                Value::Null
+            }
+            Asked::MoveClock { change, by, millis } => {
+                self.access.move_clock_for_tests(change, by, millis).await?;
                 Value::Null
             }
             Asked::EndProofs {} => {

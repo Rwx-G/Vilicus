@@ -4,7 +4,9 @@
 //! The traits here are public in a private module: a type outside this crate cannot have a shape, so none can
 //! be sent to a client that is not declared here (Story 7.2, AC1).
 
-use vilicus_types::{CallId, CertificateSource, Id, RetryClass, UtcMillis};
+use vilicus_types::{
+    CallId, CertificateSource, DeadlineKind, Id, RetryClass, SuspensionCause, UtcMillis,
+};
 
 use crate::value::Cbor;
 use crate::wire::{ByteString, DecodeError, Fields, Wire};
@@ -194,4 +196,4 @@ macro_rules! named_sets {
     };
 }
 
-named_sets!(RetryClass, CertificateSource);
+named_sets!(RetryClass, CertificateSource, SuspensionCause, DeadlineKind);

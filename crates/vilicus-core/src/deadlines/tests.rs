@@ -105,7 +105,10 @@ impl Host {
     }
 
     fn veto(&mut self) -> DeadlineId {
-        self.start(StartDeadline::AdultVeto { change: ella() })
+        self.start(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        })
     }
 
     fn recovery(&mut self) -> RecoveryDeadlines {
@@ -149,7 +152,7 @@ impl Host {
         let open = self
             .within(|_, tables, _| tables.open_suspension())
             .expect("a suspension");
-        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, by)));
+        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, by, false)));
         self.time.acknowledged(self.clocks.read());
     }
 }
@@ -161,7 +164,10 @@ fn each_deadline_lasts_what_its_kind_says() {
     let member = ella();
     for (start, kind, lasts) in [
         (
-            StartDeadline::AdultVeto { change: member },
+            StartDeadline::AdultVeto {
+                change: member,
+                by: member,
+            },
             DeadlineKind::AdultVeto,
             ADULT_VETO_DELAY,
         ),
@@ -212,7 +218,10 @@ fn an_unlock_window_has_bounds() {
 fn a_deadline_is_started_once_and_an_unlock_window_is_replaced() {
     let mut host = Host::new("deadline-once");
     let veto = host.veto();
-    let again = StartDeadline::AdultVeto { change: ella() };
+    let again = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     assert_eq!(
         host.within(|time, tables, now| time.start(tables, now, again)),
         None
@@ -395,7 +404,7 @@ fn the_instance_admin_lets_a_held_recovery_go_on() {
     let (_, by) = host.suspensions()[0].acknowledged.expect("acknowledged");
     assert_eq!(by, Acknowledger::InstanceAdmin);
     let alerts = host.within(|_, tables, _| queue::all(tables));
-    let told = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+    let told = Alert::from(AdultsAlert::SuspensionAcknowledged { by, is_own: false });
     assert_eq!(alerts.last().map(|last| &last.alert), Some(&told));
 
     let now = host.clocks.read().wall;
@@ -728,7 +737,7 @@ fn an_acknowledgement_names_its_suspension() {
     host.clocks.move_wall(signed(HOUR));
     host.turn();
     let by = Acknowledger::InstanceAdmin;
-    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, by));
+    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, by, false));
     assert!(!refused);
     assert!(host.turn().suspended);
 }
@@ -738,7 +747,10 @@ fn an_acknowledgement_names_its_suspension() {
 #[test]
 fn an_older_core_db_brings_back_a_cancelled_deadline() {
     let mut host = Host::new("rollback");
-    let over = host.start(StartDeadline::AdultVeto { change: noe() });
+    let over = host.start(StartDeadline::AdultVeto {
+        change: noe(),
+        by: noe(),
+    });
     host.pass(ADULT_VETO_DELAY);
     let veto = host.veto();
     host.pass(HOUR);

@@ -109,6 +109,9 @@ export type ErrorCode =
   | "private_destination.unknown"
   | "audit_sink.url"
   | "audit_sink.unknown"
+  | "clock.not_suspended"
+  | "clock.moved_again"
+  | "clock.not_theirs"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -172,6 +175,9 @@ export type ErrorMessageKey =
   | "error.private_destination.unknown"
   | "error.audit_sink.url"
   | "error.audit_sink.unknown"
+  | "error.clock.not_suspended"
+  | "error.clock.moved_again"
+  | "error.clock.not_theirs"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -516,6 +522,61 @@ export interface SinkToRemove {
   readonly port: Uint16;
 }
 
+export type SuspensionCause =
+  | "clock_jump"
+  | "clock_behind"
+  | "delay_disagreement";
+
+export type DeadlineKind =
+  | "adult_veto"
+  | "recovery_wait"
+  | "recovery_cap"
+  | "request_expiry"
+  | "unlock_window";
+
+/** A suspension of the security delays, as an adult is shown it: none of them ends before it is acknowledged. */
+export interface DelaysSuspended {
+  /** What names it, for its acknowledgement. */
+  readonly suspension: Uint64;
+  /** Names the last time the clocks came in doubt, for the same. */
+  readonly last_doubt: Uint64;
+  /** Why. */
+  readonly cause: SuspensionCause;
+  /** When it began, on the clock that was in doubt. */
+  readonly since: Timestamp;
+  /**
+   * What the clock of the server showed before it moved, or would show without that. Absent when the server saw
+   * no such time.
+   */
+  readonly before?: Timestamp;
+  /** What it showed after. */
+  readonly after: Timestamp;
+  /** Whether the difference of the two was measured. When it was not, how far the clock moved is not known. */
+  readonly is_measured: boolean;
+  /** The delays that are held up, by what each is for. */
+  readonly delays: ReadonlyArray<DeadlineKind>;
+  /** Whether one of them is for a change that the member themselves asked for. */
+  readonly is_own: boolean;
+  /** Whether the member may acknowledge it. Somebody whose account is being recovered may not. */
+  readonly may_acknowledge: boolean;
+}
+
+/** Whether the server trusts its clock. */
+export interface ClockStatus {
+  /** What the clock of the server shows. */
+  readonly now: Timestamp;
+  /** The suspension that lasts. */
+  readonly suspended?: DelaysSuspended;
+}
+
+/** The suspension that an adult acknowledges, as they were shown it. */
+export interface ClockToAcknowledge {
+  /** What names it. */
+  readonly suspension: Uint64;
+  /** The last time the clocks came in doubt, which came with it. */
+  readonly last_doubt: Uint64;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -612,6 +673,10 @@ export const routes = {
   setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** Whether the server trusts its clock, or an adult has to look at it. */
+  clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -652,6 +717,8 @@ export interface Calls {
   readonly setAuditSink: Call<SinkToSet>;
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   readonly removeAuditSink: Call<SinkToRemove>;
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  readonly acknowledgeClock: Call<ClockToAcknowledge>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -718,6 +785,10 @@ export interface Answers {
   readonly setAuditSink: StepUpPrompt;
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   readonly removeAuditSink: StepUpPrompt;
+  /** Whether the server trusts its clock, or an adult has to look at it. */
+  readonly clock: ClockStatus;
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  readonly acknowledgeClock: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.

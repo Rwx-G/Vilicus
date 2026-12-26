@@ -645,6 +645,10 @@ var routes = {
   setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** Whether the server trusts its clock, or an adult has to look at it. */
+  clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -1048,8 +1052,18 @@ function isChanged(value) {
     (record) => hasFields(record) && typeof record["id"] === "string" && typeof record["version"] === "string"
   );
 }
+function isStepUpPrompt(value) {
+  return hasFields(value) && typeof value["request_id"] === "string" && typeof value["request"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
+}
+function isClockStatus(value) {
+  const isOne = (suspended) => hasFields(suspended) && typeof suspended["suspension"] === "string" && typeof suspended["last_doubt"] === "string" && typeof suspended["cause"] === "string" && ["undefined", "string"].includes(typeof suspended["before"]) && typeof suspended["after"] === "string" && typeof suspended["is_measured"] === "boolean" && typeof suspended["is_own"] === "boolean" && typeof suspended["may_acknowledge"] === "boolean" && Array.isArray(suspended["delays"]);
+  return hasFields(value) && typeof value["now"] === "string" && (value["suspended"] === void 0 || isOne(value["suspended"]));
+}
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
+}
+function isStepUpResult(value) {
+  return hasFields(value) && value["kind"] === "done";
 }
 function isApiError(value) {
   return hasFields(value) && typeof value["code"] === "string" && typeof value["message_key"] === "string" && typeof value["retry_class"] === "string";
@@ -1256,6 +1270,139 @@ function pause(time, signal) {
   });
 }
 
+// src/api/cbor.ts
+var MAX_DEPTH = 32;
+function decodeCbor(bytes) {
+  let next = 0;
+  const taken = (count) => {
+    const from = next;
+    if (count > bytes.length - from) {
+      throw new RangeError("the bytes end too early");
+    }
+    next = from + count;
+    return bytes.slice(from, next);
+  };
+  const numberOf = (short) => {
+    if (short < 24) {
+      return BigInt(short);
+    }
+    if (short > 27) {
+      throw new RangeError("a length that is not said");
+    }
+    const width = 2 ** (short - 24);
+    let whole = 0n;
+    for (const byte of taken(width)) {
+      whole = whole * 256n + BigInt(byte);
+    }
+    if (whole < (width === 1 ? 24n : 2n ** BigInt(4 * width))) {
+      throw new RangeError("a number in more bytes than it needs");
+    }
+    return whole;
+  };
+  const valueWithin = (depth) => {
+    const [first = 0] = taken(1);
+    const kind = first >> 5;
+    if (kind === 7) {
+      return simpleOf(first);
+    }
+    const whole = numberOf(first & 31);
+    switch (kind) {
+      case 0:
+        return whole;
+      case 1:
+        if (whole >= 2n ** 63n) {
+          throw new RangeError("an integer below the least one");
+        }
+        return -1n - whole;
+      case 2:
+        return taken(Number(whole));
+      case 3:
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(taken(Number(whole)));
+      case 4:
+        return itemsWithin(depth, Number(whole));
+      case 5:
+        return fieldsWithin(depth, Number(whole));
+      default:
+        throw new RangeError("a tag");
+    }
+  };
+  const itemsWithin = (depth, count) => {
+    if (depth === 0) {
+      throw new RangeError("too deep");
+    }
+    const items = [];
+    for (let index = 0; index < count; index += 1) {
+      items.push(valueWithin(depth - 1));
+    }
+    return items;
+  };
+  const fieldsWithin = (depth, count) => {
+    if (depth === 0) {
+      throw new RangeError("too deep");
+    }
+    const fields = [];
+    let before = new Uint8Array();
+    for (let index = 0; index < count; index += 1) {
+      const from = next;
+      const key = valueWithin(depth - 1);
+      if (typeof key !== "string") {
+        throw new RangeError("a key that is no text");
+      }
+      const encoded = bytes.slice(from, next);
+      if (!isBefore(before, encoded)) {
+        throw new RangeError("keys out of their order");
+      }
+      before = encoded;
+      fields.push([key, valueWithin(depth - 1)]);
+    }
+    return new Map(fields);
+  };
+  const value = valueWithin(MAX_DEPTH);
+  if (next !== bytes.length) {
+    throw new RangeError("bytes after the value");
+  }
+  return value;
+}
+function simpleOf(first) {
+  switch (first) {
+    case 244:
+      return false;
+    case 245:
+      return true;
+    case 246:
+      return null;
+    default:
+      throw new RangeError("a value that no record has");
+  }
+}
+function isBefore(one, other) {
+  for (const [index, byte] of one.entries()) {
+    const beside = other.at(index);
+    if (byte !== beside) {
+      return beside !== void 0 && byte < beside;
+    }
+  }
+  return one.length < other.length;
+}
+function fieldsOf(record, keys) {
+  if (!(record instanceof Map) || record.size !== keys.length || keys.some((key) => !record.has(key))) {
+    throw new RangeError("not the fields of this record");
+  }
+  return (key) => record.get(key);
+}
+function textOf(value) {
+  if (typeof value !== "string") {
+    throw new RangeError("not a text");
+  }
+  return { foreign: value };
+}
+function bytesOf(value) {
+  if (!(value instanceof Uint8Array)) {
+    throw new RangeError("not bytes");
+  }
+  return value;
+}
+
 // src/component.ts
 var Component = class extends i4 {
   relabel = new MutationObserver(() => {
@@ -1272,51 +1419,19 @@ var Component = class extends i4 {
   }
 };
 
-// src/controls.ts
-var controls = i`
-  /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
-     begins with a capital, so titles and buttons are sized to hold theirs. */
-  h1,
-  p,
-  button {
-    overflow-wrap: anywhere;
+// src/asked.ts
+function readingOf(asked, actionName, understand) {
+  const given = { ...asked };
+  try {
+    const field = fieldsOf(decodeCbor(bytesFromBase64Url(given.request)), ["id", "member", "action", "parameters"]);
+    if (textOf(field("action")).foreign !== actionName) {
+      return null;
+    }
+    return { given, what: understand(decodeCbor(bytesOf(field("parameters")))) };
+  } catch {
+    return null;
   }
-  h1 {
-    margin: 0 0 0.75rem;
-    font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
-    line-height: 1.2;
-    text-wrap: balance;
-  }
-  p {
-    margin: 0 0 0.75rem;
-    hyphens: auto;
-  }
-  .quiet {
-    color: var(--quiet);
-  }
-  button {
-    min-height: 2.75rem;
-    margin-top: 0.75rem;
-    padding: 0.5rem min(1.25rem, 6vw);
-    border: 1px solid transparent;
-    border-radius: 0.375rem;
-    background: var(--accent);
-    color: var(--on-accent);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button:hover {
-    background: var(--accent-hover);
-  }
-  h1:focus {
-    outline: none;
-  }
-  button:focus-visible {
-    outline: 0.1875rem solid var(--focus);
-    outline-offset: 0.1875rem;
-  }
-`;
+}
 
 // src/language.ts
 var languages = ["en", "fr"];
@@ -1508,6 +1623,51 @@ var en = {
   "private.confirm.remove": "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
   "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "clock.title": "The clock of the server has to be checked",
+  "clock.cause.clock_jump": "The clock of the server moved by itself, or somebody moved it.",
+  "clock.cause.clock_behind": "When Vilicus started, the clock of the server was behind the time it had last seen.",
+  "clock.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "clock.before": "Before, it showed {when:instant}.",
+  "clock.before.last": "Before, Vilicus last saw it show {when:instant}.",
+  "clock.after": "Then it showed {when:instant}.",
+  "clock.restored": "It has been put back since, within a minute.",
+  "clock.not_measured": "How far it moved is not known: Vilicus did not run all of that time.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "That is about {minutes:number} minute.",
+      other: "That is about {minutes:number} minutes."
+    }
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "That is about {hours:number} hour.",
+      other: "That is about {hours:number} hours."
+    }
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "That is about {days:number} day.",
+      other: "That is about {days:number} days."
+    }
+  },
+  "clock.held": "Until an adult has looked at it, these do not go on:",
+  "clock.held.adult_veto": "The time in which the adults can refuse another adult",
+  "clock.held.recovery_wait": "The wait before an account is recovered",
+  "clock.held.other": "Another delay that protects the household",
+  "clock.own": "One of them is for something that you asked for. Every adult will be told that it was you who checked the clock.",
+  "clock.now": "The server now has {when:instant}.",
+  "clock.here": "This device has {when:instant}.",
+  "clock.differ": "The two are more than a minute apart, so one of them is wrong. Do not confirm before you know which.",
+  "clock.compare": "Compare the time of the server with a watch or a phone that is right. If it is wrong, have the person who looks after the server set it first.",
+  "clock.check": "The time of the server is right",
+  "clock.not_yours": "You cannot confirm this yourself. Show it to another adult, or to the person who looks after the server.",
+  "clock.confirm": "When you were asked, the clock of the server showed {when:instant}. You confirm that this was right.",
+  "clock.confirm.goes_on": "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
+  "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
+  "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
   "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
@@ -1618,6 +1778,9 @@ var en = {
   "error.private_destination.range": "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
+  "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
+  "error.clock.moved_again": "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",
+  "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url": "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
   "error.passphrase.too_long": "This passphrase is too long.",
@@ -1810,6 +1973,54 @@ var fr = {
   "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
   "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
   "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
+  "clock.title": "L’horloge du serveur est à vérifier",
+  "clock.cause.clock_jump": "L’horloge du serveur s’est déplacée, ou quelqu’un l’a changée.",
+  "clock.cause.clock_behind": "Au démarrage de Vilicus, l’horloge du serveur était en retard sur la dernière heure qu’il avait vue.",
+  "clock.cause.delay_disagreement": "L’horloge du serveur et le temps compté par Vilicus ne concordent pas.",
+  "clock.before": "Avant, elle indiquait le {when:instant}.",
+  "clock.before.last": "Avant, Vilicus l’avait vue indiquer le {when:instant} pour la dernière fois.",
+  "clock.after": "Ensuite, elle indiquait le {when:instant}.",
+  "clock.restored": "Elle a été remise depuis, à moins d’une minute près.",
+  "clock.not_measured": "On ne sait pas de combien elle a bougé : Vilicus n’a pas tourné pendant tout ce temps.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "Cela fait environ {minutes:number} minute.",
+      many: "Cela fait environ {minutes:number} de minutes.",
+      other: "Cela fait environ {minutes:number} minutes."
+    }
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "Cela fait environ {hours:number} heure.",
+      many: "Cela fait environ {hours:number} d’heures.",
+      other: "Cela fait environ {hours:number} heures."
+    }
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "Cela fait environ {days:number} jour.",
+      many: "Cela fait environ {days:number} de jours.",
+      other: "Cela fait environ {days:number} jours."
+    }
+  },
+  "clock.held": "Tant qu’un adulte n’a pas regardé, ceci est en pause :",
+  "clock.held.adult_veto": "Le délai pendant lequel les adultes peuvent refuser un autre adulte",
+  "clock.held.recovery_wait": "L’attente avant la récupération d’un compte",
+  "clock.held.other": "Un autre délai qui protège le foyer",
+  "clock.own": "L’un d’eux concerne une chose que tu as demandée. Chaque adulte saura que c’est toi qui as vérifié l’horloge.",
+  "clock.now": "Le serveur indique maintenant le {when:instant}.",
+  "clock.here": "Cet appareil indique le {when:instant}.",
+  "clock.differ": "Il y a plus d’une minute d’écart : l’une des deux heures est fausse. Ne confirme pas avant de savoir laquelle.",
+  "clock.compare": "Compare l’heure du serveur avec une montre ou un téléphone à l’heure. Si elle est fausse, fais-la d’abord régler par la personne qui s’occupe du serveur.",
+  "clock.check": "L’heure du serveur est juste",
+  "clock.not_yours": "Tu ne peux pas le confirmer toi-même. Montre-le à un autre adulte, ou à la personne qui s’occupe du serveur.",
+  "clock.confirm": "Au moment de la demande, l’horloge du serveur indiquait le {when:instant}. Tu confirmes que c’était juste.",
+  "clock.confirm.goes_on": "Les délais reprennent alors. Aucun ne raccourcit : chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
+  "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
+  "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
   "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
@@ -1920,6 +2131,9 @@ var fr = {
   "error.private_destination.range": "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
+  "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
+  "error.clock.moved_again": "L’horloge a encore bougé, ou Vilicus a redémarré. Regarde l’heure à nouveau, puis confirme.",
+  "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url": "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
@@ -1993,53 +2207,162 @@ function isErrorKey(key) {
   return key.startsWith("error.") && Object.hasOwn(en, key);
 }
 
-// src/instance.ts
-var asking = {
-  title: "instance.asking",
-  explanation: "instance.asking.explanation",
-  again: "never"
+// src/confirmation.ts
+var waiting = {
+  title: "confirm.waiting",
+  explanation: "confirm.waiting.explanation",
+  isOpen: true
 };
-var notSetUp = {
-  title: "instance.not_set_up",
-  explanation: "instance.not_set_up.explanation",
-  again: "by_itself"
+var unreadable = {
+  title: "confirm.unreadable",
+  explanation: "confirm.unreadable.explanation",
+  isOpen: false
 };
-var AGAIN_MS = 1e4;
-var SILENCE_MS2 = 500;
-function viewOf(outcome) {
-  if (outcome.kind !== "answered") {
-    return unavailable(outcome);
-  }
-  return outcome.answer.bootstrap_complete ? null : notSetUp;
-}
-function unavailable(outcome) {
-  if (outcome.kind !== "refused") {
-    return {
-      title: "instance.unreachable",
-      explanation: "instance.unreachable.explanation",
-      again: "by_itself"
-    };
-  }
-  const { retry_class } = outcome.error;
-  const explanation = errorTextKey(outcome.error);
-  switch (retry_class) {
-    case "retryable":
-      return { title: "instance.unavailable", explanation, again: "by_itself" };
-    case "not_retryable":
-      return { title: "instance.failed", explanation, again: "never" };
-    default:
-      return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
+function confirmationView(outcome) {
+  switch (outcome.kind) {
+    case "answered":
+      return { title: "confirm.done", explanation: "confirm.done.explanation", isOpen: false };
+    case "refused": {
+      const explanation = errorTextKey(outcome.error);
+      switch (outcome.error.retry_class) {
+        case "retryable":
+          return { title: "confirm.not_done", explanation, isOpen: true };
+        case "not_retryable":
+          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
+        default:
+          return { title: "confirm.in_doubt", explanation, isOpen: false };
+      }
+    }
+    case "no_answer":
+      return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
+    case "unsigned":
+      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
+    case "not_given":
+      return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
+    case "other_address":
+      return { title: "confirm.not_done", explanation: "passkey.other_address", isOpen: false };
+    case "no_passkeys":
+      return { title: "confirm.not_done", explanation: "passkey.none", isOpen: false };
   }
 }
 
-// src/pages.ts
-var pages = { "/": "home" };
-function pageAt(path) {
-  return isPath(path) ? pages[path] : "not_found";
+// src/controls.ts
+var controls = i`
+  /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+     begins with a capital, so titles and buttons are sized to hold theirs. */
+  h1,
+  p,
+  button {
+    overflow-wrap: anywhere;
+  }
+  h1 {
+    margin: 0 0 0.75rem;
+    font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+  p {
+    margin: 0 0 0.75rem;
+    hyphens: auto;
+  }
+  .quiet {
+    color: var(--quiet);
+  }
+  button {
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+    padding: 0.5rem min(1.25rem, 6vw);
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--accent-hover);
+  }
+  h1:focus {
+    outline: none;
+  }
+  button:focus-visible {
+    outline: 0.1875rem solid var(--focus);
+    outline-offset: 0.1875rem;
+  }
+`;
+
+// src/foreign.ts
+var APART = /(\p{RGI_Emoji})|[[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]--[\n]]/gv;
+function piecesOf(value) {
+  const pieces = [];
+  let plain = "";
+  let end = 0;
+  for (const found of value.matchAll(APART)) {
+    plain += value.slice(end, found.index);
+    end = found.index + found[0].length;
+    if (found[1] !== void 0) {
+      plain += found[1];
+      continue;
+    }
+    if (plain !== "") {
+      pieces.push({ shown: plain, isMark: false });
+      plain = "";
+    }
+    const code = found[0].codePointAt(0);
+    pieces.push({ shown: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`, isMark: true });
+  }
+  plain += value.slice(end);
+  return plain === "" ? pieces : [...pieces, { shown: plain, isMark: false }];
 }
-function isPath(path) {
-  return Object.hasOwn(pages, path);
-}
+var ForeignText = class extends Component {
+  static properties = {
+    foreign: { attribute: false }
+  };
+  static styles = i`
+    /* What piles up on a letter ends with the block. */
+    :host {
+      display: block;
+      overflow: hidden;
+      margin: 0 0 0.75rem;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 0.375rem;
+      background: var(--surface);
+      /* A hyphen here would read as one of the text. */
+      hyphens: none;
+      overflow-wrap: anywhere;
+    }
+    bdi {
+      white-space: pre-wrap;
+    }
+    .mark {
+      margin-inline: 0.125rem;
+      padding-inline: 0.25rem;
+      border: 1px solid currentColor;
+      border-radius: 0.25rem;
+      color: var(--accent-text);
+      font-size: 0.8125em;
+      unicode-bidi: isolate;
+    }
+    .quiet {
+      color: var(--quiet);
+    }
+  `;
+  render() {
+    if (this.foreign === void 0) {
+      return A;
+    }
+    const { foreign } = this.foreign;
+    if (foreign === "") {
+      return b2`<span class="quiet">${text("text.empty")}</span>`;
+    }
+    return b2`<bdi>${piecesOf(foreign).map(
+      ({ shown, isMark }) => isMark ? b2`<span class="mark">${text("text.foreign", { words: shown })}</span>` : text("text.foreign", { words: shown })
+    )}</bdi>`;
+  }
+};
+customElements.define("vilicus-foreign-text", ForeignText);
 
 // src/passkey.ts
 async function assertionFor(asked, options = {}) {
@@ -2117,6 +2440,378 @@ async function proveSession() {
   const proof = { token: begun.answer.token, assertion: given.assertion };
   const proven = await change(routes.prove, proof, isSessionState);
   return proven.kind === "no_answer" ? read(routes.session, isSessionState) : proven;
+}
+async function confirmWithPasskey(asked, signal) {
+  const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
+  const given = await assertionFor(asked, { signal });
+  if (signal.aborted) {
+    return null;
+  }
+  if (given.kind !== "given") {
+    return given;
+  }
+  const stepUp = {
+    request_id: asked.request_id,
+    request_hash: base64UrlFromBytes(new Uint8Array(hash)),
+    assertion: given.assertion
+  };
+  const callId = newCallId();
+  const first = await change(routes.stepUp, stepUp, isStepUpResult, callId);
+  if (first.kind !== "no_answer") {
+    return first;
+  }
+  const again = await change(routes.stepUp, stepUp, isStepUpResult, callId);
+  return again.kind === "answered" || again.kind === "refused" && saysWhatBecame(again.error.code) ? again : first;
+}
+var saysWhatBecame = (code) => code === "passkey.changed" || code.startsWith("step_up.") && code !== "step_up.unknown";
+
+// src/confirm.ts
+var Confirm = class extends Component {
+  static properties = {
+    asked: { attribute: false },
+    reading: { state: true },
+    shown: { state: true },
+    trying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+    `
+  ];
+  /** The prompt that `reading` is of. */
+  taken;
+  constructor() {
+    super();
+    this.reading = null;
+    this.shown = waiting;
+    this.trying = null;
+  }
+  willUpdate(changed) {
+    if (!changed.has("asked")) {
+      return;
+    }
+    if (this.trying === null) {
+      this.showAsked();
+    } else {
+      this.trying.abort();
+    }
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.trying?.abort();
+  }
+  /** Has what is asked now on the screen. */
+  showAsked = () => {
+    const { asked } = this;
+    this.taken = asked;
+    const isAsked = asked !== void 0;
+    this.reading = isAsked ? readingOf(asked, this.actionName, (parameters) => this.understand(parameters)) : null;
+    this.shown = isAsked && this.reading === null ? unreadable : waiting;
+  };
+  goOn = async () => {
+    this.showAsked();
+    await this.focusTitle();
+  };
+  async focusTitle() {
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1")?.focus();
+  }
+  ask = async () => {
+    const { reading } = this;
+    if (reading === null || this.trying !== null) {
+      return;
+    }
+    const trying = new AbortController();
+    this.trying = trying;
+    const outcome = await confirmWithPasskey(reading.given, trying.signal);
+    this.trying = null;
+    if (outcome === null) {
+      this.showAsked();
+      return;
+    }
+    this.shown = confirmationView(outcome);
+    await this.focusTitle();
+    if (outcome.kind === "answered") {
+      this.dispatchEvent(new Event("confirmed"));
+    }
+  };
+  render() {
+    const { title, explanation, isOpen } = this.shown;
+    return b2`
+      <div role="status">
+        <h1 tabindex="-1">${text(title)}</h1>
+        <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
+      </div>
+      ${this.reading === null ? A : this.describe(this.reading.what)}
+      ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
+      ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
+    `;
+  }
+};
+
+// src/clock-notice.ts
+var MINUTE_MS = 6e4;
+var HOUR_MS = 60 * MINUTE_MS;
+var DAY_MS = 24 * HOUR_MS;
+var ConfirmClock = class extends Confirm {
+  actionName = "clock.acknowledge_jump";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["suspension", "last_doubt", "now", "own_delay"]);
+    const [now, isOwn] = [field("now"), field("own_delay")];
+    if (typeof now !== "bigint" || typeof isOwn !== "boolean") {
+      throw new RangeError("no time");
+    }
+    return { now: new Date(Number(now)), isOwn };
+  }
+  describe({ now, isOwn }) {
+    return b2`<p>${text("clock.confirm", { when: now })}</p>
+      <p>${text("clock.confirm.goes_on")}</p>
+      ${isOwn ? b2`<p>${text("clock.confirm.own")}</p>` : A}
+      <p>${text("clock.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-clock", ConfirmClock);
+var TICK_MS = 5e3;
+function causeOf({ cause }) {
+  switch (cause) {
+    case "clock_jump":
+      return "clock.cause.clock_jump";
+    case "clock_behind":
+      return "clock.cause.clock_behind";
+    case "delay_disagreement":
+      return "clock.cause.delay_disagreement";
+  }
+}
+function heldOf(kind) {
+  switch (kind) {
+    case "adult_veto":
+      return "clock.held.adult_veto";
+    case "recovery_wait":
+    case "recovery_cap":
+      return "clock.held.recovery_wait";
+    default:
+      return "clock.held.other";
+  }
+}
+var ClockNotice = class extends Component {
+  static properties = {
+    told: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      ul {
+        margin: 0 0 0.75rem;
+        padding-inline-start: 1.25rem;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  next;
+  constructor() {
+    super();
+    this.told = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readIt();
+      }
+    });
+    void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    clearTimeout(this.next);
+    this.gone.abort();
+  }
+  /** Where no answer comes, what is on the screen stays: the next notice has it read again. */
+  async readIt() {
+    const outcome = await readAgain(this.gone.signal, routes.clock, isClockStatus);
+    if (outcome.kind === "answered") {
+      this.told = { answer: outcome.answer, at: performance.now() };
+      this.tick();
+    }
+  }
+  /** Has the times go on for as long as they are shown. */
+  tick = () => {
+    clearTimeout(this.next);
+    if (this.told?.answer.suspended !== void 0 && this.isConnected) {
+      this.requestUpdate();
+      this.next = setTimeout(this.tick, TICK_MS);
+    }
+  };
+  begin = async ({ suspension, last_doubt }) => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(routes.acknowledgeClock, { suspension, last_doubt }, isStepUpPrompt);
+    this.error = null;
+    switch (outcome.kind) {
+      case "answered":
+        this.asked = outcome.answer;
+        break;
+      case "refused":
+        this.error = errorTextKey(outcome.error);
+        await this.readIt();
+        break;
+      case "unsigned":
+        this.error = unsignedTextKey(outcome);
+        break;
+      case "no_answer":
+        this.error = "error.retryable";
+    }
+    this.isTrying = false;
+  };
+  goBack = async () => {
+    this.asked = null;
+    this.error = null;
+    await this.readIt();
+  };
+  render() {
+    if (this.asked !== null) {
+      return b2`<section>
+        <vilicus-confirm-clock .asked=${this.asked}></vilicus-confirm-clock>
+        <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+      </section>`;
+    }
+    const suspended = this.told?.answer.suspended;
+    return b2`
+      <div role="status">
+        ${suspended === void 0 ? A : b2`<h2>${text("clock.title")}</h2>
+              <p>${text(causeOf(suspended))}</p>`}
+      </div>
+      ${this.told === null || suspended === void 0 ? A : this.shown(this.told, suspended)}
+    `;
+  }
+  shown({ answer, at }, suspended) {
+    const now = new Date(new Date(answer.now).getTime() + performance.now() - at);
+    const here = /* @__PURE__ */ new Date();
+    const isApart = Math.abs(now.getTime() - here.getTime()) > MINUTE_MS;
+    return b2`<section>
+      ${suspended.before === void 0 ? A : this.moved(suspended, new Date(suspended.before))}
+      <p>${text("clock.held")}</p>
+      <ul>
+        ${[...new Set(suspended.delays.map(heldOf))].map((held) => b2`<li>${text(held)}</li>`)}
+      </ul>
+      ${suspended.is_own && suspended.may_acknowledge ? b2`<p>${text("clock.own")}</p>` : A}
+      <p><strong>${text("clock.now", { when: now })}</strong></p>
+      <p>${text("clock.here", { when: here })}</p>
+      ${isApart ? b2`<p class="wrong">${text("clock.differ")}</p>` : A}
+      <p>${text("clock.compare")}</p>
+      ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+      ${suspended.may_acknowledge ? b2`<button type="button" ?disabled=${this.isTrying} @click=${() => this.begin(suspended)}>
+            ${text("clock.check")}
+          </button>` : b2`<p>${text("clock.not_yours")}</p>`}
+    </section>`;
+  }
+  /** How long `time` is, in the largest unit of which there are two. */
+  lengthOf(time) {
+    if (time >= 2 * DAY_MS) {
+      return b2`${text("clock.days", { days: Math.round(time / DAY_MS) })}`;
+    }
+    if (time >= 2 * HOUR_MS) {
+      return b2`${text("clock.hours", { hours: Math.round(time / HOUR_MS) })}`;
+    }
+    return b2`${text("clock.minutes", { minutes: Math.round(time / MINUTE_MS) })}`;
+  }
+  /** How the clock moved. How far is said only of what the server measured. */
+  moved({ after, is_measured: isMeasured }, from) {
+    const to = new Date(after);
+    if (!isMeasured) {
+      return b2`<p>${text("clock.before.last", { when: from })} ${text("clock.after", { when: to })}</p>
+        <p>${text("clock.not_measured")}</p>`;
+    }
+    const by = Math.abs(to.getTime() - from.getTime());
+    if (by < MINUTE_MS) {
+      return b2`<p>${text("clock.restored")}</p>`;
+    }
+    return b2`<p>
+      ${text("clock.before", { when: from })} ${text("clock.after", { when: to })} ${this.lengthOf(by)}
+    </p>`;
+  }
+};
+customElements.define("vilicus-clock-notice", ClockNotice);
+
+// src/instance.ts
+var asking = {
+  title: "instance.asking",
+  explanation: "instance.asking.explanation",
+  again: "never"
+};
+var notSetUp = {
+  title: "instance.not_set_up",
+  explanation: "instance.not_set_up.explanation",
+  again: "by_itself"
+};
+var AGAIN_MS = 1e4;
+var SILENCE_MS2 = 500;
+function viewOf(outcome) {
+  if (outcome.kind !== "answered") {
+    return unavailable(outcome);
+  }
+  return outcome.answer.bootstrap_complete ? null : notSetUp;
+}
+function unavailable(outcome) {
+  if (outcome.kind !== "refused") {
+    return {
+      title: "instance.unreachable",
+      explanation: "instance.unreachable.explanation",
+      again: "by_itself"
+    };
+  }
+  const { retry_class } = outcome.error;
+  const explanation = errorTextKey(outcome.error);
+  switch (retry_class) {
+    case "retryable":
+      return { title: "instance.unavailable", explanation, again: "by_itself" };
+    case "not_retryable":
+      return { title: "instance.failed", explanation, again: "never" };
+    default:
+      return { title: "instance.failed", explanation: "error.retryable", again: "on_demand" };
+  }
+}
+
+// src/pages.ts
+var pages = { "/": "home" };
+function pageAt(path) {
+  return isPath(path) ? pages[path] : "not_found";
+}
+function isPath(path) {
+  return Object.hasOwn(pages, path);
 }
 
 // src/session.ts
@@ -3045,7 +3740,10 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.page === "home" ? this.home() : this.notFound()}</main>
+      <main>
+        ${this.instance.offer === "sign_out" ? b2`<vilicus-clock-notice></vilicus-clock-notice>` : A}
+        ${this.page === "home" ? this.home() : this.notFound()}
+      </main>
     `;
   }
   home() {

@@ -123,6 +123,7 @@ impl Core {
         let alerts = self.runtime.block_on(self.db().alerts()).expect("read");
         let expected = Alert::from(AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         });
         alerts
             .iter()
@@ -152,7 +153,10 @@ fn the_state_shows_what_the_operator_decides_on() {
     };
     assert_eq!(core.state(), quiet);
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     // Not a security delay: nobody has to know of it to acknowledge.
     core.start(StartDeadline::RequestExpiry { request: ella() });
     let day = i64::try_from(ADULT_VETO_DELAY.as_millis()).expect("a day");
@@ -179,7 +183,10 @@ fn the_state_shows_what_the_operator_decides_on() {
 #[test]
 fn an_acknowledgement_shows_the_end_the_delay_then_has() {
     let core = Core::new("admin-acknowledge");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.pass(HOUR);
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let suspension = core.state().suspension.expect("the clock jumped");
@@ -207,7 +214,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
     let core = Core::new("admin-another");
     assert_eq!(core.acknowledge(1), Err(AdminRefused::NotSuspended));
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let state = core.state();
     let shown = state.suspension.expect("the clock jumped");
@@ -230,7 +240,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
 #[test]
 fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
     let core = Core::new("admin-moved-again");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let shown = core.state().suspension.expect("the clock jumped");
     let as_shown = AdminRequest::ClockAcknowledge {
@@ -328,7 +341,10 @@ impl Core {
 
     fn suspended(label: &str) -> (Self, Suspension) {
         let core = Self::new(label);
-        core.start(StartDeadline::AdultVeto { change: ella() });
+        core.start(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        });
         core.clocks.move_wall(48 * HOUR_MILLIS);
         let shown = core.state().suspension.expect("the clock jumped");
         core.writer.forget("clock.state");

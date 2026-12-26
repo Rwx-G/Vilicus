@@ -19,6 +19,8 @@ const _: () = assert!(QUESTION.as_secs() < crate::sockets::Limits::CORE.answer.a
 impl Access {
     /// Opens the stream of the session `by` was let into.
     pub(crate) fn open_stream(&self, by: &Admitted) -> Result<OpenedStream, ApiError> {
+        // A stream begins with everything, and has nothing to hear of a jump before it.
+        self.tell_of_the_clock();
         let now = self.now();
         let mut state = self.state();
         let session = state.sessions.look(by.handle, now);
@@ -40,6 +42,7 @@ impl Access {
     /// What there is to tell of the streams `held`: as soon as there is something, and nothing after [`QUESTION`] or
     /// when the Gateway asks again. An end is told at the moment it comes.
     pub(crate) async fn changes(&self, held: &[HeldStream]) -> Vec<StreamNews> {
+        self.tell_of_the_clock();
         let until = Instant::now() + QUESTION;
         let (question, mut woken) = {
             let now = self.now();
@@ -65,6 +68,17 @@ impl Access {
             }
             let left = end.map(|end| Instant::now() + end.saturating_sub(now));
             let _ = timeout_at(left.map_or(until, |left| left.min(until)), woken.changed()).await;
+        }
+    }
+
+    /// Has every page look again once a suspension of the security delays began, changed or ended: each shows it. The
+    /// next question of the Gateway finds that out, so within [`QUESTION`].
+    fn tell_of_the_clock(&self) {
+        let news = self.0.core_db.get().map(|core_db| core_db.clock_news());
+        let mut state = self.state();
+        if let Some(news) = news.filter(|news| *news != state.clock_news) {
+            state.clock_news = news;
+            state.streams.everything_changed();
         }
     }
 

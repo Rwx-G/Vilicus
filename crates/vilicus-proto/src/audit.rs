@@ -227,6 +227,9 @@ pub struct AuditEntry {
     pub parameters: ParametersHash,
     /// The private destination or the audit sink it named or took back, which no other action has.
     pub destination: Option<AuditDestination>,
+    /// For the acknowledgement of a clock jump by an adult, whether a delay that was held up is for a change of their
+    /// own.
+    pub own_delay: Option<bool>,
     /// The taint it was decided under.
     pub taint: Taint,
     /// How it ended.
@@ -270,6 +273,9 @@ impl Wire for AuditEntry {
         if let Some(destination) = &self.destination {
             fields.push(("destination", destination.to_cbor()));
         }
+        if let Some(own_delay) = self.own_delay {
+            fields.push(("own_delay", own_delay.to_cbor()));
+        }
         wire::record(fields)
     }
 
@@ -288,6 +294,7 @@ impl Wire for AuditEntry {
             identifiers: fields.required("identifiers")?,
             parameters: fields.required("parameters")?,
             destination: fields.optional("destination")?,
+            own_delay: fields.optional("own_delay")?,
             taint: fields.required("taint")?,
             outcome: fields.required("outcome")?,
         };
@@ -879,6 +886,7 @@ mod tests {
             identifiers: AuditIdentifiers::new(vec![id(6), id(7)]).expect("two"),
             parameters: ParametersHash([0xab; SHA256_LEN]),
             destination: Some(destination("fd00::/8")),
+            own_delay: Some(true),
             taint: Taint::External,
             outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
         }
@@ -952,6 +960,7 @@ mod tests {
             capability_token: None,
             identifiers: AuditIdentifiers::default(),
             destination: None,
+            own_delay: None,
             ..entry()
         };
         for one in [entry(), bare] {
@@ -1092,6 +1101,7 @@ mod tests {
             "identifiers",
             "parameters",
             "destination",
+            "own_delay",
             "taint",
             "outcome",
         ];
@@ -1108,6 +1118,7 @@ mod tests {
             ("action", Cbor::from("Buy a present")),
             ("identifiers", Cbor::Array(vec![Cbor::from("a present")])),
             ("destination", Cbor::from("a present")),
+            ("own_delay", Cbor::from("a present")),
             ("outcome", wire::tagged("refused", Cbor::from("Not today"))),
             ("outcome", wire::tagged("done", Cbor::from("a.b"))),
         ] {

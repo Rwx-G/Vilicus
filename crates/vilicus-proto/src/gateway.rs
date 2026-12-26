@@ -11,10 +11,11 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations, NewName, ReachedName,
-    SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupState, SinkStatus,
-    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, base64url, from_base64url,
+    CertificateFinding, ClockStatus, ClockToAcknowledge, DestinationToName, DestinationToRemove,
+    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
+    NewName, ReachedName, SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupState,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, base64url,
+    from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -130,6 +131,10 @@ pub enum SessionRequest {
     SetAuditSink(SinkToSet),
     /// The removal of it, which waits in the same way.
     RemoveAuditSink(SinkToRemove),
+    /// Whether the clock is trusted, for an adult.
+    Clock,
+    /// Asks to confirm that a clock jump is acknowledged.
+    AcknowledgeClock(ClockToAcknowledge),
 }
 
 impl RequestBody for SessionRequest {
@@ -141,6 +146,7 @@ impl RequestBody for SessionRequest {
             | Self::ProofChallenge
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
+            | Self::Clock
             | Self::AuditSink => false,
             Self::Prove(_)
             | Self::Logout(_)
@@ -148,6 +154,7 @@ impl RequestBody for SessionRequest {
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
             | Self::SetAuditSink(_)
+            | Self::AcknowledgeClock(_)
             | Self::RemoveAuditSink(_) => true,
         }
     }
@@ -170,6 +177,8 @@ impl Wire for SessionRequest {
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
+            Self::Clock => Cbor::from("clock"),
+            Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
         }
     }
 
@@ -194,6 +203,10 @@ impl Wire for SessionRequest {
             }
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
+            "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
+            "acknowledge_clock" => {
+                ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
+            }
             "remove_audit_sink" => {
                 SinkToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveAuditSink)
             }
@@ -533,6 +546,8 @@ pub enum GatewayReply {
     PrivateDestinations(NamedDestinations),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
+    /// To [`SessionRequest::Clock`].
+    Clock(ClockStatus),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -629,6 +644,7 @@ impl GatewayReply {
             | Self::StepUp(_)
             | Self::PrivateDestinations(_)
             | Self::AuditSink(_)
+            | Self::Clock(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -661,6 +677,7 @@ impl Wire for GatewayReply {
                 wire::tagged("private_destinations", named.to_cbor())
             }
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
+            Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -692,6 +709,7 @@ impl Wire for GatewayReply {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
+            "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -885,7 +903,11 @@ impl Wire for TemporaryCertificate {
 mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
-    use crate::client::{Changed, ChangedRecord, NamedDestination, SetupName, SinkInForce, sample};
+    use vilicus_types::{DeadlineKind, SuspensionCause};
+
+    use crate::client::{
+        Changed, ChangedRecord, DelaysSuspended, NamedDestination, SetupName, SinkInForce, sample,
+    };
     use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
@@ -967,6 +989,8 @@ mod tests {
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::AuditSink,
+            SessionRequest::Clock,
+            SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
             SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
@@ -999,6 +1023,7 @@ mod tests {
                     | SessionRequest::ProofChallenge
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
+                    | SessionRequest::Clock
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
@@ -1006,6 +1031,7 @@ mod tests {
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
+                    | SessionRequest::AcknowledgeClock(_)
                     | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
@@ -1205,6 +1231,25 @@ mod tests {
                 }],
             }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::Clock(ClockStatus {
+                now: UtcMillis::UNIX_EPOCH,
+                suspended: None,
+            }),
+            GatewayReply::Clock(ClockStatus {
+                now: UtcMillis::UNIX_EPOCH,
+                suspended: Some(DelaysSuspended {
+                    suspension: 1,
+                    last_doubt: 1 << 62,
+                    cause: SuspensionCause::ClockJump,
+                    since: UtcMillis::UNIX_EPOCH,
+                    before: Some(UtcMillis::UNIX_EPOCH),
+                    after: UtcMillis::UNIX_EPOCH,
+                    is_measured: true,
+                    delays: DeadlineKind::ALL.to_vec(),
+                    is_own: true,
+                    may_acknowledge: false,
+                }),
+            }),
             GatewayReply::AuditSink(SinkStatus {
                 sink: Some(SinkInForce {
                     host: "sink.example.org".to_owned(),

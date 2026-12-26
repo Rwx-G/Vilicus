@@ -7,10 +7,11 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, ClientJson, DestinationToName, DestinationToRemove, DeviceNonce,
-    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
-    NewName, ReachedName, SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupState,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, to_json,
+    ApiError, Call, Changed, ClientJson, ClockStatus, ClockToAcknowledge, DestinationToName,
+    DestinationToRemove, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
+    LoginChallenge, LogoutScope, NamedDestinations, NewName, ReachedName, SessionId, SessionProof,
+    SessionState, SetupCode, SetupMark, SetupState, SinkStatus, SinkToRemove, SinkToSet, StepUp,
+    StepUpPrompt, StepUpResult, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -698,6 +699,25 @@ client_routes! {
         scope: in_session,
         changes: SinkToRemove => SessionRequest::RemoveAuditSink,
         sample: crate::client::sample::sink_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Whether the server trusts its clock, or an adult has to look at it.
+    clock {
+        method: Get,
+        path: "clock",
+        scope: in_session,
+        reads: SessionRequest::Clock,
+        answer: Clock(ClockStatus),
+    }
+
+    /// Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it.
+    acknowledgeClock {
+        method: Post,
+        path: "clock/acknowledge",
+        scope: in_session,
+        changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
+        sample: crate::client::sample::clock_to_acknowledge(),
         answer: ToConfirm(StepUpPrompt),
     }
 

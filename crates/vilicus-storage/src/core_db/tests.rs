@@ -298,6 +298,7 @@ fn veto(last: u8) -> NewDeadline {
         duration: 500,
         wall_deadline: at(1_500),
         uptime_start: 10,
+        gained_by: Some(subject(last + 1)),
     }
 }
 

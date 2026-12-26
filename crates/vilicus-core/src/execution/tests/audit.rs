@@ -199,7 +199,10 @@ impl Core {
             }
             Kind::ClockAcknowledge => {
                 let core_db = self.instance.execution.core_db_opening();
-                let veto = StartDeadline::AdultVeto { change: ella() };
+                let veto = StartDeadline::AdultVeto {
+                    change: ella(),
+                    by: ella(),
+                };
                 let started = core_db.get().expect("open").start_deadline(veto);
                 self.wait(started).expect("started");
                 self.clocks.move_wall(48 * 60 * 60 * 1000);
@@ -506,6 +509,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
         parameters: hash_of(entry.id, &parameters),
         destination: None,
+        own_delay: None,
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };

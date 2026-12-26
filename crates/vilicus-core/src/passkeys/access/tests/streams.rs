@@ -476,3 +476,41 @@ fn a_question_holds_nobody_up() {
     let _question = core.wait_for_news(&asked);
     assert_eq!(core.trail.actions().count(), 0);
 }
+
+/// Story 11.9: every page reads again once a suspension of the security delays began, changed or ended, and not for a
+/// jump that changed nothing twice.
+#[test]
+fn every_page_is_told_of_a_clock_jump() {
+    let core = Core::new("stream-clock");
+    let (of_ella, of_noe) = (core.register(ella(), 1), core.register(noe(), 2));
+    let mut pages = [&of_ella, &of_noe].map(|soft| core.page(soft));
+    let streams = pages
+        .each_mut()
+        .map(|page| core.stream(page).expect("opened"));
+    let db = core.core_db.get().expect("open");
+    let by = noe();
+    let veto = crate::deadlines::StartDeadline::AdultVeto { change: by, by };
+    core.wait(db.start_deadline(veto)).expect("started");
+    let holding = |told| streams.map(|stream| held(stream, told));
+    drop(core.wait_for_news(&holding(0)));
+    for number in 1..=2 {
+        core.clocks.move_wall(60 * 60 * 1000);
+        core.wait(db.clock_state()).expect("read");
+        let news = streams.map(|stream| everything(stream, number));
+        assert_eq!(core.told(&holding(number - 1)), news);
+        drop(core.wait_for_news(&holding(number)));
+    }
+    let shown = core.wait(db.clock_state()).expect("read");
+    let id = shown.suspension.expect("it lasts").id;
+    let done = core.wait(db.acknowledge_as_adult(id, shown.last_doubt, ella(), false));
+    done.expect("acknowledged");
+    let news = streams.map(|stream| everything(stream, 3));
+    assert_eq!(core.told(&holding(2)), news);
+    drop(core.wait_for_news(&holding(3)));
+
+    // A stream that is opened after a jump begins with everything, and hears nothing of it again.
+    core.clocks.move_wall(60 * 60 * 1000);
+    core.wait(db.clock_state()).expect("read");
+    let late = core.stream(&mut core.page(&of_ella)).expect("opened");
+    drop(core.wait_for_news(&[held(late, 0)]));
+}

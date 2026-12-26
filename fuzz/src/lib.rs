@@ -33,12 +33,13 @@ use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord};
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination, NamedDestinations,
-    NewName, PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate, SessionId, SessionProof,
-    SessionState, SetupCode, SetupMark, SetupName, SetupState, SinkInForce, SinkStatus,
-    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, from_json, read_signed, to_json,
+    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, ClockStatus,
+    ClockToAcknowledge, DelaysSuspended, DestinationToName, DestinationToRemove, DeviceNonce,
+    DeviceProof, ExternalLink, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge,
+    LogoutScope, Method, NamedDestination, NamedDestinations, NewName, PasskeyAssertion, ROUTES,
+    ReachedName, ReadyCertificate, SessionId, SessionProof, SessionState, SetupCode, SetupMark,
+    SetupName, SetupState, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1045,6 +1046,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::destination_to_remove())),
             to_json(&call_of(sample::sink_to_set())),
             to_json(&call_of(sample::sink_to_remove())),
+            to_json(&call_of(sample::clock_to_acknowledge())),
             to_json(&call_of(sample::session_proof())),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
@@ -1091,6 +1093,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<DestinationToRemove>>(data);
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
+    json_as::<Call<ClockToAcknowledge>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1379,6 +1382,9 @@ closed_types!(
     SinkToRemove,
     SinkInForce,
     SinkStatus,
+    ClockToAcknowledge,
+    DelaysSuspended,
+    ClockStatus,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1513,6 +1519,7 @@ mod tests {
             read::<Call<DestinationToRemove>>(&seeds),
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
+            read::<Call<ClockToAcknowledge>>(&seeds),
         ];
         assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
         for (at, seed) in seeds.iter().enumerate() {

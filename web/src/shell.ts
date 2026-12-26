@@ -14,6 +14,7 @@ import {
   readAgain,
 } from "./api/request.ts";
 import { followChanges, whenChanged } from "./changes.ts";
+import "./clock-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
@@ -332,7 +333,10 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.page === "home" ? this.home() : this.notFound()}</main>
+      <main>
+        ${this.instance.offer === "sign_out" ? html`<vilicus-clock-notice></vilicus-clock-notice>` : nothing}
+        ${this.page === "home" ? this.home() : this.notFound()}
+      </main>
     `;
   }
 

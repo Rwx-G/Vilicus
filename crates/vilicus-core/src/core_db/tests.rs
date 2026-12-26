@@ -137,10 +137,10 @@ impl Core {
     }
 
     fn veto(&self) -> DeadlineId {
-        self.wait(
-            self.db
-                .start_deadline(StartDeadline::AdultVeto { change: ella() }),
-        )
+        self.wait(self.db.start_deadline(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        }))
         .expect("started")
     }
 
@@ -224,10 +224,10 @@ fn a_deadline_is_cancelled_before_its_end_and_settled_after() {
     let core = Core::new("core-deadline", BesideNewCoreDb::NewWrappers);
     let veto = core.veto();
     assert!(matches!(
-        core.wait(
-            core.db
-                .start_deadline(StartDeadline::AdultVeto { change: ella() })
-        ),
+        core.wait(core.db.start_deadline(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella()
+        })),
         Err(CoreDbError::DeadlineExists)
     ));
     assert!(matches!(
@@ -393,7 +393,10 @@ pub(in crate::core_db) fn keeper_on_a_disk(label: &str, clocks: &Arc<SetClocks>)
 fn a_disagreement_that_cannot_be_written_suspends() {
     let clocks = Arc::new(SetClocks::at(noon()));
     let (mut keeper, seal, suspended) = Doubting::keeper("core-disagree-full", &clocks);
-    let change = StartDeadline::AdultVeto { change: ella() };
+    let change = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     keeper.start_deadline(change).expect("started");
     clocks.restart_after(vilicus_types::DELAY_DISAGREEMENT_THRESHOLD - Duration::from_secs(1));
     let row = keeper
@@ -703,7 +706,10 @@ fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     }
     core.alerts.raise(faulted());
     core.db.tick();
-    let veto = StartDeadline::AdultVeto { change: ella() };
+    let veto = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     let refused = core.wait(core.db.start_deadline(veto));
     assert!(matches!(refused, Err(CoreDbError::Busy)));
     assert_eq!(core.alerts.raised(), [faulted().into()]);
@@ -727,7 +733,10 @@ fn an_operation_that_was_not_begun_in_time_never_runs() {
     });
     assert!(queue.try_send(blocking).is_ok());
     has_started.recv().expect("it runs");
-    let veto = StartDeadline::AdultVeto { change: ella() };
+    let veto = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     let refused = core.wait(core.db.start_deadline(veto));
     assert!(matches!(refused, Err(CoreDbError::Busy)));
     drop((release, queue));

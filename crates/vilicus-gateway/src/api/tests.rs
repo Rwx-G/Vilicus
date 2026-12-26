@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, BY_ITSELF, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope,
-    Made, Method as RouteMethod, NamedDestinations, SessionId, SetupCode, SetupMark, SetupState,
-    SinkStatus, StepUpPrompt, StepUpResult,
+    Asked, BY_ITSELF, Changed, ClockStatus, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
+    LogoutScope, Made, Method as RouteMethod, NamedDestinations, SessionId, SetupCode, SetupMark,
+    SetupState, SinkStatus, StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -645,6 +645,10 @@ fn a_reply_to_another_request_is_none() {
             destinations: Vec::new(),
         }),
         GatewayReply::AuditSink(SinkStatus { sink: None }),
+        GatewayReply::Clock(ClockStatus {
+            now: vilicus_types::UtcMillis::UNIX_EPOCH,
+            suspended: None,
+        }),
         // Of several routes, which ask for the confirmation of what they were given.
         GatewayReply::ToConfirm(StepUpPrompt {
             request_id: ByteString(Vec::new()),

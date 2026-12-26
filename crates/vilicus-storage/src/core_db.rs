@@ -128,6 +128,7 @@ const SCHEMA: &str = "
         duration INTEGER NOT NULL CHECK (duration > 0),
         wall_deadline INTEGER NOT NULL,
         uptime_start INTEGER NOT NULL CHECK (uptime_start >= 0),
+        gained_by BLOB CHECK (length(gained_by) = 16),
         is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1))
     ) STRICT;
     CREATE TABLE suspensions (
@@ -374,6 +375,8 @@ pub struct NewDeadline {
     pub wall_deadline: UtcMillis,
     /// The uptime of [`ClockRow`] it started at: what has accumulated since is its own.
     pub uptime_start: u64,
+    /// The member who gets what the delay holds back, where there is one.
+    pub gained_by: Option<Id>,
 }
 
 /// A stored deadline.
@@ -1041,6 +1044,8 @@ fn recipient_of(bytes: Vec<u8>, otherwise: impl Fn() -> Error) -> Result<AlertRe
 
 fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
     let column = |column| malformed("deadlines", column);
+    let gained_by: Option<Vec<u8>> = row.get(6)?;
+    let gained_by = gained_by.map(|member| id_of(member, || column("gained_by")));
     Ok(DeadlineRow {
         id: DeadlineId(row.get(0)?),
         deadline: NewDeadline {
@@ -1054,8 +1059,9 @@ fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
             duration: unsigned(row.get(3)?, column("duration"))?,
             wall_deadline: instant(row.get(4)?, column("wall_deadline"))?,
             uptime_start: unsigned(row.get(5)?, column("uptime_start"))?,
+            gained_by: gained_by.transpose()?,
         },
-        is_over: row.get(6)?,
+        is_over: row.get(7)?,
     })
 }
 
@@ -1755,7 +1761,7 @@ impl CoreTables<'_> {
     /// Every deadline, by id.
     pub fn deadlines(&self) -> Result<Vec<DeadlineRow>> {
         self.rows(
-            "SELECT id, kind, subject, duration, wall_deadline, uptime_start, is_over \
+            "SELECT id, kind, subject, duration, wall_deadline, uptime_start, gained_by, is_over \
              FROM deadlines ORDER BY id",
             [],
             deadline_of,
@@ -1771,8 +1777,8 @@ impl CoreTables<'_> {
             return Ok(None);
         }
         self.change_one(
-            "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start, gained_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 deadline.kind.as_str(),
                 deadline.subject.to_bytes(),
@@ -1782,6 +1788,7 @@ impl CoreTables<'_> {
                     deadline.uptime_start,
                     malformed("deadlines", "uptime_start")
                 )?,
+                deadline.gained_by.map(|member| member.to_bytes()),
             ],
         )?;
         Ok(Some(DeadlineId(self.0.last_insert_rowid())))

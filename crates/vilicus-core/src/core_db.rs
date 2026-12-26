@@ -27,7 +27,7 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -59,6 +59,7 @@ use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 use crate::push::{self, Push, Reached, Sent};
+use crate::suspension::Part;
 
 mod opening;
 mod spool;
@@ -342,6 +343,8 @@ pub enum CoreDbError {
     /// The clocks came in doubt again, or the Core was restarted, since the state that was to be
     /// acknowledged.
     DoubtedAgain,
+    /// Their account is being recovered, or is of no adult, or what they were shown of their own delays has changed.
+    NotTheirs,
     /// No loss of the audit log waits to be acknowledged.
     NothingLost,
     /// The audit log lost entries again since the loss that was to be acknowledged was shown, and the Core does not
@@ -371,6 +374,7 @@ impl fmt::Display for CoreDbError {
             Self::DoubtedAgain => {
                 "the clocks came in doubt again, or the Core was restarted, since they were shown"
             }
+            Self::NotTheirs => "it is not theirs to acknowledge as it was shown",
             Self::NothingLost => "no loss of the audit log waits to be acknowledged",
             Self::LostAgain => "the audit log lost entries again since its loss was shown",
             Self::Delivery(refused) => {
@@ -732,6 +736,7 @@ struct Keeper {
     clocks: Arc<dyn Clocks>,
     alerts: Arc<Alerts>,
     suspended: Arc<AtomicBool>,
+    clock_news: Arc<AtomicU64>,
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
     spool: Spool,
@@ -774,6 +779,7 @@ impl Keeper {
             clocks,
             alerts,
             suspended,
+            clock_news: Arc::default(),
             is_failing: false,
             spool,
             audit_end: AuditEnd::default(),
@@ -822,6 +828,9 @@ impl Keeper {
         })?;
         self.time.committed(turn);
         self.suspended.store(turn.suspended, Ordering::SeqCst);
+        if turn.doubt.is_some() {
+            self.clock_news.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(alert) = turn.alert() {
             log::line(format_args!("{alert}"));
         }
@@ -867,24 +876,26 @@ impl Keeper {
         id: SuspensionId,
         last_doubt: u64,
         by: Acknowledger,
-        owed: &OwedEntry,
+        is_own: bool,
+        with: impl FnOnce(&CoreTables<'_>) -> Result<(), CoreDbError>,
     ) -> Result<(), CoreDbError> {
         // A doubt nobody was told of is written first. The clocks are acknowledged as this turn read them:
         // a movement after it is a doubt of its own.
         let now = self.try_turn(false)?;
         let Self { store, time, .. } = self;
         store.transaction(|tables| {
-            if !time.acknowledge(tables, now, id, by)? {
+            if !time.acknowledge(tables, now, id, by, is_own)? {
                 return Err(CoreDbError::NotSuspended);
             }
             if time.last_doubt() != last_doubt {
                 return Err(CoreDbError::DoubtedAgain);
             }
-            Ok(keep_entry(tables, owed)?)
+            with(tables)
         })?;
         self.time.acknowledged(now);
         self.suspended.store(false, Ordering::SeqCst);
-        let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+        self.clock_news.fetch_add(1, Ordering::SeqCst);
+        let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by, is_own });
         log::line(format_args!("{alert}"));
         Ok(())
     }
@@ -1080,6 +1091,7 @@ pub struct CoreDb {
     /// Held from the intent of a write of `wrappers.db` to its end, and by a cross-check.
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
+    clock_news: Arc<AtomicU64>,
     audit_end: AuditEnd,
     sink_seal: Seal,
 }
@@ -1115,6 +1127,7 @@ impl CoreDb {
         let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
         let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
         let audit_end = keeper.audit_end.clone();
+        let clock_news = Arc::clone(&keeper.clock_news);
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         threads
             .spawn("core-db".to_owned(), move || {
@@ -1145,6 +1158,7 @@ impl CoreDb {
             begun_within,
             wrapper_writes: Arc::default(),
             suspended,
+            clock_news,
             audit_end,
             sink_seal,
         })
@@ -1280,8 +1294,7 @@ impl CoreDb {
 
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
     /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt, or the Core was restarted, since. The caller has
-    /// checked who that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
-    /// the administration socket (Story 5.6). No delay ends earlier for it
+    /// checked who that is: root on the administration socket (Story 5.6). No delay ends earlier for it
     /// ([`deadlines`](crate::deadlines)). It gives every deadline as it then stands; `None` when they
     /// could not be read, which takes nothing back. `owed`, the audit entry that says it was done, is kept
     /// with it: the caller has it recorded, then says so ([`entry_recorded`](Self::entry_recorded)).
@@ -1293,10 +1306,71 @@ impl CoreDb {
         owed: OwedEntry,
     ) -> Result<Option<Vec<Deadline>>, CoreDbError> {
         self.run(move |keeper| {
-            keeper.acknowledge(id, last_doubt, by, &owed)?;
+            keeper.acknowledge(id, last_doubt, by, false, |tables| {
+                Ok(keep_entry(tables, &owed)?)
+            })?;
             Ok(keeper.deadlines().ok())
         })
         .await
+    }
+
+    /// The same for the adult `member`, who confirmed it with a step-up that has an entry of its own. They were shown
+    /// whether one of the delays `is_own`: refused when that, or whether they may, is another by then.
+    pub(crate) async fn acknowledge_as_adult(
+        &self,
+        id: SuspensionId,
+        last_doubt: u64,
+        member: Id,
+        is_own: bool,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let by = Acknowledger::Adult(member);
+            keeper.acknowledge(id, last_doubt, by, is_own, |tables| {
+                let part = Part::of(tables, member)?;
+                if part
+                    == (Part {
+                        may_acknowledge: true,
+                        is_own,
+                    })
+                {
+                    Ok(())
+                } else {
+                    Err(CoreDbError::NotTheirs)
+                }
+            })
+        })
+        .await
+    }
+
+    /// The clocks as they stand now, and what `member` has to do with a suspension.
+    pub(crate) async fn clock_state_for(
+        &self,
+        member: Id,
+    ) -> Result<(ClockState, Part), CoreDbError> {
+        self.run(move |keeper| {
+            let state = keeper.clock_state()?;
+            let part = keeper
+                .store
+                .transaction(|tables| Part::of(tables, member))?;
+            Ok((state, part))
+        })
+        .await
+    }
+
+    /// The wall clock of the host moves by `millis`, as this Core sees it, for the tests that cannot set that of theirs.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn move_wall_for_tests(&self, millis: i64) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let from = Arc::clone(&keeper.clocks);
+            keeper.clocks = Arc::new(crate::clock::testing::Moved { from, millis });
+            Ok(())
+        })
+        .await
+    }
+
+    /// A number that is another once a suspension began, changed or ended while this Core runs.
+    pub(crate) fn clock_news(&self) -> u64 {
+        self.clock_news.load(Ordering::SeqCst)
     }
 
     /// The audit entries of the changes made here that the audit log is not known to have, the oldest first,

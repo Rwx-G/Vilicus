@@ -45,10 +45,14 @@ export function filesFrom(api, entry) {
   return [...files];
 }
 
-/** What a bundler leaves out: an import, and what is only declared. */
-const isErased = ({ kind, modifiers }) =>
-  kind === SyntaxKind.ImportDeclaration ||
-  (modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) ?? false);
+/** What a bundler leaves out: an import, and what is only declared, as an abstract member of a class is. */
+const isErased = ({ kind, modifiers }) => {
+  const has = (word) => modifiers?.some((modifier) => modifier.kind === word) ?? false;
+  const isMember = kind === SyntaxKind.PropertyDeclaration || kind === SyntaxKind.MethodDeclaration;
+  return (
+    kind === SyntaxKind.ImportDeclaration || has(SyntaxKind.DeclareKeyword) || (isMember && has(SyntaxKind.AbstractKeyword))
+  );
+};
 
 /** How often each name, text and number is in `source`. A bundler gives a name that is taken a number at its end. */
 export function wordsOf(api, path, source, into = new Map()) {

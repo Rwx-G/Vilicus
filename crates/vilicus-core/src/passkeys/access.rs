@@ -224,6 +224,8 @@ struct State {
     requests: Requests,
     tickets: Tickets,
     streams: Streams,
+    /// The [news](CoreDb::clock_news) of the clock that the streams were told of.
+    clock_news: u64,
     registering: VecDeque<Begun>,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
@@ -428,6 +430,7 @@ impl Access {
                 requests: Requests::default(),
                 tickets: Tickets::default(),
                 streams: Streams::default(),
+                clock_news: 0,
                 registering: VecDeque::new(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),

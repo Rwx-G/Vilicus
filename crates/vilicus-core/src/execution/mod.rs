@@ -27,7 +27,8 @@ use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::Instant;
@@ -108,7 +109,11 @@ pub struct Execution {
     core_db: Arc<Opening>,
     trail: Trail,
     threads: Threads,
+    last: Mutex<Option<LastWork>>,
 }
+
+/// What is done at the end of the Core, once its last audit entries were sent.
+type LastWork = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 impl fmt::Debug for Execution {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -166,6 +171,7 @@ impl Execution {
             states,
             latencies: Arc::new(ActionLatencies::default()),
             threads,
+            last: Mutex::default(),
         };
         Ok((runtime, execution))
     }
@@ -221,6 +227,11 @@ impl Execution {
     /// Has the audit entries `core.db` holds sent for as long as the Core runs.
     pub(crate) fn send_core_entries(&self) {
         self.runtime.spawn(self.trail.clone().send_core_entries());
+    }
+
+    /// Has `work` done at the end, once the last audit entries were sent, if there is time.
+    pub(crate) fn do_last(&self, work: impl Future<Output = ()> + Send + 'static) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::pin(work));
     }
 
     /// `core.db`, when it is open.

@@ -4,11 +4,11 @@ use std::sync::atomic::Ordering;
 
 use vilicus_proto::health::{
     ChainCheck, ChainResult, EgressHealth, EntryState, InstanceHealth, KeptHealth, MemberHealth,
-    PartitionKind, Unreached,
+    PartitionKind, SinkHealth, Unreached,
 };
 use vilicus_storage::{
-    AdministratorRow, AlertRecipient, AuditCheckRow, AuditLossRow, AuditWatchRow, CoreTables,
-    create_core,
+    AdministratorRow, AlertRecipient, AuditCheckRow, AuditDifferenceRow, AuditLossRow,
+    AuditSinkRow, AuditWatchRow, CoreTables, create_core,
 };
 use vilicus_types::{AvailabilityState, ModuleName, Partition, TimeZoneName};
 
@@ -181,6 +181,8 @@ fn what_waits_in_core_db_is_told() {
         is_log_replaced: false,
         check: None,
         is_check_late: false,
+        not_as_sent: None,
+        audit_sink: None,
         unreached: Vec::new(),
         certificate_ends: None,
         is_gateway_shut: false,
@@ -258,6 +260,47 @@ fn what_waits_in_core_db_is_told() {
     };
     assert_eq!(checked.check, Some(expected));
 
+    // Of the sink no address and no path, which the type has no place for.
+    let sink = |taken, failing_since| AuditSinkRow {
+        host: "sink.example.org".to_owned(),
+        port: 443,
+        path: "/a".to_owned(),
+        set_at: noon(),
+        taken,
+        failing_since,
+        is_told: failing_since.is_some(),
+    };
+    let sent = told(&|on| {
+        on.set_audit_difference(&AuditDifferenceRow {
+            found_at: noon(),
+            log: ella(),
+            sequence: 4,
+        })?;
+        on.set_audit_sink(&sink(Some((ella(), noon())), None))
+    });
+    let difference = SinkDifference {
+        log: ella(),
+        sequence: 4,
+        found_at: noon(),
+    };
+    assert_eq!(sent.not_as_sent, Some(difference));
+    assert_eq!(sent.check, checked.check, "it is beside the check");
+    let taking = SinkHealth {
+        set_at: noon(),
+        taken_at: Some(noon()),
+        failing_since: None,
+        is_told: false,
+    };
+    assert_eq!(sent.audit_sink, Some(taking));
+    let away = SinkHealth {
+        taken_at: None,
+        failing_since: Some(ends),
+        is_told: true,
+        ..taking
+    };
+    let sent = told(&|on| on.set_audit_sink(&sink(None, Some(ends))));
+    assert_eq!(sent.audit_sink, Some(away));
+
     // The administrator had a destination, and has none that works.
     let unreached = told(&|on| {
         assert!(on.insert_administrator(&AdministratorRow {
@@ -268,6 +311,10 @@ fn what_waits_in_core_db_is_told() {
             backup_key: None,
             recovered_at: None,
             replacing_at: None,
+            check_passed_over_at: None,
+            destination_again_at: None,
+            sign_in_due_at: None,
+            sign_in_passed_over_at: None,
         })?);
         on.set_destination_confirmed(noon())
     });

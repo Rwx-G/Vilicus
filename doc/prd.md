@@ -648,10 +648,10 @@ Every action, tool call, refusal, CLI command and authentication event is append
 
 #### FR-32: Anchoring without native devices [V0.1]
 
-The instance admin can configure a remote sink that receives the current head hash on a fixed interval and at shutdown, whether or not anything was audited (architecture spine AD-17), so the sink does not learn when the household is active. Each delivery is an HTTPS POST of a CBOR record carrying the head hash, its sequence number, and the latest backup sequence number and manifest hash (DC-61). The head hash is also shown to members, for information only.
+The instance admin can configure a remote sink that receives where the audit log ends on a fixed interval and at shutdown, whether or not anything was audited (architecture spine AD-17). Each delivery is an HTTPS POST of a CBOR record of one length. It carries the latest backup sequence number and manifest hash (DC-61) in clear, and the head hash and its sequence number sealed under a key of the instance: a sequence number in clear would tell the sink when the household is active (D192). The head hash is also shown to members, for information only.
 
 **Consequences (testable):**
-- Against root, tampering is detected for entries older than the last head hash sent.
+- Against root, tampering is detected for entries older than the last head hash sent. `vilicus audit compare-sink` compares the log with a copy of the file of the sink.
 - A restore from backup compares the restored chain with the last head hash recorded by the remote sink and reports a mismatch (FR-53).
 - Configuring or changing the remote sink notifies every adult on the out-of-browser notification channel.
 - The README security claim is reworded to what V0.1 provides: tampering is detected against an attacker without root; against root, only when a remote sink is configured.

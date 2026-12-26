@@ -55,6 +55,7 @@ So that my personal partition and the household partition exist from day one and
 
 **Dependencies:**
 - Story 8.4 (the wizard offers the first member enrollment after the instance admin exists: `SetupStep::FirstMember` tells the session of the admin so, and the page "Vilicus is set up" is where the offer goes)
+- Story 11.6 (the page `/audit-sink`, and `/private-destinations` of Story 11.7: `web/src/shell.ts` knows the instance admin by that same step of the setup. Once it ends, the session has to say in another way who the instance admin is, or nobody gets to the two pages any more)
 - Story 4.5 (recovery secret format and recovery KEK)
 - Story 4.7 (member public key authentication, first-member case)
 - Story 7.7 (device key and signed requests)

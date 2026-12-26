@@ -2,7 +2,13 @@
  * The pages of the client. The build gives their paths to the Gateway, which answers each with the one HTML
  * document (`web/build.mjs`); that document then shows the page of its path.
  */
-export const pages = { "/": "home", "/admin-recovery": "admin_recovery" } as const satisfies Record<`/${string}`, string>;
+export const pages = {
+  "/": "home",
+  "/admin-recovery": "admin_recovery",
+  "/check": "check",
+  "/private-destinations": "private_destinations",
+  "/audit-sink": "audit_sink",
+} as const satisfies Record<`/${string}`, string>;
 
 export type Page = (typeof pages)[keyof typeof pages] | "not_found";
 

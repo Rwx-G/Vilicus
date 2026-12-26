@@ -92,6 +92,7 @@ const INSTANCE_KEYS: &[Role] = &[
     Role::CoreRowsKey,
     Role::AuditParametersKey,
     Role::AuditSpoolKey,
+    Role::AuditSinkKey,
     Role::SetupCertificateKey,
     Role::LoginChallengeKey,
 ];

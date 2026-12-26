@@ -185,8 +185,8 @@ command = 'bash ../files/ci/gates/bootstrap.sh'
 # Story 8.4. Its browser and its passkey are software; those of web/browser are real.
 [gate.package-setup-makes-the-administrator]
 target = "package"
-timeout = 420
-checks = "an installed instance is set up as an operator does it, from the code to the backup secret: the first passkey and the key of the browser end the bootstrap for good; the admin recovery code is on the terminal of root alone, after a new start of the Gateway and the number of the browser, and one that was cut short counts for nothing; a test notification goes through the egress proxy to a push server at home, once the administrator named it, and its reference confirms it; the administrator and root replace the admin recovery code together; with it alone root brings back an administrator who lost the passkey, whose former passkey is over and whose new one can do nothing before root checked it; no secret is in the journal or in a file; the administrator signs in again after a restart"
+timeout = 600
+checks = "an installed instance is set up as an operator does it, from the code to the backup secret: the first passkey and the key of the browser end the bootstrap for good; the admin recovery code is on the terminal of root alone, after a new start of the Gateway and the number of the browser, and one that was cut short counts for nothing; a test notification goes through the egress proxy to a push server at home, once the administrator named it, and its reference confirms it; the administrator and root replace the admin recovery code together; with it alone root brings back an administrator who lost the passkey, whose former passkey is over and whose new one can do nothing before root checked it; no secret is in the journal or in a file; the administrator signs in again after a restart; a remote audit sink at home is set, it gets a record then, one at the stop and one at the start, and root finds every place of its file in the log"
 command = 'bash ../files/ci/gates/administrator.sh'
 
 # Story 5.7, AC2. It leaves PCR 7 of the guest extended until the next boot, so it is the last of the package.

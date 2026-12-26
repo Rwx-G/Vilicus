@@ -63,7 +63,7 @@ So that I can see at the host whether services, members, migrations, the audit c
 - AC4 is shown for the instance admin today, and for a member by name once Epic 9 has their names in `core.db`.
 - AC5: the setup code is shown at a terminal alone (D195). Elsewhere the status says that a code waits, and `vilicus bootstrap token` gives a script one.
 - AC6: a call that does not reach the Core leaves no entry, since only the Core appends (R188). While neither the audit log nor the spool takes one, the status is answered without it and says so (R187).
-- The line of the remote audit sink comes with Story 11.6.
+- Of the remote audit sink (Story 11.6) the status says whether it takes the records and since when it does not, without its address. A log that is not what the sink was sent ends it with 3, also when the chain is whole, and the weekly check does not take that back.
 
 **Dependencies:**
 - Story 6.4 (audit chain state)

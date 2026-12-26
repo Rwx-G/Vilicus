@@ -74,8 +74,8 @@ impl Core {
 
     fn result(&self) -> Option<AuditCheckResult> {
         let core_db = self.core_db.get().expect("open");
-        let check = self.runtime.block_on(core_db.audit_check()).expect("read");
-        check.map(|check| check.result)
+        let standing = self.runtime.block_on(core_db.audit_standing());
+        standing.expect("read").check.map(|check| check.result)
     }
 
     /// What it knows, once it looked for the first time.
@@ -187,6 +187,54 @@ fn a_week_counts_from_the_last_check_and_over_a_stop() {
     core.clocks.move_wall(week);
     let _stop = core.watch(LOOKING);
     until(|| core.checks() == 2);
+}
+
+/// The weekly check says nothing of what the remote audit sink was sent, so it never takes that back.
+#[test]
+fn the_weekly_check_leaves_a_difference_with_the_sink() {
+    let (core, _stop) = Core::watching("watch-sink");
+    until(|| core.checks() == 1);
+    let core_db = core.core_db.get().expect("open");
+    let end = core.writer.end();
+    let differs = core_db.note_audit_difference(end.log, 2, owed(9));
+    core.runtime.block_on(differs).expect("kept");
+    for _ in 0..2 {
+        core.next_check(AuditReply::Found(AuditFinding::Whole {
+            log: end.log,
+            head: end.position,
+        }));
+        let standing = core.runtime.block_on(core_db.audit_standing());
+        let standing = standing.expect("read");
+        let sequence = standing.not_as_sent.map(|one| one.sequence);
+        assert_eq!(sequence, Some(2));
+        let check = standing.check.expect("one").result;
+        assert!(matches!(check, AuditCheckResult::Whole { .. }));
+    }
+}
+
+/// A comparison with the sink has the whole chain checked first, so the week counts from it, and it ends what was told
+/// of a broken chain.
+#[test]
+fn a_comparison_with_the_sink_is_a_check_too() {
+    let (core, stop) = Core::watching("watch-compared");
+    until(|| core.checks() == 1);
+    core.next_check(broken());
+    assert_eq!(core.told_broken(), [(1, false); 2]);
+    stop.begin();
+    core.pass(CHECK_EVERY);
+    let core_db = core.core_db.get().expect("open");
+    let compared = core_db.note_audit_as_sent(core.writer.end(), (1, 2), owed(9));
+    core.runtime.block_on(compared).expect("kept");
+    assert_eq!(core.told_broken(), [(1, true); 2]);
+    let _stop = core.watch(LOOKING);
+    core.looks_again();
+    assert_eq!(
+        core.checks(),
+        2,
+        "the comparison was the check of this week"
+    );
+    core.pass(CHECK_EVERY);
+    until(|| core.checks() == 3);
 }
 
 /// A broken chain is told once to every adult and to the instance admin, however often it is found, until it is whole.

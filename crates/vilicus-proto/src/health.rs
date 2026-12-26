@@ -6,7 +6,7 @@
 
 use vilicus_types::{AuditFlaw, AvailabilityState, ModuleName, SuspensionCause, UtcMillis};
 
-use crate::admin::SetupStatus;
+use crate::admin::{SetupStatus, SinkDifference};
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
@@ -112,6 +112,11 @@ pub struct KeptHealth {
     pub check: Option<ChainCheck>,
     /// The chain could not be checked for two weeks.
     pub is_check_late: bool,
+    /// The log is not what the remote audit sink was sent, though its chain may be whole, and nobody explained or
+    /// acknowledged it.
+    pub not_as_sent: Option<SinkDifference>,
+    /// The remote audit sink, if there is one.
+    pub audit_sink: Option<SinkHealth>,
     /// Who is not reached by the alerts of the instance outside the browser.
     pub unreached: Vec<Unreached>,
     /// When the certificate of the instance ends, once that is soon.
@@ -138,6 +143,12 @@ impl Wire for KeptHealth {
         if let Some(check) = &self.check {
             fields.push(("check", check.to_cbor()));
         }
+        if let Some(not_as_sent) = &self.not_as_sent {
+            fields.push(("not_as_sent", not_as_sent.to_cbor()));
+        }
+        if let Some(audit_sink) = &self.audit_sink {
+            fields.push(("audit_sink", audit_sink.to_cbor()));
+        }
         if let Some(certificate_ends) = &self.certificate_ends {
             fields.push(("certificate_ends", certificate_ends.to_cbor()));
         }
@@ -152,10 +163,53 @@ impl Wire for KeptHealth {
             is_log_replaced: fields.required("is_log_replaced")?,
             check: fields.optional("check")?,
             is_check_late: fields.required("is_check_late")?,
+            not_as_sent: fields.optional("not_as_sent")?,
+            audit_sink: fields.optional("audit_sink")?,
             unreached: fields.required("unreached")?,
             certificate_ends: fields.optional("certificate_ends")?,
             is_gateway_shut: fields.required("is_gateway_shut")?,
             members: fields.required("members")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// Whether the remote audit sink takes its records. It says nothing of where the sink is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkHealth {
+    /// When it was set.
+    pub set_at: UtcMillis,
+    /// When it last said that it took a record.
+    pub taken_at: Option<UtcMillis>,
+    /// Since when it takes none.
+    pub failing_since: Option<UtcMillis>,
+    /// That lasts so long that every adult was told.
+    pub is_told: bool,
+}
+
+impl Wire for SinkHealth {
+    fn to_cbor(&self) -> Cbor {
+        let mut fields = vec![
+            ("set_at", self.set_at.to_cbor()),
+            ("is_told", self.is_told.to_cbor()),
+        ];
+        if let Some(taken_at) = &self.taken_at {
+            fields.push(("taken_at", taken_at.to_cbor()));
+        }
+        if let Some(failing_since) = &self.failing_since {
+            fields.push(("failing_since", failing_since.to_cbor()));
+        }
+        wire::record(fields)
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "SinkHealth")?;
+        let read = Self {
+            set_at: fields.required("set_at")?,
+            taken_at: fields.optional("taken_at")?,
+            failing_since: fields.optional("failing_since")?,
+            is_told: fields.required("is_told")?,
         };
         fields.finish()?;
         Ok(read)
@@ -440,6 +494,8 @@ impl Wire for PartitionKind {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use vilicus_types::Id;
+
     use super::*;
     use crate::wire::{decode, encode};
 
@@ -462,6 +518,17 @@ pub(crate) mod tests {
                 is_replaced_since: true,
             }),
             is_check_late: true,
+            not_as_sent: Some(SinkDifference {
+                log: Id::new_v7(at(7), [7; 10]).expect("an id"),
+                sequence: 4,
+                found_at: at(7),
+            }),
+            audit_sink: Some(SinkHealth {
+                set_at: at(8),
+                taken_at: Some(at(9)),
+                failing_since: Some(at(10)),
+                is_told: true,
+            }),
             unreached: vec![Unreached {
                 is_instance_admin: false,
                 name: Some("Ella".to_owned()),
@@ -519,6 +586,13 @@ pub(crate) mod tests {
             let mut kept = kept();
             kept.suspension = None;
             kept.certificate_ends = None;
+            kept.not_as_sent = None;
+            kept.audit_sink = Some(SinkHealth {
+                set_at: at(8),
+                taken_at: None,
+                failing_since: None,
+                is_told: false,
+            });
             kept.check = Some(ChainCheck {
                 at: at(3),
                 result: ChainResult::Broken {

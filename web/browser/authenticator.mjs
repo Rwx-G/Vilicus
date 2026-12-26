@@ -57,6 +57,30 @@ export async function authenticators(engine, page) {
         }));
       }
     },
+    /**
+     * The window of `other` has the passkeys that this one has now, as with a security key. What it gives has this one go
+     * on where that one ended. Firefox has one set of authenticators for all its windows.
+     */
+    async shareWith(other) {
+      if (engine !== chromium) {
+        return async () => {};
+      }
+      const there = await other.context().newCDPSession(other);
+      await there.send("WebAuthn.enable");
+      const options = { ...AUTHENTICATOR, automaticPresenceSimulation: true };
+      const { authenticatorId: copy } = await there.send("WebAuthn.addVirtualAuthenticator", { options });
+      const { credentials } = await send("GetCredentials", { authenticatorId });
+      for (const credential of credentials) {
+        await there.send("WebAuthn.addCredential", { authenticatorId: copy, credential });
+      }
+      return async () => {
+        const used = await there.send("WebAuthn.getCredentials", { authenticatorId: copy });
+        for (const credential of used.credentials) {
+          await send("RemoveCredential", { authenticatorId, credentialId: credential.credentialId });
+          await send("AddCredential", { authenticatorId, credential });
+        }
+      };
+    },
     verifies: (isUserVerified) => send("SetUserVerified", { authenticatorId, isUserVerified }),
   };
 }

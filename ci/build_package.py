@@ -63,6 +63,7 @@ CONTENTS = (
     Entry(PACKAGING / "chrony" / "vilicus.conf", "etc/chrony/conf.d/vilicus.conf", is_settings=True),
     Entry(PACKAGING / "etc" / "vilicus.toml", "etc/vilicus/vilicus.toml", is_settings=True),
     Entry(PACKAGING / "README.md", f"{DOCUMENTS}/README.md"),
+    Entry(PACKAGING / "examples" / "audit-sink.py", f"{DOCUMENTS}/examples/audit-sink.py"),
     Entry(DEBIAN / "copyright", f"{DOCUMENTS}/copyright"),
     Entry(cw.REPO_ROOT / "crates/vilicus-storage/sqlcipher/LICENSE.md", f"{DOCUMENTS}/LICENSE.SQLCipher.md"),
     Entry(cw.REPO_ROOT / "crates/vilicus-storage/sqlcipher/SQLITE_LICENSE.md", f"{DOCUMENTS}/LICENSE.SQLite.md"),

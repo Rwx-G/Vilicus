@@ -17,6 +17,7 @@
 //! - [`gateway`]: what the Gateway asks the Core.
 //! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
+//! - [`audit_sink`]: what the remote audit sink is sent.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
 //! - [`session`]: the secret of a web session.
 //! - [`signed`]: what a paired device signs.
@@ -43,6 +44,7 @@
 
 pub mod admin;
 pub mod audit;
+pub mod audit_sink;
 pub mod canonical;
 pub mod changes;
 pub mod client;

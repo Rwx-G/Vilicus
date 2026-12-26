@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -319,8 +319,16 @@ fn the_core_reports_ready_keeps_alive_and_ends_in_order() {
 fn the_cli_takes_nothing_of_the_core_but_what_asks_it() {
     let cli = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli");
     let mut sources = 0;
-    for entry in std::fs::read_dir(cli).expect("read") {
-        let entry = entry.expect("an entry");
+    let read = |directory: &Path| {
+        let entries = std::fs::read_dir(directory).expect("read");
+        entries.map(|entry| entry.expect("an entry"))
+    };
+    let mut entries: Vec<_> = read(&cli).collect();
+    while let Some(entry) = entries.pop() {
+        if entry.path().is_dir() {
+            entries.extend(read(&entry.path()));
+            continue;
+        }
         let source = std::fs::read_to_string(entry.path()).expect("read");
         let file = entry.file_name();
         let makes_an_instance =

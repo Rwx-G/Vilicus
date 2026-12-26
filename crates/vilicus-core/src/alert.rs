@@ -9,8 +9,8 @@
 //!
 //! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
 //! number, a member of a closed set, or a name written in the code of a registered module, which
-//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination,
-//! which the instance admin confirmed with a passkey. Such a name can read like a sentence, so a text has it between
+//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination
+//! or of the remote audit sink, which the instance admin confirmed with a passkey. Such a name can read like a sentence, so a text has it between
 //! quotation marks, which no name holds, and a page shows it as text of somebody else. The queue stores those ([`Alert`] writes and
 //! reads them), and whoever delivers an alert writes its text from them.
 //!
@@ -224,8 +224,35 @@ pub enum AdultsAlert {
         host: InstanceName,
         /// The port.
         port: u16,
+        /// Whether the remote audit sink is on that server.
+        has_sink: bool,
         /// When, as for one that is named.
         at: UtcMillis,
+    },
+    /// The instance admin set where the remote audit sink is (Story 11.6).
+    AuditSinkSet {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+        /// When, as for a private destination.
+        at: UtcMillis,
+    },
+    /// The instance admin removed it.
+    AuditSinkRemoved {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+        /// When.
+        at: UtcMillis,
+    },
+    /// It has taken nothing for long.
+    AuditSinkUnreached {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
     },
     /// The administrator has another passkey, made with their recovery code (Story 8.5). None of those they had is good
     /// any more.
@@ -236,6 +263,11 @@ pub enum AdultsAlert {
     /// The instance admin asked for another recovery code in the place of the one there is (Story 8.5).
     AdminCodeReplacing {
         /// When they confirmed it.
+        at: UtcMillis,
+    },
+    /// Root made the recovery code of the administrator, and the passkey they have was not checked (D196).
+    AdministratorUnchecked {
+        /// When the code was stored.
         at: UtcMillis,
     },
 }
@@ -308,10 +340,40 @@ impl fmt::Display for AdultsAlert {
                     None => Ok(()),
                 }
             }
-            Self::PrivateDestinationRemoved { host, port, at } => write!(
+            Self::PrivateDestinationRemoved {
+                host,
+                port,
+                has_sink,
+                at,
+            } => {
+                write!(
+                    formatter,
+                    "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at \
+                     {at}: a push server there gets nothing any more"
+                )?;
+                if *has_sink {
+                    formatter.write_str(
+                        ", and neither does the remote audit sink, which is there: no other machine is told where the \
+                         audit log ends",
+                    )?;
+                }
+                Ok(())
+            }
+            Self::AuditSinkSet { host, port, at } => write!(
                 formatter,
-                "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at {at}: \
-                 a push server there gets nothing any more"
+                "the instance admin has the remote audit sink on the server named \"{host}\", port {port}, sent \
+                 where the audit log ends, since {at}; one that was set before gets nothing any more"
+            ),
+            Self::AuditSinkRemoved { host, port, at } => write!(
+                formatter,
+                "the instance admin removed the remote audit sink on the server named \"{host}\", port {port}, at \
+                 {at}: no other machine is \
+                 told where the audit log ends"
+            ),
+            Self::AuditSinkUnreached { host, port } => write!(
+                formatter,
+                "the remote audit sink on the server named \"{host}\", port {port}, takes nothing: a change of the audit log since it \
+                 last did cannot be seen from it"
             ),
             Self::AdministratorRecovered { at } => write!(
                 formatter,
@@ -326,8 +388,20 @@ impl fmt::Display for AdultsAlert {
                  has the browser and the passkey of the instance admin: bring the instance admin back at the host with \
                  the code there is, which ends what they had"
             ),
+            Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
         }
     }
+}
+
+/// That the passkey of the administrator was not checked, which the adults and the instance admin are told alike.
+fn unchecked(formatter: &mut fmt::Formatter<'_>, at: UtcMillis) -> fmt::Result {
+    write!(
+        formatter,
+        "the admin recovery code was made at {at}, and it was passed over at the host to check that the passkey of the \
+         administrator is theirs: it may be somebody else's, who is then the administrator of this instance. Whoever made \
+         the code can have it checked: ask as the administrator for another code, and run `sudo vilicus bootstrap finish` \
+         with a private window. If nobody of you made it, somebody is root on the host"
+    )
 }
 
 /// An alert to the instance admin.
@@ -550,6 +624,12 @@ pub enum InstanceAdminAlert {
     NotificationsHeld {
         /// The member; `None` for the instance admin.
         member: Option<Id>,
+    },
+    /// The same as [`AdultsAlert::AdministratorUnchecked`], once there are adults: what is for them is not for the
+    /// instance admin then.
+    AdministratorUnchecked {
+        /// When the code was stored.
+        at: UtcMillis,
     },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
@@ -873,6 +953,7 @@ impl fmt::Display for InstanceAdminAlert {
                      nothing is lost",
                 )
             }
+            Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }

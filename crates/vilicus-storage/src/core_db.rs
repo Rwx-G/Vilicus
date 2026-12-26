@@ -69,7 +69,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// (D186). Without the row that says that the bootstrap ended, whoever comes first could make themselves the
 /// administrator (D185), as without the row of who that is it would be nobody (D190). An older device key may be one that
 /// was removed since (D184). An older destination would have the alerts pushed where nobody reads them any more (D188).
-/// With an older private destination the Core would reach a host of the household that was taken back since (D189).
+/// With an older private destination the Core would reach a host of the household that was taken back since (D189). An
+/// older remote audit sink would have the places of the log sent to somebody who was given up, and the one that is meant
+/// left without them (D192).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -84,6 +86,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
     ("audit_watch", "SELECT * FROM audit_watch"),
+    ("audit_difference", "SELECT * FROM audit_difference"),
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
     ("setup_choice", "SELECT * FROM setup_choice"),
@@ -93,6 +96,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
     ("private_destinations", "SELECT * FROM private_destinations"),
+    ("audit_sink", "SELECT * FROM audit_sink"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -212,6 +216,13 @@ const SCHEMA: &str = "
         is_replaced_since INTEGER NOT NULL CHECK (is_replaced_since IN (0, 1)),
         CHECK ((failing_since IS NULL) = (failing_uptime IS NULL))
     ) STRICT;
+
+    CREATE TABLE audit_difference (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        found_at INTEGER NOT NULL,
+        log BLOB NOT NULL CHECK (length(log) = 16),
+        sequence INTEGER NOT NULL CHECK (sequence >= 0)
+    ) STRICT;
     CREATE TABLE audit_loss (
         is_replaced INTEGER PRIMARY KEY CHECK (is_replaced IN (0, 1)),
         mark INTEGER NOT NULL CHECK (mark >= 0),
@@ -245,6 +256,10 @@ const SCHEMA: &str = "
         recovery_code BLOB,
         recovery_code_at INTEGER CHECK ((recovery_code IS NULL) = (recovery_code_at IS NULL)),
         destination_at INTEGER,
+        destination_again_at INTEGER CHECK (destination_again_at IS NULL OR destination_at IS NOT NULL),
+        check_passed_over_at INTEGER CHECK (check_passed_over_at IS NULL OR recovery_code IS NOT NULL),
+        sign_in_due_at INTEGER CHECK (sign_in_due_at IS NULL OR recovery_code IS NOT NULL),
+        sign_in_passed_over_at INTEGER CHECK (sign_in_passed_over_at IS NULL OR recovery_code IS NOT NULL),
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
         recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
@@ -290,6 +305,19 @@ const SCHEMA: &str = "
         port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
         address_range TEXT NOT NULL,
         named_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE audit_sink (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        path TEXT NOT NULL,
+        set_at INTEGER NOT NULL,
+        taken BLOB CHECK (length(taken) = 16),
+        taken_at INTEGER,
+        failing_since INTEGER,
+        is_told INTEGER NOT NULL CHECK (is_told IN (0, 1)),
+        CHECK ((taken IS NULL) = (taken_at IS NULL)),
+        CHECK (is_told = 0 OR failing_since IS NOT NULL)
     ) STRICT;
     CREATE TABLE alert_pushes (
         alert INTEGER NOT NULL,
@@ -546,6 +574,18 @@ pub struct AuditWatchRow {
     pub is_replaced_since: bool,
 }
 
+/// A place that the remote audit sink was sent and that the audit log had not (Story 11.6). A check of the chain sees
+/// nothing of it, so it stays beside what one finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditDifferenceRow {
+    /// When the Core was told, on the wall clock.
+    pub found_at: UtcMillis,
+    /// The log that the record names.
+    pub log: Id,
+    /// The number of the entry it names.
+    pub sequence: u64,
+}
+
 /// The losses of one kind of the audit log that nobody acknowledged yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditLossRow {
@@ -603,6 +643,16 @@ pub struct AdministratorRow {
     pub recovery_code: Option<(Vec<u8>, UtcMillis)>,
     /// When their out-of-browser destination was confirmed.
     pub destination_at: Option<UtcMillis>,
+    /// When they came back with their recovery code, until they confirmed that destination again, or another (D196). They
+    /// are alerted there meanwhile.
+    pub destination_again_at: Option<UtcMillis>,
+    /// When their code was stored without their passkey having been checked, until the next code is (D196).
+    pub check_passed_over_at: Option<UtcMillis>,
+    /// When their code was stored for a passkey that was checked, until the Core saw them sign in with a browser that is
+    /// paired with them, or root went on without (D196).
+    pub sign_in_due_at: Option<UtcMillis>,
+    /// When root went on without that sign-in, until the next code.
+    pub sign_in_passed_over_at: Option<UtcMillis>,
     /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
     pub backup_key: Option<(Vec<u8>, UtcMillis)>,
     /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
@@ -717,6 +767,38 @@ pub struct PrivateDestinationRow {
     pub range: String,
     /// When it was named, on the wall clock.
     pub named_at: UtcMillis,
+}
+
+/// The remote audit sink (D192), and how the sending to it goes. Whoever knows the path may be able to send there too,
+/// so `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuditSinkRow {
+    /// The name of its server.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// The path of its URL.
+    pub path: String,
+    /// When it was set, on the wall clock.
+    pub set_at: UtcMillis,
+    /// The last record it said it took, and when.
+    pub taken: Option<(Id, UtcMillis)>,
+    /// Since when it takes none.
+    pub failing_since: Option<UtcMillis>,
+    /// Whether the adults were told of that.
+    pub is_told: bool,
+}
+
+impl std::fmt::Debug for AuditSinkRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuditSinkRow")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("taken", &self.taken)
+            .field("failing_since", &self.failing_since)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The last push of an alert to a recipient that arrived, or may have.
@@ -1169,6 +1251,10 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         backup_key: made(5, "backup_key_at")?,
         recovered_at: at(7, "recovered_at")?,
         replacing_at: at(8, "replacing_at")?,
+        destination_again_at: at(9, "destination_again_at")?,
+        check_passed_over_at: at(10, "check_passed_over_at")?,
+        sign_in_due_at: at(11, "sign_in_due_at")?,
+        sign_in_passed_over_at: at(12, "sign_in_passed_over_at")?,
     })
 }
 
@@ -1236,6 +1322,25 @@ fn private_destination_of(row: &Row<'_>) -> Result<PrivateDestinationRow> {
     })
 }
 
+fn audit_sink_of(row: &Row<'_>) -> Result<AuditSinkRow> {
+    let column = |column| malformed("audit_sink", column);
+    let at = |index, name| -> Result<Option<UtcMillis>> {
+        let at: Option<i64> = row.get(index)?;
+        at.map(|at| instant(at, column(name))).transpose()
+    };
+    let taken: Option<Vec<u8>> = row.get(4)?;
+    let taken = taken.map(|id| id_of(id, || column("taken"))).transpose()?;
+    Ok(AuditSinkRow {
+        host: row.get(0)?,
+        port: row.get(1)?,
+        path: row.get(2)?,
+        set_at: instant(row.get(3)?, column("set_at"))?,
+        taken: taken.zip(at(5, "taken_at")?),
+        failing_since: at(6, "failing_since")?,
+        is_told: row.get(7)?,
+    })
+}
+
 impl AdministratorRow {
     /// The administrator `member`, who made themselves that at `made_at` and has done nothing else yet.
     pub const fn new(member: Id, made_at: UtcMillis) -> Self {
@@ -1247,6 +1352,10 @@ impl AdministratorRow {
             backup_key: None,
             recovered_at: None,
             replacing_at: None,
+            destination_again_at: None,
+            check_passed_over_at: None,
+            sign_in_due_at: None,
+            sign_in_passed_over_at: None,
         }
     }
 }
@@ -1434,7 +1543,7 @@ impl CoreTables<'_> {
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
             "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
-             recovered_at, replacing_at FROM administrator",
+             recovered_at, replacing_at, destination_again_at, check_passed_over_at, sign_in_due_at, sign_in_passed_over_at FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1445,8 +1554,35 @@ impl CoreTables<'_> {
     pub fn set_recovery_code(&self, hash: &[u8], at: UtcMillis) -> Result<()> {
         self.change_one(
             "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2, recovered_at = NULL, \
-             replacing_at = NULL",
+             replacing_at = NULL, check_passed_over_at = NULL, sign_in_due_at = NULL,
+             sign_in_passed_over_at = NULL",
             rusqlite::params![hash, at.as_millis()],
+        )
+    }
+
+    /// Stores that the recovery code there is was made at `at` without the passkey of the administrator having been
+    /// checked. The next code takes it away.
+    pub fn set_check_passed_over(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET check_passed_over_at = ?1",
+            rusqlite::params![at.as_millis()],
+        )
+    }
+
+    /// Stores that the administrator is to sign in with their own browser, since the recovery code there is was made at `at`
+    /// for their passkey alone.
+    pub fn set_sign_in_due(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET sign_in_due_at = ?1",
+            rusqlite::params![at.as_millis()],
+        )
+    }
+
+    /// Stores that nothing waits for that any more, and when root went on without it, if they did.
+    pub fn end_sign_in_due(&self, passed_over_at: Option<UtcMillis>) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET sign_in_due_at = NULL, sign_in_passed_over_at = ?1",
+            rusqlite::params![passed_over_at.map(UtcMillis::as_millis)],
         )
     }
 
@@ -1459,8 +1595,8 @@ impl CoreTables<'_> {
     }
 
     /// Has the administrator come back at `at` with `passkey` and `device`, which are theirs and take the place of every
-    /// passkey and device they had. Whatever else is stored of them stays. False, and nothing changes, when `passkey` or
-    /// `device` is there already.
+    /// passkey and device they had. Whatever else is stored of them stays, and a destination that they had is to be
+    /// confirmed again. False, and nothing changes, when `passkey` or `device` is there already.
     pub fn recover_administrator(
         &self,
         passkey: &PasskeyRow,
@@ -1490,7 +1626,8 @@ impl CoreTables<'_> {
         self.insert_passkey(passkey)?;
         self.insert_device(device)?;
         self.change_one(
-            "UPDATE administrator SET recovered_at = ?2 WHERE member = ?1",
+            "UPDATE administrator SET recovered_at = ?2, \
+             destination_again_at = CASE WHEN destination_at IS NULL THEN NULL ELSE ?2 END WHERE member = ?1",
             rusqlite::params![member, at.as_millis()],
         )?;
         Ok(true)
@@ -1499,7 +1636,7 @@ impl CoreTables<'_> {
     /// Stores that the out-of-browser destination of the administrator was confirmed at `at`.
     pub fn set_destination_confirmed(&self, at: UtcMillis) -> Result<()> {
         self.change_one(
-            "UPDATE administrator SET destination_at = ?1",
+            "UPDATE administrator SET destination_at = ?1, destination_again_at = NULL",
             rusqlite::params![at.as_millis()],
         )
     }
@@ -1669,6 +1806,44 @@ impl CoreTables<'_> {
             "DELETE FROM private_destinations WHERE host = ?1 AND port = ?2",
             rusqlite::params![host, port],
         )?;
+        Ok(true)
+    }
+
+    /// The remote audit sink, once there is one.
+    pub fn audit_sink(&self) -> Result<Option<AuditSinkRow>> {
+        let rows = self.rows(
+            "SELECT host, port, path, set_at, taken, taken_at, failing_since, is_told FROM audit_sink",
+            [],
+            audit_sink_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores `sink` in place of the one there is.
+    pub fn set_audit_sink(&self, sink: &AuditSinkRow) -> Result<()> {
+        self.change_one(
+            "INSERT OR REPLACE INTO audit_sink
+             (id, host, port, path, set_at, taken, taken_at, failing_since, is_told)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                sink.host,
+                sink.port,
+                sink.path,
+                sink.set_at.as_millis(),
+                sink.taken.map(|(id, _)| id.to_bytes()),
+                sink.taken.map(|(_, at)| at.as_millis()),
+                sink.failing_since.map(UtcMillis::as_millis),
+                sink.is_told,
+            ],
+        )
+    }
+
+    /// Removes the remote audit sink; false when there is none.
+    pub fn remove_audit_sink(&self) -> Result<bool> {
+        if self.audit_sink()?.is_none() {
+            return Ok(false);
+        }
+        self.change_one("DELETE FROM audit_sink", [])?;
         Ok(true)
     }
 
@@ -2430,6 +2605,40 @@ impl CoreTables<'_> {
         Ok(found.pop())
     }
 
+    /// Stores `difference` in the place of the one there is.
+    pub fn set_audit_difference(&self, difference: &AuditDifferenceRow) -> Result<()> {
+        let sequence = signed(
+            difference.sequence,
+            malformed("audit_difference", "sequence"),
+        )?;
+        self.change(
+            "INSERT OR REPLACE INTO audit_difference (id, found_at, log, sequence) VALUES (1, ?1, ?2, ?3)",
+            rusqlite::params![
+                difference.found_at.as_millis(),
+                difference.log.to_bytes(),
+                sequence
+            ],
+        )
+        .map(drop)
+    }
+
+    /// The difference with the remote audit sink that nothing took back yet.
+    pub fn audit_difference(&self) -> Result<Option<AuditDifferenceRow>> {
+        let column = |column| malformed("audit_difference", column);
+        let mut found = self.rows(
+            "SELECT found_at, log, sequence FROM audit_difference",
+            [],
+            |row| {
+                Ok(AuditDifferenceRow {
+                    found_at: instant(row.get(0)?, column("found_at"))?,
+                    log: id_of(row.get(1)?, || column("log"))?,
+                    sequence: unsigned(row.get(2)?, column("sequence"))?,
+                })
+            },
+        )?;
+        Ok(found.pop())
+    }
+
     /// Stores `watch` in the place of what was known.
     pub fn set_audit_watch(&self, watch: &AuditWatchRow) -> Result<()> {
         let uptime = |since: Moment| signed(since.uptime, malformed("audit_watch", "uptime"));
@@ -2449,6 +2658,11 @@ impl CoreTables<'_> {
                 watch.is_replaced_since,
             ],
         )
+    }
+
+    /// Forgets the difference there is.
+    pub fn remove_audit_difference(&self) -> Result<()> {
+        self.change_one("DELETE FROM audit_difference", [])
     }
 }
 

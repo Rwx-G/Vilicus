@@ -6,7 +6,7 @@ use std::task::Poll;
 
 use vilicus_crypto::NewAdminCode;
 use vilicus_proto::admin::{AdminTokenState, AdministratorStatus, OpenStep, WrongCodes};
-use vilicus_proto::client::RecoveryStep;
+use vilicus_proto::client::{DestinationNext, RecoveryStep, SetupStep};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SESSION_SECRET_LEN;
 use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
@@ -24,7 +24,7 @@ type Browser = (SoftPasskey, SoftDevice);
 
 impl Made {
     /// One whose setup is finished so far that they have their code, and the code.
-    fn with_a_code(label: &str) -> (Self, String) {
+    pub(super) fn with_a_code(label: &str) -> (Self, String) {
         let made = Self::new(label);
         let (_, code) = made.finish();
         (made, code)
@@ -88,14 +88,14 @@ impl Made {
     }
 
     /// The whole way back, with the passkey `number`.
-    fn come_back(&self, code: &str, number: u8) -> Browser {
+    pub(super) fn come_back(&self, code: &str, number: u8) -> Browser {
         let held = self.open(&self.token(code)).expect("opened");
         let (made, browser) = self.make(&held, number).expect("begun");
         self.send(&held, made).expect("stored");
         browser
     }
 
-    fn status(&self) -> AdministratorStatus {
+    pub(super) fn status(&self) -> AdministratorStatus {
         let status = self.core().wait(self.core().access.administrator());
         status.expect("read").expect("there is one")
     }
@@ -137,7 +137,7 @@ impl Made {
     }
 
     /// How many alerts to every adult wait that `is_it` picks. Each is of the security kind.
-    fn told_of(&self, is_it: impl Fn(&AdultsAlert) -> bool) -> usize {
+    pub(super) fn told_of(&self, is_it: impl Fn(&AdultsAlert) -> bool) -> usize {
         let core_db = self.core().core_db.get().expect("open");
         let alerts = self.core().wait(core_db.alerts()).expect("read");
         let told = alerts
@@ -378,6 +378,25 @@ fn the_code_is_good_until_the_next_one_is_written_down() {
     administrator.core().clocks.pass(Duration::from_secs(1));
     administrator.token(&next);
     assert!(administrator.core().session(&secret).is_ok());
+}
+
+/// D196: whoever cannot sign in at the end comes back with the code they just wrote down. The check comes first then, and
+/// the sign-in is awaited once more after it.
+#[test]
+fn an_administrator_comes_back_while_their_sign_in_is_awaited() {
+    let _alone = alone();
+    let administrator = Made::new("recovery-awaited");
+    let code = administrator.awaits_the_sign_in();
+    let (soft, device) = administrator.come_back(&code, 2);
+    assert_eq!(administrator.status().open, Some(OpenStep::RecoveryCode));
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    administrator.awaits_the_sign_in();
+    administrator.login();
+    assert_eq!(administrator.signs_in_at_the_end(), Ok(true));
 }
 
 /// An administrator whom root did not check can use their session, and nothing else.
@@ -645,8 +664,8 @@ fn a_passkey_that_is_stored_as_the_code_is_kept_is_not_checked() {
     let core = administrator.core();
     replace(&administrator, &administrator.login()).expect("confirmed");
     administrator.begin().expect("begun");
-    let number = administrator.number(&administrator.login());
-    let shown = core.access.admin_code(&number.expect("a number"));
+    let number = administrator.check().expect("a number");
+    let shown = core.access.admin_code(&number);
     let typed = copied(&shown.expect("a code"));
     // Whoever has the code and this host begins beside it.
     let held = administrator
@@ -702,7 +721,7 @@ fn a_token_does_not_outlive_its_code() {
 
     // One that is made after root began, until the next code is typed back.
     let secret = administrator.login();
-    let number = administrator.number(&secret).expect("a number");
+    let number = administrator.check().expect("a number");
     let shown = administrator.core().access.admin_code(&number);
     let held = administrator
         .open(&administrator.token(&code))
@@ -806,7 +825,7 @@ fn a_passkey_of_another_tab_is_not_said_to_be_stored() {
 }
 
 /// What the Core answers who confirms the replacement of their code in the session `secret`.
-fn replace(administrator: &Made, secret: &SessionSecret) -> Result<(), ApiError> {
+pub(super) fn replace(administrator: &Made, secret: &SessionSecret) -> Result<(), ApiError> {
     let core = administrator.core();
     let by = core.admitted(secret)?;
     let prompt = core.wait(core.access.begin_to_replace_code(&by))?;
@@ -878,4 +897,136 @@ fn a_code_is_replaced_for_nobody_else() {
         begin(&core.login_on(&device, &soft)),
         Err(ApiError::NotFound)
     );
+}
+
+/// What a test of where they are alerted already came to.
+fn test_again(administrator: &Made, secret: &SessionSecret) -> Result<DestinationNext, ApiError> {
+    let core = administrator.core();
+    let by = core.admitted(secret)?;
+    core.wait(core.access.test_destination_again(&by))
+}
+
+/// D196: who came back says whether their alerts still reach them, by a test of that very place. Until then they are
+/// alerted there, and have all that is theirs.
+#[test]
+fn whoever_came_back_confirms_where_they_are_alerted() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-alerts");
+    let secret = administrator.login();
+    administrator.set_up(&secret);
+    assert_eq!(administrator.status().open, None);
+    // To who did not come back there is no such step.
+    assert_eq!(
+        test_again(&administrator, &secret).err(),
+        Some(ApiError::NotFound)
+    );
+
+    let (soft, device) = administrator.come_back(&code, 2);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let secret = administrator.login();
+    // Not before root checked them.
+    assert_eq!(
+        test_again(&administrator, &secret).err(),
+        Some(ApiError::NotFound)
+    );
+    let (secret, _) = administrator.finish();
+    assert!(administrator.step(&secret) == Some(SetupStep::DestinationAgain));
+    let status = administrator.status();
+    assert_eq!(status.open, Some(OpenStep::DestinationAgain));
+    assert!(status.destination_again_at.is_some());
+    assert_eq!(administrator.topics(), ["a-topic"]);
+    // It holds up nothing of theirs.
+    let core = administrator.core();
+    let by = core.admitted(&secret).expect("in");
+    assert_eq!(core.wait(core.access.is_checked(&by)), Ok(()));
+    core.wait(core.access.begin_to_replace_code(&by))
+        .expect("asked");
+
+    // The server is away: the step stays, and so do the alerts.
+    administrator.phone().set_away(true);
+    assert_eq!(
+        test_again(&administrator, &secret).err(),
+        Some(ApiError::PushNotSent)
+    );
+    assert_eq!(
+        administrator.status().open,
+        Some(OpenStep::DestinationAgain)
+    );
+    administrator.phone().set_away(false);
+
+    assert!(test_again(&administrator, &secret).expect("sent") == DestinationNext::Typed);
+    assert_eq!(
+        administrator.status().open,
+        Some(OpenStep::DestinationAgain)
+    );
+    let wrong = administrator.type_reference(&secret, "22222222");
+    assert_eq!(wrong.err(), Some(ApiError::PushReferenceRefused));
+    let state = administrator.type_reference(&secret, &administrator.reference());
+    assert!(state.expect("kept").setup == Some(SetupStep::FirstMember));
+    let status = administrator.status();
+    assert_eq!((status.open, status.destination_again_at), (None, None));
+    assert_eq!(administrator.topics(), ["a-topic"]);
+    // The step-up that nobody confirmed holds the Core of this test.
+    core.logout(&secret);
+}
+
+/// D196: another place does as well. It is a change like any other, so the new passkey confirms it first.
+#[test]
+fn whoever_came_back_is_alerted_elsewhere_with_a_step_up() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-alerts-elsewhere");
+    let secret = administrator.login();
+    administrator.set_up(&secret);
+    let (soft, device) = administrator.come_back(&code, 2);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let (secret, _) = administrator.finish();
+    let Ok(DestinationNext::Confirmed(prompt)) = administrator.test(&secret, "b-topic") else {
+        panic!("it is confirmed first");
+    };
+    let core = administrator.core();
+    core.step_up(&secret, &confirm(&prompt, &administrator.soft))
+        .expect("confirmed");
+    assert_eq!(
+        administrator.status().open,
+        Some(OpenStep::DestinationAgain)
+    );
+    let state = administrator.type_reference(&secret, &administrator.reference());
+    assert!(state.expect("kept").setup == Some(SetupStep::FirstMember));
+    assert_eq!(administrator.topics(), ["b-topic"]);
+}
+
+/// D196: a recovery before there was a destination leaves the step of the setup as it was, and one before the backup
+/// secret does not hold it up.
+#[test]
+fn a_recovery_in_the_setup_leaves_its_order() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-alerts-setup");
+    let (soft, device) = administrator.come_back(&code, 2);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let (secret, code) = administrator.finish();
+    assert!(administrator.step(&secret) == Some(SetupStep::Destination));
+    administrator.confirm_destination(&secret);
+    let (soft, device) = administrator.come_back(&code, 3);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let (secret, _) = administrator.finish();
+    assert!(administrator.step(&secret) == Some(SetupStep::BackupSecret));
+    let shown = administrator.backup_secret(&secret).expect("shown");
+    let state = administrator.keep_backup_secret(&secret, &copied(&shown));
+    assert!(state.expect("kept").setup == Some(SetupStep::DestinationAgain));
 }

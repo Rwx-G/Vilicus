@@ -1,13 +1,14 @@
 # The Core: keys, module files and the action pipeline. It runs under its own user, which runs nothing else.
 [Unit]
 Description=Vilicus Core
-# The audit writer starts before the Core, and so stops after it: it records the last actions (AD-17).
+# The audit writer starts before the Core, and so stops after it: it records the last actions (AD-17). So does the
+# egress proxy, by which the Core then tells the remote audit sink where the log ends (D192).
 # None of these keeps the Core from starting when it fails: without them the Core refuses its peers, keeps its
 # emergency entries, starts on a clock that may be wrong, or has no AI process, no plugin and no Gateway, and says so.
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
 # This one does: on a host where IPAddressDeny= does nothing, the Core does not start (D168).
 Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
 # Stopped and restarted with the audit writer in one job, which keeps the order above.
 PartOf=vilicus.target
 StartLimitIntervalSec=0

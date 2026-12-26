@@ -626,6 +626,13 @@ var routes = {
   deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  checkChallenge: { method: "POST", path: "/api/v1/check/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  checkPasskey: { method: "POST", path: "/api/v1/check", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
   /**
@@ -647,6 +654,11 @@ var routes = {
    * takes, and nothing is kept before its reference came back.
    */
   testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
@@ -674,6 +686,15 @@ var routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The remote audit sink, for the instance admin. */
+  auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -1077,8 +1098,10 @@ function isSessionState(value) {
 }
 var STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null
 };
 function isSetupStep(value) {
@@ -1106,6 +1129,9 @@ var SETUP_KINDS = {
   name_chosen: null,
   named: null
 };
+function isCheckNumber(value) {
+  return hasFields(value) && typeof value["number"] === "string";
+}
 function isSetupEnd(value) {
   return hasFields(value) && value["kind"] === "ended";
 }
@@ -1141,6 +1167,10 @@ function isDestinationNext(value) {
 function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+function isSinkStatus(value) {
+  const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
+  return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
 }
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
@@ -1486,11 +1516,12 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
+  "setup.made.sign_in": "The server first has you check your passkey in a private window. Close every tab of Vilicus here, this one too. At the end, it has you sign in with this browser: open the address of Vilicus in a new tab, and reload it there with the browser’s own button, with the Shift key held if you have one. That gets rid of an old page your browser may have kept.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation": "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
+  "setup.signed_in.explanation": "The server only waits for you to sign in here, and you just did. Go on with the command there. If it does not run any more, run it again: it asks for nothing else.",
   "setup.number": "Type this number at the server",
   "setup.number.explanation": "The command that runs at the server asks for the number this page shows. Then it shows you the admin recovery code.",
   "setup.number.words": "{number:text}",
@@ -1535,6 +1566,14 @@ var en = {
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
+  "setup.destination_again": "Do your alerts still reach you?",
+  "setup.destination_again.explanation": "You came back with the admin recovery code. Vilicus still alerts you where it did before, perhaps on a phone you lost. Check that place, or choose another one. You can use everything else meanwhile.",
+  "setup.destination_again.else": "Or first",
+  "alerts.there": "The place where your alerts go now",
+  "alerts.there.explanation": "Vilicus sends a test there. If it reaches you, type what it shows.",
+  "alerts.there.send": "Send a test there",
+  "alerts.there.other": "Choose another place",
+  "alerts.there.nothing": "The phone may be lost, or its push server may be away. Go back to try again, or to choose another place. You can also do this later: Vilicus keeps trying to alert you at the place there is.",
   "setup.secret": "Write down the backup secret",
   "setup.secret.explanation": "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",
   "setup.secret.paper": "Have pen and paper ready. Vilicus shows the secret once, and asks for parts of it afterwards.",
@@ -1580,6 +1619,14 @@ var en = {
   "recovery.passkey.member": "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation": "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
   "recovery.server.explanation": "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
+  "check.title": "Check your passkey",
+  "check.explanation": "This page is for the command “sudo vilicus bootstrap finish”, while it runs at the server. Open it in a private window, and use the passkey you created for Vilicus. You do not sign in here.",
+  "check.use": "Use my passkey",
+  "check.number": "This passkey is the administrator’s. Type this number at the server now:",
+  "check.number.for_whom": "Give it to nobody. Then close this window.",
+  "check.known_browser": "This browser already knows Vilicus, so the check would prove nothing. Close every private window, open a new one, and go to this address there.",
+  "check.not_given": "This window gave no passkey. You cancelled, it took too long, or it does not have your passkey. Try again, or on a device that has it.",
+  "check.refused": "This is not the administrator’s passkey. If it is the one you created for this Vilicus, somebody else may have put theirs in its place: do not go on. If you took another one by mistake, use the right one here.",
   "replace.open": "Replace the admin recovery code",
   "replace.title": "Replace the admin recovery code",
   "replace.explanation": "Do this if its paper is lost, or if somebody else may have read it.",
@@ -1735,6 +1782,24 @@ var en = {
   "private.confirm.remove": "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
   "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "sink.title": "A copy of the end of the audit log",
+  "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
+  "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
+  "sink.key": "Only this Vilicus can read that copy, with its keys. Vilicus makes no backup yet: if you lose this server, the copy is worth nothing.",
+  "sink.none": "There is none yet: a log that is written again by whoever controls this server would not be noticed.",
+  "sink.now": "The sink there is now",
+  "sink.since": "Set on {when:instant}.",
+  "sink.taken": "It last said that it kept a record on {when:instant}.",
+  "sink.taken.none": "It has kept no record yet.",
+  "sink.failing": "It has kept nothing since {when:instant}. Vilicus goes on trying.",
+  "sink.url": "Address of the sink",
+  "sink.url.hint": "It begins with https:// and ends with a long path that is hard to guess. If the server is at home, name it first among the servers on the household network.",
+  "sink.set": "Send it there",
+  "sink.remove": "Remove this sink",
+  "sink.back": "Back",
+  "sink.confirm.set": "Vilicus will send the end of its audit log to this address, every quarter of an hour:",
+  "sink.confirm.replaces": "If there is a sink already, it gets nothing more. Keep the copy it has.",
+  "sink.confirm.remove": "Nothing is sent to this server any more. A change of the audit log by whoever controls the server of Vilicus can then not be found. Keep the copy it has:",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -1805,6 +1870,9 @@ var en = {
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.check.of_member": "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
+  "error.check.passkey_copied": "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
+  "error.check.not_awaited": "Your passkey is right, but the server is waiting for no number. Run the command there, and use your passkey here once it asks for the number.",
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
   "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
   "error.session.ended": "Your session is over. Sign in again.",
@@ -1838,6 +1906,8 @@ var en = {
   "error.private_destination.range": "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
+  "error.audit_sink.url": "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
+  "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
@@ -1896,11 +1966,12 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une : cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
+  "setup.made.sign_in": "Le serveur te fait d’abord vérifier ta clé d’accès dans une fenêtre privée. Ferme ici tous les onglets de Vilicus, celui-ci aussi. À la fin, il te demande de te connecter avec ce navigateur : ouvre l’adresse de Vilicus dans un nouvel onglet, et recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une. Cela écarte une ancienne page que ton navigateur a pu garder.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur : sans lui, rien ne remplace une clé d’accès perdue.",
+  "setup.signed_in.explanation": "Le serveur attendait seulement que tu te connectes ici, et c’est fait. Continue avec la commande sur le serveur. Si elle ne tourne plus, relance-la : elle ne demandera rien d’autre.",
   "setup.number": "Tape ce nombre sur le serveur",
   "setup.number.explanation": "La commande lancée sur le serveur demande le nombre affiché sur cette page. Elle montre ensuite le code de secours de l’administrateur.",
   "setup.number.words": "{number:text}",
@@ -1945,6 +2016,14 @@ var fr = {
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation": "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
+  "setup.destination_again": "Tu reçois bien tes alertes ?",
+  "setup.destination_again.explanation": "Le code de secours de l’administrateur t’a permis de revenir. Vilicus t’alerte toujours au même endroit qu’avant, peut-être sur un téléphone que tu as perdu. Vérifie cet endroit, ou choisis-en un autre. En attendant, tu peux te servir de tout le reste.",
+  "setup.destination_again.else": "Ou d’abord",
+  "alerts.there": "L’endroit où vont tes alertes",
+  "alerts.there.explanation": "Vilicus y envoie un test. S’il t’arrive, tape ce qu’il montre.",
+  "alerts.there.send": "Y envoyer un test",
+  "alerts.there.other": "Choisir un autre endroit",
+  "alerts.there.nothing": "Le téléphone est peut-être perdu, ou son serveur de notifications ne répond pas. Reviens en arrière pour réessayer ou choisir un autre endroit. Tu peux aussi le faire plus tard : d’ici là, Vilicus continue d’essayer de t’alerter à l’endroit actuel.",
   "setup.secret": "Note le secret de sauvegarde",
   "setup.secret.explanation": "Les sauvegardes de Vilicus sont chiffrées. Si le serveur est perdu, seul ce secret les ouvre : garde-le ailleurs que sur le serveur.",
   "setup.secret.paper": "Prépare de quoi écrire sur papier. Vilicus montre le secret une seule fois, puis t’en demande des morceaux.",
@@ -1990,6 +2069,14 @@ var fr = {
   "recovery.passkey.member": "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre : celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation": "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
   "recovery.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
+  "check.title": "Vérifie ta clé d’accès",
+  "check.explanation": "Cette page sert à la commande « sudo vilicus bootstrap finish », pendant qu’elle tourne sur le serveur. Ouvre-la dans une fenêtre privée, et utilise la clé d’accès que tu as créée pour Vilicus. Ici, tu ne te connectes pas.",
+  "check.use": "Utiliser ma clé d’accès",
+  "check.number": "C’est bien la clé d’accès de l’administrateur. Tape maintenant ce nombre sur le serveur :",
+  "check.number.for_whom": "Ne le donne à personne. Ferme ensuite cette fenêtre.",
+  "check.known_browser": "Ce navigateur connaît déjà Vilicus, donc la vérification ne prouverait rien. Ferme toutes les fenêtres privées, ouvres-en une nouvelle, et va à cette adresse.",
+  "check.not_given": "Cette fenêtre n’a donné aucune clé d’accès. Tu as annulé, cela a pris trop de temps, ou elle n’a pas la tienne. Essaie encore, ou sur un appareil qui l’a.",
+  "check.refused": "Ce n’est pas la clé d’accès de l’administrateur. Si c’est bien celle que tu as créée pour ce Vilicus, quelqu’un d’autre a peut-être mis la sienne à sa place : ne va pas plus loin. Si tu en as pris une autre par erreur, utilise la bonne ici.",
   "replace.open": "Remplacer le code de secours de l’administrateur",
   "replace.title": "Remplacer le code de secours de l’administrateur",
   "replace.explanation": "Fais-le si son papier est perdu, ou si quelqu’un d’autre a pu le lire.",
@@ -2148,6 +2235,24 @@ var fr = {
   "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
   "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
   "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
+  "sink.title": "Une copie de la fin du journal d’audit",
+  "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
+  "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
+  "sink.key": "Seul ce Vilicus peut lire cette copie, avec ses clés. Vilicus ne fait pas encore de sauvegarde : si tu perds ce serveur, elle ne vaut plus rien.",
+  "sink.none": "Il n’y en a pas encore : un journal réécrit par quelqu’un qui a la main sur ce serveur passerait inaperçu.",
+  "sink.now": "Le puits actuel",
+  "sink.since": "En place depuis le {when:instant}.",
+  "sink.taken": "Il a dit avoir gardé un envoi pour la dernière fois le {when:instant}.",
+  "sink.taken.none": "Il n’a encore gardé aucun envoi.",
+  "sink.failing": "Il ne garde plus rien depuis le {when:instant}. Vilicus continue d’essayer.",
+  "sink.url": "Adresse du puits",
+  "sink.url.hint": "Elle commence par https:// et finit par un long chemin difficile à deviner. Si le serveur est à la maison, nomme-le d’abord parmi les serveurs du réseau de la maison.",
+  "sink.set": "Envoyer là-bas",
+  "sink.remove": "Retirer ce puits",
+  "sink.back": "Revenir",
+  "sink.confirm.set": "Vilicus enverra la fin de son journal d’audit à cette adresse, tous les quarts d’heure :",
+  "sink.confirm.replaces": "S’il y a déjà un puits, il ne reçoit plus rien. Garde la copie qu’il a.",
+  "sink.confirm.remove": "Plus rien n’est envoyé à ce serveur. Un changement du journal d’audit par quelqu’un qui a la main sur le serveur de Vilicus ne pourra plus se voir. Garde la copie qu’il a :",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
@@ -2218,6 +2323,9 @@ var fr = {
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.check.of_member": "C’est la clé d’accès d’un membre du foyer, pas celle de l’administrateur. Si les deux sont à toi, réessaie avec celle de l’administrateur. Si tu n’as que celle-ci, arrête-toi là.",
+  "error.check.passkey_copied": "C’est bien la clé d’accès de l’administrateur, mais son compteur est revenu en arrière : il en existe peut-être une copie, donc elle n’est pas acceptée. Si tu as le code de secours de l’administrateur, reviens avec lui sur le serveur. Sinon, recommence l’installation.",
+  "error.check.not_awaited": "Ta clé d’accès est la bonne, mais le serveur n’attend aucun nombre. Lance la commande sur le serveur, puis utilise ta clé d’accès ici quand elle demande le nombre.",
   "error.registration.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Recommence.",
   "error.registration.refused": "Vilicus ne peut pas prendre cette clé d’accès. Essaie avec un autre appareil.",
   "error.session.ended": "Ta session est terminée. Connecte-toi à nouveau.",
@@ -2251,6 +2359,8 @@ var fr = {
   "error.private_destination.range": "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
+  "error.audit_sink.url": "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
+  "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
@@ -2362,7 +2472,13 @@ function unavailable(outcome) {
 }
 
 // src/pages.ts
-var pages = { "/": "home", "/admin-recovery": "admin_recovery" };
+var pages = {
+  "/": "home",
+  "/admin-recovery": "admin_recovery",
+  "/check": "check",
+  "/private-destinations": "private_destinations",
+  "/audit-sink": "audit_sink"
+};
 function pageAt(path) {
   return isPath(path) ? pages[path] : "not_found";
 }
@@ -2433,6 +2549,20 @@ async function signIn() {
   } catch {
     return { kind: "unsigned", why: "no_storage" };
   }
+}
+async function checkPasskey() {
+  if ((await ownDevice()).kind === "paired") {
+    return { kind: "known_browser" };
+  }
+  const begun = await read(routes.checkChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
 }
 var algorithms = { es256: -7, rs256: -257 };
 async function created(asked) {
@@ -2584,6 +2714,8 @@ function stepView(step, proofMinutes) {
       const { number, has_code } = step.value;
       return number === void 0 ? { title: "setup.server", explanation: has_code ? "recovery.server.explanation" : "setup.server.explanation", again: "by_itself", offer: "setup_server" } : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
     }
+    case "signed_in":
+      return { title: "setup.server", explanation: "setup.signed_in.explanation", again: "by_itself", offer: "setup_server" };
     case "destination":
       return {
         title: "setup.destination",
@@ -2594,6 +2726,13 @@ function stepView(step, proofMinutes) {
       };
     case "backup_secret":
       return { title: "setup.secret", explanation: "setup.secret.explanation", again: "never", offer: "setup_secret" };
+    case "destination_again":
+      return {
+        title: "setup.destination_again",
+        explanation: "setup.destination_again.explanation",
+        again: "never",
+        offer: "destination_again"
+      };
     case "first_member":
       return {
         title: "setup.finished",
@@ -3454,6 +3593,512 @@ var Confirm = class extends Component {
   }
 };
 
+// src/audit-sink.ts
+var ConfirmSetting = class extends Confirm {
+  actionName = "instance.set_audit_sink";
+  understand(parameters) {
+    return textOf(fieldsOf(parameters, ["url"])("url"));
+  }
+  describe(url) {
+    return b2`<p>${text("sink.confirm.set")}</p>
+      <vilicus-foreign-text .foreign=${url}></vilicus-foreign-text>
+      <p>${text("sink.confirm.replaces")}</p>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-audit-sink", ConfirmSetting);
+var ConfirmRemoval = class extends Confirm {
+  actionName = "instance.remove_audit_sink";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port"]);
+    const port = field("port");
+    if (typeof port !== "bigint") {
+      throw new RangeError("no port");
+    }
+    return { host: textOf(field("host")), port: port.toString() };
+  }
+  describe({ host, port }) {
+    return b2`<p>${text("sink.confirm.remove")}</p>
+      <vilicus-foreign-text .foreign=${host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port })}</p>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval);
+function reasonOf(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var AuditSink = class extends Component {
+  static properties = {
+    sink: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      label {
+        display: block;
+        margin: 1.25rem 0 0;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.sink = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.readIt();
+  }
+  readIt = async () => {
+    const outcome = await read(routes.auditSink, isSinkStatus);
+    if (outcome.kind === "answered") {
+      this.sink = outcome.answer.sink;
+      this.error = null;
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  };
+  /** Shows what there is to confirm, once the Core says what that is. */
+  async begin(asking2, isRemoval) {
+    this.isTrying = true;
+    const outcome = await asking2;
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.error = null;
+      this.asked = { given: outcome.answer, isRemoval };
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  }
+  beginSetting = async (submit) => {
+    submit.preventDefault();
+    if (!this.isTrying) {
+      const url = this.renderRoot.querySelector("#url")?.value.trim() ?? "";
+      await this.begin(change(routes.setAuditSink, { url }, isStepUpPrompt), false);
+    }
+  };
+  beginRemoval = async ({ host, port }) => {
+    if (!this.isTrying) {
+      await this.begin(change(routes.removeAuditSink, { host, port }, isStepUpPrompt), true);
+    }
+  };
+  /** Goes back to what there is now. */
+  goBack = async () => {
+    this.asked = null;
+    await this.readIt();
+  };
+  render() {
+    if (this.asked !== null) {
+      const { given, isRemoval } = this.asked;
+      return b2`
+        ${isRemoval ? b2`<vilicus-confirm-audit-sink-removal .asked=${given}></vilicus-confirm-audit-sink-removal>` : b2`<vilicus-confirm-audit-sink .asked=${given}></vilicus-confirm-audit-sink>`}
+        <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+      `;
+    }
+    return b2`
+      <h1 tabindex="-1">${text("sink.title")}</h1>
+      <p>${text("sink.explanation")}</p>
+      <p>${text("sink.learns")}</p>
+      <p>${text("sink.key")}</p>
+      ${this.sink === null ? A : this.shown(this.sink)}
+      <form @submit=${this.beginSetting}>
+        <label for="url">${text("sink.url")}</label>
+        <input
+          id="url"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          aria-describedby="url-hint"
+        />
+        <p id="url-hint" class="quiet">${text("sink.url.hint")}</p>
+        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+        <button type="submit" ?disabled=${this.isTrying}>${text("sink.set")}</button>
+      </form>
+    `;
+  }
+  shown(sink) {
+    if (sink === void 0) {
+      return b2`<p>${text("sink.none")}</p>`;
+    }
+    const { taken_at: taken, failing_since: failing } = sink;
+    return b2`
+      <p class="part">${text("sink.now")}</p>
+      <vilicus-foreign-text .foreign=${{ foreign: sink.host }}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port: sink.port.toString() })}</p>
+      <p class="quiet">${text("sink.since", { when: new Date(sink.set_at) })}</p>
+      <p>${taken === void 0 ? text("sink.taken.none") : text("sink.taken", { when: new Date(taken) })}</p>
+      ${failing === void 0 ? A : b2`<p class="wrong">${text("sink.failing", { when: new Date(failing) })}</p>`}
+      <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(sink)}>${text("sink.remove")}</button>
+    `;
+  }
+};
+customElements.define("vilicus-audit-sink", AuditSink);
+
+// src/check.ts
+function checkErrorKey(failure) {
+  switch (failure.kind) {
+    case "known_browser":
+      return "check.known_browser";
+    case "not_given":
+      return "check.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    // None of these is a request of a session.
+    case "unsigned":
+    case "no_answer":
+      return "error.gateway.core_unavailable";
+    case "refused":
+      return failure.error.code === "login.refused" ? "check.refused" : errorTextKey(failure.error);
+  }
+}
+
+// src/passkey-check.ts
+var PasskeyCheck = class extends Component {
+  static properties = {
+    error: { state: true },
+    isBusy: { state: true },
+    number: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      .number {
+        font: 600 2.5rem / 1.3 ui-monospace, monospace;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.error = null;
+    this.isBusy = false;
+    this.number = null;
+  }
+  askForPasskey = async () => {
+    if (this.isBusy) {
+      return;
+    }
+    this.isBusy = true;
+    this.error = null;
+    const checked = await checkPasskey();
+    this.isBusy = false;
+    if (checked.kind === "answered") {
+      this.number = checked.answer.number;
+    } else {
+      this.error = checkErrorKey(checked);
+    }
+  };
+  render() {
+    return b2`
+      <div class="said" role="status">${this.said()}</div>
+      ${this.number === null ? b2`<button type="button" ?disabled=${this.isBusy} @click=${this.askForPasskey}>${text("check.use")}</button>` : A}
+    `;
+  }
+  said() {
+    if (this.isBusy) {
+      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
+    if (this.number !== null) {
+      return b2`
+        <p>${text("check.number")}</p>
+        <p class="number">${text("setup.number.words", { number: this.number })}</p>
+        <p>${text("check.number.for_whom")}</p>
+      `;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-passkey-check", PasskeyCheck);
+
+// src/private-destinations.ts
+function portOf(value) {
+  if (typeof value !== "bigint") {
+    throw new RangeError("no port");
+  }
+  return value.toString();
+}
+var PlaceOf = class extends Component {
+  static properties = {
+    place: { attribute: false }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+        margin-bottom: 0.75rem;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+    `
+  ];
+  render() {
+    const { place } = this;
+    if (place === void 0) {
+      return b2``;
+    }
+    return b2`
+      <p class="part">${text("private.host")}</p>
+      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port: place.port })}</p>
+      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
+            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
+    `;
+  }
+};
+customElements.define("vilicus-private-place", PlaceOf);
+var ConfirmPlace = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    named: { attribute: false }
+  };
+  constructor() {
+    super();
+    this.named = void 0;
+  }
+  rangeNow({ host, port }) {
+    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
+    return now === void 0 ? void 0 : { foreign: now.range };
+  }
+};
+var ConfirmNaming = class extends ConfirmPlace {
+  actionName = "instance.name_private_destination";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port", "range"]);
+    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
+  }
+  describe(what) {
+    const now = this.rangeNow(what);
+    return b2`<p>${text("private.confirm.name")}</p>
+      <vilicus-private-place .place=${what}></vilicus-private-place>
+      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
+            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
+var ConfirmRemoval2 = class extends ConfirmPlace {
+  actionName = "instance.remove_private_destination";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port"]);
+    return { host: textOf(field("host")), port: portOf(field("port")) };
+  }
+  describe(what) {
+    const range = this.rangeNow(what);
+    return b2`<p>${text("private.confirm.remove")}</p>
+      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval2);
+function reasonOf2(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var PrivateDestinations = class extends Component {
+  static properties = {
+    named: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.25rem;
+      }
+      label {
+        display: block;
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.named = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.readThem();
+  }
+  readThem = async () => {
+    const outcome = await read(routes.privateDestinations, isNamedDestinations);
+    if (outcome.kind === "answered") {
+      this.named = outcome.answer.destinations;
+      this.error = null;
+    } else {
+      this.error = reasonOf2(outcome);
+    }
+  };
+  /** Shows what there is to confirm, once the Core says what that is. */
+  async begin(asking2, isRemoval) {
+    this.isTrying = true;
+    const outcome = await asking2;
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.error = null;
+      this.asked = { given: outcome.answer, isRemoval };
+    } else {
+      this.error = reasonOf2(outcome);
+    }
+  }
+  beginNaming = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
+    const port = typed("port");
+    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
+    if (destination.port > 65535) {
+      this.error = "error.private_destination.port";
+      return;
+    }
+    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
+  };
+  beginRemoval = async ({ host, port }) => {
+    if (!this.isTrying) {
+      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
+    }
+  };
+  /** Goes back to the list, which says what there is now. */
+  goBack = async () => {
+    this.asked = null;
+    await this.readThem();
+  };
+  render() {
+    if (this.asked !== null) {
+      const { given, isRemoval } = this.asked;
+      const named2 = this.named ?? void 0;
+      return b2`
+        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
+        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
+      `;
+    }
+    return b2`
+      <h1 tabindex="-1">${text("private.title")}</h1>
+      <p>${text("private.explanation")}</p>
+      ${this.named === null ? A : this.listed(this.named)}
+      <form @submit=${this.beginNaming}>
+        ${this.field("host", "private.host", "private.host.hint")}
+        ${this.field("port", "private.port", "private.port.hint")}
+        ${this.field("range", "private.range", "private.range.hint")}
+        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
+      </form>
+    `;
+  }
+  field(id, label, hint) {
+    return b2`
+      <label for=${id}>${text(label)}</label>
+      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
+      <p id="${id}-hint" class="quiet">${text(hint)}</p>
+    `;
+  }
+  listed(named2) {
+    if (named2.length === 0) {
+      return b2`<p>${text("private.none")}</p>`;
+    }
+    return b2`<ul>
+      ${named2.map(
+      (one) => b2`<li>
+          <vilicus-private-place
+            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
+          ></vilicus-private-place>
+          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
+          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
+        </li>`
+    )}
+    </ul>`;
+  }
+};
+customElements.define("vilicus-private-destinations", PrivateDestinations);
+
 // src/replace-code.ts
 var ConfirmReplacing = class extends Confirm {
   actionName = "administrator.replace_code";
@@ -3856,256 +4501,13 @@ var SetupCode = class extends Component {
 };
 customElements.define("vilicus-setup-code", SetupCode);
 
-// src/private-destinations.ts
-function portOf(value) {
-  if (typeof value !== "bigint") {
-    throw new RangeError("no port");
-  }
-  return value.toString();
-}
-var PlaceOf = class extends Component {
-  static properties = {
-    place: { attribute: false }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-        margin-bottom: 0.75rem;
-      }
-      .part {
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-    `
-  ];
-  render() {
-    const { place } = this;
-    if (place === void 0) {
-      return b2``;
-    }
-    return b2`
-      <p class="part">${text("private.host")}</p>
-      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
-      <p>${text("private.port.is", { port: place.port })}</p>
-      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
-            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
-    `;
-  }
-};
-customElements.define("vilicus-private-place", PlaceOf);
-var ConfirmPlace = class extends Confirm {
-  static properties = {
-    ...Confirm.properties,
-    named: { attribute: false }
-  };
-  constructor() {
-    super();
-    this.named = void 0;
-  }
-  rangeNow({ host, port }) {
-    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
-    return now === void 0 ? void 0 : { foreign: now.range };
-  }
-};
-var ConfirmNaming = class extends ConfirmPlace {
-  actionName = "instance.name_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port", "range"]);
-    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
-  }
-  describe(what) {
-    const now = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.name")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
-      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
-            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
-var ConfirmRemoval = class extends ConfirmPlace {
-  actionName = "instance.remove_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port"]);
-    return { host: textOf(field("host")), port: portOf(field("port")) };
-  }
-  describe(what) {
-    const range = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval);
-function reasonOf(outcome) {
-  switch (outcome.kind) {
-    case "refused":
-      return errorTextKey(outcome.error);
-    case "unsigned":
-      return unsignedTextKey(outcome);
-    case "no_answer":
-      return "error.retryable";
-  }
-}
-var PrivateDestinations = class extends Component {
-  static properties = {
-    named: { state: true },
-    asked: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-      ul {
-        margin: 1.25rem 0;
-        padding: 0;
-        list-style: none;
-      }
-      li {
-        margin-bottom: 1.25rem;
-      }
-      label {
-        display: block;
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 2.75rem;
-        margin-top: 0.375rem;
-        padding: 0.5rem 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        color: var(--ink);
-        font: 1.0625rem / 1.5 ui-monospace, monospace;
-      }
-      input:focus-visible {
-        outline: 0.1875rem solid var(--focus);
-        outline-offset: 0.1875rem;
-      }
-      .wrong {
-        margin: 0.75rem 0 0;
-        color: var(--accent-text);
-      }
-    `
-  ];
-  constructor() {
-    super();
-    this.named = null;
-    this.asked = null;
-    this.error = null;
-    this.isTrying = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    void this.readThem();
-  }
-  readThem = async () => {
-    const outcome = await read(routes.privateDestinations, isNamedDestinations);
-    if (outcome.kind === "answered") {
-      this.named = outcome.answer.destinations;
-      this.error = null;
-    } else {
-      this.error = reasonOf(outcome);
-    }
-  };
-  /** Shows what there is to confirm, once the Core says what that is. */
-  async begin(asking2, isRemoval) {
-    this.isTrying = true;
-    const outcome = await asking2;
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.error = null;
-      this.asked = { given: outcome.answer, isRemoval };
-    } else {
-      this.error = reasonOf(outcome);
-    }
-  }
-  beginNaming = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
-    const port = typed("port");
-    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
-    if (destination.port > 65535) {
-      this.error = "error.private_destination.port";
-      return;
-    }
-    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
-  };
-  beginRemoval = async ({ host, port }) => {
-    if (!this.isTrying) {
-      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
-    }
-  };
-  /** Goes back to the list, which says what there is now. */
-  goBack = async () => {
-    this.asked = null;
-    await this.readThem();
-  };
-  render() {
-    if (this.asked !== null) {
-      const { given, isRemoval } = this.asked;
-      const named2 = this.named ?? void 0;
-      return b2`
-        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
-        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
-      `;
-    }
-    return b2`
-      <h1>${text("private.title")}</h1>
-      <p>${text("private.explanation")}</p>
-      ${this.named === null ? A : this.listed(this.named)}
-      <form @submit=${this.beginNaming}>
-        ${this.field("host", "private.host", "private.host.hint")}
-        ${this.field("port", "private.port", "private.port.hint")}
-        ${this.field("range", "private.range", "private.range.hint")}
-        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
-        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
-      </form>
-    `;
-  }
-  field(id, label, hint) {
-    return b2`
-      <label for=${id}>${text(label)}</label>
-      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
-      <p id="${id}-hint" class="quiet">${text(hint)}</p>
-    `;
-  }
-  listed(named2) {
-    if (named2.length === 0) {
-      return b2`<p>${text("private.none")}</p>`;
-    }
-    return b2`<ul>
-      ${named2.map(
-      (one) => b2`<li>
-          <vilicus-private-place
-            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
-          ></vilicus-private-place>
-          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
-          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
-        </li>`
-    )}
-    </ul>`;
-  }
-};
-customElements.define("vilicus-private-destinations", PrivateDestinations);
-
 // src/setup-destination.ts
 var HOST = "ntfy.sh";
 var PORT = 443;
 var TOPIC = "vilicus-topic";
 var SENT = "vilicus-test-sent";
+var ELSEWHERE = "";
+var THERE = "there";
 function keptTopic() {
   const kept2 = sessionStorage.getItem(TOPIC);
   if (kept2 !== null) {
@@ -4142,6 +4544,8 @@ var ConfirmDestination = class extends Confirm {
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 var SetupDestination = class extends Component {
   static properties = {
+    isAgain: { attribute: false },
+    isElsewhere: { state: true },
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
@@ -4153,6 +4557,8 @@ var SetupDestination = class extends Component {
   topic;
   constructor() {
     super();
+    this.isAgain = false;
+    this.isElsewhere = sessionStorage.getItem(SENT) === ELSEWHERE;
     this.topic = keptTopic();
     this.isSent = sessionStorage.getItem(SENT) !== null;
     this.asked = null;
@@ -4183,12 +4589,18 @@ var SetupDestination = class extends Component {
   }
   sendTest = async (submit) => {
     submit.preventDefault();
+    await this.test(() => change(routes.testDestination, this.place(), isDestinationNext));
+  };
+  sendThere = async () => {
+    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+  };
+  async test(send) {
     if (this.isTrying) {
       return;
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.testDestination, this.place(), isDestinationNext);
+    const outcome = await send();
     this.isTrying = false;
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
@@ -4204,9 +4616,9 @@ var SetupDestination = class extends Component {
       return;
     }
     this.error = alertsErrorKey(outcome);
-  };
+  }
   testWent = async () => {
-    sessionStorage.setItem(SENT, "");
+    sessionStorage.setItem(SENT, this.asksWhere() ? THERE : ELSEWHERE);
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
@@ -4217,6 +4629,12 @@ var SetupDestination = class extends Component {
     this.isNaming = false;
     this.isSent = false;
     this.error = null;
+    this.isElsewhere = false;
+    await this.showFrom("h2");
+  };
+  chooseAnother = async () => {
+    this.error = null;
+    this.isElsewhere = true;
     await this.showFrom("h2");
   };
   nameServers = () => {
@@ -4270,9 +4688,23 @@ var SetupDestination = class extends Component {
       `;
     }
     return b2`
-      ${this.isSent ? this.received() : this.given()}
+      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
       <div class="said" role="status">${this.said()}</div>
       ${this.isSent ? this.nothingCame() : A}
+    `;
+  }
+  asksWhere() {
+    return this.isAgain && !this.isElsewhere;
+  }
+  /** The place there is, for who came back. */
+  there() {
+    return b2`
+      <h2 tabindex="-1">${text("alerts.there")}</h2>
+      <p>${text("alerts.there.explanation")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
+        ${text("alerts.there.other")}
+      </button>
     `;
   }
   given() {
@@ -4299,6 +4731,7 @@ var SetupDestination = class extends Component {
         ${this.server === "home" ? this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
+      ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
     `;
   }
   onPhone(isOwn) {
@@ -4358,7 +4791,7 @@ var SetupDestination = class extends Component {
   nothingCame() {
     return b2`
       <h2>${text("alerts.nothing")}</h2>
-      <p>${text("alerts.nothing.explanation")}</p>
+      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
       <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
     `;
   }
@@ -4621,6 +5054,7 @@ customElements.define("vilicus-setup-secret", SetupSecret);
 
 // src/shell.ts
 var OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" };
+var ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" };
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
@@ -4695,7 +5129,7 @@ var Shell = class extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
-    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS2;
+    this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS2;
   }
   connectedCallback() {
     super.connectedCallback();
@@ -4730,11 +5164,15 @@ var Shell = class extends Component {
   wakeByItself = () => {
     this.look(true);
   };
+  /** Whether the page has something of the instance, which is asked nothing for another one. */
+  get isOfInstance() {
+    return this.page !== "admin_recovery" && this.page !== "check" && this.page !== "not_found";
+  }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   look(isByItself) {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
-    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
+    if (isOpen && !this.isSigning && this.isOfInstance && !document.hidden) {
       void this.ask(isByItself);
     }
   }
@@ -4761,7 +5199,7 @@ var Shell = class extends Component {
       this.isTrying = false;
       await this.updateComplete;
       if (!this.shadowRoot?.activeElement) {
-        this.focusTitle();
+        await this.focusTitle();
       }
     }
   }
@@ -4817,7 +5255,7 @@ var Shell = class extends Component {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
   signIn = () => {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
@@ -4849,7 +5287,7 @@ var Shell = class extends Component {
     this.signings += 1;
     this.instance = await next();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
   runOffer = () => {
     switch (this.instance.offer) {
@@ -4867,10 +5305,38 @@ var Shell = class extends Component {
     this.endSilence();
     this.wake();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   };
-  focusTitle() {
-    this.renderRoot.querySelector("h1")?.focus();
+  async focusTitle() {
+    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink");
+    await page?.updateComplete;
+    (page ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+  /**
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
+   * another member, and for anybody else what the home page says, until it says who they are.
+   */
+  get shown() {
+    const { offer } = this.instance;
+    const isAdmin = offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
+    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+      return this.page;
+    }
+    return offer === "sign_out" ? "not_found" : "home";
+  }
+  get titleKey() {
+    switch (this.shown) {
+      case "home":
+        return this.instance.title;
+      case "admin_recovery":
+        return "recovery.title";
+      case "check":
+        return "check.title";
+      case "not_found":
+        return "page.not_found";
+      default:
+        return ADMIN_PAGES[this.shown];
+    }
   }
   /** Follows a link to a page of the client without loading the document again. */
   follow = (click) => {
@@ -4887,7 +5353,7 @@ var Shell = class extends Component {
   };
   updated() {
     followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey()) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
   render() {
     return b2`
@@ -4900,28 +5366,8 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.shown()}</main>
+      <main>${this.pageShown()}</main>
     `;
-  }
-  titleKey() {
-    switch (this.page) {
-      case "home":
-        return this.instance.title;
-      case "admin_recovery":
-        return "recovery.title";
-      default:
-        return "page.not_found";
-    }
-  }
-  shown() {
-    switch (this.page) {
-      case "home":
-        return this.home();
-      case "admin_recovery":
-        return this.recovery();
-      default:
-        return this.notFound();
-    }
   }
   /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
   recovery() {
@@ -4930,6 +5376,39 @@ var Shell = class extends Component {
       <p>${text("recovery.explanation")}</p>
       <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
+  }
+  /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
+  checking() {
+    return b2`
+      <h1 tabindex="-1">${text("check.title")}</h1>
+      <p>${text("check.explanation")}</p>
+      <vilicus-passkey-check></vilicus-passkey-check>
+    `;
+  }
+  pageShown() {
+    switch (this.shown) {
+      case "home":
+        return this.home();
+      case "admin_recovery":
+        return this.recovery();
+      case "check":
+        return this.checking();
+      case "not_found":
+        return this.notFound();
+      case "private_destinations":
+        return b2`
+          <vilicus-private-destinations></vilicus-private-destinations>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "audit_sink":
+        return b2`
+          <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+    }
+  }
+  linkTo(path, words) {
+    return b2`<a href=${path} @click=${this.follow}>${text(words)}</a>`;
   }
   home() {
     if (this.isSilent) {
@@ -4949,6 +5428,14 @@ var Shell = class extends Component {
       ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}
           </button>`}
+    `;
+  }
+  linksOfAdmin() {
+    return b2`
+      <ul>
+        <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
+        <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+      </ul>
     `;
   }
   offered(offer) {
@@ -4979,6 +5466,14 @@ var Shell = class extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
+      case "destination_again":
+        return b2`
+          <vilicus-setup-destination .isAgain=${true} @kept=${this.tryAgain}></vilicus-setup-destination>
+          <h2>${text("setup.destination_again.else")}</h2>
+          ${this.linksOfAdmin()}
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       case "change_destination":
         return b2`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
@@ -4991,6 +5486,7 @@ var Shell = class extends Component {
         `;
       case "finished":
         return b2`
+          ${this.linksOfAdmin()}
           <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
@@ -5040,7 +5536,7 @@ var Shell = class extends Component {
     return b2`
       <h1 tabindex="-1">${text("page.not_found")}</h1>
       <p>${text("not_found.explanation")}</p>
-      <p><a href="/" @click=${this.follow}>${text("not_found.home")}</a></p>
+      <p>${this.linkTo("/", "not_found.home")}</p>
     `;
   }
 };

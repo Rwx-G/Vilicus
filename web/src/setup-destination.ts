@@ -1,8 +1,8 @@
 import { html, nothing, type TemplateResult } from "lit";
 
 import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
-import { type PushDestination, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
-import { change, isDestinationNext, isSessionState } from "./api/request.ts";
+import { type DestinationNext, type PushDestination, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { change, isDestinationNext, isSessionState, type Outcome, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { Confirm } from "./confirm.ts";
 import { controls } from "./controls.ts";
@@ -23,6 +23,9 @@ const PORT = 443;
  */
 const TOPIC = "vilicus-topic";
 const SENT = "vilicus-test-sent";
+/** What it says of a test to a place that was chosen, and of one to the place there is. */
+const ELSEWHERE = "";
+const THERE = "there";
 
 function keptTopic(): string {
   const kept = sessionStorage.getItem(TOPIC);
@@ -77,6 +80,8 @@ customElements.define("vilicus-confirm-destination", ConfirmDestination);
  */
 class SetupDestination extends Component {
   static override properties = {
+    isAgain: { attribute: false },
+    isElsewhere: { state: true },
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
@@ -87,6 +92,10 @@ class SetupDestination extends Component {
 
   static override styles = [controls, steps];
 
+  /** There is a place already, and the administrator, who came back, has to say whether it is still theirs. */
+  declare isAgain: boolean;
+  /** They choose another. */
+  declare private isElsewhere: boolean;
   private topic: string;
   /** A test went, or may have. */
   declare private isSent: boolean;
@@ -104,6 +113,8 @@ class SetupDestination extends Component {
 
   constructor() {
     super();
+    this.isAgain = false;
+    this.isElsewhere = sessionStorage.getItem(SENT) === ELSEWHERE;
     this.topic = keptTopic();
     this.isSent = sessionStorage.getItem(SENT) !== null;
     this.asked = null;
@@ -137,12 +148,20 @@ class SetupDestination extends Component {
 
   private readonly sendTest = async (submit: Event): Promise<void> => {
     submit.preventDefault();
+    await this.test(() => change(routes.testDestination, this.place(), isDestinationNext));
+  };
+
+  private readonly sendThere = async (): Promise<void> => {
+    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+  };
+
+  private async test(send: () => Promise<Outcome<DestinationNext>>): Promise<void> {
     if (this.isTrying) {
       return;
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.testDestination, this.place(), isDestinationNext);
+    const outcome = await send();
     this.isTrying = false;
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
@@ -159,10 +178,10 @@ class SetupDestination extends Component {
       return;
     }
     this.error = alertsErrorKey(outcome);
-  };
+  }
 
   private readonly testWent = async (): Promise<void> => {
-    sessionStorage.setItem(SENT, "");
+    sessionStorage.setItem(SENT, this.asksWhere() ? THERE : ELSEWHERE);
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
@@ -174,6 +193,13 @@ class SetupDestination extends Component {
     this.isNaming = false;
     this.isSent = false;
     this.error = null;
+    this.isElsewhere = false;
+    await this.showFrom("h2");
+  };
+
+  private readonly chooseAnother = async (): Promise<void> => {
+    this.error = null;
+    this.isElsewhere = true;
     await this.showFrom("h2");
   };
 
@@ -234,9 +260,25 @@ class SetupDestination extends Component {
       `;
     }
     return html`
-      ${this.isSent ? this.received() : this.given()}
+      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
       <div class="said" role="status">${this.said()}</div>
       ${this.isSent ? this.nothingCame() : nothing}
+    `;
+  }
+
+  private asksWhere(): boolean {
+    return this.isAgain && !this.isElsewhere;
+  }
+
+  /** The place there is, for who came back. */
+  private there(): TemplateResult {
+    return html`
+      <h2 tabindex="-1">${text("alerts.there")}</h2>
+      <p>${text("alerts.there.explanation")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
+        ${text("alerts.there.other")}
+      </button>
     `;
   }
 
@@ -264,6 +306,9 @@ class SetupDestination extends Component {
         ${this.server === "home" ? this.home() : nothing}
         ${this.server === null ? nothing : this.onPhone(this.server !== "app")}
       </form>
+      ${this.isAgain
+        ? html`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>`
+        : nothing}
     `;
   }
 
@@ -328,7 +373,7 @@ class SetupDestination extends Component {
   private nothingCame(): TemplateResult {
     return html`
       <h2>${text("alerts.nothing")}</h2>
-      <p>${text("alerts.nothing.explanation")}</p>
+      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
       <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
     `;
   }

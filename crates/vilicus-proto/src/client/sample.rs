@@ -6,9 +6,9 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, DestinationToName, DestinationToRemove, DeviceProof,
-    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
+    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
     PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
-    ShownSecret, StepUp, TypedReference,
+    ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedReference,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -255,6 +255,14 @@ pub fn session_proof() -> SessionProof {
     }
 }
 
+/// A passkey that is checked, by its form alone.
+pub fn passkey_check() -> PasskeyCheck {
+    PasskeyCheck {
+        token: ByteString(vec![5; 24]),
+        assertion: assertion(),
+    }
+}
+
 /// What came with a request of a session, by its form alone: of a request without a body, for `path`.
 pub fn signed(path: &str) -> SignedRequest {
     SignedRequest {
@@ -290,6 +298,21 @@ pub fn destination_to_remove() -> DestinationToRemove {
     DestinationToRemove {
         host: "push.home.arpa".to_owned(),
         port: 8443,
+    }
+}
+
+/// A remote audit sink, by its form alone.
+pub fn sink_to_set() -> SinkToSet {
+    SinkToSet {
+        url: "https://sink.example.org/vilicus".to_owned(),
+    }
+}
+
+/// The same, to be removed.
+pub fn sink_to_remove() -> SinkToRemove {
+    SinkToRemove {
+        host: "sink.example.org".to_owned(),
+        port: 443,
     }
 }
 

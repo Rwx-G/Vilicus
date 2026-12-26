@@ -297,7 +297,9 @@ impl Store {
         match answered {
             AuditAdminReply::CheckedTo(place) => Ok(AuditReply::CheckedTo(place)),
             AuditAdminReply::Found(finding) => Ok(AuditReply::Found(finding)),
-            AuditAdminReply::Status { .. } => Err(AuditError::NotChecked),
+            AuditAdminReply::Status { .. } | AuditAdminReply::Has { .. } => {
+                Err(AuditError::NotChecked)
+            }
         }
     }
 
@@ -393,6 +395,7 @@ impl Store {
             AuditAdminRequest::Check(step) => {
                 Self::check_chain(store, step, CheckTimes::WRITER, "root")
             }
+            AuditAdminRequest::Has(places) => Self::held(store).has(&places),
         }
     }
 
@@ -406,6 +409,26 @@ impl Store {
         Ok(AuditAdminReply::Status {
             opening: open.opening,
             head: position(open.log.head())?,
+        })
+    }
+
+    /// Which of `places` the log has.
+    fn has(&mut self, places: &[AuditPosition]) -> Result<AuditAdminReply, AuditError> {
+        self.checked()?;
+        let (State::Open(open), Some(keys)) = (&mut self.state, &self.keys) else {
+            return Err(AuditError::NoKey);
+        };
+        let places: Vec<AuditHead> = places.iter().map(head).collect();
+        let has = open.log.has_each(&keys.database, &places);
+        let has = has.map_err(|error| {
+            log::line(format_args!(
+                "the places root gave could not be looked at: {error}"
+            ));
+            AuditError::NotChecked
+        })?;
+        Ok(AuditAdminReply::Has {
+            log: open.opening.log,
+            has,
         })
     }
 

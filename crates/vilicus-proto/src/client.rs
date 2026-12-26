@@ -487,6 +487,25 @@ client_type! {
 }
 
 client_type! {
+    /// A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+    /// (D196). It opens no session.
+    PasskeyCheck {
+        /// The token of the challenge.
+        token: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
+    }
+}
+
+client_type! {
+    /// That the passkey is that of the administrator.
+    CheckNumber {
+        /// What the command at the host asks for.
+        number: String,
+    }
+}
+
+client_type! {
     /// Who is logged in.
     SessionState {
         /// The member.
@@ -503,10 +522,15 @@ client_type! {
     SetupStep [
         /// The administrator goes on at the server, which makes the admin recovery code.
         Server(ServerStep) => "server",
+        /// The command at the server looks whether the administrator signed in with this browser, and ends there.
+        SignedIn => "signed_in",
         /// Where Vilicus alerts the administrator when no page is open.
         Destination => "destination",
         /// The secret that opens the backups.
         BackupSecret => "backup_secret",
+        /// After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+        /// is to be. It takes nothing from them meanwhile.
+        DestinationAgain => "destination_again",
         /// The first member of the household.
         FirstMember => "first_member",
     ]
@@ -515,7 +539,7 @@ client_type! {
 client_type! {
     /// What the administrator does at the server.
     ServerStep {
-        /// The number of this session, which the server asks for. Absent until the server waits for it.
+        /// The number of this session. Absent until the server waits for one of a session (D196).
         number: Option<String>,
         /// Whether there is an admin recovery code, which works until the server has made the next one.
         has_code: bool,
@@ -712,6 +736,48 @@ client_type! {
     NamedDestinations {
         /// They are in the order they were named.
         destinations: Vec<NamedDestination>,
+    }
+}
+
+client_type! {
+    /// A remote audit sink that is to be set, in the place of the one there is.
+    SinkToSet {
+        /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.
+        url: String,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is to be removed.
+    SinkToRemove {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there.
+    SinkInForce {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// When it was set.
+        set_at: UtcMillis,
+        /// When it last took a record; absent when it took none yet.
+        taken_at: Option<UtcMillis>,
+        /// Since when it takes none, while it does not.
+        failing_since: Option<UtcMillis>,
+    }
+}
+
+client_type! {
+    /// Whether the instance has a remote audit sink.
+    SinkStatus {
+        /// The one it has.
+        sink: Option<SinkInForce>,
     }
 }
 

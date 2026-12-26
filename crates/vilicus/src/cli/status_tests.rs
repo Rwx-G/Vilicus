@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 
 use vilicus_core::host_cli::{
-    AuditAdminReply, AuditAdminRequest, AuditFlaw, ClientError, EgressHealth, ErrorCode,
+    AuditAdminReply, AuditAdminRequest, AuditFlaw, ClientError, EgressHealth, ErrorCode, Id,
     MessageKey, ModuleName, OneTimeToken, PendingSetup, RetryClass, SecretText, SuspendedDelays,
     TokenStatus, UtcMillis,
 };
@@ -106,6 +106,8 @@ fn well() -> InstanceHealth {
                 is_replaced_since: false,
             }),
             is_check_late: false,
+            not_as_sent: None,
+            audit_sink: None,
             unreached: Vec::new(),
             certificate_ends: None,
             is_gateway_shut: false,
@@ -251,12 +253,42 @@ fn what_needs_somebody_comes_first_with_what_helps() {
             "sudo vilicus bootstrap finish",
         ),
         (
+            but(|on| on.setup = Some(open(OpenStep::SignIn))),
+            "did not sign in yet since their recovery code",
+        ),
+        (
             but(|on| on.setup = Some(open(OpenStep::Destination))),
             "in the browser",
         ),
         (
             but(|on| on.setup = Some(open(OpenStep::BackupSecret))),
             "in the browser",
+        ),
+        (
+            but(|on| on.setup = Some(open(OpenStep::DestinationAgain))),
+            "did not confirm yet where they are alerted",
+        ),
+        (
+            but(|on| {
+                on.setup = Some(SetupStatus::Done(AdministratorStatus {
+                    check_passed_over_at: Some(at(5)),
+                    ..administrator(None)
+                }));
+            }),
+            "Nobody checked that the passkey of the administrator is theirs",
+        ),
+        (
+            but(|on| {
+                on.setup = Some(SetupStatus::Done(AdministratorStatus {
+                    sign_in_passed_over_at: Some(at(5)),
+                    ..administrator(None)
+                }));
+            }),
+            "Nobody checked that the browser of the administrator is theirs",
+        ),
+        (
+            kept_but(|on| on.audit_sink = Some(sink(Some(at(6)), true))),
+            "The remote audit sink takes no records since <6>",
         ),
         (
             but(|on| on.setup = Some(SetupStatus::Closed)),
@@ -366,6 +398,74 @@ fn a_broken_chain_is_the_worst() {
     assert_eq!(full(ill(false)), 3);
     assert_eq!(full(ill(true)), 1);
     assert_eq!(full(observed(well())), 1);
+}
+
+fn sink(failing_since: Option<UtcMillis>, is_told: bool) -> SinkHealth {
+    SinkHealth {
+        set_at: at(3),
+        taken_at: Some(at(5)),
+        failing_since,
+        is_told,
+    }
+}
+
+/// Story 11.6: whether the sink takes the records, and since when it does not. A short absence is nothing to see to.
+#[test]
+fn the_remote_audit_sink_is_told_of() {
+    let since_set = SinkHealth {
+        taken_at: None,
+        ..sink(None, false)
+    };
+    for (sink, words) in [
+        (None, "There is no remote audit sink."),
+        (
+            Some(sink(None, false)),
+            "The remote audit sink takes the records. It took the last one <5>.",
+        ),
+        (Some(since_set), "It took none since it was set, <3>."),
+        (
+            Some(sink(Some(at(6)), false)),
+            "The remote audit sink takes no records since <6>, and is tried again. It took the last one <5>.",
+        ),
+    ] {
+        let (said, status) = kept_but(|on| on.audit_sink = sink);
+        assert_eq!(status, 0, "{said}");
+        assert!(said.contains(words), "no '{words}' in {said}");
+    }
+}
+
+/// Story 11.6: a log that is not what the sink was sent is not well, though its chain is whole.
+#[test]
+fn a_log_that_is_not_as_it_was_sent_ends_as_a_broken_one() {
+    let ill = |on: &mut KeptHealth| {
+        on.not_as_sent = Some(SinkDifference {
+            log: Id::new_v7(at(1), [1; 10]).expect("an id"),
+            sequence: 4,
+            found_at: at(6),
+        });
+        on.is_check_late = true;
+    };
+    let words = "THE AUDIT LOG IS NOT WHAT THE REMOTE AUDIT SINK WAS SENT: entry 4";
+    let (said, status) = kept_but(ill);
+    assert_eq!(status, 3, "{said}");
+    assert!(
+        said.starts_with(&format!("TO SEE TO\n  1. {words}")),
+        "{said}"
+    );
+    assert!(said.contains("It was whole, with 41 entries."), "{said}");
+    let (said, status) = kept_but(|on| {
+        ill(on);
+        on.check.as_mut().expect("one").result = ChainResult::Broken {
+            sequence: 7,
+            flaw: AuditFlaw::Hash,
+        };
+    });
+    assert_eq!(status, 3, "{said}");
+    let second = format!("  2. {words}");
+    assert!(
+        said.starts_with("TO SEE TO\n  1. THE CHAIN") && said.contains(&second),
+        "{said}"
+    );
 }
 
 /// AC7: how old the last check is, and what became of the log since.

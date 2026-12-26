@@ -13,7 +13,8 @@ use std::fmt::Write as _;
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, ChainCheck,
     ChainResult, EntryState, FINISH_COMMAND, FileHealth, InstanceHealth, KeptHealth, MemberHealth,
-    OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus, SuspensionCause, Unreached,
+    OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus, SinkDifference, SinkHealth,
+    SuspensionCause, Unreached,
 };
 
 use super::host::{Failure, Host};
@@ -90,6 +91,7 @@ struct Report {
     /// What root has to see to, in the order it is told.
     to_see_to: Vec<String>,
     is_chain_broken: bool,
+    is_not_as_sent: bool,
     sections: String,
 }
 
@@ -125,12 +127,17 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
     }
     let said = host.say(&report.told());
     let count = report.to_see_to.len();
-    match (report.is_chain_broken, said) {
-        // The worst is told, whatever became of the report.
-        (true, _) => Err(Failure::ChainNotWhole),
-        (false, Err(failure)) => Err(failure),
-        (false, Ok(())) if count > 0 => Err(Failure::ToSeeTo(count)),
-        (false, Ok(())) => Ok(()),
+    // The worst is told, whatever became of the report.
+    if report.is_chain_broken {
+        return Err(Failure::ChainNotWhole);
+    }
+    if report.is_not_as_sent {
+        return Err(Failure::LogNotAsSent);
+    }
+    said?;
+    match count {
+        0 => Ok(()),
+        count => Err(Failure::ToSeeTo(count)),
     }
 }
 
@@ -332,9 +339,64 @@ fn audit_log(
                  `sudo vilicus audit verify` checks it and says what fails.",
             );
         }
+        lines += &not_as_sent(host, kept.not_as_sent.as_ref(), report);
+        // After it, since the broken chain comes before everything else.
         lines += &chain(host, kept.check.as_ref(), report);
+        lines += &audit_sink(host, kept.audit_sink.as_ref(), report);
     }
     report.section("Audit log", &lines);
+}
+
+/// That the log is not what the remote audit sink was sent, which no check of the chain sees or takes back.
+fn not_as_sent(
+    host: &mut dyn Host,
+    difference: Option<&SinkDifference>,
+    report: &mut Report,
+) -> String {
+    let Some(difference) = difference else {
+        return String::new();
+    };
+    let sequence = difference.sequence;
+    let at = host.local_time(difference.found_at);
+    report.is_not_as_sent = true;
+    report.to_see_to.insert(
+        0,
+        format!(
+            "THE AUDIT LOG IS NOT WHAT THE REMOTE AUDIT SINK WAS SENT: entry {sequence} is another one or is gone, as \
+             the comparison of {at} found. Copy /var/lib/vilicus/audit away before anything else. See \"The remote audit \
+             sink\" in /usr/share/doc/vilicus/README.md; `sudo vilicus audit acknowledge` ends this once you know why."
+        ),
+    );
+    format!(
+        "  It is NOT what the remote audit sink was sent: entry {sequence} is another one or is gone, found {at}.\n"
+    )
+}
+
+/// Whether the remote audit sink takes its records. Where it is, is not told: its path is what keeps others from it.
+fn audit_sink(host: &mut dyn Host, sink: Option<&SinkHealth>, report: &mut Report) -> String {
+    let Some(sink) = sink else {
+        return "  There is no remote audit sink.\n".to_owned();
+    };
+    let taken = match sink.taken_at {
+        Some(at) => format!("It took the last one {}", host.local_time(at)),
+        None => format!(
+            "It took none since it was set, {}",
+            host.local_time(sink.set_at)
+        ),
+    };
+    let Some(since) = sink.failing_since else {
+        return format!("  The remote audit sink takes the records. {taken}.\n");
+    };
+    let since = host.local_time(since);
+    if sink.is_told {
+        report.needs(format!(
+            "The remote audit sink takes no records since {since}. `journalctl -u vilicus-core -u vilicus-egress` says \
+             why, and the administrator can set another one in the browser."
+        ));
+    }
+    format!(
+        "  The remote audit sink takes no records since {since}, and is tried again. {taken}.\n"
+    )
 }
 
 /// What the last check of the chain found.
@@ -502,6 +564,16 @@ fn setup_problem(setup: &SetupStatus, report: &mut Report) {
             if let Some(what) = unfinished(administrator) {
                 report.needs(format!("{what} See \"Setup\" below."));
             }
+            if administrator.check_passed_over_at.is_some() {
+                report.needs(
+                    "Nobody checked that the passkey of the administrator is theirs. See \"Setup\" below.",
+                );
+            }
+            if administrator.sign_in_passed_over_at.is_some() {
+                report.needs(
+                    "Nobody checked that the browser of the administrator is theirs. See \"Setup\" below.",
+                );
+            }
         }
     }
 }
@@ -517,6 +589,14 @@ fn unfinished(administrator: &AdministratorStatus) -> Option<String> {
         }
         OpenStep::RecoveryCode => {
             format!("The administrator has no recovery code yet: `sudo {FINISH_COMMAND}`.")
+        }
+        OpenStep::SignIn => format!(
+            "The administrator did not sign in yet since their recovery code was made, and nothing goes on before: \
+             `sudo {FINISH_COMMAND}`."
+        ),
+        OpenStep::DestinationAgain => {
+            "The administrator came back, and did not confirm yet where they are alerted: they do it in the browser."
+                .to_owned()
         }
         OpenStep::Destination | OpenStep::BackupSecret => {
             "The setup is not finished: the administrator goes on with it in the browser."

@@ -3,6 +3,7 @@
  * gives is good is decided by the Core alone.
  */
 import {
+  type CheckNumber,
   type Id,
   type LoginChallenge,
   type NewAdministrator,
@@ -17,6 +18,7 @@ import {
 } from "./api/client-api.generated.ts";
 import {
   change,
+  isCheckNumber,
   isDeviceNonce,
   isLoggedIn,
   isLoginChallenge,
@@ -120,6 +122,32 @@ export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
     // The key went while the member signed in, or the session cannot be kept.
     return { kind: "unsigned", why: "no_storage" };
   }
+}
+
+/** What came of a check. */
+export type Checked =
+  | Outcome<CheckNumber>
+  | NoAssertion
+  /** This browser has the key of a paired device, so it is one that the old Gateway may have left something in. */
+  | { readonly kind: "known_browser" };
+
+/**
+ * Has the passkey of the administrator checked, which gives a number and no session (D196). The key of a paired device is
+ * looked for to catch a mistake: a page that somebody else left there would not look.
+ */
+export async function checkPasskey(): Promise<Checked> {
+  if ((await ownDevice()).kind === "paired") {
+    return { kind: "known_browser" };
+  }
+  const begun = await read(routes.checkChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
 }
 
 const algorithms = { es256: -7, rs256: -257 } as const satisfies Record<NewPasskey["algorithms"][number]["kind"], number>;

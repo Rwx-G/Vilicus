@@ -121,6 +121,16 @@ impl Parameter for Acknowledger {
     }
 }
 
+impl Parameter for bool {
+    fn write(&self) -> String {
+        self.to_string()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
+}
+
 impl Parameter for SocketName {
     fn write(&self) -> String {
         self.label()
@@ -226,9 +236,13 @@ stored! {
         CertificateExpiring = "certificate_expiring" { not_after },
         AuditChainBroken = "audit_chain_broken" {},
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
-        PrivateDestinationRemoved = "private_destination_removed" { host, port, at },
+        PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
+        AuditSinkSet = "audit_sink_set" { host, port, at },
+        AuditSinkRemoved = "audit_sink_removed" { host, port, at },
+        AuditSinkUnreached = "audit_sink_unreached" { host, port },
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
+        AdministratorUnchecked = "administrator_unchecked" { at },
     }
 }
 
@@ -264,6 +278,7 @@ stored! {
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
+        AdministratorUnchecked = "administrator_unchecked" { at },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -316,8 +331,8 @@ impl Alert {
     }
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance
-    /// and the loss of other alerts.
+    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance,
+    /// the passkey of the administrator that nobody checked, and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -337,6 +352,7 @@ impl Alert {
                     | InstanceAdminAlert::AuditChainBroken
                     | InstanceAdminAlert::AuditChainUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
             ),
         }
     }

@@ -2,6 +2,7 @@ import type {
   ApiError,
   Call,
   Changed,
+  CheckNumber,
   DestinationNext,
   DeviceNonce,
   Id,
@@ -12,6 +13,7 @@ import type {
   NewPasskey,
   NamedDestinations,
   RecoveryStep,
+  SinkStatus,
   SessionId,
   SessionState,
   SetupEnd,
@@ -350,8 +352,10 @@ export function isSessionState(value: unknown): value is SessionState {
 /** Each kind of a `SetupStep`, or this does not compile. */
 const STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null,
 } satisfies Record<SetupStep["kind"], null>;
 
@@ -392,6 +396,10 @@ const SETUP_KINDS = {
   name_chosen: null,
   named: null,
 } satisfies Record<SetupState["kind"], null>;
+
+export function isCheckNumber(value: unknown): value is CheckNumber {
+  return hasFields(value) && typeof value["number"] === "string";
+}
 
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";
@@ -466,6 +474,17 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
     typeof one["range"] === "string" &&
     typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+
+export function isSinkStatus(value: unknown): value is SinkStatus {
+  const isInForce = (sink: unknown): boolean =>
+    hasFields(sink) &&
+    typeof sink["host"] === "string" &&
+    typeof sink["port"] === "number" &&
+    typeof sink["set_at"] === "string" &&
+    ["undefined", "string"].includes(typeof sink["taken_at"]) &&
+    ["undefined", "string"].includes(typeof sink["failing_since"]);
+  return hasFields(value) && (value["sink"] === undefined || isInForce(value["sink"]));
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

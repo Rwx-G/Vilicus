@@ -15,12 +15,12 @@ use vilicus_proto::admin::{AdminRequest, SetupStatus, TokenStatus};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::health::{
     ChainCheck, ChainResult, EntryState, FileHealth, InstanceHealth, KeptHealth, PartitionKind,
-    SuspendedDelays, Unreached,
+    SinkHealth, SuspendedDelays, Unreached,
 };
 use vilicus_storage::{AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables};
 use vilicus_types::{AvailabilityState, Partition, UtcMillis};
 
-use super::{AdminRefused, AdminService};
+use super::{AdminRefused, AdminService, told};
 use crate::alert::{Alert, InstanceAdminAlert, queue};
 use crate::audit::{Audited, Event, Kept, Standing};
 use crate::availability::ModuleStates;
@@ -174,6 +174,12 @@ pub(crate) fn kept(tables: &CoreTables<'_>, now: UtcMillis) -> vilicus_storage::
         }
         _ => None,
     });
+    let audit_sink = tables.audit_sink()?.map(|row| SinkHealth {
+        set_at: row.set_at,
+        taken_at: row.taken.map(|(_, at)| at),
+        failing_since: row.failing_since,
+        is_told: row.is_told,
+    });
     let administrator = tables.administrator()?;
     let has_had_destination = administrator.is_some_and(|one| one.destination_at.is_some());
     let unreached = push::reached(tables, now)?.into_iter().filter_map(|one| {
@@ -203,6 +209,8 @@ pub(crate) fn kept(tables: &CoreTables<'_>, now: UtcMillis) -> vilicus_storage::
             .audit_check()?
             .map(|check| chain_check(check, watch.as_ref())),
         is_check_late: watch.is_some_and(|watch| watch.is_unchecked_told),
+        not_as_sent: tables.audit_difference()?.map(told),
+        audit_sink,
         unreached: unreached.collect(),
         certificate_ends: certificate_ends.max(),
         is_gateway_shut: lasting.contains(&InstanceAdminAlert::GatewaySocketMissing.into()),

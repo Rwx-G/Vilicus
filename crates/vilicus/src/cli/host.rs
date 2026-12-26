@@ -52,6 +52,21 @@ pub(crate) enum Failure {
         /// Why the Core does not have the result.
         unkept: Option<Box<Failure>>,
     },
+    /// The chain of the audit log holds, and has not a place that the remote audit sink was sent.
+    NotAsSent {
+        /// What the comparison found.
+        found: String,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
+    /// The chain of the audit log holds, with every place that the file of the remote audit sink names, and the file shows
+    /// something that needs an explanation.
+    Unexplained {
+        /// What the comparison found.
+        found: String,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
     /// The check of the audit log ended, or could not be made, for the first reason, and the Core does not
     /// have that either, for the second one.
     NotKept(Option<Box<Failure>>, Box<Failure>),
@@ -87,6 +102,8 @@ pub(crate) enum Failure {
     ToSeeTo(usize),
     /// The chain of the audit log was found broken by its last check, as the report says.
     ChainNotWhole,
+    /// The audit log is not what the remote audit sink was sent, and nobody explained or acknowledged it.
+    LogNotAsSent,
 }
 
 impl fmt::Display for Failure {
@@ -116,6 +133,10 @@ impl fmt::Display for Failure {
                 unkept,
             } => {
                 not_as_noted(*noted, *head, formatter)?;
+                and_unkept(unkept.as_deref(), formatter)
+            }
+            Self::NotAsSent { found, unkept } | Self::Unexplained { found, unkept } => {
+                formatter.write_str(found)?;
                 and_unkept(unkept.as_deref(), formatter)
             }
             Self::NotKept(Some(why), unkept) => write!(formatter, "{why}\n{NOT_KEPT} {unkept}"),
@@ -156,6 +177,9 @@ impl fmt::Display for Failure {
                 let things = if *count == 1 { "thing" } else { "things" };
                 write!(formatter, "{count} {things} to see to: the report begins with them.")
             }
+            Self::LogNotAsSent => formatter.write_str(
+                "THE AUDIT LOG IS NOT WHAT THE REMOTE AUDIT SINK WAS SENT, as a comparison found: the report begins with it.",
+            ),
             Self::ChainNotWhole => formatter.write_str(
                 "THE CHAIN OF THE AUDIT LOG IS BROKEN, as its last check found: the report begins with it.",
             ),
@@ -224,9 +248,13 @@ impl Failure {
     /// The status the command ends with.
     pub(crate) fn status(&self) -> u8 {
         match self {
-            Self::Broken { .. } | Self::NotAsNoted { .. } | Self::ChainNotWhole => 3,
+            Self::Broken { .. }
+            | Self::NotAsNoted { .. }
+            | Self::NotAsSent { .. }
+            | Self::ChainNotWhole
+            | Self::LogNotAsSent => 3,
             Self::NotRoot => NOT_ROOT,
-            Self::ToSeeTo(_) => TO_SEE_TO,
+            Self::Unexplained { .. } | Self::ToSeeTo(_) => TO_SEE_TO,
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
             {
@@ -466,7 +494,10 @@ mod tests {
         let first = only_one(&path).expect("held");
         assert!(matches!(only_one(&path), Err(Failure::Nothing(_))));
         drop(first);
-        only_one(&path).expect("held");
+        // A program that another test starts has the lock too, until it runs.
+        while only_one(&path).is_err() {
+            std::thread::yield_now();
+        }
         std::fs::remove_file(path).expect("removed");
     }
 }

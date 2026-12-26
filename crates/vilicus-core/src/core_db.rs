@@ -2182,14 +2182,17 @@ async fn look_at_wrappers(
     data: &Path,
     core_db: Option<&CoreDb>,
 ) -> Result<WrappersState, NoWrappers> {
-    let mut found = counter_of_wrappers(data).await?;
-    let core_db = core_db.ok_or(NoWrappers::NotKnown(None))?;
-    let row = core_db.read(|tables| tables.wrapper_counter()).await;
+    // What was confirmed before the file is read is in it, also when a write ends between the two.
+    let row = match core_db {
+        Some(core_db) => core_db.read(|tables| tables.wrapper_counter()).await,
+        None => {
+            return counter_of_wrappers(data)
+                .await
+                .and(Err(NoWrappers::NotKnown(None)));
+        }
+    };
+    let found = counter_of_wrappers(data).await?;
     let row = row.map_err(|error| NoWrappers::NotKnown(Some(error)))?;
-    if found < row.confirmed {
-        // A write may have ended between the two looks. The file is never behind what was confirmed before it is read.
-        found = counter_of_wrappers(data).await?;
-    }
     match (found, row.confirmed) {
         (Some(wrappers), Some(core)) if wrappers < core => {
             Err(NoWrappers::NotOpen(KeyError::RolledBack { wrappers, core }))

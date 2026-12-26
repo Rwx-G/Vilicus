@@ -15,6 +15,7 @@ use super::requests::Page;
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
 use crate::bootstrap::name::NameSetup;
+use crate::core_db::wrappers_state;
 use crate::deadlines::StartDeadline;
 use crate::household::tests::Rooms;
 use crate::keys::Wrappers;
@@ -25,7 +26,7 @@ use crate::sockets::admin::AdminService;
 use crate::suspension;
 use vilicus_proto::admin::{AdminReply, AdminRequest, OpenStep};
 use vilicus_proto::client::sample::push_destination;
-use vilicus_proto::health::{FirstMember, InstanceHealth};
+use vilicus_proto::health::{FirstMember, InstanceHealth, WrappersState};
 use vilicus_types::{ENROLLMENT_LIFETIME, PASSPHRASE_MAX_COMBINING_RUN};
 
 const PASSPHRASE: &str = "quartz umbrella ninety lantern";
@@ -661,6 +662,11 @@ fn a_crash_after_the_keys_leaves_the_whole_account() {
     let ella = wizard.nearly(2);
     wizard.has_keys(&ella);
     assert!(wizard.members().is_empty());
+    // A file that is ahead of `core.db` is no older one.
+    let core = wizard.core();
+    let now = core.wait(wrappers_state(&core.data, core.core_db.get()));
+    assert!(matches!(now, Some((WrappersState::Opens, None))));
+    assert!(wizard.counter().confirmed < Some(1));
     wizard.crash();
     let state = wizard.login(&ella).expect("signed in");
     assert_eq!(state.member, ella.member);

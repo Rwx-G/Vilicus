@@ -11,6 +11,7 @@
 
 mod audit;
 mod audit_loss;
+mod audit_sink;
 mod bootstrap;
 mod clock;
 pub(crate) mod host;
@@ -98,6 +99,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     instance::CREATE,
     audit::VERIFY,
     audit::COMPARE,
+    audit_sink::COMPARE,
     audit_loss::ACKNOWLEDGE,
 ];
 

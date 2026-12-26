@@ -480,20 +480,43 @@ impl AuditLog {
     /// is read as [`check_chain`](Self::check_chain) reads, and one that cannot be is none, unless the host is
     /// what prevents it.
     pub fn has(&mut self, key: &dyn FileKeying, place: &AuditHead) -> Result<bool> {
+        let has = self.has_each(key, std::slice::from_ref(place))?;
+        Ok(has == [true])
+    }
+
+    /// The same for each of `places`, in their order.
+    pub fn has_each(&mut self, key: &dyn FileKeying, places: &[AuditHead]) -> Result<Vec<bool>> {
         self.check()?;
-        if place.sequence >= self.head.sequence {
-            return Ok(*place == self.head);
-        }
-        let found = connect_unchanged(&self.directory.join(AUDIT_FILE_NAME), key)
-            .and_then(|connection| stored(&connection, place.sequence));
+        let has = self.look_for(key, places);
         if ffi::is_root() {
             self.take_over_new_owner()?;
         }
-        match found {
-            Ok(there) => Ok(there.hash == place.hash),
-            Err(error) if error.is_environmental() => Err(error),
-            Err(_) => Ok(false),
-        }
+        has
+    }
+
+    fn look_for(&self, key: &dyn FileKeying, places: &[AuditHead]) -> Result<Vec<bool>> {
+        let is_before_the_end = |place: &AuditHead| place.sequence < self.head.sequence;
+        let connection = if places.iter().any(is_before_the_end) {
+            match connect_unchanged(&self.directory.join(AUDIT_FILE_NAME), key) {
+                Err(error) if error.is_environmental() => return Err(error),
+                connection => connection.ok(),
+            }
+        } else {
+            None
+        };
+        let has = |place: &AuditHead| {
+            if !is_before_the_end(place) {
+                return Ok(*place == self.head);
+            }
+            let Some(connection) = &connection else {
+                return Ok(false);
+            };
+            match stored(connection, place.sequence) {
+                Err(error) if error.is_environmental() => Err(error),
+                found => Ok(found.is_ok_and(|there| there.hash == place.hash)),
+            }
+        };
+        places.iter().map(has).collect()
     }
 
     /// For the tests that run as root: the installed writer has a user of its own, and never comes here. SQLite

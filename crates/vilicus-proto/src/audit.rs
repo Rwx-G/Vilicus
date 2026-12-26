@@ -17,6 +17,7 @@ use vilicus_types::{
     SHA256_LEN, Taint, Tier, UtcMillis,
 };
 
+use crate::audit_sink::batch;
 use crate::message::{Message, Request, RequestBody};
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
@@ -603,18 +604,21 @@ impl Wire for AuditCheckStep {
 }
 
 /// What root asks of the writer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditAdminRequest {
     /// Say which log is open and where it ends.
     Status,
     /// Check the chain, for a bounded time.
     Check(AuditCheckStep),
+    /// Say which of these places the log has, at most
+    /// [`SINK_BATCH_MAX`](crate::audit_sink::SINK_BATCH_MAX): those the remote audit sink was sent.
+    Has(Vec<AuditPosition>),
 }
 
 impl RequestBody for AuditAdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::Check(_) => false,
+            Self::Status | Self::Check(_) | Self::Has(_) => false,
         }
     }
 }
@@ -635,6 +639,7 @@ impl Wire for AuditAdminRequest {
         match self {
             Self::Status => Cbor::from("status"),
             Self::Check(step) => wire::tagged("check", step.to_cbor()),
+            Self::Has(places) => wire::tagged("has", places.to_cbor()),
         }
     }
 
@@ -644,13 +649,17 @@ impl Wire for AuditAdminRequest {
         match read.name {
             "status" => read.no_payload(TYPE).map(|()| Self::Status),
             "check" => AuditCheckStep::from_cbor(read.payload(TYPE)?).map(Self::Check),
+            "has" => {
+                let places = Vec::from_cbor(read.payload(TYPE)?)?;
+                batch(places, TYPE).map(Self::Has)
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
 }
 
 /// The writer's answer to root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditAdminReply {
     /// The log is open.
     Status {
@@ -663,6 +672,13 @@ pub enum AuditAdminReply {
     CheckedTo(AuditPosition),
     /// The check ended, with this.
     Found(AuditFinding),
+    /// Which places the log has.
+    Has {
+        /// The log that was looked at.
+        log: Id,
+        /// Whether it has each of the places, in their order: its hash covers every record up to it.
+        has: Vec<bool>,
+    },
 }
 
 impl Wire for AuditAdminReply {
@@ -674,6 +690,10 @@ impl Wire for AuditAdminReply {
             ),
             Self::CheckedTo(place) => wire::tagged("checked_to", place.to_cbor()),
             Self::Found(finding) => wire::tagged("found", finding.to_cbor()),
+            Self::Has { log, has } => wire::tagged(
+                "has",
+                wire::record([("log", log.to_cbor()), ("has", has.to_cbor())]),
+            ),
         }
     }
 
@@ -692,6 +712,12 @@ impl Wire for AuditAdminReply {
             }
             "checked_to" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::CheckedTo),
             "found" => AuditFinding::from_cbor(read.payload(TYPE)?).map(Self::Found),
+            "has" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, "AuditAdminReply.has")?;
+                let (log, has) = (fields.required("log")?, fields.required("has")?);
+                fields.finish()?;
+                Ok(Self::Has { log, has })
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -770,6 +796,7 @@ impl ClientFacingError for AuditError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit_sink::SINK_BATCH_MAX;
     use crate::canonical::CanonicalBytes;
     use crate::wire::tests::with_entries;
     use crate::wire::{decode, encode};
@@ -866,6 +893,15 @@ mod tests {
             round_trips(&AuditAdminRequest::Check(step).message(id(9)));
         }
         round_trips(&AuditAdminReply::CheckedTo(position()));
+        for count in [0, 2, SINK_BATCH_MAX] {
+            round_trips(&AuditAdminRequest::Has(vec![position(); count]).message(id(9)));
+        }
+        let too_many = AuditAdminRequest::Has(vec![position(); SINK_BATCH_MAX + 1]);
+        assert!(AuditAdminRequest::from_cbor(&too_many.to_cbor()).is_err());
+        round_trips(&AuditAdminReply::Has {
+            log: id(1),
+            has: vec![true, false],
+        });
         let broken = AuditFlaw::ALL.iter().map(|flaw| AuditFinding::Broken {
             sequence: 7,
             flaw: *flaw,

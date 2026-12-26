@@ -135,3 +135,23 @@ Story 12.4 is to seal the keys through the same code, so that a restored host wi
 
 - The key of a certificate that the operator sealed under the lost secret is named and not sealed again.
 - While the command or `vilicus status` has systemd read the copy, it is in a file system in memory, which can reach a swap area (T200).
+- **No gate has a member unlock after the way back.** It shows that the Core opens `core.db` with the instance key sealed again, that no file of the household changed before that, and that the audit log goes on. What a member unlocks with is not touched.
+
+## Result
+
+`host_secret.sh` stands for `package-secret-of-the-host-has-a-copy`, in a guest without a TPM and in one with it; `host_secret_systemd.sh` for `package-systemd-keeps-the-secret-as-known`.
+
+| Criterion | Result | Test that can fail |
+|---|---|---|
+| AC1, a new instance | **Pass** | `host_secret.sh`, whose part for a TPM asks for no copy and no word of one |
+| AC2, an instance that is there | **Pass** | `the_first_start_makes_the_copy_and_later_ones_open_nothing`, `a_copy_that_differs_in_one_byte_is_made_again`, `a_secret_that_does_not_open_both_keys_is_not_copied`; `host_secret.sh`, where the instance is one of this version whose copy was taken away |
+| AC3, our start deletes nothing | **Pass** | `a_secret_of_another_machine_id_is_never_read`, `any_credential_of_vilicus_under_the_secret_counts`, `test_a_unit_with_a_credential_waits_for_the_check_of_the_host_secret`; `host_secret.sh`, which fails once the unit of the audit writer no longer requires the check |
+| AC3, whatever else is wrong holds no start back | **Pass** | `a_fault_of_the_check_holds_no_start_back`; `host_secret.sh` for a full disk, no directory and another size |
+| AC4, the way back | **Pass**, but for the members (see "Open points") | `the_keys_are_sealed_again_from_the_copy`, `a_run_that_was_cut_off_is_ended_by_the_next`, `a_key_that_changed_as_it_was_sealed_is_not_put_in_place`; `host_secret.sh` for each of the three cases |
+| AC5, nothing to put back | **Pass** | `nothing_changes_without_a_copy_that_opens_the_keys`; `host_secret.sh` |
+| AC6, AC7, what is said | **Pass** | `the_status_names_what_is_wrong_and_the_command_that_helps`, `the_status_tells_of_the_secret_of_the_host_without_the_core`, `a_start_that_is_held_back_says_what_to_do`; `host_secret.sh` |
+| AC8, the purge | **Pass** | `package-purge-erases-once-confirmed` in a guest without a TPM |
+| AC9, the guide | **Pass** | `the_guide_has_the_section_and_the_versions` |
+| AC10, systemd changed | **Pass** | `host_secret_systemd.sh`. With each piece spoiled in the gate it fails and names that one alone, and with a version that the guide does not name it says so |
+
+The gate found what no unit test did: systemd reads a secret of mode 0400 alone, and the copy in memory had another. The systemd of the tests is as strict now.

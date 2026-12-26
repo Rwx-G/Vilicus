@@ -29,7 +29,10 @@ const adminNeeded: InstanceView = {
   offer: "setup_admin",
 };
 
-/** The instance has its administrator, whom this browser may be: the sign-in shows it, once the host says when. */
+/**
+ * The instance has its administrator, whom this browser may be. The sign-in shows it, once the host says when, and in a
+ * page that the Gateway sent since it was started again: this one offers none.
+ */
 export const administratorMade: InstanceView = {
   title: "setup.admin_made",
   explanation: "setup.admin_made.explanation",
@@ -46,8 +49,8 @@ export function isAtName(): boolean {
 }
 
 /**
- * What came of the sign-in of whoever just made the first passkey: one that is not accepted then is no passkey they
- * chose wrong.
+ * What came of a sign-in while root did not confirm yet who the administrator is: nobody but the operator has a passkey
+ * here then, so one that is not accepted is no passkey they chose wrong.
  */
 export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
   const isAnothers =

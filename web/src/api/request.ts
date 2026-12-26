@@ -322,7 +322,8 @@ export function isInstanceState(value: unknown): value is InstanceState {
   return (
     hasFields(value) &&
     typeof value["bootstrap_complete"] === "boolean" &&
-    (value["is_proxy_silent"] === undefined || typeof value["is_proxy_silent"] === "boolean")
+    (value["is_proxy_silent"] === undefined || typeof value["is_proxy_silent"] === "boolean") &&
+    (value["is_unconfirmed"] === undefined || typeof value["is_unconfirmed"] === "boolean")
   );
 }
 

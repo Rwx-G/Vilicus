@@ -26,6 +26,11 @@ fn minute(number: i64) -> UtcMillis {
     UtcMillis::from_millis(noon().as_millis() + number * MINUTE).expect("a time")
 }
 
+/// A moment before which the Core had not run.
+pub(crate) const fn at_once(wall: UtcMillis) -> Moment {
+    Moment { wall, uptime: 0 }
+}
+
 pub(crate) fn destination(recipient: AlertRecipient, is_second: bool) -> PushDestinationRow {
     PushDestinationRow {
         recipient,
@@ -58,7 +63,7 @@ pub(crate) fn passkey(member: Id) -> PasskeyRow {
         sign_count: 0,
         backup_eligible: false,
         backed_up: false,
-        registered_at: noon(),
+        registered_at: at_once(noon()),
     }
 }
 
@@ -285,7 +290,7 @@ fn a_push_that_fails_is_sent_again() {
         let mut due = due(&mut store, minute(number));
         let push = due.pushes.pop().expect("sent again");
         let since = push.destinations[0].failing_since;
-        assert_eq!(since, (number > 0).then(noon));
+        assert_eq!(since, (number > 0).then(|| at_once(noon())));
         ended(&mut store, &push, &[Sent::Refused], minute(number));
     }
     told(&mut store, minute(20));
@@ -429,7 +434,10 @@ fn a_push_that_the_second_destination_took_arrived() {
         let row = kept.iter().find(|one| one.is_second == is_second);
         row.expect("kept").failing_since
     };
-    assert_eq!((failing(false), failing(true)), (Some(noon()), None));
+    assert_eq!(
+        (failing(false), failing(true)),
+        (Some(at_once(noon())), None)
+    );
     assert_eq!(DestinationState::of(&kept), DestinationState::Working);
 }
 
@@ -452,29 +460,43 @@ fn a_destination_set_during_a_push_is_not_what_failed() {
 /// AC7: an adult without a working destination has a day.
 #[test]
 fn a_day_without_a_working_destination_is_too_long() {
+    /// After `wall` minutes of the wall clock, and `uptime` of the Core.
+    fn of(wall: i64, uptime: i64) -> Moment {
+        let uptime = u64::try_from(uptime * MINUTE).expect("no debt");
+        let wall = minute(wall);
+        Moment { wall, uptime }
+    }
     let state = |failing: &[Option<i64>]| {
         let rows: Vec<PushDestinationRow> = failing
             .iter()
             .map(|since| PushDestinationRow {
-                failing_since: since.map(minute),
+                failing_since: since.map(|since| of(since, since)),
                 ..destination(ADMIN, false)
             })
             .collect();
         DestinationState::of(&rows)
     };
     let day = 24 * 60;
-    let lasts = |state: DestinationState, now| state.lasts_too_long(noon(), minute(now));
+    let lasts_at = |state: DestinationState, now| state.lasts_too_long(of(0, 0), now);
+    let lasts = |state, now| lasts_at(state, of(now, now));
     assert_eq!(state(&[]), DestinationState::Missing);
     assert!(!lasts(state(&[]), day - 1));
     assert!(lasts(state(&[]), day));
     let failing = state(&[Some(5), Some(9)]);
-    assert_eq!(failing, DestinationState::Failing { since: minute(9) });
+    assert_eq!(failing, DestinationState::Failing { since: of(9, 9) });
     assert!(!lasts(failing, day + 8));
     assert!(lasts(failing, day + 9));
     assert!(
-        lasts(failing, 8),
+        lasts_at(failing, of(8, 10)),
         "a clock that was put back shortens nothing"
     );
+    // Story 11.9: nor does one that was put back to a time after the first failure.
+    assert!(!lasts_at(failing, of(10, day + 8)));
+    assert!(lasts_at(failing, of(10, day + 9)));
+    assert!(!lasts_at(state(&[]), of(10, day - 1)));
+    assert!(lasts_at(state(&[]), of(10, day)));
+    // Time the Core did not run is of the wall clock alone.
+    assert!(lasts_at(failing, of(day + 9, 10)));
     assert!(!lasts(state(&[Some(5), None]), 100 * day));
 }
 
@@ -956,7 +978,7 @@ fn a_destination_is_kept_once_its_test_was_seen() {
     core.raise(OF_SECURITY);
     let new = destination(ADMIN, false);
     let was_failing = PushDestinationRow {
-        failing_since: Some(noon()),
+        failing_since: Some(at_once(noon())),
         ..new.clone()
     };
     let test = |of: &PushDestinationRow| core.runtime.block_on(core.stage.test(of.clone()));

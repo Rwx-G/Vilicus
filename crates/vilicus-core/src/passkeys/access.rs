@@ -1100,7 +1100,9 @@ impl Access {
             )
             .map_err(refused)?;
         self.may_be_recorded().await?;
-        let row = PasskeyRow {
+        let wall = self.0.clocks.read().wall;
+        let credential = passkey.credential_id.clone();
+        let row = move |registered_at| PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,
             credential_id: passkey.credential_id,
@@ -1108,10 +1110,9 @@ impl Access {
             sign_count: passkey.sign_count,
             backup_eligible: passkey.backup_eligible,
             backed_up: passkey.backed_up,
-            registered_at: self.0.clocks.read().wall,
+            registered_at,
         };
         let mut known = self.known().await.map_err(Failed::new)?;
-        let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
         let first = first.map(Arc::new);
@@ -1131,6 +1132,7 @@ impl Access {
                     None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
                     _ => {}
                 }
+                let row = row(tables.moment(wall)?);
                 // One handle for one member: two first registrations at once drew two.
                 let is_apart = |held: &PasskeyRow| {
                     (held.member == row.member) != (held.user_handle == row.user_handle)
@@ -1140,7 +1142,7 @@ impl Access {
                 }
                 let is_stored = tables.insert_passkey(&row)?;
                 if is_stored && of_setup.is_some() {
-                    tables.end_bootstrap(row.registered_at)?;
+                    tables.end_bootstrap(wall)?;
                     tables.set_instance_admin(row.member)?;
                 }
                 Ok(Ok(is_stored))

@@ -44,7 +44,7 @@ fn a_failure_is_said_once_and_says_no_place() {
         Sent::Refused
     );
     assert_eq!(said(), 1);
-    to.failing_since = Some(to.confirmed_at);
+    to.failing_since = Some(crate::push::tests::at_once(to.confirmed_at));
     assert_eq!(
         way.runtime.block_on(servers.send(&to, "text")),
         Sent::Refused

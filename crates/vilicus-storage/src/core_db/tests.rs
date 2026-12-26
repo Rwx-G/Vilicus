@@ -861,6 +861,13 @@ fn instance_name(text: &str) -> InstanceName {
     InstanceName::new(text).expect("a name")
 }
 
+fn moment(number: u8) -> Moment {
+    Moment {
+        wall: at(i64::from(number)),
+        uptime: u64::from(number) + 1,
+    }
+}
+
 fn passkey(number: u8) -> PasskeyRow {
     PasskeyRow {
         member: subject(number),
@@ -870,7 +877,7 @@ fn passkey(number: u8) -> PasskeyRow {
         sign_count: 0,
         backup_eligible: number % 2 == 1,
         backed_up: false,
-        registered_at: at(i64::from(number)),
+        registered_at: moment(number),
     }
 }
 
@@ -1007,7 +1014,7 @@ fn a_destination_takes_the_place_of_the_one_before() {
         recipient: AlertRecipient::Member(subject(1)),
         token: None,
         language: Language::English,
-        failing_since: Some(at(7)),
+        failing_since: Some(moment(7)),
         ..push_destination(3)
     };
     let second = PushDestinationRow {

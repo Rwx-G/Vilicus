@@ -1074,7 +1074,8 @@ fn one_push_at_a_time_goes_to_a_recipient() {
     core.raise(ORDINARY);
     until(|| servers.asked("one.example.org").len() == 1);
     core.raise(OF_SECURITY);
-    until(|| core.states().len() == 1);
+    // Both alerts are addressed, and the second one could go.
+    until(|| core.states().len() == 2);
     servers.wait_looks();
     assert_eq!(servers.asked("one.example.org").len(), 1);
     servers.state().stuck.clear();

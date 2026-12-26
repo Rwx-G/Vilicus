@@ -42,6 +42,10 @@ says what to do. One that was interrupted is run again: it ends what the first b
 key and the `wrappers.db` of a household that lost its `core.db`, it makes `core.db` alone, once you confirmed it;
 put a backup of `core.db` back instead if you have one. It makes nothing beside a key that does not open.
 
+**On a host without a TPM, never change `/etc/machine-id` once the instance is made, and keep a copy of two files away
+from the host.** A clone that gets a machine id of its own, and a system that was installed again, can lose both keys
+for good ("The machine id" below).
+
 There is no repository and no automatic upgrade: `apt install` of a newer file upgrades, and keeps the data, the
 keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again. As with any
 package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
@@ -274,6 +278,34 @@ Each is sealed by `systemd-creds`, and systemd gives each to its own unit alone.
   is switched off in the firmware, and to the system that looks as if there were none: switch it on first. No later
   command seals the keys to a TPM.
 
+### The machine id
+
+This is for a host without a TPM. `/var/lib/systemd/credential.secret` belongs to the machine id under which systemd made
+it, that of `/etc/machine-id`. When systemd reads it under another one, it takes it for a file that was left over from
+another machine, and **deletes it**. Both keys are then lost, also once the first machine id is back. The start of Vilicus
+reads it, and so does any other service of the host that has a sealed credential.
+
+As soon as the instance is made, copy these two together to a place away from the host, and keep them as you would keep the
+keys, since with a copy of the disk they open them:
+
+```
+/etc/machine-id
+/var/lib/systemd/credential.secret
+```
+
+- **A clone of a virtual machine** that is given a machine id of its own, as the tools for templates do, loses the keys at the
+  first start. The machine it was made from keeps them.
+- **A system that was installed again** has another machine id. Put both files back together with the data and
+  `/etc/credstore.encrypted`, before Vilicus is started for the first time.
+- **`/etc/machine-id` that is empty or gone** closes the keys, and loses nothing yet: systemd makes another one at the next start of
+  the host, and the first read after that deletes the secret. Put the old one back first. If you do not know it any more, the
+  directory of the journal in `/var/log/journal` has it as its name.
+- **If the secret is gone already**, stop Vilicus, put both files of the copy back, the secret with the owner root and the mode
+  0400, and start it again. Without a copy the keys are lost ("When a key does not open" below).
+
+Read in the source of systemd 257.13 and tried with that version, the one of Debian 13: the start under another machine id,
+and the two files put back.
+
 **With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
 which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer
 open, and it often cannot be undone: `dbx` is made to grow only. A later version seals the keys again before one.
@@ -292,7 +324,9 @@ too. Delete nothing, and move nothing away, before you know it.
 - *The TPM is off:* enable it in the firmware.
 - *The disk is in another host, or the TPM or the mainboard was replaced:* the keys are lost here. Take them from a
   backup.
-- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* the same.
+- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* put your copy of it back, with the machine id it
+  belongs to. systemd deletes it itself when the machine id changed ("The machine id" above). Without a copy, the same as
+  in another host.
 
 This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
 
@@ -455,7 +489,8 @@ at a terminal, once you know the reason.
   - *If neither is possible*, there is no comparison that proves the log whole: another host in the place of one with a TPM
     needs a backup, which this version does not make. Keep the copies and the file of the sink.
 - **Without a TPM, on a clean host.** It is for this alone: it takes the machine id of the suspect host, so the two are never on
-  one network, and it is erased afterwards. The steps were not tried with this version yet. Best is to take the copy from the disk while another system runs. On the suspect host itself:
+  one network, and it is erased afterwards. The steps were tried once with this version, between two virtual machines of Debian 13, from
+  the copy to a comparison that found every place. Best is to take the copy from the disk while another system runs. On the suspect host itself:
 
   ```
   systemctl stop vilicus.target
@@ -480,7 +515,8 @@ at a terminal, once you know the reason.
   ```
 
   The package has to be there first: its users have other numbers on each host, and `tar` gives the files to the users of those
-  **names**, which it can only if there are any. Without the machine id the keys do not open, and the Core does not start. That
+  **names**, which it can only if there are any. Unpack the whole file before the first start, with the machine id in it: without it
+  that start deletes the secret that opens the keys ("The machine id" above). Unpack the file again if that happened. That
   the file ends some time before the log is to be expected here: the time since the copy of it was made is the explanation.
 - **A comparison on the suspect host itself** can only accuse. A difference, or a hole that nobody can explain, is a reason to
   act on, since nobody who hides a change shows one. That it finds nothing proves nothing.

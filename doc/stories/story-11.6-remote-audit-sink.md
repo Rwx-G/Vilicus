@@ -82,7 +82,8 @@ So that tampering by root on the host is detected for every entry older than the
 
 - **The pages open once the whole setup is done**, not between its steps. The step on the alerts has the private destinations in it (Story 8.4).
 - **The client knows the instance admin by the step of the setup** that the session names. Once Story 9.1 adds members and that step ends, the session has to say it in another way.
-- **The steps of the guide after a break-in** were not tried, neither with a TPM nor without one.
+- **The steps of the guide after a break-in with a TPM**, from a live image on the same machine, were not tried. Those without one were, once, between two guests of Debian 13. The users of the package had the same numbers in both, so that the files go to the users by name was not seen where it matters.
+- **On a host without a TPM a changed machine id is the end of both keys** (R197). It came up in that trial and is older than this story. The guide says it where the instance is created; what to build against it is a story of its own under epic 12.
 - **The number and the hash of the latest backup** are empty until there are backups (Epic 12).
 
 ## Review
@@ -106,6 +107,7 @@ Round 2, at 471f6b9e:
 | Finding | What changed | Test that can fail |
 |---|---|---|
 | N-1, the longest hole hides the others | Each hole, stay and step back is told with their number, up to a bound; the longest stay is always shown; the entries after the last place are counted, and a file that ends long before the log needs an explanation | `each_hole_is_told_up_to_a_bound`, `each_place_that_stands_still_is_told`, `each_step_back_is_told_up_to_a_bound`, `a_file_that_ends_long_before_the_log_needs_an_explanation` |
+| N-2, without a TPM the keys need the machine id too | The guide has each step in its order, what the clean host is for, and that everything is in place before the first start | None in CI. Done once in two guests without a TPM: `compare-sink` ended with 0, and with 5 for a file with a hole. A start under another machine id closed both keys, and the copy of the two files opened them again |
 | N-3, a check of the chain ends a difference | A difference is kept beside the check. A comparison that has the place again ends it, or root does | `a_check_of_the_chain_takes_no_difference_with_the_sink_back`, `a_difference_with_the_sink_ends_with_its_place`, `a_difference_with_the_sink_is_acknowledged_with_its_entry`, `an_earlier_difference_is_told_beside_a_file_that_holds`, `a_difference_with_the_sink_is_acknowledged_by_itself` |
 | Found by the gate: the first record to a sink at home was refused | What is private comes into force with the sink | `the_first_record_goes_with_what_is_private_by_then`, `a_sink_and_what_is_private_come_into_force_at_once`, `ci/vm/gates/administrator.sh` |
 

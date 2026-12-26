@@ -1,4 +1,4 @@
-import { css, html, type TemplateResult } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 
 import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
 import { enrollmentMinutes, type NewMember, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
@@ -49,8 +49,9 @@ customElements.define("vilicus-confirm-enrolling", ConfirmEnrolling);
 /** How far it is: what is typed, what the administrator confirms, and the passkey of the member. */
 type Stage =
   | { readonly kind: "typing" }
-  | { readonly kind: "confirming"; readonly member: NewMember; readonly asked: StepUpPrompt }
-  | { readonly kind: "confirmed"; readonly member: NewMember };
+  /** `isOver` when the Core takes no passkey for what it asked any more, and has to ask again. */
+  | { readonly kind: "confirming"; readonly member: NewMember; readonly asked: StepUpPrompt; readonly isOver: boolean }
+  | { readonly kind: "confirmed" };
 
 /**
  * Has whoever is to be the first member say what they are called and which language they read, has the administrator
@@ -101,18 +102,39 @@ class Enroll extends Component {
 
   private readonly ask = async (submit: Event): Promise<void> => {
     submit.preventDefault();
+    await this.askFor({ name: this.renderRoot.querySelector("input")?.value ?? "", language: this.chosen });
+  };
+
+  private async askFor(member: NewMember): Promise<void> {
     if (this.isMaking) {
       return;
     }
     this.isMaking = true;
     this.error = null;
-    const member = { name: this.renderRoot.querySelector("input")?.value ?? "", language: this.chosen };
     const outcome = await change(routes.beginEnrollment, member, isStepUpPrompt);
     this.isMaking = false;
     if (outcome.kind === "answered") {
-      this.stage = { kind: "confirming", member, asked: outcome.answer };
-    } else {
-      this.error = enrollErrorKey(outcome);
+      this.stage = { kind: "confirming", member, asked: outcome.answer, isOver: false };
+      return;
+    }
+    this.error = enrollErrorKey(outcome);
+    if (this.stage.kind !== "typing") {
+      await this.goBack();
+    }
+  }
+
+  private readonly isOver = (): void => {
+    if (this.stage.kind === "confirming") {
+      this.stage = { ...this.stage, isOver: true };
+    }
+  };
+
+  /** Another passkey can confirm it. */
+  private readonly askAgain = async (): Promise<void> => {
+    if (this.stage.kind === "confirming") {
+      await this.askFor(this.stage.member);
+      await this.updateComplete;
+      await this.renderRoot.querySelector<ConfirmEnrolling>("vilicus-confirm-enrolling")?.focusTitle();
     }
   };
 
@@ -125,7 +147,7 @@ class Enroll extends Component {
 
   private readonly isConfirmed = async (): Promise<void> => {
     if (this.stage.kind === "confirming") {
-      this.stage = { kind: "confirmed", member: this.stage.member };
+      this.stage = { kind: "confirmed" };
       await this.updateComplete;
       this.renderRoot.querySelector("h2")?.focus();
     }
@@ -137,7 +159,7 @@ class Enroll extends Component {
     }
     this.isMaking = true;
     this.error = null;
-    const made = await beginMember(this.stage.member);
+    const made = await beginMember();
     this.isMaking = false;
     if (made.kind === "answered") {
       this.dispatchEvent(new Event("made"));
@@ -162,7 +184,10 @@ class Enroll extends Component {
         return html``;
       case "confirming":
         return html`
-          <vilicus-confirm-enrolling .asked=${this.stage.asked} @confirmed=${this.isConfirmed}></vilicus-confirm-enrolling>
+          <vilicus-confirm-enrolling .asked=${this.stage.asked} @confirmed=${this.isConfirmed} @over=${this.isOver}></vilicus-confirm-enrolling>
+          ${this.stage.isOver
+            ? html`<button type="button" ?disabled=${this.isMaking} @click=${this.askAgain}>${text("action.again")}</button>`
+            : nothing}
           <button type="button" class="other" @click=${this.goBack}>${text("enroll.confirm.back")}</button>
         `;
       case "confirmed":

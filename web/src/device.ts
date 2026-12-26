@@ -263,8 +263,10 @@ export async function memberIsEnrolled(): Promise<void> {
 }
 
 /**
- * Forgets the key of a member who was not enrolled in the end, and no other: the Core said in the session of the administrator that there
- * is no member. Another tab may have gone on to enroll one since, whose session is the one there is then.
+ * Forgets the key of a member who was not enrolled in the end, and no other: the Core said in the session of the
+ * administrator that there is no member. Another tab may have gone on to enroll one since, whose session is the one
+ * there is then. A login that is refused since nobody has the key forgets none: whoever has it may be stored a moment
+ * later, or be in the files of a backup, and no browser of a member can be paired again.
  */
 export async function forgetMember(): Promise<void> {
   try {

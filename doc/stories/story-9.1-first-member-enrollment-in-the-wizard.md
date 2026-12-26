@@ -114,7 +114,7 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 
 ## What the administrator confirms
 
-Nobody can undo a first member in this version, so the administrator confirms it with their passkey, bound to the name and the language (`administrator.enroll_member`). The page says why it asks again so soon after they signed in: from here on there is a household. The passkey of the member is made after it, with a button of its own under a heading that names it. What was confirmed holds in that session alone, for as long as a ceremony lasts, and a passkey that is refused can be made again.
+Nobody can undo a first member in this version, so the administrator confirms it with their passkey, bound to the name and the language (`administrator.enroll_member`). The page says why it asks again so soon after they signed in: once this is finished there is a household. A passkey that the Core refuses uses the request up, and a button asks again. The passkey of the member is made after it, with a button of its own under a heading that names it. What was confirmed holds in that session alone, for as long as a ceremony lasts, and a passkey that is refused can be made again.
 
 ## With the way back of the administrator (Story 8.5)
 

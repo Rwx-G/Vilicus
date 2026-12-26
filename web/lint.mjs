@@ -75,7 +75,7 @@ export const ALLOWED = {
   ],
   attributes: [
     ".asked", ".chosen", ".foreign", ".isEnrolling", ".member", ".named", ".offered", ".place", "?checked", "?disabled", "?hidden", "@change", "@chosen", "@click", "@confirmed",
-    "@input", "@kept", "@made", "@named", "@opened", "@renaming", "@submit", "alt", "aria-describedby",
+    "@input", "@kept", "@made", "@named", "@opened", "@over", "@renaming", "@submit", "alt", "aria-describedby",
     "aria-invalid", "autocapitalize", "autocomplete", "class", "dir", "for", "height", "href", "id", "media", "name",
     "required", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title", "translate", "type", "width",
   ],

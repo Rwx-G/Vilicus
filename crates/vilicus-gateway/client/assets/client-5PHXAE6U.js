@@ -1237,7 +1237,7 @@ function isRecoveryStep(value) {
   return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 function isNewPasskey(value) {
-  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
+  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && ["string", "undefined"].includes(typeof value["name"]) && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
   );
 }
@@ -1803,7 +1803,7 @@ var en = {
   "member.locked": "Your data is locked. It is all there, but this version of Vilicus cannot unlock it again yet: a later one asks for your passphrase here.",
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
-  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing.",
+  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
   "enroll.begin": "Add the first member",
@@ -1827,7 +1827,7 @@ var en = {
   "enroll.ask": "Go on",
   "enroll.confirm.name": "This is the first member of the household:",
   "enroll.confirm.language": "They read Vilicus in this language: {language:text}.",
-  "enroll.confirm.for_good": "From here on there is a household, and this cannot be undone.",
+  "enroll.confirm.for_good": "Once this is finished, there is a household, and that cannot be undone.",
   "enroll.confirm.which": "That is why Vilicus asks for your passkey again: take the one that begins with “Administration”. The new member’s comes right after it.",
   "enroll.confirm.back": "Change the name or the language",
   "enroll.confirmed": "Now the passkey of the new member",
@@ -2315,7 +2315,7 @@ var fr = {
   "member.locked": "Tes données sont verrouillées. Rien n’est perdu, mais cette version de Vilicus ne sait pas encore les déverrouiller à nouveau : une prochaine te demandera ta phrase secrète ici.",
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
-  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien.",
+  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, le membre existe : connecte-toi avec l’autre bouton.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
   "enroll.begin": "Ajoute le premier membre",
@@ -2340,7 +2340,7 @@ var fr = {
   "enroll.ask": "Continuer",
   "enroll.confirm.name": "Voici le premier membre du foyer :",
   "enroll.confirm.language": "Vilicus lui parle dans cette langue : {language:text}.",
-  "enroll.confirm.for_good": "À partir d’ici, il y a un foyer, et on ne peut pas revenir en arrière.",
+  "enroll.confirm.for_good": "Une fois que c’est terminé, il y a un foyer, et on ne peut pas revenir en arrière.",
   "enroll.confirm.which": "C’est pourquoi Vilicus te redemande ta clé d’accès : prends celle qui commence par « Administration ». Celle du nouveau membre vient juste après.",
   "enroll.confirm.back": "Changer le nom ou la langue",
   "enroll.confirmed": "Maintenant, la clé d’accès du nouveau membre",
@@ -3071,7 +3071,7 @@ async function created(asked, label) {
     return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
   }
 }
-async function makePasskey(owner, begin, nameAt) {
+async function makePasskey(owner, begin, nameIn) {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
@@ -3083,8 +3083,8 @@ async function makePasskey(owner, begin, nameAt) {
   if (begun.kind !== "answered") {
     return begun;
   }
-  const { registration, device: id, user_handle: userHandle, rp_id: host } = begun.answer;
-  const passkey = await created(begun.answer, nameAt(host));
+  const { registration, device: id, user_handle: userHandle } = begun.answer;
+  const passkey = await created(begun.answer, nameIn(begun.answer));
   if ("kind" in passkey) {
     return passkey;
   }
@@ -3109,7 +3109,7 @@ async function makePasskey(owner, begin, nameAt) {
     }
   };
 }
-var makeOfAdministration = (route) => makePasskey("administrator", () => read(route, isNewPasskey), (host) => text("passkey.name.administration", { host }));
+var makeOfAdministration = (route) => makePasskey("administrator", () => read(route, isNewPasskey), ({ rp_id }) => text("passkey.name.administration", { host: rp_id }));
 async function makeAdministrator() {
   const first = await makeOfAdministration(routes.beginAdministrator);
   if (first.kind !== "made") {
@@ -3139,7 +3139,7 @@ async function comeBack(before) {
   }
   return stored.kind === "answered" && !await next.keep() ? { kind: "unsigned", why: "no_storage" } : stored;
 }
-async function beginMember(member) {
+async function beginMember() {
   let session = null;
   const given = await makePasskey(
     "member",
@@ -3148,7 +3148,7 @@ async function beginMember(member) {
       session = await ownSession();
       return begun;
     },
-    (host) => text("passkey.name.member", { name: member.name.trim(), host })
+    (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id })
   );
   if (given.kind !== "made") {
     return given;
@@ -3258,6 +3258,7 @@ var Confirm = class extends Component {
     this.showAsked();
     await this.focusTitle();
   };
+  /** Has a reader begin at the title. */
   async focusTitle() {
     await this.updateComplete;
     this.renderRoot.querySelector("h1")?.focus();
@@ -3279,6 +3280,8 @@ var Confirm = class extends Component {
     await this.focusTitle();
     if (outcome.kind === "answered") {
       this.dispatchEvent(new Event("confirmed"));
+    } else if (!this.shown.isOpen) {
+      this.dispatchEvent(new Event("over"));
     }
   };
   render() {
@@ -3790,18 +3793,36 @@ var Enroll = class extends Component {
   };
   ask = async (submit) => {
     submit.preventDefault();
+    await this.askFor({ name: this.renderRoot.querySelector("input")?.value ?? "", language: this.chosen });
+  };
+  async askFor(member) {
     if (this.isMaking) {
       return;
     }
     this.isMaking = true;
     this.error = null;
-    const member = { name: this.renderRoot.querySelector("input")?.value ?? "", language: this.chosen };
     const outcome = await change(routes.beginEnrollment, member, isStepUpPrompt);
     this.isMaking = false;
     if (outcome.kind === "answered") {
-      this.stage = { kind: "confirming", member, asked: outcome.answer };
-    } else {
-      this.error = enrollErrorKey(outcome);
+      this.stage = { kind: "confirming", member, asked: outcome.answer, isOver: false };
+      return;
+    }
+    this.error = enrollErrorKey(outcome);
+    if (this.stage.kind !== "typing") {
+      await this.goBack();
+    }
+  }
+  isOver = () => {
+    if (this.stage.kind === "confirming") {
+      this.stage = { ...this.stage, isOver: true };
+    }
+  };
+  /** Another passkey can confirm it. */
+  askAgain = async () => {
+    if (this.stage.kind === "confirming") {
+      await this.askFor(this.stage.member);
+      await this.updateComplete;
+      await this.renderRoot.querySelector("vilicus-confirm-enrolling")?.focusTitle();
     }
   };
   /** What was typed is there still. */
@@ -3812,7 +3833,7 @@ var Enroll = class extends Component {
   };
   isConfirmed = async () => {
     if (this.stage.kind === "confirming") {
-      this.stage = { kind: "confirmed", member: this.stage.member };
+      this.stage = { kind: "confirmed" };
       await this.updateComplete;
       this.renderRoot.querySelector("h2")?.focus();
     }
@@ -3823,7 +3844,7 @@ var Enroll = class extends Component {
     }
     this.isMaking = true;
     this.error = null;
-    const made = await beginMember(this.stage.member);
+    const made = await beginMember();
     this.isMaking = false;
     if (made.kind === "answered") {
       this.dispatchEvent(new Event("made"));
@@ -3844,7 +3865,8 @@ var Enroll = class extends Component {
         return b2``;
       case "confirming":
         return b2`
-          <vilicus-confirm-enrolling .asked=${this.stage.asked} @confirmed=${this.isConfirmed}></vilicus-confirm-enrolling>
+          <vilicus-confirm-enrolling .asked=${this.stage.asked} @confirmed=${this.isConfirmed} @over=${this.isOver}></vilicus-confirm-enrolling>
+          ${this.stage.isOver ? b2`<button type="button" ?disabled=${this.isMaking} @click=${this.askAgain}>${text("action.again")}</button>` : A}
           <button type="button" class="other" @click=${this.goBack}>${text("enroll.confirm.back")}</button>
         `;
       case "confirmed":

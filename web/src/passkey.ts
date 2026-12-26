@@ -5,7 +5,6 @@
 import {
   type LoginChallenge,
   type MadePasskey,
-  type NewMember,
   type NewPasskey,
   type PasskeyAssertion,
   type RecoveryStep,
@@ -198,7 +197,7 @@ export interface Made {
 async function makePasskey(
   owner: Owner,
   begin: () => Promise<Outcome<NewPasskey>>,
-  nameAt: (host: string) => string,
+  nameIn: (asked: NewPasskey) => string,
 ): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
@@ -212,8 +211,8 @@ async function makePasskey(
   if (begun.kind !== "answered") {
     return begun;
   }
-  const { registration, device: id, user_handle: userHandle, rp_id: host } = begun.answer;
-  const passkey = await created(begun.answer, nameAt(host));
+  const { registration, device: id, user_handle: userHandle } = begun.answer;
+  const passkey = await created(begun.answer, nameIn(begun.answer));
   if ("kind" in passkey) {
     return passkey;
   }
@@ -241,7 +240,7 @@ async function makePasskey(
 
 /** The same for the administrator, whom `route` asks for one. */
 const makeOfAdministration = (route: ReadingRoute) =>
-  makePasskey("administrator", () => read(route, isNewPasskey), (host) => text("passkey.name.administration", { host }));
+  makePasskey("administrator", () => read(route, isNewPasskey), ({ rp_id }) => text("passkey.name.administration", { host: rp_id }));
 
 /**
  * Makes the passkey of the first administrator and the key of this browser, which the Core stores together. The browser
@@ -299,14 +298,14 @@ export async function comeBack(before: Made | null): Promise<Outcome<RecoverySte
 }
 
 /**
- * Makes the passkey of the new `member`, whose enrollment the administrator confirmed in this session, and the key this
- * browser has for them. The session of the administrator ends with it, and that of the enrollment takes its place.
+ * Makes the passkey of the new member, whose enrollment the administrator confirmed in this session, and the key this
+ * browser has for them. What they are called is what the Core says: another tab may have confirmed another name since. The session of the administrator ends with it, and that of the enrollment takes its place.
  *
  * The new key takes the place of the one that was here for a member, as long as this browser has the session in which it
  * was begun: the Core begins this only while there is no member, and the dialog of the browser may stay open while
  * another tab enrolls one, whose key is then the one here. It would not do for a member who joins a household.
  */
-export async function beginMember(member: NewMember): Promise<Outcome<SessionState> | NoAssertion> {
+export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion> {
   let session: Awaited<ReturnType<typeof ownSession>> = null;
   const given = await makePasskey(
     "member",
@@ -316,7 +315,7 @@ export async function beginMember(member: NewMember): Promise<Outcome<SessionSta
       session = await ownSession();
       return begun;
     },
-    (host) => text("passkey.name.member", { name: member.name.trim(), host }),
+    (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id }),
   );
   if (given.kind !== "made") {
     return given;

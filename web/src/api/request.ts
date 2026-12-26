@@ -491,6 +491,7 @@ export function isNewPasskey(value: unknown): value is NewPasskey {
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
     typeof value["device"] === "string" &&
+    ["string", "undefined"].includes(typeof value["name"]) &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(

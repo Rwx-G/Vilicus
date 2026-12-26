@@ -2,7 +2,7 @@
 title: 'First member enrollment in the wizard'
 epic: 9
 story: 1
-status: draft
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-7, FR-15, FR-110, FR-56, D105, AD-36, UJ-1, D121, D135, D181]

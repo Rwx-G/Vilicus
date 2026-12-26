@@ -75,6 +75,12 @@ So that the household gets its data back after losing the host, without an old b
 **Then** it prints the private destinations of the restored `core.db`, each with its host, port and range, and says that one that was taken back since is in force again
 **And** every adult is alerted that the instance was restored and that the list is to be looked at
 
+**AC11 (D193, R127)**
+**Given** a backup, or files put back by hand, in which `core.db` is of before the first member and `wrappers.db` or a file of the household partition is not
+**When** `vilicus restore` checks it, or the Core starts on it
+**Then** the restore refuses it and names the files that do not belong together
+**And** the Core enrolls nobody, alerts the instance admin and says in the setup to put back the files of one backup (Story 9.1: `SetupStep::OtherHousehold`), except where AC8 made the new `core.db` on purpose: there the members come back with their own secrets, and the texts say that instead
+
 **Dependencies:**
 - Story 12.3 (verified backups)
 - Story 9.12 (re-enrollment after a restore)

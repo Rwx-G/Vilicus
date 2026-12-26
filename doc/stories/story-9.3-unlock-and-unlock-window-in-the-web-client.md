@@ -68,7 +68,7 @@ So that my data is usable for a period I control and locks itself even if I neve
 **And** a mismatch refuses the opened key, so it is never used, and alerts every adult.
 
 **Dependencies:**
-- Story 9.1 (an enrolled member)
+- Story 9.1 (an enrolled member; `Household::unlock` and `Household::turn`; `MemberAccount::unlocked_minutes` tells the page. The window is in the memory of the Core there, and AC7 asks for a durable deadline. No version is released before this story: R176)
 - Story 4.4 (passphrase KEK and Argon2id gate)
 - Story 4.7 (confirmation of the household key)
 

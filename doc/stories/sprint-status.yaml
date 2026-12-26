@@ -126,7 +126,7 @@ development_status:
   epic-8-retrospective: optional
 
   epic-9: in-progress
-  9-1-first-member-enrollment-in-the-wizard: ready-for-dev
+  9-1-first-member-enrollment-in-the-wizard: done
   9-2-enroll-the-first-member-from-the-host: ready-for-dev
   9-3-unlock-and-unlock-window-in-the-web-client: ready-for-dev
   9-4-unlock-from-the-host: ready-for-dev

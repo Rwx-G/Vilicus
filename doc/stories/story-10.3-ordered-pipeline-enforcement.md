@@ -72,6 +72,11 @@ So that a wrong or hostile call is stopped before it touches my data.
 **Then** it went through the declared action of the module (`Execution::act`), with the tier of the capability matrix and the taint of the session, and has its audit entry
 **And** nothing implements a tool in another way: the type of a tool leads to a declared action, so one that reads or writes by itself does not compile, or a static check refuses it
 
+**AC11 (Story 9.1) (AD-28)**
+**Given** an action that was done and whose audit entry took too long, so that the error inside the Core has the retry class `Retryable`
+**When** the answer goes to the caller
+**Then** it says that the action was done, or that this is not known, and never that the same call may simply be sent again; a caller that asks again with the same `call_id` gets the first outcome
+
 **Dependencies:**
 - Story 10.2 (capability tokens)
 - Story 3.8 (events and outbox)

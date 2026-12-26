@@ -356,6 +356,9 @@ fn the_code_is_good_until_the_next_one_is_written_down() {
     let status = administrator.status();
     assert_eq!(status.open, Some(OpenStep::RecoveryCode));
     assert!(status.recovered_at.is_some());
+    // Nobody is told of it as of a setup that root did not finish.
+    let access = &administrator.core().access;
+    assert_eq!(administrator.core().wait(access.is_unconfirmed()), None);
     // The passkey was not theirs: they begin again with the same code.
     let (soft, device) = administrator.come_back(&code, 3);
     let refused = administrator.try_login_with(&theirs.0, &theirs.1);

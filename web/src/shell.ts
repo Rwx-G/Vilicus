@@ -111,8 +111,10 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
-  /** This page just made the passkey of the administrator, the first one or that of who comes back. */
-  private maker: "first" | "back" | null = null;
+  /** Root did not confirm yet that the administrator is the operator. */
+  private isUnconfirmed = false;
+  /** This page made the passkey of an administrator who came back. */
+  private isBack = false;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
@@ -210,6 +212,9 @@ class Shell extends Component {
    */
   private async viewNow(isByItself: boolean): Promise<InstanceView> {
     const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
     const view = viewOf(instance);
     if (view === notSetUp) {
       const setup = setupView(await read(routes.setup, isSetupState));
@@ -261,10 +266,10 @@ class Shell extends Component {
   }
 
   private readonly signIn = (): Promise<void> => {
-    const { maker } = this;
+    const { isUnconfirmed, isBack } = this;
     return this.runSigning(async () => {
       const signed = await signIn();
-      return maker === null ? signInView(signed) : firstSignInView(signed, maker);
+      return isUnconfirmed || isBack ? firstSignInView(signed, isBack ? "back" : "first") : signInView(signed);
     });
   };
 
@@ -288,14 +293,11 @@ class Shell extends Component {
     return this.showSetup(async () => (chosen ? named(chosen.name) : this.instance));
   };
 
-  private readonly administratorIsMade = (): Promise<void> => {
-    this.maker = "first";
-    return this.showSetup(async () => administratorMade);
-  };
+  private readonly administratorIsMade = (): Promise<void> => this.showSetup(async () => administratorMade);
 
   /** The page of the recovery is done, and what comes next is that of the instance. */
   private readonly administratorIsBack = (): Promise<void> => {
-    this.maker = "back";
+    this.isBack = true;
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);
@@ -499,7 +501,6 @@ class Shell extends Component {
         <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
         <li>${text("setup.made.sign_in")}</li>
       </ol>
-      <button type="button" @click=${this.runOffer}>${text("action.sign_in")}</button>
     `;
   }
 

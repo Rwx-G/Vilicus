@@ -35,7 +35,7 @@ export const en = {
   "setup.fingerprint.chrome":
     "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
   "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
-  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.step.code": "It shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
   "setup.open_it": "Start the setup",
@@ -68,10 +68,10 @@ export const en = {
     "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "When it asks for a number, come back here and sign in. This page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation":
-    "You just made this passkey, so somebody else may have put theirs in its place. Do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
+    "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",

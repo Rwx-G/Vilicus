@@ -1067,7 +1067,7 @@ async function ask({ method, inSession }, path, json, isAnswer, signal) {
   }
 }
 function isInstanceState(value) {
-  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean" && (value["is_proxy_silent"] === void 0 || typeof value["is_proxy_silent"] === "boolean");
+  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean" && (value["is_proxy_silent"] === void 0 || typeof value["is_proxy_silent"] === "boolean") && (value["is_unconfirmed"] === void 0 || typeof value["is_unconfirmed"] === "boolean");
 }
 function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
@@ -1462,7 +1462,7 @@ var en = {
   "setup.fingerprint.compare": "Compare all of it. Colons and capitals do not matter.",
   "setup.fingerprint.chrome": "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
   "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
-  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.step.code": "It shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
   "setup.open_it": "Start the setup",
@@ -1486,9 +1486,9 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "When it asks for a number, come back here and sign in. This page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
-  "setup.made.refused.explanation": "You just made this passkey, so somebody else may have put theirs in its place. Do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
+  "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation": "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
   "setup.number": "Type this number at the server",
@@ -1873,7 +1873,7 @@ var fr = {
   "setup.fingerprint.compare": "Compare-les en entier. Les deux-points et les majuscules ne comptent pas.",
   "setup.fingerprint.chrome": "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
   "setup.fingerprint.firefox": "Firefox la coupe : clique dessus pour la voir en entier.",
-  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.step.code": "Elle montre un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint": "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
   "setup.open_it": "Commencer la configuration",
@@ -1897,9 +1897,9 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Quand elle demande un nombre, reviens ici et connecte-toi. Cette page montre alors le nombre.",
+  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet, et connecte-toi. La page montre alors le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
-  "setup.made.refused.explanation": "Tu viens de créer cette clé d’accès : quelqu’un d’autre a peut-être mis la sienne à sa place. Ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
+  "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur : sans lui, rien ne remplace une clé d’accès perdue.",
   "setup.number": "Tape ce nombre sur le serveur",
@@ -4689,8 +4689,10 @@ var Shell = class extends Component {
   ];
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   signings = 0;
-  /** This page just made the passkey of the administrator, the first one or that of who comes back. */
-  maker = null;
+  /** Root did not confirm yet that the administrator is the operator. */
+  isUnconfirmed = false;
+  /** This page made the passkey of an administrator who came back. */
+  isBack = false;
   isAsking = false;
   next;
   stopListening;
@@ -4777,6 +4779,9 @@ var Shell = class extends Component {
    */
   async viewNow(isByItself) {
     const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
     const view = viewOf(instance);
     if (view === notSetUp) {
       const setup = setupView(await read(routes.setup, isSetupState));
@@ -4823,10 +4828,10 @@ var Shell = class extends Component {
     this.focusTitle();
   }
   signIn = () => {
-    const { maker } = this;
+    const { isUnconfirmed, isBack } = this;
     return this.runSigning(async () => {
       const signed = await signIn();
-      return maker === null ? signInView(signed) : firstSignInView(signed, maker);
+      return isUnconfirmed || isBack ? firstSignInView(signed, isBack ? "back" : "first") : signInView(signed);
     });
   };
   prove = () => this.runSigning(async () => proofView(await proveSession()));
@@ -4842,13 +4847,10 @@ var Shell = class extends Component {
     const { chosen } = this.instance;
     return this.showSetup(async () => chosen ? named(chosen.name) : this.instance);
   };
-  administratorIsMade = () => {
-    this.maker = "first";
-    return this.showSetup(async () => administratorMade);
-  };
+  administratorIsMade = () => this.showSetup(async () => administratorMade);
   /** The page of the recovery is done, and what comes next is that of the instance. */
   administratorIsBack = () => {
-    this.maker = "back";
+    this.isBack = true;
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);
@@ -5028,7 +5030,6 @@ var Shell = class extends Component {
         <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
         <li>${text("setup.made.sign_in")}</li>
       </ol>
-      <button type="button" @click=${this.runOffer}>${text("action.sign_in")}</button>
     `;
   }
   /** The step that is done at the server, while this page waits. */

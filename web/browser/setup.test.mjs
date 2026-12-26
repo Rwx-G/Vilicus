@@ -176,7 +176,10 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   assert.equal(gone, 404);
   await elsewhere("device.not_paired");
 
-  // Before root began there is no number, and the page says what to do at the server.
+  // Before root began there is no number, and the page says what to do at the server. The operator is told to close the
+  // tab, which has no button to stay in.
+  assert.equal(await button("action.sign_in").count(), 0);
+  await page.goto(`${ORIGIN}/`);
   await button("action.sign_in").click();
   await title("setup.server").waitFor();
   await page.getByText(text("setup.command.finish"), { exact: true }).waitFor();

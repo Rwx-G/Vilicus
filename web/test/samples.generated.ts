@@ -70,6 +70,11 @@ export interface InstanceState {
    * internet is turned away here. The Gateway says it, and the Core never does.
    */
   readonly is_proxy_silent?: boolean;
+  /**
+   * Whether root did not confirm yet that its administrator is the operator: a passkey that is refused then says
+   * that somebody else may be. Whoever reaches the Gateway may know it, since they could see it from a sign-in.
+   */
+  readonly is_unconfirmed?: boolean;
 }
 
 /**

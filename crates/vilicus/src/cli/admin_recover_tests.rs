@@ -154,7 +154,7 @@ fn no_code_is_asked_for_where_none_can_be_good() {
     let not_finished = administrator(Some(OpenStep::RecoveryCode));
     for (reply, words) in [
         (status_of(not_finished), "made no admin recovery code yet"),
-        (status(SetupStatus::Closed), "made without a setup"),
+        (status(SetupStatus::Closed), "NO ADMINISTRATOR"),
         (
             status(SetupStatus::Pending(PendingSetup {
                 token: TokenStatus::None,

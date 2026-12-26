@@ -77,7 +77,7 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **And** a sign-in that fails, a second passkey, or no sign-in at that moment is told as a sign that somebody else made themselves the administrator, with what to do: purge the instance and set it up again, since the backup secret was not shown yet or is not to be trusted
 **And** a test registers another passkey in the place of the operator's: the operator's sign-in fails, and `vilicus status` shows no sign-in
 
-This catches a Gateway that was compromised as the passkey was made and is honest after its restart. It does not catch one that is taken over again after the restart, nor a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
+This catches a Gateway that was compromised as the passkey was made, is honest after its restart and left nothing in the operator's browser. It does not catch one that did: a page that is still open, a service worker or a page in the cache can show the number of another session. The command has every tab closed, the honest Gateway ends a worker that asks for its script, and the document names the digests of its files, which makes that narrower and does not close it (R157; open in D190). Nor does it catch one that is taken over again after the restart, or a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
 
 **AC12 (D184, D185)**
 **Given** the browser that creates the passkey of AC1
@@ -116,6 +116,8 @@ Code, name and check (Stories 8.2 and 8.3); passkey; `vilicus bootstrap finish`,
 | The passkey is lost before the recovery code | An instance nobody can sign in to | A new one. `vilicus status` and the command say it with the commands | `cli/finish_tests.rs` |
 | Another passkey was stored | An instance of somebody else | The operator's sign-in fails, no code is made, a new instance | `tests/finishing.rs`, `cli/finish_tests.rs` |
 | `finish` is cut short, or the Core ends | No code | The same command, which makes another code | `tests/finishing.rs`; the gate of the VM |
+| The last answer of `finish` is an error or is lost | The code is good, or not | The command says that it is good, that the paper opens nothing, or that `vilicus status` tells | `cli/finish_tests.rs` |
+| `core.db` is lost, or an older one is put back | An instance whose setup ended, without an administrator | A copy from after the setup, or a new instance; `vilicus status` and the command say it | `cli/finish_tests.rs`, `cli/bootstrap.rs` |
 | A second `finish` at once | The first one goes on | It is refused, and says why | `cli/finish_tests.rs` |
 | The browser, at the destination or the backup secret | What is done stays done | The next sign-in goes on at the open step | `tests/finishing.rs`, `web/browser/setup.test.mjs` |
 | The test notification does not arrive | No destination | Another test or server | `tests/finishing.rs`, `web/browser/setup.test.mjs` |
@@ -150,7 +152,7 @@ Code, name and check (Stories 8.2 and 8.3); passkey; `vilicus bootstrap finish`,
 - **AC8:** the second passkey is proposed and cannot be added before Story 9.9. It says so.
 - **AC5, "on the host console":** it is the terminal of root. Over SSH that is a window of the device the operator sits at (R158).
 - **AC7:** the old destination is not told that it is over: Story 9.9, AC5 asks that for a member, and it is to do it for both.
-- **AC11:** no right is new. The units helper starts the Gateway again, as it could before.
+- **AC11:** no right is new. The command, which is root, has systemd start the Gateway again. The Core and the units helper have no part in it.
 - **The gate in the VM** plays the browser and the passkey in software. The real browsers, with virtual authenticators, are in `web/browser`, against the testbed. No real authenticator or phone was tried.
 
 ## Choices made without the owner

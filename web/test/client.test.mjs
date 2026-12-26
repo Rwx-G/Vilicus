@@ -262,7 +262,9 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   }
   assert.ok(isInstanceState({ bootstrap_complete: false, is_proxy_silent: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
-  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }, { kind: "server", value: {} }]) {
+  assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
+  assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
+  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }]) {
     assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
   }
   assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
@@ -295,7 +297,7 @@ test("Story 8.5: whoever has a code is told that it works until the server has m
   assert.equal(explained(false), "setup.server.explanation");
 });
 
-test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {
+test("Story 8.4, AC11: before root confirmed the administrator, a passkey that is not accepted may be somebody else's", () => {
   const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
   for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
     for (const [maker, explanation] of [["first", "setup.made.refused.explanation"], ["back", "recovery.made.refused.explanation"]]) {

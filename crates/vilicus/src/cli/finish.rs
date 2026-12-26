@@ -50,6 +50,18 @@ pub(super) fn begin_anew(name: Option<&InstanceName>) -> String {
     )
 }
 
+/// What it means that the setup of an instance ended and that it has no administrator: `core.db` is not the one that had
+/// them.
+pub(super) fn without_administrator() -> String {
+    format!(
+        "THIS INSTANCE HAS NO ADMINISTRATOR, although its setup ended. Its core.db was lost or damaged, or an older copy \
+         was put back. Nobody can sign in to administer it, and its setup does not open again.\n\n\
+         If you put files back, put a copy of the whole of /var/lib/vilicus back that was made after the setup. If you \
+         have none, set up a new instance. {}",
+        begin_anew(None)
+    )
+}
+
 /// The passkeys of `administrator`, with the times of the host.
 pub(super) fn passkeys(host: &mut dyn Host, administrator: &AdministratorStatus) -> String {
     let count = administrator.passkeys.len();
@@ -81,9 +93,7 @@ fn to_finish(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
         SetupStatus::Done(_) => Err(Failure::Nothing(
             "the admin recovery code was made. What is left is in the browser: `sudo vilicus status` says what.",
         )),
-        SetupStatus::Closed => Err(Failure::Nothing(
-            "this instance was not made by a setup, and has no administrator.",
-        )),
+        SetupStatus::Closed => Err(Failure::NoAdministrator(without_administrator())),
         SetupStatus::Pending(_) => Err(Failure::Nothing(
             "this instance has no administrator yet. `sudo vilicus status` says how to go on.",
         )),
@@ -146,7 +156,7 @@ Vilicus starts its Gateway again now, and every browser is signed out."
         return Err(Failure::OtherAnswer(Server::Core));
     };
     let code = code_for_the_operator(host, &administrator)?;
-    copied(host, &code)?;
+    let unrecorded = copied(host, &code)?;
     let (before, next) = if has_code {
         (
             "The one before is good for nothing any more: destroy its paper, so that nobody takes it for this one. ",
@@ -159,7 +169,7 @@ Vilicus starts its Gateway again now, and every browser is signed out."
         )
     };
     let alerts = if came_back { LOST_PHONE } else { "" };
-    host.say(&format!(
+    let said = host.say(&format!(
         "The admin recovery code is good from now on, and is not shown again. {before}Keep the paper where you keep \
          papers that matter, away from this host. If you lose your passkey, this command takes the code, on this \
          host:\n  sudo {RECOVER_COMMAND}\n\n\
@@ -173,12 +183,18 @@ Vilicus starts its Gateway again now, and every browser is signed out."
             Failure::OutputAfter("the admin recovery code is good from now on", error)
         }
         other => other,
-    })
+    });
+    said.and(unrecorded.map_or(Ok(()), Err))
 }
 
 /// Whether the Core refused with `code`.
 pub(super) fn is_refused(failure: &Failure, code: &str) -> bool {
     matches!(failure, Failure::Asked(Server::Core, AskError::Refused(refused)) if refused.code.as_str() == code)
+}
+
+/// Whether the service of the host's CLI refused, which it does with codes of its own.
+fn is_refusal_of_service(failure: &Failure) -> bool {
+    matches!(failure, Failure::Asked(Server::Core, AskError::Refused(refused)) if refused.code.as_str().starts_with("admin."))
 }
 
 /// The code, once the operator typed the number that their browser shows.
@@ -193,8 +209,9 @@ fn code_for_the_operator(
             format!("{}/", name.origin())
         });
     let mut question = format!(
-        "\nIn the browser you made the passkey with, open or reload {place} and sign in with that passkey. The page \
-         then shows a number of six digits.\n\
+        "\nIn the browser you made the passkey with, close every tab of Vilicus: what they show may be from before the \
+         Gateway was started again. Then open {place} in a new tab, and sign in with that passkey. The page then shows a \
+         number of six digits.\n\
          Whoever wanted to pass for you now would need your browser to show the number of theirs: type what you see \
          there, and take it from nowhere else.\n\n\
          The number, or Enter alone if you cannot sign in or see none: "
@@ -220,8 +237,9 @@ fn code_for_the_operator(
     Err(not_yours(host, &now))
 }
 
-/// Shows `code` until the operator wrote it down, and has the Core keep what stands for it.
-fn copied(host: &mut dyn Host, code: &ShownSecret) -> Result<(), Failure> {
+/// Shows `code` until the operator wrote it down, and has the Core keep what stands for it. It gives what is to be said
+/// beside when the code is good all the same.
+fn copied(host: &mut dyn Host, code: &ShownSecret) -> Result<Option<Failure>, Failure> {
     host.answer(&format!(
         "\nThis is the admin recovery code:\n\n  {}\n\n\
          Write it down on paper now. If you lose your passkey, this code and this host are the only way back. It is not \
@@ -239,12 +257,28 @@ fn copied(host: &mut dyn Host, code: &ShownSecret) -> Result<(), Failure> {
         }
         let groups = RetypedGroups { groups };
         match host.ask(AdminRequest::FinishCopied { groups }) {
-            Ok(AdminReply::AdminCodeKept) => return Ok(()),
-            Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
+            Ok(AdminReply::AdminCodeKept) => return Ok(None),
             Err(failure) if is_refused(&failure, "admin.code_not_copied") => {
                 why = "\nThat is not what the code has there. Look at the code above, and correct your paper.\n";
             }
-            Err(failure) => return Err(failure),
+            // It is stored, and only its entry is late.
+            Err(failure)
+                if ["admin.done_unrecorded", "admin.done_conflict"]
+                    .iter()
+                    .any(|code| is_refused(&failure, code)) =>
+            {
+                return Ok(Some(failure));
+            }
+            // Whoever has a paper has to know whether it is good. A refusal of the service itself says that nothing was
+            // done, and one of the Core that it did not finish in time says nothing.
+            Err(failure) if is_refusal_of_service(&failure) => {
+                return Err(Failure::CodeIsVoid(Box::new(failure)));
+            }
+            Err(failure) => return Err(Failure::CodeInDoubt(Box::new(failure))),
+            Ok(_) => {
+                let other = Failure::OtherAnswer(Server::Core);
+                return Err(Failure::CodeInDoubt(Box::new(other)));
+            }
         }
     }
 }
@@ -311,6 +345,10 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
              sudo {RECOVER_COMMAND}\n"
         );
     }
+    let if_lost = format!(
+        "If you lost that passkey, or the data of the browser you use it in, come back with the admin recovery code:\n  \
+         sudo {RECOVER_COMMAND}\n"
+    );
     let since = time_since(administrator.made_at, administrator.now);
     let place = administrator
         .name
@@ -320,7 +358,7 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
         });
     let open = match administrator.open {
         None => {
-            return format!("This instance is set up.\n\n{passkeys}{compare}\n{token}");
+            return format!("This instance is set up.\n\n{passkeys}{compare}\n{token}\n{if_lost}");
         }
         Some(OpenStep::RecoveryCode) => format!(
             "Next: the check that the passkey is yours, and the admin recovery code. Until then nothing brings you back \
@@ -335,9 +373,13 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
             format!("Next: the backup secret. Sign in at {place} and go on there.\n")
         }
     };
+    let lost = match administrator.open {
+        Some(OpenStep::RecoveryCode) => String::new(),
+        _ => format!("\n{if_lost}"),
+    };
     format!(
         "THE SETUP OF THIS INSTANCE IS NOT FINISHED. It has had its administrator for {since}.\n\n\
-         {passkeys}{compare}\n{token}\n{open}"
+         {passkeys}{compare}\n{token}\n{open}{lost}"
     )
 }
 

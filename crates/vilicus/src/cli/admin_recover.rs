@@ -17,7 +17,7 @@ use vilicus_core::host_cli::{
 };
 
 use super::HostCommand;
-use super::finish::{begin_anew, is_refused, passkeys};
+use super::finish::{begin_anew, is_refused, passkeys, without_administrator};
 use super::host::{Failure, Host};
 
 pub(crate) const RECOVER: HostCommand = HostCommand {
@@ -59,9 +59,7 @@ fn to_recover(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
             )))
         }
         SetupStatus::Done(administrator) => Ok(administrator),
-        SetupStatus::Closed => Err(Failure::Nothing(
-            "this instance knows no administrator, so no code is good here. Its core.db was made without a setup. If you have a copy of core.db from after the setup, put that back with the Core stopped.",
-        )),
+        SetupStatus::Closed => Err(Failure::NoAdministrator(without_administrator())),
         SetupStatus::Pending(_) => Err(Failure::Nothing(
             "this instance has no administrator yet, so no code is good here. `sudo vilicus status` says how to set it up. \
              If it had one, its core.db is new, or one from before the setup was put back: put back the copy from after \

@@ -619,6 +619,7 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
             is_proxy_silent: None,
+            is_unconfirmed: None,
         }),
         GatewayReply::Setup(SetupState::NameNeeded),
         GatewayReply::SetupOpened(NewSetupSession {

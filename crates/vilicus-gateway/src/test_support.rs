@@ -402,6 +402,7 @@ impl FakeCore {
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
                     is_proxy_silent: None,
+                    is_unconfirmed: None,
                 }),
                 GatewayRequest::Setup(_) => GatewayReply::Setup(SetupState::CodeNeeded),
                 GatewayRequest::ChooseName { .. } | GatewayRequest::ConfirmName { .. } => {

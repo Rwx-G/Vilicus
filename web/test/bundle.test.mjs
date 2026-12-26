@@ -1,5 +1,6 @@
 // Story 7.3: what the bundle is, held to its sources without the word of the bundler.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { API } from "typescript/sync";
@@ -33,7 +34,12 @@ test("AC6: Lit makes its policy before a line of the client runs, and nothing el
   for (const language of languages) {
     const document = files.get(`index.${language}.html`).toString();
     assert.equal(document.match(/<script/g).length, 1);
-    assert.match(document, /<script type="module" src="[^"]+"><\/script>/);
+    assert.match(document, /<script type="module" src="[^"]+" integrity="[^"]+"><\/script>/);
+    const checked = [...document.matchAll(/(?:src|href)="\/([^"]+)" integrity="sha384-([^"]+)"/g)];
+    assert.equal(checked.length, 2, "the script and the style sheet");
+    for (const [, path, digest] of checked) {
+      assert.equal(createHash("sha384").update(files.get(path)).digest("base64"), digest, path);
+    }
   }
 });
 

@@ -175,7 +175,8 @@ gets "it is to be named" 200 request_id signed POST /api/v1/private-destinations
 gets "it is named" 200 done confirm "${came#* }"
 gets "a test goes there" 200 typed signed POST /api/v1/admin/destination "$destination"
 wait_for "the notification" said vilicus-gate-network '^pushed /vilicus-gate-7f3k9q2m5x8c1v4b6n0z '
-references() { journal_of vilicus-gate-network | sed -n 's/^pushed .*(\([0-9A-Z]*\))$/\1/p'; }
+# Of a test. An alert about security has a reference too, and says that it is one.
+references() { journal_of vilicus-gate-network | sed -n 's/^pushed .* demande ton attention\. (\([0-9A-Z]*\))$/\1/p'; }
 last_reference() { references | tail -1; }
 has_tests() { test "$(references | wc -l)" = "$1"; }
 reference=$(last_reference)
@@ -204,8 +205,7 @@ root_runs "root alone makes none" 1 bootstrap finish
 gets "they confirm it" 200 done confirm "${came#* }"
 root_runs "vilicus status" 0 status
 shows "THE ADMIN RECOVERY CODE IS TO BE REPLACED"
-does check
-case $came in "404 "*check.not_awaited*) echo "ok: a passkey that is checked while nothing asks for it gives no number" ;; *) failed "$came" ;; esac
+gets "a passkey that is checked while nothing asks for it gives no number" 409 check.not_awaited check
 finishes unchecked
 root_runs "vilicus status, after the check was passed over" 0 status
 shows "NOBODY CHECKED THAT THE PASSKEY OF THE ADMINISTRATOR IS THEIRS"

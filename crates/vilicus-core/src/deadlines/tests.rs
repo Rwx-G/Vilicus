@@ -847,6 +847,68 @@ fn a_time_is_counted_on_either_clock_over_restarts() {
     }
 }
 
+/// Story 11.9: a suspension that lasts takes in what happened to the clock while the Core was stopped, which nobody
+/// measured. The adults are told of a long stop, once.
+#[test]
+fn a_stop_during_a_suspension_is_not_told_as_measured() {
+    let further = Some(SuspensionCause::DelayDisagreement);
+    for (off, moved, doubt) in [
+        (MINUTE, 0, None),
+        (HOUR, 0, None),
+        (HOUR + INSTANT, 0, further),
+        (MINUTE, signed(100 * HOUR), further),
+        (MINUTE, -signed(HOUR), Some(SuspensionCause::ClockBehind)),
+    ] {
+        let mut host = Host::new("moved-during");
+        host.veto();
+        host.pass(HOUR);
+        let before = host.clocks.read().wall;
+        host.clocks.move_wall(-signed(5 * HOUR));
+        assert_eq!(host.turn().doubt, Some(SuspensionCause::ClockJump));
+        assert!(host.suspensions()[0].moved.is_measured);
+        let raised = |host: &mut Host| -> u32 {
+            let queued = host.within(|_, tables, _| tables.alerts());
+            queued.iter().map(|one| one.times).sum()
+        };
+        let told = raised(&mut host);
+        let turn = host.crash(off, moved);
+        assert_eq!((turn.suspended, turn.doubt), (true, doubt));
+        assert_eq!(raised(&mut host) - told, u32::from(doubt.is_some()));
+        let unknown = ClockMove {
+            before: Some(before),
+            after: host.clocks.read().wall,
+            is_measured: false,
+        };
+        assert_eq!(host.suspensions()[0].moved, unknown, "{off:?} {moved}");
+        assert_eq!(host.pass(MINUTE).doubt, None, "once");
+        assert_eq!(host.suspensions()[0].moved, unknown);
+        // Nor in all, once it moves again.
+        host.clocks.move_wall(signed(5 * HOUR));
+        host.turn();
+        let after = host.clocks.read().wall;
+        assert_eq!(host.suspensions()[0].moved, ClockMove { after, ..unknown });
+        assert_eq!(host.suspensions().len(), 1);
+    }
+}
+
+/// A movement seen before the first turn after a stop hides neither that stop nor itself.
+#[test]
+fn a_jump_right_after_a_stop_is_not_told_as_measured() {
+    let mut host = Host::new("moved-after-stop");
+    host.veto();
+    host.clocks.move_wall(signed(5 * HOUR));
+    host.turn();
+    host.clocks.restart_after(MINUTE);
+    (host.store, host.time) = resumed(&host.directory, &host.clocks);
+    host.clocks.move_wall(signed(3 * HOUR));
+    assert_eq!(host.turn().doubt, Some(SuspensionCause::ClockJump));
+    let moved = host.suspensions()[0].moved;
+    assert_eq!(
+        (moved.after, moved.is_measured),
+        (host.clocks.read().wall, false)
+    );
+}
+
 /// Story 11.9: a suspension says what the clock showed before and after. What was measured adds up over the movements
 /// during it.
 #[test]

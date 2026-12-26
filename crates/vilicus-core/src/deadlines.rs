@@ -43,7 +43,8 @@
 //!
 //! With one pending, no security delay ends from then on. The suspension and its alert are one commit,
 //! and it lasts, over restarts, until it is acknowledged. A further doubt meanwhile raises the alert
-//! again.
+//! again. After a stop meanwhile nothing says any more how far the clock moved in all: nobody measured it. A
+//! stop that lasted longer by the wall clock than [`DELAY_DISAGREEMENT_THRESHOLD`] is such a doubt.
 //!
 //! An adult acknowledges it, or the instance admin as root on the host ([`Acknowledger`]): the only adult
 //! of a household in recovery cannot sign in, and would otherwise wait for ever. Every adult is told who
@@ -300,6 +301,9 @@ pub(crate) struct Timekeeper {
     /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
     /// committed: a failed write does not lose it.
     doubt: Option<Doubt>,
+    /// How the wall clock went on from the last time `core.db` saw it to this opening, until a turn is
+    /// committed: a suspension that lasts takes it in, since nobody measured it.
+    across_stop: Option<ClockMove>,
     /// Names the last doubt, for an acknowledgement to say which state it is about: a random number as this
     /// Core opened `core.db`, and one more at each doubt. A state shown before a restart is so not taken
     /// for one shown after it.
@@ -328,6 +332,11 @@ impl Timekeeper {
     pub(crate) fn resume(row: ClockRow, now: ClockReading, first_doubt: u64) -> Self {
         let is_behind = drift(now.wall, row.wall_seen, 0) > CLOCK_JUMP_THRESHOLD.as_millis()
             && now.wall < row.wall_seen;
+        let across_stop = ClockMove {
+            before: Some(row.wall_seen),
+            after: now.wall,
+            is_measured: false,
+        };
         Self {
             resumed_uptime: row.uptime,
             resumed: now,
@@ -335,12 +344,9 @@ impl Timekeeper {
             saved: now.monotonic,
             doubt: is_behind.then_some(Doubt {
                 cause: SuspensionCause::ClockBehind,
-                moved: ClockMove {
-                    before: Some(row.wall_seen),
-                    after: now.wall,
-                    is_measured: false,
-                },
+                moved: across_stop,
             }),
+            across_stop: Some(across_stop),
             last_doubt: first_doubt,
         }
     }
@@ -446,19 +452,37 @@ impl Timekeeper {
                     },
                 })
         };
+        // The disagreement that began a suspension lasts as long as it does. What comes to it while the Core is
+        // stopped is new.
+        let long_stop = || {
+            let moved = self.across_stop?;
+            let from = moved.before?;
+            (drift(moved.after, from, 0) > DELAY_DISAGREEMENT_THRESHOLD.as_millis()).then_some(
+                Doubt {
+                    cause: SuspensionCause::DelayDisagreement,
+                    moved,
+                },
+            )
+        };
         let doubt = match lasting {
-            Some(_) => self.doubt,
+            Some(_) => self.doubt.or_else(long_stop),
             None => self.doubt.or_else(disagreement),
         };
         let holds = pending
             .iter()
             .any(|row| row.deadline.kind.is_security_delay());
         let suspended = lasting.is_some() || (doubt.is_some() && holds);
+        if let Some(row) = lasting {
+            let doubted = doubt.map(|doubt| doubt.moved);
+            let since = self.across_stop.into_iter().chain(doubted);
+            let moved = since.fold(row.moved, in_all);
+            if moved != row.moved {
+                tables.clock_moved(row.id, moved)?;
+            }
+        }
         if let Some(Doubt { cause, moved }) = doubt {
-            match lasting {
-                Some(row) => tables.clock_moved(row.id, in_all(row.moved, moved))?,
-                None if suspended => tables.suspend(cause, moved).map(drop)?,
-                None => {}
+            if lasting.is_none() && suspended {
+                tables.suspend(cause, moved)?;
             }
             queue::raise(tables, &doubt_alert(cause, suspended), 1, now.wall)?;
         }
@@ -485,6 +509,7 @@ impl Timekeeper {
     /// The turn was committed.
     pub(crate) fn committed(&mut self, turn: Turn) {
         self.doubt = None;
+        self.across_stop = None;
         if let Some(saved) = turn.saved {
             self.saved = saved;
         }

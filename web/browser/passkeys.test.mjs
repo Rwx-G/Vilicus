@@ -923,10 +923,6 @@ for (const browser of BROWSERS) {
     });
 
     test("Story 11.6, AC1: the instance admin sets the audit sink and removes it, each with a passkey", async () => {
-      const serve = () =>
-        page.route(/\/assets\/client-.*\.js$/, (route) =>
-          route.fulfill({ contentType: "text/javascript", body: auditSink }),
-        );
       const show = async () => {
         await page.evaluate(() => globalThis.showAuditSink());
         await title("sink.title").waitFor();
@@ -938,7 +934,7 @@ for (const browser of BROWSERS) {
         (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${action} `)).length;
 
       // It is for nobody else.
-      await serve();
+      await loadWith(auditSink);
       await open();
       await enrol();
       await signIn();
@@ -949,7 +945,7 @@ for (const browser of BROWSERS) {
       await says("error.instance.admin_only");
 
       await begin();
-      await serve();
+      await loadWith(auditSink);
       await open();
       if (admin === undefined) {
         admin = newMember();

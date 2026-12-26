@@ -54,7 +54,7 @@ class SetupCode extends Component {
 
   protected override render(): TemplateResult {
     return html`
-      ${isAtName() ? this.stepsAtName() : this.stepsAtAddress()}
+      ${isAtName() ? this.stepsAtName() : html`${this.atHand()}${this.stepsAtAddress()}`}
       <form @submit=${this.giveCode}>
         <label for="code">${text("setup.code")}</label>
         <input
@@ -69,6 +69,19 @@ class SetupCode extends Component {
         <div id="said" class="said" role="status">${this.said()}</div>
         <button type="submit" ?disabled=${this.isTrying}>${text("setup.open_it")}</button>
       </form>
+    `;
+  }
+
+  /** What the end of the setup asks for is said at its beginning. */
+  private atHand(): TemplateResult {
+    return html`
+      <h2>${text("setup.hand")}</h2>
+      <ul>
+        <li>${text("setup.hand.name")}</li>
+        <li>${text("setup.hand.device")}</li>
+        <li>${text("setup.hand.phone")}</li>
+        <li>${text("setup.hand.paper")}</li>
+      </ul>
     `;
   }
 

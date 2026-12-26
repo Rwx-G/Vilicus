@@ -9,10 +9,7 @@ import { controls } from "./controls.ts";
 import "./foreign.ts";
 import { errorTextKey, type TextKey, text, unsignedTextKey } from "./text.ts";
 
-/**
- * The remote audit sink, for the instance admin (Story 11.6): the server elsewhere that keeps the end of the audit log.
- * The page that has this element is Story 8.4's, which gives the instance admin a way to sign in.
- */
+/** The remote audit sink, for the instance admin (Story 11.6): the server elsewhere that keeps the end of the audit log. */
 
 /** Asks the instance admin to confirm where the records go. */
 class ConfirmSetting extends Confirm<Foreign> {
@@ -197,7 +194,7 @@ class AuditSink extends Component {
       `;
     }
     return html`
-      <h1>${text("sink.title")}</h1>
+      <h1 tabindex="-1">${text("sink.title")}</h1>
       <p>${text("sink.explanation")}</p>
       <p>${text("sink.learns")}</p>
       <p>${text("sink.key")}</p>

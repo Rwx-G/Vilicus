@@ -19,6 +19,10 @@ export const controls = css`
     margin: 0 0 0.75rem;
     hyphens: auto;
   }
+  /* It is as short as a title, and read as one. */
+  label {
+    hyphens: manual;
+  }
   .quiet {
     color: var(--quiet);
   }
@@ -36,6 +40,12 @@ export const controls = css`
   }
   button:hover {
     background: var(--accent-hover);
+  }
+  /* What a member can do instead of what the page is there for. */
+  button.other {
+    border-color: var(--quiet);
+    background: transparent;
+    color: var(--ink);
   }
   h1:focus {
     outline: none;

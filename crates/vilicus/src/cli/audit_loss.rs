@@ -1,7 +1,8 @@
-//! `vilicus audit acknowledge` (D178): root knows that the audit log lost entries, and is not told of it again.
-//! Until then the alert comes back, whoever had it.
+//! `vilicus audit acknowledge` (D178, D192): root knows that the audit log lost entries, or that it is not what the
+//! remote audit sink was sent. Until then the alert of a loss comes back, whoever had it, and the Core holds the
+//! difference with the sink against the log.
 
-use vilicus_core::host_cli::{AdminReply, AdminRequest, AuditLoss, Server};
+use vilicus_core::host_cli::{AdminReply, AdminRequest, AuditLoss, Server, SinkDifference};
 
 use super::HostCommand;
 use super::host::{Failure, Host};
@@ -9,39 +10,84 @@ use super::host::{Failure, Host};
 pub(crate) const ACKNOWLEDGE: HostCommand = HostCommand {
     noun: "audit",
     verb: Some("acknowledge"),
-    summary: "end the alert that the audit log lost entries, once you know why",
+    summary: "say that you know why the audit log lost entries, or is not what the sink was sent",
     run: acknowledge,
 };
 
 fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
-    let AdminReply::AuditLossState { losses } = host.ask(AdminRequest::AuditLossState)? else {
+    let AdminReply::AuditLossState {
+        losses,
+        not_as_sent,
+    } = host.ask(AdminRequest::AuditLossState)?
+    else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
-    if losses.is_empty() {
+    if losses.is_empty() && not_as_sent.is_none() {
         return Err(Failure::Nothing(
-            "the Core knows of no loss of the audit log that waits to be acknowledged. Nothing was changed.",
+            "the Core knows of nothing about the audit log that waits to be acknowledged. Nothing was changed.",
         ));
     }
+    if !losses.is_empty() {
+        acknowledge_losses(host, &losses)?;
+    }
+    // Each has a question of its own: knowing the reason of one says nothing of the other.
+    not_as_sent.map_or(Ok(()), |difference| {
+        acknowledge_difference(host, difference)
+    })
+}
+
+fn acknowledge_difference(host: &mut dyn Host, difference: SinkDifference) -> Result<(), Failure> {
+    let SinkDifference {
+        log,
+        sequence,
+        found_at,
+    } = difference;
+    host.confirm(&format!(
+        "\
+The audit log is not what the remote audit sink was sent: `vilicus audit compare-sink` found that.
+  Found:              {found_at}
+  From entry:         {sequence}
+  Of the log:         {log}
+If you had a new log begun, or put an older copy of the data back, that explains it. If nobody did, somebody changed the
+log: keep a copy of it, and of the file of the sink, before anything else.
+Acknowledge this difference?"
+    ))?;
+    let request = AdminRequest::AuditSinkAcknowledge { difference };
+    let AdminReply::AuditSinkAcknowledged = host.ask(request)? else {
+        return Err(Failure::OtherAnswer(Server::Core));
+    };
+    said(
+        host,
+        "Acknowledged. A comparison that finds a difference has it wait again.\n",
+        "the difference was acknowledged",
+    )
+}
+
+fn said(host: &mut dyn Host, text: &str, done: &'static str) -> Result<(), Failure> {
+    host.say(text).map_err(|failure| match failure {
+        Failure::Output(error) => Failure::OutputAfter(done, error),
+        other => other,
+    })
+}
+
+fn acknowledge_losses(host: &mut dyn Host, losses: &[AuditLoss]) -> Result<(), Failure> {
     let question = match losses.len() {
         1 => "Acknowledge this loss?",
         _ => "Acknowledge all of this?",
     };
-    host.confirm(&(shown(&losses) + question))?;
+    host.confirm(&(shown(losses) + question))?;
     // What was shown alone: one more loss meanwhile waits in its place.
     let marks = losses.iter().map(|loss| loss.mark).collect();
     let request = AdminRequest::AuditLossAcknowledge { marks };
     let AdminReply::AuditLossAcknowledged { is_lost_again } = host.ask(request)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
-    host.say(if is_lost_again {
+    let text = if is_lost_again {
         "Acknowledged. The audit log lost entries again since this was shown: run the command again to see.\n"
     } else {
         "Acknowledged. The alert does not come back, unless the audit log loses entries again.\n"
-    })
-    .map_err(|failure| match failure {
-        Failure::Output(error) => Failure::OutputAfter("the loss was acknowledged", error),
-        other => other,
-    })
+    };
+    said(host, text, "the loss was acknowledged")
 }
 
 /// What the operator decides on.
@@ -183,6 +229,18 @@ mod tests {
             panic!("this command confirms and asks nothing else")
         }
 
+        fn hold_finish(&mut self) -> Result<(), Failure> {
+            panic!("this command finishes nothing")
+        }
+
+        fn restart_gateway(&mut self) -> Result<(), Failure> {
+            panic!("this command starts nothing again")
+        }
+
+        fn local_time(&mut self, _: UtcMillis) -> String {
+            panic!("this command tells no local time")
+        }
+
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
             panic!("this command has no use for a secret")
         }
@@ -238,6 +296,7 @@ mod tests {
     fn state(times: u64) -> AdminReply {
         AdminReply::AuditLossState {
             losses: vec![lost_end(times)],
+            not_as_sent: None,
         }
     }
 
@@ -314,6 +373,7 @@ mod tests {
         }
         let both = AdminReply::AuditLossState {
             losses: vec![lost_end(1), replaced_log(1)],
+            not_as_sent: None,
         };
         let mut host = Scripted::new(true, [both, DONE]);
         acknowledge(&mut host).expect("done");
@@ -323,6 +383,45 @@ mod tests {
         for part in ["4321\n", "1234\n", "98765\n", "and not the lost end"] {
             assert!(host.said.contains(part), "{}", host.said);
         }
+    }
+
+    /// Story 11.6: the operator sees what the comparison found, and acknowledges that alone, beside a loss or without one.
+    #[test]
+    fn a_difference_with_the_sink_is_acknowledged_by_itself() {
+        let difference = SinkDifference {
+            log: vilicus_core::host_cli::Id::new_v7(at(1), [7; 10]).expect("an id"),
+            sequence: 4_242,
+            found_at: at(3_000),
+        };
+        let known = |losses| AdminReply::AuditLossState {
+            losses,
+            not_as_sent: Some(difference),
+        };
+        let done = AdminRequest::AuditSinkAcknowledge { difference };
+        let mut host = Scripted::new(true, [known(Vec::new()), AdminReply::AuditSinkAcknowledged]);
+        acknowledge(&mut host).expect("done");
+        assert_eq!(host.asked, [AdminRequest::AuditLossState, done.clone()]);
+        for part in [
+            "4242\n",
+            &at(3_000).to_string(),
+            &difference.log.to_string(),
+        ] {
+            assert!(host.said.contains(part), "{part}: {}", host.said);
+        }
+
+        let answers = [
+            known(vec![lost_end(1)]),
+            DONE,
+            AdminReply::AuditSinkAcknowledged,
+        ];
+        let mut host = Scripted::new(true, answers);
+        acknowledge(&mut host).expect("done");
+        let of_loss = AdminRequest::AuditLossAcknowledge { marks: vec![77] };
+        assert_eq!(host.asked, [AdminRequest::AuditLossState, of_loss, done]);
+
+        let mut host = Scripted::new(false, [known(Vec::new())]);
+        assert!(matches!(acknowledge(&mut host), Err(Failure::Declined)));
+        assert_eq!(host.asked, [AdminRequest::AuditLossState]);
     }
 
     #[test]
@@ -344,7 +443,11 @@ mod tests {
 
     #[test]
     fn without_a_loss_the_operator_is_not_asked() {
-        let mut host = Scripted::new(true, [AdminReply::AuditLossState { losses: Vec::new() }]);
+        let nothing = AdminReply::AuditLossState {
+            losses: Vec::new(),
+            not_as_sent: None,
+        };
+        let mut host = Scripted::new(true, [nothing]);
         assert!(matches!(acknowledge(&mut host), Err(Failure::Nothing(_))));
         assert_eq!(host.asked, [AdminRequest::AuditLossState]);
         assert!(host.said.is_empty());

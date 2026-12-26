@@ -4,6 +4,7 @@ use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::{SinkInForce, SinkToRemove, SinkToSet};
 use vilicus_proto::step_up::StepUpRequest;
 
+use super::first::First;
 use super::private_destinations::Household;
 use super::*;
 use crate::alert::{Alert, queue};
@@ -185,6 +186,27 @@ fn a_sink_is_for_the_instance_admin_alone() {
     assert_eq!(home.remove(&of_noe, 443).map(drop), Err(refused));
     let bad = home.set(&home.admin, "http://sink.example.org/a");
     assert_eq!(bad.map(drop), Err(ApiError::SinkUrlRefused));
+}
+
+/// Before root confirmed that the administrator is the operator, there is nothing of the sink for them (D190).
+#[test]
+fn an_unconfirmed_administrator_sets_no_sink() {
+    let first = First::new("sink-unconfirmed");
+    let (soft, device) = first.set_up(ella(), 1);
+    let core = &first.core;
+    let by = core
+        .admitted(&core.login_on(&device, &soft))
+        .expect("lasts");
+    let refused = Err(ApiError::NotFound);
+    assert_eq!(core.wait(status(&core.access, &by)).map(drop), refused);
+    let set = begin_setting(&core.access, &by, to_set("https://sink.example.org/a"));
+    assert_eq!(core.wait(set).map(drop), refused);
+    let removed = SinkToRemove {
+        host: HOST.to_owned(),
+        port: 443,
+    };
+    let removed = begin_removing(&core.access, &by, removed);
+    assert_eq!(core.wait(removed).map(drop), refused);
 }
 
 #[test]

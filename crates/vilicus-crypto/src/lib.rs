@@ -202,6 +202,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("vilicus-crypto locks its key memory with Linux system calls; build it on Linux");
 
+mod admin_code;
 mod argon2id;
 mod audit_chain;
 mod audit_parameters;
@@ -230,6 +231,7 @@ mod written_secret;
 
 use vilicus_types::SHA256_LEN;
 
+pub use admin_code::{ADMIN_CODE_HASH_LEN, AdminCodeHash};
 pub use argon2id::{
     Admission, CheckedCost, DerivationPermit, admit_derivation, derive_new_recovery_kek,
     derive_passphrase_kek, derive_recovery_kek, passphrase_salt,
@@ -286,9 +288,10 @@ pub use wrapper::{
 };
 pub use wrapper_set::{WRAPPER_SET_MAC_LEN, WRAPPER_SET_MAC_VERSION, WrapperSetKey, WrapperSetMac};
 pub use written_secret::{
-    Backup, BackupSecret, ConfirmedBackupSecret, ConfirmedRecoverySecret, ConfirmedSecret,
-    NewBackupSecret, NewRecoverySecret, NewSecret, RETYPED_GROUPS, Recovery, RecoverySecret,
-    RetypeRefused, SECRET_GROUP_LEN, SECRET_GROUPS, SECRET_TEXT_LEN, SecretKind, ShownBackupSecret,
+    AdminCode, Administration, Backup, BackupSecret, ConfirmedAdminCode, ConfirmedBackupSecret,
+    ConfirmedRecoverySecret, ConfirmedSecret, NewAdminCode, NewBackupSecret, NewRecoverySecret,
+    NewSecret, RETYPED_GROUPS, Recovery, RecoverySecret, RetypeRefused, SECRET_GROUP_LEN,
+    SECRET_GROUPS, SECRET_TEXT_LEN, SecretKind, ShownAdminCode, ShownBackupSecret,
     ShownRecoverySecret, ShownSecret, TypedSecret,
 };
 

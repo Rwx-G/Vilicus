@@ -27,7 +27,9 @@ use std::time::Duration;
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{Fingerprint, SetupPage};
-use vilicus_proto::client::{ApiError, CertificateFinding, LogoutScope, StepUpResult};
+use vilicus_proto::client::{
+    ApiError, CertificateFinding, InstanceState, LogoutScope, StepUpResult,
+};
 use vilicus_proto::gateway::{
     CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
     SessionRequest, TemporaryCertificate,
@@ -448,6 +450,7 @@ impl GatewayService {
         match request {
             SessionRequest::State => access
                 .session(&by)
+                .await
                 .map(GatewayReply::Session)
                 .map_err(|refused| refused.to_client_error()),
             SessionRequest::SessionId => access
@@ -483,6 +486,15 @@ impl GatewayService {
                     .await?;
                 Ok(GatewayReply::StepUp(StepUpResult::Done))
             }
+            SessionRequest::BeginBackupSecret => access
+                .begin_backup_secret(&by)
+                .await
+                .map(GatewayReply::SecretShown)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ConfirmBackupSecret(typed) => self
+                .to_its_end(async move { access.keep_backup_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::BackupSecretKept),
             SessionRequest::PrivateDestinations => private_destinations::list(&access, &by)
                 .await
                 .map(GatewayReply::PrivateDestinations)
@@ -521,6 +533,14 @@ impl GatewayService {
                 .await
                 .map(GatewayReply::ToConfirm)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::TestDestination(given) => self
+                .to_its_end(async move { access.test_destination(&by, given).await })
+                .await
+                .map(GatewayReply::DestinationTaken),
+            SessionRequest::ConfirmDestination(typed) => self
+                .to_its_end(async move { access.keep_destination(&by, &typed).await })
+                .await
+                .map(GatewayReply::DestinationKept),
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;
                 content
@@ -551,11 +571,13 @@ impl Service for GatewayService {
                 .await
                 .map(GatewayReply::Listeners)
                 .map_err(|refused| refused.to_client_error()),
-            GatewayRequest::Instance => names
-                .bootstrap
-                .instance()
-                .map(GatewayReply::Instance)
-                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Instance => match names.bootstrap.instance() {
+                Ok(state) => Ok(GatewayReply::Instance(InstanceState {
+                    is_unconfirmed: names.access.is_unconfirmed().await,
+                    ..state
+                })),
+                Err(refused) => Err(refused.to_client_error()),
+            },
             GatewayRequest::Setup(session) => names
                 .state(session.as_ref())
                 .await
@@ -578,6 +600,15 @@ impl Service for GatewayService {
                 .to_its_end(async move { names.confirm(&session, &reached).await })
                 .await
                 .map(GatewayReply::Setup),
+            GatewayRequest::BeginAdministrator(session) => names
+                .begin_administrator(&session)
+                .await
+                .map(GatewayReply::AdministratorBegun)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::MakeAdministrator { session, made } => self
+                .to_its_end(async move { names.make_administrator(&session, made).await })
+                .await
+                .map(GatewayReply::AdministratorMade),
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await

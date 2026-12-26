@@ -1,8 +1,9 @@
 //! The paired devices (D35, D184; Story 7.7).
 //!
 //! **No route leads here.** Whoever calls [`Access::register_device`] has settled that the member may have another
-//! device: the bootstrap of the first administrator (Story 8.4), an enrolment token (Story 9.1), or a pairing that
-//! the member confirmed (Story 9.7). Story 9.8 removes one. Nothing here can tell.
+//! device: an enrolment token (Story 9.1), or a pairing that the member confirmed (Story 9.7). Story 9.8 removes one.
+//! Nothing here can tell. The browser of the first administrator is paired with their passkey
+//! ([`Access::finish_first_registration`]).
 
 use vilicus_storage::DeviceRow;
 
@@ -47,11 +48,8 @@ impl Access {
         let refused = || Failed::new(ApiError::DeviceRefused);
         let key = device::new_key(context, key, proof).ok_or_else(refused)?;
         self.may_be_recorded().await?;
-        let unavailable = || Failed::new(ApiError::StorageUnavailable);
-        let mut random = [0; 10];
-        os_random(&mut random).map_err(|_| unavailable())?;
         let registered_at = self.0.clocks.read().wall;
-        let id = Id::new_v7(registered_at, random).map_err(|_| unavailable())?;
+        let id = new_id(registered_at).map_err(Failed::new)?;
         let row = DeviceRow {
             id,
             member,

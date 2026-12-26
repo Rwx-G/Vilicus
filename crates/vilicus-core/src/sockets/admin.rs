@@ -12,11 +12,11 @@ use std::sync::Arc;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SetupStatus, Suspension,
+    SetupStatus, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditCheckResult, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
@@ -27,6 +27,7 @@ use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
+use crate::passkeys::access::finishing::CannotFinish;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,18 @@ pub(crate) enum AdminRefused {
     SetupDone,
     /// The host gave no random number for a token.
     NoToken,
+    /// The instance has no administrator yet.
+    NoAdministrator,
+    /// The administrator has their recovery code already.
+    HasAdminCode,
+    /// The setup is not being finished: nobody began, or the Core was started again since.
+    FinishNotBegun,
+    /// No browser that is signed in shows that number.
+    OtherNumber,
+    /// What was typed is not what the code has there. Nothing is stored, and the code still waits.
+    CodeNotCopied,
+    /// No code could be made, or what stands for it. The one that was shown is good for nothing.
+    NoAdminCode,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -70,6 +83,20 @@ impl From<NoToken> for AdminRefused {
             NoToken::Unknown => Self::CoreDbNotOpen,
             NoToken::Ended => Self::SetupDone,
             NoToken::NotDrawn => Self::NoToken,
+        }
+    }
+}
+
+impl From<CannotFinish> for AdminRefused {
+    fn from(why: CannotFinish) -> Self {
+        match why {
+            CannotFinish::Unavailable => Self::CoreDbFailed,
+            CannotFinish::NoAdministrator => Self::NoAdministrator,
+            CannotFinish::HasCode => Self::HasAdminCode,
+            CannotFinish::NotBegun => Self::FinishNotBegun,
+            CannotFinish::OtherNumber => Self::OtherNumber,
+            CannotFinish::NotCopied => Self::CodeNotCopied,
+            CannotFinish::NoCode => Self::NoAdminCode,
         }
     }
 }
@@ -100,6 +127,12 @@ impl ClientFacingError for AdminRefused {
             Self::LostAgain => "admin.lost_again",
             Self::SetupDone => "admin.setup_done",
             Self::NoToken => "admin.no_token",
+            Self::NoAdministrator => "admin.no_administrator",
+            Self::HasAdminCode => "admin.has_code",
+            Self::FinishNotBegun => "admin.finish_not_begun",
+            Self::OtherNumber => "admin.other_number",
+            Self::CodeNotCopied => "admin.code_not_copied",
+            Self::NoAdminCode => "admin.no_code",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -117,6 +150,12 @@ impl ClientFacingError for AdminRefused {
             Self::LostAgain => "error.admin.lost_again",
             Self::SetupDone => "error.admin.setup_done",
             Self::NoToken => "error.admin.no_token",
+            Self::NoAdministrator => "error.admin.no_administrator",
+            Self::HasAdminCode => "error.admin.has_code",
+            Self::FinishNotBegun => "error.admin.finish_not_begun",
+            Self::OtherNumber => "error.admin.other_number",
+            Self::CodeNotCopied => "error.admin.code_not_copied",
+            Self::NoAdminCode => "error.admin.no_code",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -129,12 +168,18 @@ impl ClientFacingError for AdminRefused {
             | Self::Busy
             | Self::CoreDbFailed
             | Self::NoToken
+            | Self::NoAdminCode
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
             | Self::NothingLost
             | Self::LostAgain
             | Self::SetupDone
+            | Self::NoAdministrator
+            | Self::HasAdminCode
+            | Self::FinishNotBegun
+            | Self::OtherNumber
+            | Self::CodeNotCopied
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -240,7 +285,9 @@ impl AdminService {
         // matters. Its entry stays in `core.db` when the spool has no room for it.
         let is_result = matches!(
             request,
-            AdminRequest::AuditChecked { .. } | AdminRequest::AuditSinkDiffers { .. }
+            AdminRequest::AuditChecked { .. }
+                | AdminRequest::AuditSinkDiffers { .. }
+                | AdminRequest::AuditSinkHolds { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -248,10 +295,15 @@ impl AdminService {
         match request {
             AdminRequest::Status => {
                 self.look_at_the_bootstrap().await?;
-                let status = self
-                    .pending_setup()
-                    .await?
-                    .map_or(SetupStatus::Done, SetupStatus::Pending);
+                let status = match self.pending_setup().await? {
+                    Some(setup) => SetupStatus::Pending(setup),
+                    None => {
+                        let administrator = self.names.access.administrator().await;
+                        let administrator =
+                            administrator.map_err(|_| AdminRefused::CoreDbFailed)?;
+                        administrator.map_or(SetupStatus::Closed, SetupStatus::Done)
+                    }
+                };
                 Ok((AdminReply::Status(status), None))
             }
             AdminRequest::BootstrapToken => {
@@ -279,6 +331,24 @@ impl AdminService {
                 })?;
                 self.names.restart(owed.clone()).await?;
                 Ok((AdminReply::BootstrapRestarted, Some(owed)))
+            }
+            AdminRequest::FinishBegin => {
+                self.names.access.begin_to_finish().await?;
+                Ok((AdminReply::FinishBegun, None))
+            }
+            AdminRequest::FinishNumber { number } => {
+                let code = self.names.access.admin_code(&number)?;
+                Ok((AdminReply::AdminCode(code), None))
+            }
+            AdminRequest::FinishCopied { groups } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let kept = self.names.access.keep_admin_code(&groups, owed.clone());
+                kept.await?;
+                Ok((AdminReply::AdminCodeKept, Some(owed)))
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -365,7 +435,12 @@ impl AdminService {
                     last_seen_at: row.last_seen_at,
                 });
                 let losses = losses.collect();
-                Ok((AdminReply::AuditLossState { losses }, None))
+                let not_as_sent = core_db.audit_standing().await?.not_as_sent.map(told);
+                let reply = AdminReply::AuditLossState {
+                    losses,
+                    not_as_sent,
+                };
+                Ok((reply, None))
             }
             AdminRequest::AuditLossAcknowledge { marks } => {
                 let owed = self.trail.made(Event::Command {
@@ -379,7 +454,7 @@ impl AdminService {
                 let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
                 Ok((reply, Some(owed)))
             }
-            AdminRequest::AuditSinkDiffers { sequence } => {
+            AdminRequest::AuditSinkDiffers { log, sequence } => {
                 let differs = ErrorCode::from_static("audit.sink_differs");
                 let owed = self.trail.made(Event::Command {
                     audited,
@@ -387,9 +462,34 @@ impl AdminService {
                     outcome: AuditOutcome::Failed(differs),
                 })?;
                 // Unlike a note, a record is typed by nobody: a difference is how the log stands.
-                let found = AuditCheckResult::NotAsSent { sequence };
-                core_db.note_audit_check(Some(found), owed.clone()).await?;
+                let kept = core_db.note_audit_difference(log, sequence, owed.clone());
+                kept.await?;
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
+            }
+            AdminRequest::AuditSinkHolds { end, first, last } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let kept = core_db.note_audit_as_sent(end, (first, last), owed.clone());
+                let waits = kept.await?.map(told);
+                Ok((AdminReply::AuditSinkHeld { waits }, Some(owed)))
+            }
+            AdminRequest::AuditSinkAcknowledge { difference } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let shown = AuditDifferenceRow {
+                    found_at: difference.found_at,
+                    log: difference.log,
+                    sequence: difference.sequence,
+                };
+                let done = core_db.acknowledge_audit_difference(shown, owed.clone());
+                done.await?;
+                Ok((AdminReply::AuditSinkAcknowledged, Some(owed)))
             }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
@@ -400,7 +500,12 @@ impl AdminService {
                 let opened = opened.collect();
                 let sink = core_db.audit_sink().await?;
                 let last_taken = sink.and_then(|sink| sink.taken).map(|(record, _)| record);
-                Ok((AdminReply::SinkRecordsOpened { opened, last_taken }, None))
+                let reply = AdminReply::SinkRecordsOpened {
+                    opened,
+                    last_taken,
+                    now: core_db.now().await?,
+                };
+                Ok((reply, None))
             }
         }
     }
@@ -414,18 +519,36 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Status => ("instance.status", Tier::Read, Ordinary),
         AdminRequest::BootstrapToken => ("bootstrap.token", Tier::HumanOnly, Ordinary),
         AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishNumber { .. } => ("administrator.code", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
         AdminRequest::AuditLossState => ("audit.loss", Tier::Read, Ordinary),
-        AdminRequest::AuditLossAcknowledge { .. } => {
+        AdminRequest::AuditLossAcknowledge { .. } | AdminRequest::AuditSinkAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
-        AdminRequest::AuditSinkDiffers { .. } => ("audit.compare_sink", Tier::Read, Ordinary),
+        AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
+            ("audit.compare_sink", Tier::Read, Ordinary)
+        }
     };
-    let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
+    let action = ActionName::from_static(action);
+    let audited = match request {
+        AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        _ => Audited::new(action, tier, request),
+    };
+    let audited = audited.ok()?;
     Some((audited, standing))
+}
+
+fn told(difference: AuditDifferenceRow) -> SinkDifference {
+    SinkDifference {
+        log: difference.log,
+        sequence: difference.sequence,
+        found_at: difference.found_at,
+    }
 }
 
 /// The security delays among `deadlines` that are not over.
@@ -465,7 +588,13 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 12] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 18] = [
+    AdminRefused::NoAdministrator,
+    AdminRefused::HasAdminCode,
+    AdminRefused::FinishNotBegun,
+    AdminRefused::OtherNumber,
+    AdminRefused::CodeNotCopied,
+    AdminRefused::NoAdminCode,
     AdminRefused::CoreDbNotOpen,
     AdminRefused::Busy,
     AdminRefused::CoreDbFailed,

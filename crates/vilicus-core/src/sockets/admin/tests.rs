@@ -5,12 +5,12 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_proto::admin::{OpenedSinkRecord, TokenStatus};
+use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
 use vilicus_proto::audit_sink::SinkNote;
-use vilicus_proto::client::{ApiError, SetupCode};
+use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::ByteString;
@@ -285,7 +285,18 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
                 goes_on: true,
                 records: vec![],
             },
-            AdminRequest::AuditSinkDiffers { sequence: 1 },
+            AdminRequest::AuditSinkDiffers {
+                log: ella(),
+                sequence: 1,
+            },
+            AdminRequest::AuditSinkHolds {
+                end: end_of_a_log(4),
+                first: 1,
+                last: 4,
+            },
+            AdminRequest::AuditSinkAcknowledge {
+                difference: difference(1),
+            },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -318,6 +329,7 @@ fn the_records_of_the_sink_are_opened_for_root() {
     let expected = AdminReply::SinkRecordsOpened {
         opened: vec![OpenedSinkRecord { number: 2, note }],
         last_taken: None,
+        now: noon(),
     };
     let before = core.entries().len();
     for goes_on in [false, true, true] {
@@ -476,7 +488,9 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed => AuditOutcome::Failed(refused.code()),
+            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
+                AuditOutcome::Failed(refused.code())
+            }
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);
@@ -567,8 +581,16 @@ impl Core {
 
     /// What the Core says of the chain.
     fn chain(&self) -> Option<(UtcMillis, AuditCheckResult)> {
-        let kept = self.runtime.block_on(self.db().audit_check());
-        kept.expect("read").map(|row| (row.checked_at, row.result))
+        let kept = self.runtime.block_on(self.db().audit_standing());
+        let check = kept.expect("read").check;
+        check.map(|row| (row.checked_at, row.result))
+    }
+
+    /// The entry and the time of what the Core holds against the log.
+    fn not_as_sent(&self) -> Option<(u64, UtcMillis)> {
+        let kept = self.runtime.block_on(self.db().audit_standing());
+        let difference = kept.expect("read").not_as_sent;
+        difference.map(|row| (row.sequence, row.found_at))
     }
 }
 
@@ -638,26 +660,117 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
     assert_eq!(core.writer.entries().len(), 9);
 }
 
-/// Story 11.6: that the log is not what the sink was sent takes the place of a check that found it whole, and has its
-/// entry, also when the log takes none now.
+/// What root was shown of the difference at entry `sequence` of the log of [`end_of_a_log`].
+fn difference(sequence: u64) -> SinkDifference {
+    SinkDifference {
+        log: end_of_a_log(4).log,
+        sequence,
+        found_at: noon(),
+    }
+}
+
+fn differs(sequence: u64) -> AdminRequest {
+    let SinkDifference { log, sequence, .. } = difference(sequence);
+    AdminRequest::AuditSinkDiffers { log, sequence }
+}
+
+/// Story 11.6: what a comparison with the sink found has its entry, and stays whatever the chain is found to be after it,
+/// also when the log takes no entry now.
 #[test]
-fn a_difference_with_the_sink_does_not_leave_the_log_whole() {
+fn a_check_of_the_chain_takes_no_difference_with_the_sink_back() {
     let core = Core::new("admin-sink-differs");
-    assert_eq!(core.checked(Some(whole(7))), Ok(AdminReply::AuditCheckKept));
-    let request = AdminRequest::AuditSinkDiffers { sequence: 4 };
+    let request = differs(4);
     assert_eq!(core.answer(request.clone()), Ok(AdminReply::AuditCheckKept));
     let entry = core.writer.entries().pop().expect("an entry");
     assert_eq!(entry.action.as_str(), "audit.compare_sink");
     assert_eq!(entry.parameters, hash_of(entry.id, &request));
-    let differs = ErrorCode::from_static("audit.sink_differs");
-    assert_eq!(entry.outcome, AuditOutcome::Failed(differs));
-    let found = |sequence| Some((noon(), AuditCheckResult::NotAsSent { sequence }));
-    assert_eq!((core.chain(), core.owed()), (found(4), 0));
+    let failed = ErrorCode::from_static("audit.sink_differs");
+    assert_eq!(entry.outcome, AuditOutcome::Failed(failed));
+    assert_eq!((core.not_as_sent(), core.owed()), (Some((4, noon())), 0));
 
+    core.clocks.pass(HOUR);
+    let flaw = AuditFlaw::Hash;
+    for finding in [
+        Some(whole(7)),
+        None,
+        Some(AuditFinding::Broken { sequence: 1, flaw }),
+    ] {
+        assert_eq!(core.checked(finding), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.not_as_sent(), Some((4, noon())), "{finding:?}");
+    }
+    // The earliest of the log says from where on it is another. What is found after it adds nothing.
+    let of_another_log = AdminRequest::AuditSinkDiffers {
+        log: noe(),
+        sequence: 1,
+    };
+    for later in [differs(4), differs(9), of_another_log] {
+        assert_eq!(core.answer(later), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.not_as_sent(), Some((4, noon())));
+    }
     core.writer.set(Mode::Refuses(AuditError::Damaged));
-    let refused = core.answer(AdminRequest::AuditSinkDiffers { sequence: 5 });
-    assert_eq!(refused, Err(AdminRefused::DoneUnrecorded));
-    assert_eq!(core.chain(), found(5));
+    assert_eq!(core.answer(differs(3)), Err(AdminRefused::DoneUnrecorded));
+    let later = after(noon(), HOUR_MILLIS);
+    assert_eq!(core.not_as_sent(), Some((3, later)));
+}
+
+/// Only a file that has the place again takes the difference back: neither one that ends before it nor one that begins
+/// after it, nor the same place of another log.
+#[test]
+fn a_difference_with_the_sink_ends_with_its_place() {
+    let core = Core::new("admin-sink-holds");
+    assert_eq!(core.answer(differs(4)), Ok(AdminReply::AuditCheckKept));
+    let end = end_of_a_log(9);
+    let of_another_log = AuditReceipt { log: noe(), ..end };
+    for (end, first, last, stays) in [
+        (end, 1, 3, true),
+        (end, 5, 9, true),
+        (of_another_log, 1, 9, true),
+        (end, 4, 4, false),
+    ] {
+        let request = AdminRequest::AuditSinkHolds { end, first, last };
+        let waits = stays.then(|| difference(4));
+        let answer = core.answer(request.clone());
+        assert_eq!(answer, Ok(AdminReply::AuditSinkHeld { waits }));
+        assert_eq!(core.not_as_sent().is_some(), stays, "{first} to {last}");
+        let is_whole = AuditCheckResult::Whole {
+            log: end.log,
+            sequence: 9,
+            hash: end.position.hash.0.to_vec(),
+        };
+        assert_eq!(core.chain(), Some((noon(), is_whole)));
+        let entry = core.writer.entries().pop().expect("an entry");
+        assert_eq!(entry.action.as_str(), "audit.compare_sink");
+        assert_eq!(entry.parameters, hash_of(entry.id, &request));
+        assert_eq!(entry.outcome, AuditOutcome::Done);
+    }
+}
+
+/// Root sees the difference and acknowledges that one alone, with an entry.
+#[test]
+fn a_difference_with_the_sink_is_acknowledged_with_its_entry() {
+    let core = Core::new("admin-sink-known");
+    let known = |sequence| {
+        let difference = difference(sequence);
+        core.answer(AdminRequest::AuditSinkAcknowledge { difference })
+    };
+    assert_eq!(known(4), Err(AdminRefused::NothingLost));
+    assert_eq!(core.answer(differs(4)), Ok(AdminReply::AuditCheckKept));
+    let shown = core.answer(AdminRequest::AuditLossState);
+    let state = AdminReply::AuditLossState {
+        losses: Vec::new(),
+        not_as_sent: Some(difference(4)),
+    };
+    assert_eq!(shown, Ok(state));
+    assert_eq!(known(5), Err(AdminRefused::LostAgain));
+    assert_eq!(core.not_as_sent(), Some((4, noon())));
+    assert_eq!(known(4), Ok(AdminReply::AuditSinkAcknowledged));
+    assert_eq!(core.not_as_sent(), None);
+    let entry = core.writer.entries().pop().expect("an entry");
+    assert_eq!(entry.action.as_str(), "audit.acknowledge");
+    assert_eq!(
+        (entry.tier, entry.outcome),
+        (Tier::HumanOnly, AuditOutcome::Done)
+    );
 }
 
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool
@@ -678,10 +791,9 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
         assert_eq!(core.chain(), Some((noon(), kept)));
         assert_eq!(core.owed(), owed, "{sequence}");
     }
-    let differs = core.answer(AdminRequest::AuditSinkDiffers { sequence: 9 });
+    let differs = core.answer(differs(9));
     assert_eq!(differs, Err(AdminRefused::DoneUnrecorded));
-    let kept = AuditCheckResult::NotAsSent { sequence: 9 };
-    assert_eq!((core.chain(), core.owed()), (Some((noon(), kept)), 3));
+    assert_eq!((core.not_as_sent(), core.owed()), (Some((9, noon())), 3));
     core.writer.set(Mode::Records);
     let sending = core
         .runtime
@@ -718,7 +830,7 @@ impl Core {
 
     fn loss(&self) -> Option<AuditLoss> {
         match self.answer(AdminRequest::AuditLossState) {
-            Ok(AdminReply::AuditLossState { mut losses }) => {
+            Ok(AdminReply::AuditLossState { mut losses, .. }) => {
                 assert!(losses.len() <= 1, "{losses:?}");
                 losses.pop()
             }
@@ -927,6 +1039,20 @@ fn no_token_is_made_without_a_record() {
     assert_eq!(core.owed(), 1);
 }
 
+/// Story 8.4, AC5: what the operator typed of the code is not in the audit log, not even as what a guess of it could be
+/// compared with.
+#[test]
+fn the_entry_of_a_code_says_nothing_of_what_was_typed() {
+    let entry_of = |groups: &[&str]| {
+        let groups = groups.iter().map(|group| (*group).to_owned()).collect();
+        let request = AdminRequest::FinishCopied {
+            groups: RetypedGroups { groups },
+        };
+        audited(&request).expect("an entry").0
+    };
+    assert_eq!(entry_of(&["ABCDE"]), entry_of(&["FGHJK", "00000"]));
+}
+
 /// The end is read from `core.db` each time: another part of the Core wrote it.
 #[test]
 fn an_instance_that_is_set_up_has_no_token() {
@@ -935,6 +1061,6 @@ fn an_instance_that_is_set_up_has_no_token() {
     let end = core.db().bootstrap(|tables| tables.end_bootstrap(noon()));
     core.runtime.block_on(end).expect("ended");
     assert_eq!(core.new_token(), Err(AdminRefused::SetupDone));
-    assert_eq!(core.setup(), SetupStatus::Done);
+    assert_eq!(core.setup(), SetupStatus::Closed);
     assert_eq!(core.open(&first), Err(ApiError::NotFound));
 }

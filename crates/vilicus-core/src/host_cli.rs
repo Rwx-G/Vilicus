@@ -8,8 +8,9 @@
 
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, Fingerprint, OpenedSinkRecord, PendingDelay,
-    PendingSetup, SetupPage, SetupStatus, Suspension, TokenStatus,
+    AdminReply, AdminRequest, AdministratorStatus, AuditLoss, ClockState, Fingerprint, OpenStep,
+    OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
+    SinkDifference, Suspension, TokenStatus,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
@@ -20,13 +21,18 @@ pub use vilicus_proto::audit_sink::SinkRecord;
 pub use vilicus_proto::audit_sink::{
     SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
+pub use vilicus_proto::client::{RetypedGroups, ShownSecret};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
-pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, InstanceName, SuspensionCause, UtcMillis};
+pub use vilicus_types::{
+    AuditFlaw, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, MessageKey, RetryClass,
+    SuspensionCause, UtcMillis,
+};
 
 pub use crate::bootstrap::TOKEN_COMMAND;
+pub use crate::bootstrap::administrator::FINISH_COMMAND;
 pub use crate::bootstrap::name::RESTART_COMMAND;
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};

@@ -182,6 +182,13 @@ target = "package"
 checks = "a new instance has one setup code, in the journal of the Core and in what root is shown with the fingerprint of the temporary certificate; the browser that brings it has the setup, alone, and the code is good for nothing more; another code that root has made ends both and is not in the journal; a restart leaves neither; the operator is told what is wrong with the certificate of the name they chose, and a wrong pair does not keep the Gateway from starting until the instance has its name; it has it once a browser that takes the certificate brought the mark from there, with files and behind a proxy; from then on the name is held to HTTPS, the setup goes on there with another code, and port 8444 stays closed after a restart of the target and after the Gateway was killed; root can have the setup begin again; once the bootstrap ended, core.db and the file beside it each keep it so; from then on a certificate that ends soon is told once, whatever starts again"
 command = 'bash ../files/ci/gates/bootstrap.sh'
 
+# Story 8.4. Its browser and its passkey are software; those of web/browser are real.
+[gate.package-setup-makes-the-administrator]
+target = "package"
+timeout = 540
+checks = "an installed instance is set up as an operator does it, from the code to the backup secret: the first passkey and the key of the browser end the bootstrap for good; the admin recovery code is on the terminal of root alone, after a new start of the Gateway and the number of the browser, and one that was cut short counts for nothing; a test notification goes through the egress proxy to a push server at home, once the administrator named it, and its reference confirms it; no secret is in the journal or in a file; the administrator signs in again after a restart; a remote audit sink at home is set, it gets a record then, one at the stop and one at the start, and root finds every place of its file in the log"
+command = 'bash ../files/ci/gates/administrator.sh'
+
 # Story 5.7, AC2. It leaves PCR 7 of the guest extended until the next boot, so it is the last of the package.
 [gate.package-keys-are-sealed-to-the-tpm]
 target = "package"

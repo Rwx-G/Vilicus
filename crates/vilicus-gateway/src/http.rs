@@ -30,7 +30,7 @@ use crate::api::{self, Answered};
 use crate::changes::Events;
 use crate::client::{Core, LargePlace};
 use crate::content;
-use crate::host::{self, Entrance};
+use crate::host::{self, Comes, Entrance};
 use crate::listener::Kind;
 use crate::pages;
 use crate::server::Known;
@@ -104,8 +104,14 @@ pub(crate) async fn serve(
             let holds =
                 is_named && known.bootstrap_complete && entrance.kind.has_instance_certificate();
             let outgoing = |answer| outgoing(holds, answer);
+            // An instance of which nothing is known yet may have its administrator.
+            let is_pending = !known.bootstrap_complete && naming != Naming::Unread;
+            let comes = (is_pending && entrance.kind.is_of_proxy()).then(|| host::comes(headers));
+            let is_outside = comes == Some(Comes::FromOutside);
+            let turned_away = is_outside.then_some(ApiError::FromOutside);
             let entrance = Entrance {
                 has_setup: entrance.kind == Kind::Setup || (is_named && !known.bootstrap_complete),
+                is_proxy_silent: comes == Some(Comes::Unsaid),
                 ..entrance
             };
             if entrance.kind.is_of_content() {
@@ -124,9 +130,12 @@ pub(crate) async fn serve(
             if entrance.kind != Kind::Setup
                 && !has_body
                 && let Some(name) = chosen.filter(is_chosen)
-                && let Some(mark) = api::mark(&core, from, name, &known.setup_pages, &head).await
             {
-                return outgoing(mark.map(Answer::Json));
+                let pages = &known.setup_pages;
+                let mark = api::mark(&core, from, name, pages, &head, turned_away).await;
+                if let Some(mark) = mark {
+                    return outgoing(mark.map(Answer::Json));
+                }
             }
             let admitted = host::admit(&naming, entrance, &host);
             if admitted == Err(ApiError::OtherHost) {
@@ -142,6 +151,10 @@ pub(crate) async fn serve(
                 return outgoing(api::refusal_of(error, pages::ALLOWED).map(Answer::Json));
             }
             if let Err(error) = admitted {
+                return outgoing(api::refusal(error).map(Answer::Json));
+            }
+            // The page is there, and says why.
+            if let Some(error) = turned_away {
                 return outgoing(api::refusal(error).map(Answer::Json));
             }
             let answer = api::answer(&core, from, entrance, &host, &head, body, limits.body).await;

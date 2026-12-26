@@ -1,7 +1,9 @@
 //! Story 7.7: what a request of a session must bring (AC2, AC4), how long one goes on without its member (AC6), and
 //! what the frame of external content is asked for with.
 
-use vilicus_proto::client::{Call, Method, ROUTES, SessionProof, read_signed, sample, to_json};
+use vilicus_proto::client::{
+    Call, Method, ROUTES, RetypedGroups, SessionProof, read_signed, sample, to_json,
+};
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
     REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest, request_bytes,
@@ -117,6 +119,8 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
 pub(super) const STATE: &str = "/api/v1/session";
 const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
+/// This one too.
+const BACKUP_SECRET: &str = "/api/v1/admin/setup/backup-secret";
 pub(super) const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 const NO_TICKET: ContentTicket = ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]);
@@ -152,7 +156,11 @@ impl Page {
 
     /// Its next request for `path`, which has no body.
     pub(crate) fn get(&mut self, path: &str) -> SignedRequest {
-        let method = if path == CHALLENGE { "POST" } else { "GET" };
+        let method = if [CHALLENGE, BACKUP_SECRET].contains(&path) {
+            "POST"
+        } else {
+            "GET"
+        };
         self.next(method, path, b"")
     }
 
@@ -848,6 +856,7 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
                 Some(page.get(path))
             }
             Method::Post if route.path == CHALLENGE => Some(page.get(CHALLENGE)),
+            Method::Post if route.path == BACKUP_SECRET => Some(page.get(BACKUP_SECRET)),
             Method::Post if route.path == "/api/v1/logout" => Some(page.logout()),
             Method::Post if route.path == "/api/v1/step-up" => {
                 Some(page.post(route.path, &step_up))
@@ -867,8 +876,18 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.name == "acknowledgeClock" => {
                 Some(page.post(route.path, &sample::clock_to_acknowledge()))
             }
+            Method::Post if route.name == "testDestination" => {
+                Some(page.post(route.path, &sample::push_destination()))
+            }
+            Method::Post if route.name == "confirmDestination" => {
+                Some(page.post(route.path, &sample::typed_reference()))
+            }
             Method::Post if route.path == "/api/v1/session/proof" => {
                 Some(page.post(route.path, &proof))
+            }
+            Method::Post if route.path == "/api/v1/admin/setup/backup-secret/confirm" => {
+                let groups = RetypedGroups { groups: Vec::new() };
+                Some(page.post(route.path, &groups))
             }
             Method::Post => None,
         };

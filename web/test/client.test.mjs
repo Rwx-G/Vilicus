@@ -14,6 +14,8 @@ import {
   isSessionState,
   isSetupMark,
   isSetupState,
+  isShownSecret,
+  isDestinationNext,
   isStepUpPrompt,
   isStepUpResult,
   read,
@@ -23,7 +25,15 @@ import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
-import { codeErrorKey, mayHaveOpened, setupView, understood } from "../src/setup.ts";
+import {
+  administratorErrorKey,
+  codeErrorKey,
+  firstSignInView,
+  mayHaveOpened,
+  newTopic,
+  setupView,
+  understood,
+} from "../src/setup.ts";
 import { isAskingAllowed } from "../src/setup-policy.ts";
 import { en } from "../src/text/en.ts";
 import { fr } from "../src/text/fr.ts";
@@ -224,9 +234,81 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
     const moved = setupView(outcome);
     assert.deepEqual([moved.title, moved.offer, moved.host, moved.again], ["setup.named", "setup_moved", "home.example.org", "never"]);
     globalThis.location = { port: "" };
-    assert.equal(setupView(outcome).title, "setup.open");
+    assert.equal(setupView(outcome).title, "setup.admin_needed");
   } finally {
     delete globalThis.location;
+  }
+});
+
+test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and nothing else before it", () => {
+  const cases = [
+    [{ kind: "server", value: {} }, "setup.server", "setup_server", "by_itself"],
+    [{ kind: "server", value: { number: "004217" } }, "setup.number", "setup_server", "by_itself"],
+    [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
+    [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
+    [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
+    [undefined, "session.signed_in", "sign_out", "when_seen"],
+  ];
+  for (const [setup, title, offer, again] of cases) {
+    const answer = { member: "AAAA", proof_minutes: 240, ...(setup && { setup }) };
+    assert.ok(isSessionState(answer), title);
+    for (const view of [sessionView({ kind: "answered", answer }), signInView({ kind: "answered", answer })]) {
+      assert.deepEqual([view.title, view.offer, view.again], [title, offer, again]);
+      assert.equal(view.number, setup?.value?.number);
+      assert.equal(view.advice, title === "setup.finished" ? "setup.second_passkey" : undefined);
+    }
+  }
+  assert.ok(isInstanceState({ bootstrap_complete: false, is_proxy_silent: true }));
+  assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
+  assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
+  assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
+  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217 } }]) {
+    assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
+  }
+  assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
+  for (const other of [null, {}, { secret: "K0000" }, { secret: "K0000", groups: ["2"] }, { secret: 1, groups: [] }]) {
+    assert.ok(!isShownSecret(other), JSON.stringify(other));
+  }
+  const prompt = { request_id: "AA", request: "AA", challenge: "AA", rp_id: "home.example.org", timeout_seconds: 300 };
+  for (const next of [{ kind: "typed" }, { kind: "confirmed", value: prompt }]) {
+    assert.ok(isDestinationNext(next), next.kind);
+  }
+  for (const other of [null, {}, { kind: "sent" }, { kind: "confirmed" }, { kind: "confirmed", value: { ...prompt, request: 1 } }]) {
+    assert.ok(!isDestinationNext(other), JSON.stringify(other));
+  }
+});
+
+test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone", () => {
+  const drawn = new Set(Array.from({ length: 100 }, newTopic));
+  assert.equal(drawn.size, 100);
+  for (const topic of drawn) {
+    // 25 of 32 symbols are 125 random bits, and none of them is read as another.
+    assert.match(topic, /^[a-km-np-z2-9]{5}(-[a-km-np-z2-9]{5}){4}$/);
+  }
+  assert.equal(new Set([...drawn].join("")).size, 33, "each symbol, and the hyphen");
+});
+
+test("Story 8.4, AC11: before root confirmed the administrator, a passkey that is not accepted may be somebody else's", () => {
+  const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
+  for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
+    assert.equal(firstSignInView(refusedWith(code)).title, "setup.made.refused");
+  }
+  assert.equal(firstSignInView(refusedWith("login.expired")).title, "sign_in.failed");
+  assert.equal(firstSignInView({ kind: "not_given" }).offer, "sign_in");
+});
+
+test("Story 8.4, AC10: each way in which no administrator is made is told apart", () => {
+  const cases = [
+    [{ kind: "not_given" }, "setup.admin.not_given"],
+    [{ kind: "no_passkeys" }, "passkey.none"],
+    [{ kind: "other_address" }, "passkey.other_address"],
+    [{ kind: "unsigned", why: "no_storage" }, "setup.admin.no_storage"],
+    [{ kind: "no_answer" }, "setup.admin.in_doubt"],
+    [refused("error.gateway.outcome_unknown", "unknown_outcome"), "setup.admin.in_doubt"],
+    [refused("error.registration.refused", "not_retryable"), "error.registration.refused"],
+  ];
+  for (const [failure, key] of cases) {
+    assert.equal(administratorErrorKey(failure), key);
   }
 });
 

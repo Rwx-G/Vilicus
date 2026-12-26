@@ -456,6 +456,7 @@ fn large_answers_have_so_many_places() {
                     peer: [10, 0, 0, 1].into(),
                     has_frame: true,
                     has_setup: false,
+                    is_proxy_silent: false,
                 };
                 runtime.spawn(async move {
                     let theirs = tokio::net::UnixStream::from_std(theirs).expect("a stream");
@@ -738,6 +739,61 @@ fn the_listener_of_a_reverse_proxy_speaks_plain_http() {
     assert!(connect(gateway.addresses[0], &instance, Offer::default()).is_err());
 }
 
+/// Story 8.4, D190: until the instance has its administrator, whoever the proxy says is on the internet gets the page and
+/// what it says, and nothing else. A proxy that says nothing of it is served, and the page tells the operator.
+#[test]
+fn nobody_from_the_internet_sets_the_instance_up_through_the_proxy() {
+    let state = |bootstrap_complete, naming| ListenerState {
+        bootstrap_complete,
+        naming,
+        ..NOT_SET_UP
+    };
+    let own = "home.example.org";
+    let core = FakeCore::new(state(false, named(own)));
+    let gateway = Gateway::new(&[Kind::Proxy], None, core.socket.clone(), LIMITS);
+    let ask = |path: &str, forwarded: &str| {
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {own}\r\n{forwarded}Sec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n"
+        );
+        exchange(&mut gateway.tcp(), &request).expect("answered")
+    };
+    let setup = "/api/v1/setup";
+    let outside = "X-Forwarded-For: 203.0.113.7\r\n";
+    assert_eq!(ask("/", outside).status(), "200");
+    for path in [INSTANCE, setup] {
+        let got = ask(path, outside);
+        assert_eq!(got.status(), "403", "{path}");
+        assert!(got.body.contains("setup.from_outside"), "{}", got.body);
+    }
+    let asked = core.asked();
+    let is_of_client = |one: &&GatewayRequest| !matches!(one, GatewayRequest::Listeners { .. });
+    assert_eq!(asked.iter().find(is_of_client), None);
+    let near = "X-Forwarded-For: 203.0.113.7, 192.168.1.7\r\n";
+    assert_eq!(ask(setup, near).status(), "200");
+    let silent = r#""is_proxy_silent":true"#;
+    assert!(!ask(INSTANCE, near).body.contains(silent));
+    assert!(ask(INSTANCE, "").body.contains(silent));
+    assert_eq!(ask(setup, "").status(), "200");
+
+    core.set(state(true, named(own)));
+    wait_until("the setup is over", || {
+        ask(INSTANCE, outside).status() == "200"
+    });
+    assert!(!ask(INSTANCE, "").body.contains(silent));
+
+    // The header is that of a proxy: a client that comes by itself says nothing with it.
+    let certificate = Certificate::of_loopback();
+    let core = FakeCore::new(state(false, named(own)));
+    let instance = Some(&certificate);
+    let gateway = Gateway::new(&[Kind::Https], instance, core.socket.clone(), LIMITS);
+    let request =
+        format!("GET {INSTANCE} HTTP/1.1\r\nHost: {own}\r\n{outside}Connection: close\r\n\r\n");
+    let mut stream = connect(gateway.addresses[0], &certificate, Offer::default()).expect("in");
+    let got = exchange(&mut stream, &request).expect("answered");
+    assert_eq!(got.status(), "200");
+    assert!(!got.body.contains(silent));
+}
+
 /// D186: behind a reverse proxy the setup begins at the address as well, and its port refuses once the step ended.
 #[test]
 fn the_setup_listener_behind_a_reverse_proxy_ends_with_the_step() {
@@ -896,6 +952,17 @@ fn the_chosen_name_has_the_mark_alone() {
             asked.iter().filter(is_mark).count()
         };
         assert_eq!(count(&asked), 2);
+        // Behind a proxy the page learns that this browser comes from the internet; another client says nothing with that.
+        let outside = format!("{of_page}X-Forwarded-For: 203.0.113.7\r\n");
+        if kind == Kind::Proxy {
+            let got = send(mark, "home.example.org", &outside);
+            assert!(got.body.contains("setup.from_outside"), "{}", got.body);
+            assert!(
+                got.head.contains("access-control-allow-origin"),
+                "{}",
+                got.head
+            );
+        }
         for origin in [
             String::new(),
             "Origin: null\r\n".to_owned(),
@@ -1381,6 +1448,8 @@ fn slow_core(wait: Duration) -> FakeCore {
                 std::thread::sleep(wait);
                 GatewayReply::Instance(vilicus_proto::client::InstanceState {
                     bootstrap_complete: false,
+                    is_proxy_silent: None,
+                    is_unconfirmed: None,
                 })
             }
             other => panic!("{other:?}"),
@@ -1482,6 +1551,8 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
                     now.fetch_sub(1, SeqCst);
                     GatewayReply::Instance(vilicus_proto::client::InstanceState {
                         bootstrap_complete: false,
+                        is_proxy_silent: None,
+                        is_unconfirmed: None,
                     })
                 }
                 other => panic!("{other:?}"),

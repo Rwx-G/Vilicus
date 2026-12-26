@@ -13,6 +13,7 @@ use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, create, store_of};
 use crate::execution::threads::tests::Joined;
+use crate::push::tests::private_destination;
 use crate::record::tests::noon;
 use crate::sockets::tests::{runtime, until};
 
@@ -30,6 +31,10 @@ struct State {
     /// What was allowed last; `None` before the first look.
     allowed: Option<Option<Destination>>,
     looks: u32,
+    /// What was named as private with it.
+    named: Vec<PrivateDestinationRow>,
+    /// The same, when the first record came.
+    named_at_first: Option<Vec<PrivateDestinationRow>>,
     asked: Vec<(Destination, Vec<u8>)>,
 }
 
@@ -43,6 +48,8 @@ impl Sink {
             answer,
             allowed: None,
             looks: 0,
+            named: Vec::new(),
+            named_at_first: None,
             asked: Vec::new(),
         })))
     }
@@ -73,8 +80,13 @@ impl Sink {
 }
 
 impl Way for Sink {
-    async fn allow(&self, sink: Option<Destination>) -> bool {
+    async fn allow(
+        &self,
+        sink: Option<Destination>,
+        named: Option<&[PrivateDestinationRow]>,
+    ) -> bool {
         let mut state = self.state();
+        state.named = named.map_or_else(|| std::mem::take(&mut state.named), <[_]>::to_vec);
         state.allowed = Some(sink);
         state.looks += 1;
         true
@@ -84,6 +96,9 @@ impl Way for Sink {
         let answer = {
             let mut state = self.state();
             assert_eq!(state.allowed, Some(Some(sink.clone())), "it is allowed");
+            if state.asked.is_empty() {
+                state.named_at_first = Some(state.named.clone());
+            }
             state.asked.push((sink.clone(), request.to_vec()));
             state.answer
         };
@@ -321,6 +336,22 @@ fn a_record_names_the_last_one_that_was_taken() {
     let core = Core::start(&paths, &next, ONCE);
     until(|| next.count() == 1);
     assert_eq!(core.notes(&next)[0].taken, last);
+}
+
+/// A sink at home is named private just before it is set: the first record goes with that in force.
+#[test]
+fn the_first_record_goes_with_what_is_private_by_then() {
+    let paths = files();
+    let named = private_destination("sink.example.org");
+    let mut store = store_of(&paths);
+    store
+        .transaction(|tables| tables.set_private_destination(&named))
+        .expect("stored");
+    store.close().expect("closed");
+    let to = Sink::new(TAKES);
+    let _core = Core::start(&paths, &to, ONCE);
+    until(|| to.count() == 1);
+    assert_eq!(to.state().named_at_first, Some(vec![named]));
 }
 
 /// One goes at once, and none before the next is due.

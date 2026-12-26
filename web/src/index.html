@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{{name}}</title>
     <link rel="icon" type="image/svg+xml" href="{{icon}}" />
-    <link rel="stylesheet" href="{{styles}}" />
-    <script type="module" src="{{script}}"></script>
+    <link rel="stylesheet" href="{{styles}}" integrity="{{styles_digest}}" />
+    <script type="module" src="{{script}}" integrity="{{script_digest}}"></script>
   </head>
   <body>
     <vilicus-shell>{{loading}}</vilicus-shell>

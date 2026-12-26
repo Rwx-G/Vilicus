@@ -4,7 +4,7 @@
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use vilicus_storage::{AlertRecipient, PushDestinationRow, WipedText};
+use vilicus_storage::{AlertRecipient, CoreTables, PushDestinationRow, WipedText};
 use vilicus_types::{Language, UtcMillis};
 
 use super::receipt::NotConfirmed;
@@ -28,6 +28,27 @@ pub struct NewDestination {
     pub language: Language,
 }
 
+impl From<NewDestination> for PushDestinationRow {
+    fn from(new: NewDestination) -> Self {
+        Self {
+            recipient: new.recipient,
+            is_second: new.is_second,
+            host: new.host,
+            port: new.port,
+            topic: new.topic,
+            token: new.token,
+            language: new.language,
+            // `core.db` has the time it is stored at.
+            confirmed_at: UtcMillis::UNIX_EPOCH,
+            failing_since: None,
+        }
+    }
+}
+
+/// What is stored with a destination, or not at all.
+pub(crate) type Along =
+    Box<dyn FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<()> + Send + 'static>;
+
 type Ended<'a> = Pin<Box<dyn Future<Output = Result<(), NotConfirmed>> + Send + 'a>>;
 
 /// A [`Stage`], whatever its pushes go by.
@@ -39,6 +60,7 @@ trait Tested: Send + Sync {
         recipient: AlertRecipient,
         is_second: bool,
         typed: &'a str,
+        along: Along,
     ) -> Ended<'a>;
 }
 
@@ -52,8 +74,9 @@ impl<T: Transport> Tested for Stage<T> {
         recipient: AlertRecipient,
         is_second: bool,
         typed: &'a str,
+        along: Along,
     ) -> Ended<'a> {
-        Box::pin(self.confirm(recipient, is_second, typed))
+        Box::pin(self.confirm_with(recipient, is_second, typed, along))
     }
 }
 
@@ -79,19 +102,7 @@ impl Destinations {
     /// [`NotConfirmed::NotSent`] also while the Core starts.
     pub async fn test(&self, new: NewDestination) -> Result<(), NotConfirmed> {
         let stage = self.0.get().ok_or(NotConfirmed::NotSent)?;
-        let destination = PushDestinationRow {
-            recipient: new.recipient,
-            is_second: new.is_second,
-            host: new.host,
-            port: new.port,
-            topic: new.topic,
-            token: new.token,
-            language: new.language,
-            // `core.db` has the time it is stored at.
-            confirmed_at: UtcMillis::UNIX_EPOCH,
-            failing_since: None,
-        };
-        stage.test(destination).await
+        stage.test(new.into()).await
     }
 
     /// Keeps the destination whose test had the reference that `recipient` typed, in place of the one they had there.
@@ -105,7 +116,19 @@ impl Destinations {
         is_second: bool,
         typed: &str,
     ) -> Result<(), NotConfirmed> {
+        let alone: Along = Box::new(|_| Ok(()));
+        self.confirm_with(recipient, is_second, typed, alone).await
+    }
+
+    /// The same, with `along` in the transaction that stores it: both, or neither.
+    pub(crate) async fn confirm_with(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+        along: Along,
+    ) -> Result<(), NotConfirmed> {
         let stage = self.0.get().ok_or(NotConfirmed::NoTest)?;
-        stage.confirm(recipient, is_second, typed).await
+        stage.confirm(recipient, is_second, typed, along).await
     }
 }

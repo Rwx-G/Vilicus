@@ -35,7 +35,7 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, DeadlineKind, Id, SuspensionCause, UtcMillis};
+use vilicus_types::{CertificateSource, DeadlineKind, Id, Language, SuspensionCause, UtcMillis};
 
 use crate::wire::ByteString;
 
@@ -239,6 +239,12 @@ client_type! {
     InstanceState {
         /// Whether it has its first administrator: a client shows the setup page until then.
         bootstrap_complete: bool,
+        /// Until then: that the reverse proxy in front of the Gateway does not say who comes, so that nobody from the
+        /// internet is turned away here. The Gateway says it, and the Core never does.
+        is_proxy_silent: Option<bool>,
+        /// Whether root did not confirm yet that its administrator is the operator: a passkey that is refused then says
+        /// that somebody else may be. Whoever reaches the Gateway may know it, since they could see it from a sign-in.
+        is_unconfirmed: Option<bool>,
     }
 }
 
@@ -353,6 +359,60 @@ client_type! {
 }
 
 client_type! {
+    /// What a browser gives `navigator.credentials.create` to make the first passkey of the instance.
+    NewPasskey {
+        /// Comes back with the passkey. The key of the browser is signed for it.
+        registration: ByteString,
+        /// What the passkey is made for.
+        challenge: ByteString,
+        /// The relying party: the name of the instance.
+        rp_id: String,
+        /// What the passkey keeps, to say whose it is.
+        user_handle: ByteString,
+        /// The algorithms its key may have, the preferred one first.
+        algorithms: Vec<PasskeyAlgorithm>,
+        /// The id this browser has as a device of the administrator, once the passkey is stored.
+        device: Id,
+        /// How long the browser may ask the person, in seconds.
+        timeout_seconds: u16,
+    }
+}
+
+client_type! {
+    /// An algorithm of the key of a passkey.
+    PasskeyAlgorithm [
+        /// ECDSA with P-256 and SHA-256: -7 in the COSE registry.
+        Es256 => "es256",
+        /// RSASSA-PKCS1-v1_5 with SHA-256: -257 there.
+        Rs256 => "rs256",
+    ]
+}
+
+client_type! {
+    /// The first passkey of the instance and the key of the browser that made it. Both are stored, or neither is.
+    NewAdministrator {
+        /// The id of the registration.
+        registration: ByteString,
+        /// `clientDataJSON`.
+        client_data: ByteString,
+        /// `attestationObject`.
+        attestation_object: ByteString,
+        /// The public key of this browser, an uncompressed point of P-256.
+        device_key: ByteString,
+        /// That this browser holds its private half: its signature for this registration.
+        device_proof: ByteString,
+    }
+}
+
+client_type! {
+    /// What became of the setup.
+    SetupEnd [
+        /// The instance has its administrator. There is no setup any more, and the administrator signs in.
+        Ended => "ended",
+    ]
+}
+
+client_type! {
     /// What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them.
     LoginChallenge {
         /// Comes back with the assertion.
@@ -423,6 +483,83 @@ client_type! {
         member: Id,
         /// How often the member is asked to show, with a passkey, that it is still them, in minutes.
         proof_minutes: u16,
+        /// What the setup of the instance waits for, told to its administrator alone. Absent once it is finished.
+        setup: Option<SetupStep>,
+    }
+}
+
+client_type! {
+    /// What the setup waits for once the instance has its administrator. The order is fixed, and none is left out.
+    SetupStep [
+        /// The administrator goes on at the server, which makes the admin recovery code.
+        Server(ServerStep) => "server",
+        /// Where Vilicus alerts the administrator when no page is open.
+        Destination => "destination",
+        /// The secret that opens the backups.
+        BackupSecret => "backup_secret",
+        /// The first member of the household.
+        FirstMember => "first_member",
+    ]
+}
+
+client_type! {
+    /// What the administrator does at the server.
+    ServerStep {
+        /// The number of this session, which the server asks for. Absent until the server waits for it.
+        number: Option<String>,
+    }
+}
+
+client_type! {
+    /// A secret that the server made, to be written down. It is told once.
+    ShownSecret {
+        /// It, in groups with a hyphen between two.
+        secret: String,
+        /// The numbers of the groups to type back, from 1.
+        groups: Vec<u16>,
+    }
+}
+
+client_type! {
+    /// What shows that a secret was written down.
+    RetypedGroups {
+        /// The groups that were asked for, in that order.
+        groups: Vec<String>,
+    }
+}
+
+client_type! {
+    /// Where the administrator wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+    /// takes. Whoever knows the topic and the token reads what comes there.
+    PushDestination {
+        /// The host name of the server.
+        host: String,
+        /// Its port.
+        port: u16,
+        /// The topic.
+        topic: String,
+        /// The access token, where the server asks for one.
+        token: Option<String>,
+        /// The language of what is sent there.
+        language: Language,
+    }
+}
+
+client_type! {
+    /// What comes next for a destination that was given.
+    DestinationNext [
+        /// A test notification went there. The administrator types the reference it shows.
+        Typed => "typed",
+        /// It would take the place of another one, so the administrator confirms that first. The test goes there then.
+        Confirmed(StepUpPrompt) => "confirmed",
+    ]
+}
+
+client_type! {
+    /// What the administrator read in the test notification.
+    TypedReference {
+        /// The characters between its brackets.
+        reference: String,
     }
 }
 

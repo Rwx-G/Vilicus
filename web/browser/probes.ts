@@ -44,6 +44,7 @@ const attempts: Record<string, Attempt> = {
     await import(address);
   },
   worker: () => new Worker("/assets/none.js").terminate(),
+  service_worker: () => (navigator.serviceWorker.register as (address: unknown) => Promise<unknown>)("/none.js"),
   other_policy: () => policies().createPolicy("other", asIs),
   // Lit made it as it loaded, before anything else could.
   second_lit_policy: () => policies().createPolicy("lit-html", asIs),

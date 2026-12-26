@@ -58,6 +58,11 @@ struct Scripted {
     told: Vec<Option<AuditFinding>>,
     /// The entry of the first record that differs, as the Core was told.
     told_to_differ: Vec<u64>,
+    /// The earliest and the latest entry of a file that holds, as the Core was told.
+    told_to_hold: Vec<(u64, u64)>,
+    /// What an earlier comparison found.
+    waits: Option<SinkDifference>,
+    now: UtcMillis,
     said: String,
 }
 
@@ -101,6 +106,12 @@ impl Scripted {
     /// A log with `hash` at entry 0 to `last`, and a file of `content`.
     fn new(content: &[u8], notes: &[SinkNote], last: u64) -> Self {
         let head = place(last, 7);
+        let lines = content.split(|byte| *byte == b'\n');
+        let mut times = lines.filter_map(|line| {
+            let (time, _) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+            UtcMillis::parse_rfc3339(time).ok()
+        });
+        let now = times.next_back().unwrap_or(UtcMillis::UNIX_EPOCH);
         Self {
             path: file(content),
             notes: (1..).zip(notes.iter().copied()).collect(),
@@ -113,6 +124,9 @@ impl Scripted {
             batches: Vec::new(),
             told: Vec::new(),
             told_to_differ: Vec::new(),
+            told_to_hold: Vec::new(),
+            waits: None,
+            now,
             said: String::new(),
         }
     }
@@ -128,7 +142,7 @@ impl Scripted {
         let failure = compare_sink(self).expect_err("it differs");
         assert_eq!(failure.status(), 3);
         assert_eq!(self.told_to_differ, [sequence]);
-        assert!(self.told.is_empty(), "nor is it whole: {:?}", self.told);
+        assert!(self.told.is_empty() && self.told_to_hold.is_empty());
         assert!(self.said.is_empty(), "{}", self.said);
         failure.to_string()
     }
@@ -138,6 +152,7 @@ impl Scripted {
         let failure = compare_sink(self).expect_err("it needs an explanation");
         assert_eq!(failure.status(), 5);
         assert_eq!(self.told, [Some(self.finding)]);
+        assert!(self.told_to_hold.is_empty(), "of the chain alone");
         assert!(self.said.is_empty(), "{}", self.said);
         let told = failure.to_string();
         assert!(
@@ -150,7 +165,8 @@ impl Scripted {
 
     fn holds(&mut self) -> String {
         compare_sink(self).expect("it holds");
-        assert_eq!(self.told, [Some(self.finding)]);
+        assert!(self.told.is_empty() && self.told_to_differ.is_empty());
+        assert_eq!(self.told_to_hold.len(), 1);
         assert!(!self.said.contains("EXPLANATION"), "{}", self.said);
         self.said.clone()
     }
@@ -180,9 +196,19 @@ impl Host for Scripted {
                 self.told.push(finding);
                 Ok(AdminReply::AuditCheckKept)
             }
-            AdminRequest::AuditSinkDiffers { sequence } => {
+            AdminRequest::AuditSinkDiffers { log, sequence } => {
+                let of = |one: &&SinkNote| one.end.is_some_and(|end| end.log == log);
+                assert!(self.notes.values().find(of).is_some(), "a log of the file");
                 self.told_to_differ.push(sequence);
                 Ok(AdminReply::AuditCheckKept)
+            }
+            AdminRequest::AuditSinkHolds { end, first, last } => {
+                let AuditFinding::Whole { log, head } = self.finding else {
+                    panic!("it is not whole")
+                };
+                assert_eq!((end.log, end.position), (log, head));
+                self.told_to_hold.push((first, last));
+                Ok(AdminReply::AuditSinkHeld { waits: self.waits })
             }
             AdminRequest::OpenSinkRecords { goes_on, records } => {
                 self.batches.push((records.len(), goes_on));
@@ -198,7 +224,11 @@ impl Host for Scripted {
                     opened.reverse();
                 }
                 let last_taken = self.last_taken;
-                Ok(AdminReply::SinkRecordsOpened { opened, last_taken })
+                Ok(AdminReply::SinkRecordsOpened {
+                    opened,
+                    last_taken,
+                    now: self.now,
+                })
             }
             other => panic!("{other:?}"),
         }
@@ -223,6 +253,18 @@ impl Host for Scripted {
     fn ask_with_secret(&mut self, _: AdminRequest, _: &SecretText) -> Result<AdminReply, Failure> {
         panic!("this command has no secret to send")
     }
+
+    fn hold_finish(&mut self) -> Result<(), Failure> {
+        panic!("this command finishes no setup")
+    }
+
+    fn restart_gateway(&mut self) -> Result<(), Failure> {
+        panic!("this command starts nothing")
+    }
+
+    fn local_time(&mut self, _: UtcMillis) -> String {
+        panic!("the times of the sink are told in UTC")
+    }
 }
 
 /// A log that has every place holds, up to the last one, and the operator is told what that does not show.
@@ -237,9 +279,13 @@ fn a_log_that_has_every_place_holds() {
         "nothing of the entries after 9",
         "make the comparison on a clean one",
         "Longest time without one:  15 min, before line 2\n",
+        "Longest time at one entry: 15 min, up to line 2\n",
+        "Entries after the last one named: 11\n",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
+    assert_eq!(host.told_to_hold, [(3, 9)]);
+    assert!(!said.contains("AN EARLIER COMPARISON"), "{said}");
     for no in ["not in the file", "do not open", "no record:"] {
         assert!(!said.contains(no), "{no}: {said}");
     }
@@ -323,8 +369,8 @@ fn what_a_host_that_runs_does_not_leave_needs_an_explanation() {
             [1, 2, 2 + 10 * day, 3 + 10 * day],
             [3, 5, 500, 501],
             format!(
-                "No record was taken for 10 d 0 h 0 min:\n    from line 2, taken {}, of entry 5\n    to   line 3, \
-                 taken {}, of entry 500\n",
+                "No record for more than 30 min, 1 times:\n    10 d 0 h 0 min, from line 2, taken {}, of entry 5\n      \
+                 to line 3, taken {}, of entry 500\n",
                 time(2),
                 time(2 + 10 * day)
             ),
@@ -333,22 +379,24 @@ fn what_a_host_that_runs_does_not_leave_needs_an_explanation() {
         (
             [1, 4, 5, 6],
             [3, 4, 5, 6],
-            "No record was taken for 45 min:\n    from line 1".to_owned(),
+            "No record for more than 30 min, 1 times:\n    45 min, from line 1".to_owned(),
         ),
         // A Core never goes back in one log.
         (
             [1, 2, 3, 4],
             [900, 10, 9, 11],
             format!(
-                "2 records name an earlier entry than the one before them. The first: line 2, taken {}, of entry 10",
-                time(2)
+                "earlier entry than the one before it, 2 times:\n    line 2, taken {}, of entry 10\n    line 3, taken {}, \
+                 of entry 9\n",
+                time(2),
+                time(3)
             ),
         ),
         (
             [1, 3, 2, 4],
             [3, 4, 5, 6],
             format!(
-                "1 records were taken, by the sink's clock, before the one that they follow. The first: line 3, taken {}",
+                "by the sink's clock, before the one it follows, 1 times:\n    line 3, taken {}",
                 time(2)
             ),
         ),
@@ -364,12 +412,7 @@ fn what_a_host_that_runs_does_not_leave_needs_an_explanation() {
         let told = Scripted::new(lines.as_bytes(), &notes, 1000).is_unexplained();
         assert!(told.contains(&shown), "{shown}: {told}");
         // Nothing else is odd in it.
-        let odd = told
-            .lines()
-            .filter(|line| line.contains(". The first: "))
-            .count()
-            + told.matches("    from line").count();
-        assert_eq!(odd, 1, "{told}");
+        assert_eq!(told.matches(" times:\n").count(), 1, "{told}");
     }
     let mut host = Scripted::of(
         &[placeless(1), note(2, 3, 7), placeless(3), note(4, 4, 7)],
@@ -377,7 +420,7 @@ fn what_a_host_that_runs_does_not_leave_needs_an_explanation() {
     );
     let told = host.is_unexplained();
     let shown = format!(
-        "1 records name no place, after one that did. The first: line 3, taken {}, without",
+        "names no place, after one that did, 1 times:\n    line 3, taken {}, without",
         time(3)
     );
     assert!(told.contains(&shown), "{told}");
@@ -399,10 +442,123 @@ fn a_place_that_stays_the_same_for_long_needs_an_explanation() {
     of(24 * 4 + 1).holds();
     let told = of(24 * 4 + 2).is_unexplained();
     let shown = format!(
-        "The records name the same entry for 1 d 0 h 15 min:\n    from line 2, taken {}, of entry 5\n    to   line 99, ",
+        "The same entry for more than 24 h, 1 times:\n    1 d 0 h 15 min, from line 2, taken {}, of entry 5\n      to line \
+         99, ",
         time(2)
     );
     assert!(told.contains(&shown), "{told}");
+}
+
+/// Each place that stood still is told, that at which the file ends too.
+#[test]
+fn each_place_that_stands_still_is_told() {
+    let day: u32 = 24 * 4;
+    let sequences = (1..=3 * (day + 2)).map(|number| u64::from((number - 1) / (day + 2)));
+    let notes: Vec<_> = (1..)
+        .zip(sequences)
+        .map(|(number, sequence)| note(number, sequence, 7))
+        .collect();
+    let told = Scripted::of(&notes, 2).is_unexplained();
+    assert!(told.contains("more than 24 h, 3 times:\n"), "{told}");
+    assert_eq!(told.matches("1 d 0 h 15 min, from").count(), 3, "{told}");
+}
+
+/// A hole with a reason hides no other: each is told, the longest of them once they are many, with how many there are.
+#[test]
+fn each_hole_is_told_up_to_a_bound() {
+    // After record `number` nothing came for that many quarters of an hour, and one more.
+    let file_of = |holes: &[u32]| {
+        let mut at = 0;
+        let mut lines = String::new();
+        for (number, hole) in (1..).zip([0].iter().chain(holes)) {
+            at += 1 + hole;
+            lines += &line_at(at, number);
+        }
+        let count = u32::try_from(holes.len()).expect("few") + 1;
+        let notes: Vec<_> = (1..=count)
+            .map(|number| note(number, number.into(), 7))
+            .collect();
+        Scripted::new(lines.as_bytes(), &notes, 100).is_unexplained()
+    };
+    let told = file_of(&[3 * 96, 0, 2 * 96, 1]);
+    assert!(told.contains("more than 30 min, 2 times:\n"), "{told}");
+    assert!(told.contains("3 d 0 h 15 min, from line 1,"), "{told}");
+    assert!(told.contains("2 d 0 h 15 min, from line 3,"), "{told}");
+    // Twelve, of which the third and the seventh are the shortest.
+    let told = file_of(&[40, 41, 2, 42, 43, 44, 3, 45, 46, 47, 48, 49]);
+    assert!(
+        told.contains("more than 30 min, 12 times; the 10 longest:\n"),
+        "{told}"
+    );
+    let from: Vec<_> = told
+        .lines()
+        .filter_map(|line| line.split_once(", from line ")?.1.split(',').next())
+        .collect();
+    assert_eq!(
+        from,
+        ["1", "2", "4", "5", "6", "8", "9", "10", "11", "12"],
+        "{told}"
+    );
+}
+
+/// The same for the records that go back.
+#[test]
+fn each_step_back_is_told_up_to_a_bound() {
+    let back = (1..=13).map(|number| note(number, 100 - u64::from(number), 7));
+    let told = Scripted::of(&back.collect::<Vec<_>>(), 200).is_unexplained();
+    assert!(told.contains("12 times; the first 10:\n"), "{told}");
+    assert_eq!(told.matches("\n    line ").count(), 10, "{told}");
+}
+
+/// A file that ends long before the log does says nothing of what came after, however good the rest of it is.
+#[test]
+fn a_file_that_ends_long_before_the_log_needs_an_explanation() {
+    let file = |last| Scripted::of(&[note(1, 3, 7), note(2, 5, 7)], last);
+    let minutes = |host: &mut Scripted, minutes: i64| {
+        let now = host.now.as_millis() + minutes * 60_000;
+        host.now = UtcMillis::from_millis(now).expect("a time");
+    };
+    file(5 + AFTER_MAX).holds();
+    let told = file(6 + AFTER_MAX).is_unexplained();
+    assert!(
+        told.contains("1001 entries come after its last place"),
+        "{told}"
+    );
+    let mut host = file(6);
+    minutes(&mut host, 30);
+    host.holds();
+    let mut host = file(6);
+    minutes(&mut host, 31);
+    let told = host.is_unexplained();
+    let shown = format!(
+        "1 entries come after its last place. Its last record was taken {}, and it is {} here",
+        time(2),
+        host.now
+    );
+    assert!(told.contains(&shown), "{told}");
+    // Nothing came after it, or this host is behind the sink.
+    let mut host = file(5);
+    minutes(&mut host, 3000);
+    host.holds();
+    let mut host = file(6);
+    minutes(&mut host, -3000);
+    host.holds();
+}
+
+/// The Core holds what an earlier file showed against the log until a file has that place. The operator is told so.
+#[test]
+fn an_earlier_difference_is_told_beside_a_file_that_holds() {
+    let mut host = Scripted::of(&[note(1, 13, 7), note(2, 15, 7)], 20);
+    host.waits = Some(SinkDifference {
+        log: id(LOG),
+        sequence: 8,
+        found_at: UtcMillis::UNIX_EPOCH,
+    });
+    let said = host.holds();
+    assert_eq!(host.told_to_hold, [(13, 15)]);
+    for shown in ["AN EARLIER COMPARISON", "from entry 8 on"] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
 }
 
 /// A quarter of an hour that one record missed, and records without a place before the first one, are nothing to explain.
@@ -425,7 +581,7 @@ fn a_difference_is_told_with_what_else_is_odd() {
     let lines = [line_at(1, 1), line_at(500, 2)].concat();
     let told = Scripted::new(lines.as_bytes(), &notes, 20).differs(5);
     assert!(told.starts_with("THE AUDIT LOG IS NOT"), "{told}");
-    assert!(told.contains("No record was taken for 5 d"), "{told}");
+    assert!(told.contains("    5 d 4 h 45 min, from line 1"), "{told}");
 }
 
 /// What somebody else put in the file, or took out of it, is counted.
@@ -487,12 +643,13 @@ fn a_file_without_a_place_proves_nothing() {
 #[test]
 fn a_long_file_is_compared_to_its_end() {
     let count = u32::try_from(SINK_BATCH_MAX).expect("few") + 1;
-    let last = 2 * u64::from(count);
+    let last = u64::from(count) + 5;
     let mut notes: Vec<_> = (1..=count)
         .map(|number| note(number, number.into(), 7))
         .collect();
     let mut host = Scripted::of(&notes, last);
     host.holds();
+    assert_eq!(host.told_to_hold, [(1, count.into())]);
     assert_eq!(host.batches, [(SINK_BATCH_MAX, false), (1, true)]);
     *notes.last_mut().expect("one") = note(count, last, 6);
     let told = Scripted::of(&notes, last).differs(last);
@@ -605,6 +762,15 @@ fn without_the_audit_writer_nothing_is_asked() {
             _: &SecretText,
         ) -> Result<AdminReply, Failure> {
             panic!("no secret")
+        }
+        fn hold_finish(&mut self) -> Result<(), Failure> {
+            panic!("this command finishes no setup")
+        }
+        fn restart_gateway(&mut self) -> Result<(), Failure> {
+            panic!("this command starts nothing")
+        }
+        fn local_time(&mut self, _: UtcMillis) -> String {
+            panic!("the times of the sink are told in UTC")
         }
     }
     let mut host = NoWriter(Vec::new());

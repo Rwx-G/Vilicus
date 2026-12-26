@@ -1,13 +1,16 @@
 //! The Core with members who have passkeys, for the browser tests of the web client (Story 7.6; `web/browser/`). No
-//! route of the product enrols a member (Stories 8.3 and 8.4) or has an action to confirm, so the test asks for both
+//! route of the product enrols a member (Epic 9) or has an action to confirm, so the test asks for both
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
+//!
+//! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
+//! (Story 8.4).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
@@ -15,14 +18,15 @@ use serde_json::{Value, json};
 use vilicus_core::passkeys::Readers;
 use vilicus_core::passkeys::access::Access;
 use vilicus_core::passkeys::step_up::{Done, NotDone, StepUpAction};
-use vilicus_core::process::{StartError, run_with_access};
+use vilicus_core::process::{StartError, run_with_access, run_with_setup};
 use vilicus_core::sockets::{ControlGroup, PeerUnit, UnitCgroups};
-use vilicus_core::testing::core_paths;
+use vilicus_core::testing::{Host, core_paths};
+use vilicus_proto::admin::{AdminReply, AdminRequest, TokenStatus};
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditPosition, AuditReceipt, AuditReply,
     AuditRequest,
 };
-use vilicus_proto::client::{ApiError, to_json};
+use vilicus_proto::client::{ApiError, RetypedGroups, to_json};
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::value::Cbor;
@@ -127,10 +131,24 @@ enum Asked {
     Executed {},
     /// The action and the outcome of each entry.
     Audited {},
+    /// Root has another setup code made.
+    SetupCode {},
+    /// What root does with `vilicus bootstrap finish`, once the Gateway was started again.
+    FinishBegin {},
+    FinishNumber {
+        number: String,
+    },
+    FinishCopied {
+        groups: Vec<String>,
+    },
+    /// The notifications that the phone of the administrator shows, by their topics.
+    Pushed {},
 }
 
 struct Test {
     access: Access,
+    /// Where the instance has no administrator yet.
+    host: Option<Host>,
     log: Log,
     executed: Executed,
 }
@@ -149,29 +167,61 @@ pub(crate) fn run(directory: &str, name: &str) -> Result<(), StartError> {
     let name = InstanceName::new(name).expect("the name of an instance");
     let audit = directory.join("audit.sock");
     let writer = audit.clone();
-    let paths = core_paths(directory);
     let cgroups = Arc::new(OwnCgroup);
-    run_with_access(HANDLERS, paths, audit, cgroups, |access| async move {
-        // The Core hardens its process while it has one thread.
-        let log = Log::default();
-        listen_for_entries(&writer, Arc::clone(&log));
-        access.name_instance(name).await.expect("named");
-        let test = Test {
-            access,
-            log,
-            executed: Executed::default(),
-        };
-        let listener = TcpListener::bind(("127.0.0.1", PORT)).expect("bound");
-        println!("the instance has its name");
-        for client in listener.incoming() {
-            if let Err(error) = test.serve(client.expect("a client")).await {
-                println!("the test asked nothing: {error}");
-            }
-        }
+    run_with_access(HANDLERS, core_paths(directory), audit, cgroups, |access| {
+        serve(access, None, name, writer)
     })
 }
 
+/// The same, for the instance `name` that has no administrator yet.
+pub(crate) fn run_setup(directory: &str, name: &str) -> Result<(), StartError> {
+    let directory = Path::new(directory);
+    let name = InstanceName::new(name).expect("the name of an instance");
+    let audit = directory.join("audit.sock");
+    let writer = audit.clone();
+    let cgroups = Arc::new(OwnCgroup);
+    run_with_setup(HANDLERS, core_paths(directory), audit, cgroups, |host| {
+        serve(host.access().clone(), Some(host), name, writer)
+    })
+}
+
+async fn serve(access: Access, host: Option<Host>, name: InstanceName, writer: PathBuf) {
+    // The Core hardens its process while it has one thread.
+    let log = Log::default();
+    listen_for_entries(&writer, Arc::clone(&log));
+    access.name_instance(name).await.expect("named");
+    let test = Test {
+        access,
+        host,
+        log,
+        executed: Executed::default(),
+    };
+    let listener = TcpListener::bind(("127.0.0.1", PORT)).expect("bound");
+    println!("the instance has its name");
+    for client in listener.incoming() {
+        if let Err(error) = test.serve(client.expect("a client")).await {
+            println!("the test asked nothing: {error}");
+        }
+    }
+}
+
 impl Test {
+    /// What the Core answers to root, or the code of its refusal.
+    async fn at_the_host(&self, request: AdminRequest) -> Value {
+        let host = self.host.as_ref().expect("an instance to set up");
+        match host.ask(request).await {
+            Ok(AdminReply::BootstrapToken(setup)) => match setup.token {
+                TokenStatus::Waiting { token, .. } => token.to_text().to_string().into(),
+                _ => panic!("no code waits"),
+            },
+            Ok(AdminReply::AdminCode(code)) => {
+                json!({ "secret": code.secret, "groups": code.groups })
+            }
+            Ok(_) => "done".into(),
+            Err(refused) => json!({ "refused": refused.to_string() }),
+        }
+    }
+
     async fn serve(&self, mut client: TcpStream) -> io::Result<()> {
         let mut line = String::new();
         BufReader::new(&client).read_line(&mut line)?;
@@ -253,6 +303,24 @@ impl Test {
                 let entries = log.iter();
                 entries
                     .map(|entry| format!("{} {:?}", entry.action.as_str(), entry.outcome))
+                    .collect()
+            }
+            Asked::SetupCode {} => self.at_the_host(AdminRequest::BootstrapToken).await,
+            Asked::FinishBegin {} => self.at_the_host(AdminRequest::FinishBegin).await,
+            Asked::FinishNumber { number } => {
+                self.at_the_host(AdminRequest::FinishNumber { number })
+                    .await
+            }
+            Asked::FinishCopied { groups } => {
+                let groups = RetypedGroups { groups };
+                self.at_the_host(AdminRequest::FinishCopied { groups })
+                    .await
+            }
+            Asked::Pushed {} => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                let pushed = host.phone().pushed().into_iter();
+                pushed
+                    .map(|one| json!({ "topic": one.topic, "text": one.text }))
                     .collect()
             }
         })

@@ -44,6 +44,7 @@ use crate::execution::Execution;
 use crate::private_destinations;
 use crate::sockets::Stop;
 use crate::sockets::race::first;
+use destinations::Along;
 
 pub mod destinations;
 pub mod limits;
@@ -512,7 +513,7 @@ impl<T: Transport> Stage<T> {
         Self::new(transport, core_db, alerts, trail, Pace::CORE, stop)
     }
 
-    fn new(
+    pub(crate) fn new(
         transport: T,
         core_db: Arc<Opening>,
         alerts: Arc<Alerts>,
@@ -592,7 +593,7 @@ impl<T: Transport> Stage<T> {
             Sent::Taken | Sent::Unknown => Ok(()),
             Sent::Refused => {
                 // A newer one of the same place goes on.
-                self.tests().end_that(reference);
+                self.tests().is_unsent(reference);
                 Err(NotConfirmed::NotSent)
             }
         }
@@ -605,11 +606,23 @@ impl<T: Transport> Stage<T> {
         is_second: bool,
         typed: &str,
     ) -> std::result::Result<(), NotConfirmed> {
+        let alone: Along = Box::new(|_| Ok(()));
+        self.confirm_with(recipient, is_second, typed, alone).await
+    }
+
+    /// The same, with `along` in the transaction that stores it.
+    pub(crate) async fn confirm_with(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+        along: Along,
+    ) -> std::result::Result<(), NotConfirmed> {
         let confirmed = self
             .tests()
             .confirm(recipient, is_second, typed, Instant::now())?;
         let core_db = self.core_db.get().ok_or(NotConfirmed::NotStored)?;
-        let stored = core_db.confirm_push_destination(confirmed).await;
+        let stored = core_db.confirm_push_destination(confirmed, along).await;
         stored.map_err(|_| NotConfirmed::NotStored)?;
         self.tests().end(recipient, is_second);
         // What waits need not wait for the end of a failure of the one before.

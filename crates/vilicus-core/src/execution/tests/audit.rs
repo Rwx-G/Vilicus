@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
@@ -50,6 +50,8 @@ kinds!(
     AuditLossAcknowledge,
     SinkRecords,
     SinkDiffers,
+    SinkHolds,
+    SinkAcknowledge,
     InstanceCreation,
     Unlock,
     Lock,
@@ -62,6 +64,9 @@ kinds!(
     Status,
     BootstrapToken,
     BootstrapRestart,
+    FinishBegin,
+    FinishNumber,
+    FinishCopied,
     SetupStep,
     RequestRefusal,
     SessionProof,
@@ -86,6 +91,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
+            Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
+            Some(AdminRequest::FinishNumber { .. }) => Kind::FinishNumber,
+            Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -93,6 +101,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AuditLossAcknowledge { .. }) => Kind::AuditLossAcknowledge,
             Some(AdminRequest::OpenSinkRecords { .. }) => Kind::SinkRecords,
             Some(AdminRequest::AuditSinkDiffers { .. }) => Kind::SinkDiffers,
+            Some(AdminRequest::AuditSinkHolds { .. }) => Kind::SinkHolds,
+            Some(AdminRequest::AuditSinkAcknowledge { .. }) => Kind::SinkAcknowledge,
             None => Kind::InstanceCreation,
         },
         Recorded::Authentication { how, .. } => match how {
@@ -253,9 +263,38 @@ impl Core {
                 "audit.open_sink_records"
             }
             Kind::SinkDiffers => {
-                let told = AdminRequest::AuditSinkDiffers { sequence: 4 };
+                let AuditReceipt { log, position } = end_of_a_log(4);
+                let sequence = position.sequence;
+                let told = AdminRequest::AuditSinkDiffers { log, sequence };
                 self.wait(self.admin.answer(told)).expect("kept");
                 "audit.compare_sink"
+            }
+            Kind::SinkHolds => {
+                let end = end_of_a_log(4);
+                let (first, last) = (1, 4);
+                let told = AdminRequest::AuditSinkHolds { end, first, last };
+                self.wait(self.admin.answer(told)).expect("kept");
+                "audit.compare_sink"
+            }
+            Kind::SinkAcknowledge => {
+                let AuditReceipt { log, position } = end_of_a_log(4);
+                let sequence = position.sequence;
+                self.wait(
+                    self.admin
+                        .answer(AdminRequest::AuditSinkDiffers { log, sequence }),
+                )
+                .expect("kept");
+                let state = self.wait(self.admin.answer(AdminRequest::AuditLossState));
+                let Ok(AdminReply::AuditLossState { not_as_sent, .. }) = state else {
+                    panic!("{state:?}")
+                };
+                let difference = not_as_sent.expect("one");
+                self.instance.writer.wait_for(2);
+                self.instance.writer.forget("audit.compare_sink");
+                self.instance.writer.forget("audit.loss");
+                let known = AdminRequest::AuditSinkAcknowledge { difference };
+                self.wait(self.admin.answer(known)).expect("done");
+                "audit.acknowledge"
             }
             Kind::InstanceCreation => {
                 self.instance.execution.send_core_entries();
@@ -302,9 +341,28 @@ impl Core {
                 self.wait(asked).expect("forgotten");
                 "bootstrap.restart"
             }
+            // One that is refused has an entry too. What each does is tested beside it.
+            Kind::FinishBegin => {
+                let asked = self.admin.answer(AdminRequest::FinishBegin);
+                self.wait(asked).expect_err("no administrator");
+                "bootstrap.finish"
+            }
+            Kind::FinishNumber => {
+                let number = "004217".to_owned();
+                let asked = self.admin.answer(AdminRequest::FinishNumber { number });
+                self.wait(asked).expect_err("not begun");
+                "administrator.code"
+            }
+            Kind::FinishCopied => {
+                let groups = vilicus_proto::client::RetypedGroups { groups: Vec::new() };
+                let asked = self.admin.answer(AdminRequest::FinishCopied { groups });
+                self.wait(asked).expect_err("not begun");
+                "administrator.code_kept"
+            }
             Kind::SetupStep => {
                 let audited = audited();
                 let recorded = trail.record(Recorded::SetupStep {
+                    member: None,
                     audited: &audited,
                     outcome: AuditOutcome::Done,
                 });
@@ -386,6 +444,9 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Status
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
+            | Kind::FinishBegin
+            | Kind::FinishNumber
+            | Kind::FinishCopied
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck
@@ -393,6 +454,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AuditLossAcknowledge
             | Kind::SinkRecords
             | Kind::SinkDiffers
+            | Kind::SinkHolds
+            | Kind::SinkAcknowledge
             | Kind::InstanceCreation
             | Kind::Intrusion => Principal::Cli,
         };

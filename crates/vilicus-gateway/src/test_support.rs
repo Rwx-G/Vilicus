@@ -19,8 +19,7 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, ClockStatus, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
-    NamedDestinations, SessionId, SessionState, SetupMark, SetupState, SinkStatus, StepUpResult,
+    ApiError, Changed, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -351,6 +350,7 @@ pub(crate) fn state() -> SessionState {
     SessionState {
         member: member(),
         proof_minutes: 15,
+        setup: None,
     }
 }
 
@@ -387,6 +387,8 @@ impl FakeCore {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state),
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
+                    is_proxy_silent: None,
+                    is_unconfirmed: None,
                 }),
                 GatewayRequest::Setup(_) => GatewayReply::Setup(SetupState::CodeNeeded),
                 GatewayRequest::ChooseName { .. } | GatewayRequest::ConfirmName { .. } => {
@@ -395,6 +397,20 @@ impl FakeCore {
                 GatewayRequest::SetupMark(_) => GatewayReply::SetupMark(SetupMark {
                     mark: ByteString(vec![7; 32]),
                 }),
+                GatewayRequest::BeginAdministrator(_) => {
+                    GatewayReply::AdministratorBegun(NewPasskey {
+                        registration: ByteString(vec![1; 16]),
+                        challenge: ByteString(vec![2; 32]),
+                        rp_id: "home.example.org".to_owned(),
+                        user_handle: ByteString(vec![3; 32]),
+                        algorithms: vec![PasskeyAlgorithm::Es256],
+                        device: self::state().member,
+                        timeout_seconds: 300,
+                    })
+                }
+                GatewayRequest::MakeAdministrator { .. } => {
+                    GatewayReply::AdministratorMade(SetupEnd::Ended)
+                }
                 GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {
                     secret: secret(),
                     state: SetupState::NameNeeded,
@@ -413,6 +429,21 @@ impl FakeCore {
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
                     SessionRequest::State => GatewayReply::Session(self::state()),
+                    SessionRequest::BeginBackupSecret => {
+                        GatewayReply::SecretShown(vilicus_proto::client::ShownSecret {
+                            secret: "K0000".to_owned(),
+                            groups: vec![1],
+                        })
+                    }
+                    SessionRequest::TestDestination(_) => {
+                        GatewayReply::DestinationTaken(DestinationNext::Typed)
+                    }
+                    SessionRequest::ConfirmDestination(_) => {
+                        GatewayReply::DestinationKept(self::state())
+                    }
+                    SessionRequest::ConfirmBackupSecret(_) => {
+                        GatewayReply::BackupSecretKept(self::state())
+                    }
                     SessionRequest::SessionId => GatewayReply::SessionId(SessionId {
                         session: ByteString(vec![5; SESSION_ID_LEN]),
                     }),

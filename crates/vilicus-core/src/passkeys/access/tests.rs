@@ -8,6 +8,8 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPai
 mod audit_sink;
 mod clock;
 mod devices;
+mod finishing;
+mod first;
 mod private_destinations;
 mod requests;
 mod streams;
@@ -155,7 +157,13 @@ impl Core {
             .expect("opened");
         let (runtime, writer) = (runtime(), Writer::new());
         let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
-        let access = Access::new(Arc::clone(&core_db), trail.clone(), Arc::clone(&alerts), on);
+        let access = Access::new(
+            Arc::clone(&core_db),
+            trail.clone(),
+            Arc::clone(&alerts),
+            on,
+            BlockingPool::for_tests(),
+        );
         Self {
             runtime,
             clocks,
@@ -186,6 +194,7 @@ impl Core {
             self.trail.clone(),
             Arc::clone(&self.alerts),
             on,
+            BlockingPool::for_tests(),
         )
     }
 
@@ -226,6 +235,7 @@ impl Core {
             trail.clone(),
             Arc::clone(&alerts),
             on,
+            BlockingPool::for_tests(),
         );
         // The one before ends with its last holder: the writer of the tests serves one connection at a time.
         self.trail = trail;
@@ -305,7 +315,7 @@ impl Core {
     }
 
     pub(crate) fn session(&self, secret: &SessionSecret) -> Result<SessionState, ApiError> {
-        self.access.session(&self.admitted(secret)?)
+        self.wait(self.access.session(&self.admitted(secret)?))
     }
 
     pub(crate) fn logout(&self, secret: &SessionSecret) {
@@ -429,6 +439,8 @@ impl Access {
             tickets,
             // Opening one is a GET, and changes nothing that anybody else sees.
             streams: _,
+            // The number of a session is drawn as it is asked for.
+            finishing: _,
             registering,
             entries: _,
             counters_told: _,
@@ -1553,7 +1565,13 @@ fn without_core_db_every_ceremony_says_so() {
     let (runtime, writer) = (runtime(), Writer::new());
     let core_db = Arc::<Opening>::default();
     let (trail, alerts) = trail_to(runtime.handle(), &writer, Arc::clone(&core_db), PATIENT);
-    let access = Access::new(core_db, trail, alerts, Arc::new(SetClocks::at(noon())));
+    let access = Access::new(
+        core_db,
+        trail,
+        alerts,
+        Arc::new(SetClocks::at(noon())),
+        BlockingPool::for_tests(),
+    );
     let unavailable = ApiError::StorageUnavailable;
     let answer = runtime.block_on(access.begin_login());
     assert_eq!(answer.map(drop), Err(unavailable));
@@ -1580,251 +1598,4 @@ fn the_secret_of_a_session_is_in_no_debug_form() {
         "{shown}"
     );
     assert!(!shown.contains("abab") && !shown.contains(&secret.to_text().to_lowercase()));
-}
-
-// Story 8.2: the first passkey, of whoever has the setup.
-
-/// A Core with a name that nobody set up, and its bootstrap.
-struct First {
-    /// Dropped before the Core, which waits for the writer of the file this holds.
-    bootstrap: Bootstrap,
-    core: Core,
-}
-
-impl First {
-    fn new(label: &str) -> Self {
-        let core = Core::pending(label);
-        core.wait(core.access.name_instance(instance_name()))
-            .expect("named");
-        let bootstrap = core.bootstrap(label);
-        core.wait(bootstrap.look()).expect("read");
-        Self { bootstrap, core }
-    }
-
-    /// Has root make a token, and opens the setup with it.
-    fn open(&self) -> SessionSecret {
-        let token = draw().expect("drawn");
-        let code = SetupCode {
-            code: token.to_text(),
-        };
-        self.core
-            .wait(self.bootstrap.wait_for(token))
-            .expect("pending");
-        self.core.wait(self.bootstrap.open(&code)).expect("opened")
-    }
-
-    fn begin(&self, secret: &SessionSecret, member: Id) -> Result<RegistrationPrompt, ApiError> {
-        let access = &self.core.access;
-        self.core
-            .wait(access.begin_first_registration(&self.bootstrap, secret, member))
-    }
-
-    fn finish(
-        &self,
-        secret: &SessionSecret,
-        prompt: &RegistrationPrompt,
-        soft: &SoftPasskey,
-    ) -> Result<(), ApiError> {
-        let created = soft.create(prompt.challenge.as_bytes());
-        self.core.wait(self.core.access.finish_first_registration(
-            &self.bootstrap,
-            secret,
-            &prompt.id,
-            created.client_data,
-            created.attestation_object,
-        ))
-    }
-
-    fn passkeys(&self) -> usize {
-        let core_db = self.core.core_db.get().expect("open");
-        let count = core_db.passkeys(|tables| Ok(tables.passkeys()?.len()));
-        self.core.wait(count).expect("read")
-    }
-
-    fn has_the_setup(&self, secret: &SessionSecret) -> bool {
-        self.bootstrap.has_the_setup(Some(secret)) == Ok(true)
-    }
-}
-
-/// The passkey `number` for what `prompt` asks.
-fn soft_for(prompt: &RegistrationPrompt, number: u8) -> SoftPasskey {
-    let mut soft = SoftPasskey::new(INSTANCE, number);
-    soft.user_handle = prompt.user_handle;
-    soft
-}
-
-/// AC2 of Story 8.4: a passkey that is stored ends the bootstrap and the setup, with nobody to look at it, and one
-/// that is refused ends neither.
-#[test]
-fn the_first_passkey_ends_the_bootstrap() {
-    let first = First::new("ends-bootstrap");
-    let secret = first.open();
-    let prompt = first.begin(&secret, ella()).expect("begun");
-    let elsewhere = SoftPasskey::new("elsewhere.example.org", 1);
-    let refused = first.finish(&secret, &prompt, &elsewhere);
-    assert_eq!(refused, Err(ApiError::RegistrationRefused));
-    assert!(first.has_the_setup(&secret));
-
-    let prompt = first.begin(&secret, ella()).expect("begun");
-    let soft = soft_for(&prompt, 2);
-    first.finish(&secret, &prompt, &soft).expect("stored");
-    assert!(first.bootstrap.is_complete());
-    let setup = first.bootstrap.has_the_setup(Some(&secret));
-    assert_eq!(setup, Err(ApiError::NotFound));
-    let again = first.core.bootstrap("ends-bootstrap-again");
-    first.core.wait(again.look()).expect("read");
-    assert!(again.is_complete(), "core.db says it");
-    // The passkey alone opens no session: its browser is paired too.
-    first.core.is_of(&soft, ella());
-    first.core.login(&soft);
-}
-
-/// Who took the setup first and lost it to root stores no passkey, whenever they began it. Nor does another browser
-/// end a registration that is not its own.
-#[test]
-fn a_first_passkey_is_of_the_setup_it_was_begun_in() {
-    let first = First::new("first-of-its-setup");
-    let stranger = first.open();
-    let theirs = first.begin(&stranger, ella()).expect("begun");
-    let operator = first.open();
-    let expired = Err(ApiError::RegistrationExpired);
-    let soft = soft_for(&theirs, 1);
-    assert_eq!(first.finish(&stranger, &theirs, &soft), expired);
-    assert_eq!(first.finish(&operator, &theirs, &soft), expired);
-    let begun = first.begin(&stranger, ella());
-    assert_eq!(begun.map(drop), expired);
-    assert_eq!(first.passkeys(), 0);
-    assert!(first.has_the_setup(&operator));
-
-    let own = first.begin(&operator, ella()).expect("begun");
-    // Nor is it one for the call of the other passkeys.
-    let soft = soft_for(&own, 2);
-    assert_eq!(first.core.finish(&own, &soft), expired);
-    first.finish(&operator, &own, &soft).expect("stored");
-    assert_eq!(first.passkeys(), 1);
-}
-
-/// Root takes the setup back after the step was let in and before its passkey is stored.
-#[test]
-fn a_setup_is_checked_as_its_passkey_is_stored() {
-    let first = First::new("first-at-last");
-    let secret = first.open();
-    let prompt = first.begin(&secret, ella()).expect("begun");
-    let hold = first.core.wait(first.bootstrap.hold(&secret));
-    let hold = hold.expect("read").expect("it has the setup");
-    first.open();
-    let created = soft_for(&prompt, 1).create(prompt.challenge.as_bytes());
-    let finished = first.core.wait(first.core.access.finish(
-        &prompt.id,
-        Some(hold),
-        &created.client_data,
-        &created.attestation_object,
-    ));
-    assert_eq!(finished, Err(ApiError::RegistrationExpired));
-    assert_eq!(first.passkeys(), 0);
-    assert!(!first.bootstrap.is_complete());
-}
-
-/// Whatever the order of the two, either root has a token that waits and no passkey is stored, or the passkey is and
-/// there is no token.
-#[test]
-fn root_takes_a_setup_back_whole_or_not_at_all() {
-    for round in 0..10 {
-        let first = First::new(&format!("first-race-{round}"));
-        let secret = first.open();
-        let prompt = first.begin(&secret, ella()).expect("begun");
-        let created = soft_for(&prompt, 1).create(prompt.challenge.as_bytes());
-        let bootstrap = first.bootstrap.clone();
-        let (finished, waits) = first.core.wait(async {
-            let waits = tokio::spawn(async move {
-                // Each round lets the other one go further before.
-                for _ in 0..round {
-                    tokio::task::yield_now().await;
-                }
-                bootstrap.wait_for(draw().expect("drawn")).await
-            });
-            let finished = first.core.access.finish_first_registration(
-                &first.bootstrap,
-                &secret,
-                &prompt.id,
-                created.client_data,
-                created.attestation_object,
-            );
-            (finished.await, waits.await.expect("ran"))
-        });
-        match waits {
-            Ok(()) => assert_eq!(finished, Err(ApiError::RegistrationExpired)),
-            Err(NoToken::Ended) => assert_eq!(finished, Ok(())),
-            Err(other) => panic!("{other:?}"),
-        }
-        assert_eq!(first.passkeys(), usize::from(finished.is_ok()));
-        assert_eq!(first.bootstrap.is_complete(), finished.is_ok());
-    }
-}
-
-/// Two registrations of one setup, for two members, both begun before there was a passkey: one is the first.
-#[test]
-fn there_is_one_first_passkey() {
-    let first = First::new("first-of-two");
-    let secret = first.open();
-    let one = first.begin(&secret, ella()).expect("begun");
-    let two = first.begin(&secret, noe()).expect("begun");
-    let hold = first.core.wait(first.bootstrap.hold(&secret));
-    let hold = hold.expect("read").expect("it has the setup");
-    first
-        .finish(&secret, &one, &soft_for(&one, 1))
-        .expect("stored");
-    let soft = soft_for(&two, 2);
-    let none = Err(ApiError::NotFound);
-    assert_eq!(first.finish(&secret, &two, &soft), none);
-    // Let in before the first one was stored.
-    let created = soft.create(two.challenge.as_bytes());
-    let finished = first.core.wait(first.core.access.finish(
-        &two.id,
-        Some(hold),
-        &created.client_data,
-        &created.attestation_object,
-    ));
-    assert_eq!(finished, none);
-    assert_eq!(first.passkeys(), 1);
-}
-
-/// Another passkey comes after the first: the call for it opens no way around the setup.
-#[test]
-fn no_other_passkey_comes_before_the_first() {
-    let first = First::new("first-before-others");
-    let mut soft = SoftPasskey::new(INSTANCE, 1);
-    let registered = first.core.register_it(ella(), &mut soft);
-    assert_eq!(registered, Err(ApiError::RegistrationRefused));
-    assert_eq!(first.passkeys(), 0);
-}
-
-/// Whoever asked is gone while the passkey is stored: the setup ends all the same.
-#[test]
-fn the_setup_ends_although_nobody_waits_for_it() {
-    let first = First::new("first-alone");
-    let secret = first.open();
-    let prompt = first.begin(&secret, ella()).expect("begun");
-    let created = soft_for(&prompt, 1).create(prompt.challenge.as_bytes());
-    first.core.wait(async {
-        let mut finish = Box::pin(first.core.access.finish_first_registration(
-            &first.bootstrap,
-            &secret,
-            &prompt.id,
-            created.client_data,
-            created.attestation_object,
-        ));
-        while first.core.access.kept().1[4] > 0 {
-            let _ = tokio::time::timeout(Duration::ZERO, &mut finish).await;
-            tokio::task::yield_now().await;
-        }
-        drop(finish);
-        let ended = async {
-            while !first.bootstrap.is_complete() {
-                tokio::time::sleep(MOMENT).await;
-            }
-        };
-        tokio::time::timeout(LONG, ended).await.expect("it ends");
-    });
-    assert_eq!(first.passkeys(), 1);
 }

@@ -18,17 +18,25 @@ import "./clock-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
-import { type Page, pageAt } from "./pages.ts";
+import { type Page, pageAt, type pages } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { proofView, sessionView, signedOut, signInView } from "./session.ts";
-import { named, otherName, setupView } from "./setup.ts";
+import { otherDestination, proofView, sessionView, signedOut, signInView } from "./session.ts";
+import { administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./audit-sink.ts";
+import "./private-destinations.ts";
+import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
+import "./setup-destination.ts";
 import "./setup-name.ts";
-import { text } from "./text.ts";
+import "./setup-secret.ts";
+import { type TextKey, text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
 const OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" } as const;
+
+/** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
+const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -83,6 +91,9 @@ class Shell extends Component {
       main a {
         color: var(--accent-text);
       }
+      .number {
+        font: 600 2.5rem / 1.3 ui-monospace, monospace;
+      }
       a:focus-visible {
         outline: 0.1875rem solid var(--focus);
         outline-offset: 0.1875rem;
@@ -104,6 +115,8 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
+  /** Root did not confirm yet that the administrator is the operator. */
+  private isUnconfirmed = false;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
@@ -115,7 +128,7 @@ class Shell extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
-    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
+    this.isSilent = this.page !== "not_found" && performance.now() <= SILENCE_MS;
   }
 
   override connectedCallback(): void {
@@ -160,7 +173,7 @@ class Shell extends Component {
   private look(isByItself: boolean): void {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
-    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
+    if (isOpen && !this.isSigning && this.page !== "not_found" && !document.hidden) {
       void this.ask(isByItself);
     }
   }
@@ -190,7 +203,7 @@ class Shell extends Component {
       await this.updateComplete;
       // The button may be gone, and the focus with it.
       if (!this.shadowRoot?.activeElement) {
-        this.focusTitle();
+        await this.focusTitle();
       }
     }
   }
@@ -200,9 +213,15 @@ class Shell extends Component {
    * has a time that a request of the page itself must not prolong.
    */
   private async viewNow(isByItself: boolean): Promise<InstanceView> {
-    const view = viewOf(await read(routes.instance, isInstanceState));
+    const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
+    const view = viewOf(instance);
     if (view === notSetUp) {
-      return setupView(await read(routes.setup, isSetupState));
+      const setup = setupView(await read(routes.setup, isSetupState));
+      const isSilent = instance.kind === "answered" && instance.answer.is_proxy_silent === true;
+      return isSilent ? { ...setup, advice: "setup.proxy_silent" } : setup;
     }
     return view ?? sessionView(await (isByItself ? this.readSessionAgain() : read(routes.session, isSessionState)));
   }
@@ -245,10 +264,13 @@ class Shell extends Component {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
 
-  private readonly signIn = (): Promise<void> => this.runSigning(async () => signInView(await signIn()));
+  private readonly signIn = (): Promise<void> => {
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
+    return this.runSigning(async () => viewOfIt(await signIn()));
+  };
 
   private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
 
@@ -270,11 +292,15 @@ class Shell extends Component {
     return this.showSetup(async () => (chosen ? named(chosen.name) : this.instance));
   };
 
+  private readonly administratorIsMade = (): Promise<void> => this.showSetup(async () => administratorMade);
+
+  private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
+
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
     this.signings += 1;
     this.instance = await next();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
 
   private readonly runOffer = (): Promise<void> => {
@@ -294,11 +320,42 @@ class Shell extends Component {
     this.endSilence();
     this.wake();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   };
 
-  private focusTitle(): void {
-    this.renderRoot.querySelector("h1")?.focus();
+  private async focusTitle(): Promise<void> {
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink");
+    await page?.updateComplete;
+    (page ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+
+  /**
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
+   * another member, and for anybody else what the home page says, until it says who they are.
+   */
+  private get shown(): Page {
+    const { offer } = this.instance;
+    if (this.page === "home" || this.page === "not_found" || offer === "finished" || offer === "change_destination") {
+      return this.page;
+    }
+    return offer === "sign_out" ? "not_found" : "home";
+  }
+
+  /** Whether the pages of a member are there, of whom an adult has to see that the clock of the server is in doubt. */
+  private get isSignedIn(): boolean {
+    const { offer } = this.instance;
+    return offer === "sign_out" || offer === "finished" || offer === "change_destination";
+  }
+
+  private get titleKey(): TextKey {
+    switch (this.shown) {
+      case "home":
+        return this.instance.title;
+      case "not_found":
+        return "page.not_found";
+      default:
+        return ADMIN_PAGES[this.shown];
+    }
   }
 
   /** Follows a link to a page of the client without loading the document again. */
@@ -317,9 +374,8 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
-    followChanges(this.isConnected && this.instance.offer === "sign_out");
-    const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
+    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 
   protected override render(): TemplateResult {
@@ -333,11 +389,31 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>
-        ${this.instance.offer === "sign_out" ? html`<vilicus-clock-notice></vilicus-clock-notice>` : nothing}
-        ${this.page === "home" ? this.home() : this.notFound()}
-      </main>
+      <main>${this.isSignedIn ? html`<vilicus-clock-notice></vilicus-clock-notice>` : nothing} ${this.pageShown()}</main>
     `;
+  }
+
+  private pageShown(): TemplateResult {
+    switch (this.shown) {
+      case "home":
+        return this.home();
+      case "not_found":
+        return this.notFound();
+      case "private_destinations":
+        return html`
+          <vilicus-private-destinations></vilicus-private-destinations>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "audit_sink":
+        return html`
+          <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+    }
+  }
+
+  private linkTo(path: keyof typeof pages, words: TextKey): TemplateResult {
+    return html`<a href=${path} @click=${this.follow}>${text(words)}</a>`;
   }
 
   private home(): TemplateResult {
@@ -345,11 +421,13 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
+        ${number === undefined ? nothing : html`<p class="number">${text("setup.number.words", { number })}</p>`}
+        ${advice === undefined ? nothing : html`<p>${text(advice)}</p>`}
         ${proofMinutes === undefined
           ? nothing
           : html`<p class="quiet">${proofMinutes % 60 === 0
@@ -381,6 +459,33 @@ class Shell extends Component {
         ></vilicus-setup-check>`;
       case "setup_moved":
         return this.moved(host ?? "");
+      case "setup_admin":
+        return html`<vilicus-setup-admin @made=${this.administratorIsMade}></vilicus-setup-admin>`;
+      case "setup_made":
+        return this.made();
+      case "setup_server":
+        return this.atServer();
+      case "setup_secret":
+        return html`<vilicus-setup-secret @kept=${this.tryAgain}></vilicus-setup-secret>`;
+      case "setup_destination":
+        return html`
+          <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
+      case "change_destination":
+        return html`
+          <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
+        `;
+      case "finished":
+        return html`
+          <ul>
+            <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
+            <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+          </ul>
+          <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       default:
         return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
@@ -398,6 +503,26 @@ class Shell extends Component {
     `;
   }
 
+  /** What the operator does on the host before anything else, and here. */
+  private made(): TemplateResult {
+    return html`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
+        <li>${text("setup.made.sign_in")}</li>
+      </ol>
+    `;
+  }
+
+  /** The step that is done at the server, while this page waits. */
+  private atServer(): TemplateResult {
+    return html`
+      ${this.instance.number === undefined
+        ? html`<p>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></p>`
+        : html`<p>${text("setup.number.not_asked")}</p>`}
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+    `;
+  }
+
   /** What the page waits for, or does next without the member. */
   private following(): TemplateResult {
     if (this.isSigning) {
@@ -412,7 +537,7 @@ class Shell extends Component {
     return html`
       <h1 tabindex="-1">${text("page.not_found")}</h1>
       <p>${text("not_found.explanation")}</p>
-      <p><a href="/" @click=${this.follow}>${text("not_found.home")}</a></p>
+      <p>${this.linkTo("/", "not_found.home")}</p>
     `;
   }
 }

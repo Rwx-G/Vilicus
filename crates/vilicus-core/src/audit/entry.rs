@@ -301,8 +301,10 @@ pub(crate) enum Event<'a> {
         how: Authentication,
         outcome: AuditOutcome,
     },
-    /// A step of the setup of the instance, by the browser that has it: there is no member yet.
+    /// A step of the setup of the instance: by the browser that has it, when there is no administrator yet, or by the
+    /// administrator `member`.
     SetupStep {
+        member: Option<Id>,
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
@@ -389,8 +391,13 @@ impl Event<'_> {
                 member: Some(member),
                 ..plain(id, at, audited, outcome, hashes)?
             },
-            Self::SetupStep { audited, outcome } => AuditEntry {
+            Self::SetupStep {
+                member,
+                audited,
+                outcome,
+            } => AuditEntry {
                 principal: Principal::Member,
+                member,
                 ..plain(id, at, audited, outcome, hashes)?
             },
             Self::Authentication {

@@ -64,6 +64,7 @@ pub(crate) fn passkey(member: Id) -> PasskeyRow {
         backup_eligible: false,
         backed_up: false,
         registered_at: at_once(noon()),
+        signed_in_at: None,
     }
 }
 
@@ -760,7 +761,8 @@ fn the_instance_admin_is_no_adult() {
         for member in [ella(), noe()] {
             tables.insert_passkey(&passkey(member))?;
         }
-        assert!(tables.set_instance_admin(ella())?);
+        let admin = vilicus_storage::AdministratorRow::new(ella(), noon());
+        assert!(tables.insert_administrator(&admin)?);
         assert_eq!(queue::adults(tables)?, [noe()]);
         Ok(())
     });
@@ -773,7 +775,8 @@ fn the_instance_admin_stands_in_for_the_first_adults() {
     let mut store = for_admin("push-no-adult");
     within(&mut store, |tables| {
         tables.insert_passkey(&passkey(ella()))?;
-        tables.set_instance_admin(ella()).map(drop)
+        let admin = vilicus_storage::AdministratorRow::new(ella(), noon());
+        tables.insert_administrator(&admin).map(drop)
     });
     let listed = |store: &mut CoreStore, account| {
         let list = within(store, |tables| queue::list(tables, account));
@@ -1119,7 +1122,9 @@ fn a_destination_that_is_confirmed_stays_allowed() {
         // `core.db` may have answered already.
         let is_pending = polled.await.is_pending();
         // As `Stage::confirm` does it, after what the other asked of `core.db`.
-        let confirmed = core_db.confirm_push_destination(new.clone()).await;
+        let confirmed = core_db
+            .confirm_push_destination(new.clone(), Box::new(|_| Ok(())))
+            .await;
         confirmed.expect("stored");
         core.stage.tests().end(ADMIN, false);
         if is_pending {

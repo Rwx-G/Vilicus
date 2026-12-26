@@ -232,6 +232,18 @@ mod tests {
             Ok(self.typed.pop().expect("a line of the script"))
         }
 
+        fn hold_finish(&mut self) -> Result<(), Failure> {
+            panic!("this command finishes nothing")
+        }
+
+        fn restart_gateway(&mut self) -> Result<(), Failure> {
+            panic!("this command starts nothing again")
+        }
+
+        fn local_time(&mut self, _: UtcMillis) -> String {
+            panic!("this command tells no local time")
+        }
+
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
             panic!("these commands have no use for a secret")
         }

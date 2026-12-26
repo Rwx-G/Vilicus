@@ -7,6 +7,7 @@ use vilicus_core::host_cli::{
 };
 
 use super::HostCommand;
+use super::finish;
 use super::host::{Failure, Host};
 
 pub(crate) const STATUS: HostCommand = HostCommand {
@@ -34,12 +35,14 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
     let AdminReply::Status(status) = host.ask(AdminRequest::Status)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
-    host.say(&match status {
-        SetupStatus::Done => "This instance is set up.\n".to_owned(),
+    let said = match status {
+        SetupStatus::Done(administrator) => finish::status(host, &administrator),
+        SetupStatus::Closed => format!("{}\n", finish::without_administrator()),
         SetupStatus::Pending(setup) => {
             format!("This instance is not set up yet.\n\n{}", steps(&setup))
         }
-    })
+    };
+    host.say(&said)
 }
 
 fn token(host: &mut dyn Host) -> Result<(), Failure> {
@@ -191,6 +194,18 @@ mod tests {
             panic!("these commands ask nothing")
         }
 
+        fn hold_finish(&mut self) -> Result<(), Failure> {
+            panic!("this command finishes nothing")
+        }
+
+        fn restart_gateway(&mut self) -> Result<(), Failure> {
+            panic!("this command starts nothing again")
+        }
+
+        fn local_time(&mut self, _: UtcMillis) -> String {
+            panic!("this command tells no local time")
+        }
+
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
             panic!("these commands ask nothing")
         }
@@ -292,9 +307,12 @@ mod tests {
         }
         assert_eq!(TOKEN_COMMAND, format!("vilicus {TOKEN}"));
 
-        let mut host = scripted(AdminReply::Status(SetupStatus::Done));
+        let mut host = scripted(AdminReply::Status(SetupStatus::Closed));
         status(&mut host).expect("said");
-        assert_eq!(host.said, "This instance is set up.\n");
+        // AC10 of Story 8.4: it says what that means, and what to do.
+        for words in ["NO ADMINISTRATOR", "core.db", "sudo apt purge vilicus"] {
+            assert!(host.said.contains(words), "no {words} in {}", host.said);
+        }
     }
 
     /// AC11 of Story 8.3: once the instance has its name, that is where root is sent, and nowhere else.
@@ -345,7 +363,7 @@ mod tests {
 
     #[test]
     fn an_answer_to_another_question_is_not_taken() {
-        let done = || AdminReply::Status(SetupStatus::Done);
+        let done = || AdminReply::Status(SetupStatus::Closed);
         let made = AdminReply::BootstrapToken(pending(TokenStatus::None, None));
         for refused in [
             status(&mut scripted(made)),

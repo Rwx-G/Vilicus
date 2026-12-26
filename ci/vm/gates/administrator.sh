@@ -1,0 +1,233 @@
+# Story 8.4: the whole setup of an installed instance, from its code to its backup secret, on the shipped units: a browser
+# and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
+. "$(dirname "$0")/common.sh"
+. "$here/instance.sh"
+
+egress=vilicus-egress.service
+gateway=vilicus-gateway.service
+net=vilicus-gate
+name=home.example.org
+push=push.example.org
+sink=sink.example.org
+work=$(mktemp -d)
+cleanup() {
+  reset_units
+  sudo ip netns del $net 2>/dev/null || true
+  sudo ip link del vgate0 2>/dev/null || true
+  sudo rm -rf "$work" /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key \
+    /usr/local/share/ca-certificates/vilicus-gate.crt
+  sudo update-ca-certificates --fresh >/dev/null
+}
+trap cleanup EXIT
+sudo install -m 0644 -t "$opt" "$here/egress_probe.py" "$here/administrator_browser.py"
+
+# --- An authority of the household, with a certificate for the instance and one for the push server
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=gate authority" \
+  -addext "keyUsage=critical,keyCertSign" -keyout "$work/authority.key" -out "$work/authority.crt" 2>/dev/null
+certificate() {
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$1" -keyout "$work/$1.key" -out "$work/$1.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:false\n' "$1" >"$work/$1.ext"
+  openssl x509 -req -days 2 -in "$work/$1.csr" -CA "$work/authority.crt" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
+    -out "$work/$1.leaf" 2>/dev/null
+  cat "$work/$1.leaf" "$work/authority.crt" >"$work/$1.chain"
+}
+certificate $name
+certificate $push
+certificate $sink
+sudo install -m 0644 "$work/authority.crt" /usr/local/share/ca-certificates/vilicus-gate.crt
+sudo update-ca-certificates >/dev/null
+
+# --- The network of the household, with its DNS and its push server
+server=10.213.0.2
+sudo ip netns add $net
+sudo ip link add vgate0 type veth peer name vgate1 netns $net
+sudo ip addr add 10.213.0.1/24 dev vgate0
+sudo ip link set vgate0 up
+sudo ip netns exec $net ip link set lo up
+sudo ip netns exec $net ip addr add $server/24 dev vgate1
+sudo ip netns exec $net ip link set vgate1 up
+echo "{\"$push\": [\"$server\"], \"$sink\": [\"$server\"]}" >"$work/zone.json"
+echo "nameserver $server" >"$work/resolv.conf"
+sudo install -m 0644 "$work/resolv.conf" "$opt/resolv.conf"
+sudo systemd-run --quiet --unit=vilicus-gate-network ip netns exec $net "$opt/python3" "$opt/administrator_browser.py" \
+  network "$work/zone.json" "$work/$push.chain" "$work/$push.key"
+for port in 53 443; do wait_for "the network" said vilicus-gate-network "^listening $port\$"; done
+override $egress "BindReadOnlyPaths=$opt/resolv.conf:/etc/resolv.conf"
+
+# --- What the browser and root do
+browser=(python3 "$here/administrator_browser.py" "$work/browser")
+# A step of the browser, whose answer is left in `came`.
+does() { came=$("${browser[@]}" "$setup" "$authority" "$@") || failed "the browser: $*"; }
+# The step gets the status `2`, and `3` is in what it says.
+gets() {
+  local what=$1 status=$2 text=$3
+  shift 3
+  does "$@"
+  case $came in "$status "*"$text"*) echo "ok: $what" ;; *) failed "$what: got '$came', wanted '$status' with '$text'" ;; esac
+}
+value() { echo "$came" | sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p"; }
+# Root's command, without a terminal: `root_runs NAME STATUS ARGUMENT...` leaves what it showed in `shown`.
+root_runs() {
+  local what=$1 wanted=$2 status=0
+  shift 2
+  shown=$(sudo /usr/bin/vilicus "$@" </dev/null 2>&1) || status=$?
+  echo "$shown"
+  is "$what" "$status" "$wanted"
+}
+shows() { echo "$shown" | grep -qF -- "$1" || failed "it does not show '$1'"; echo "ok: it shows '$1'"; }
+code() { echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b'; }
+is_pending() { sudo /usr/bin/vilicus status 2>/dev/null | grep -q "$1"; }
+
+# --- Stories 8.2 and 8.3, whose own gate is bootstrap.sh: the code and the name
+at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
+sudo systemctl start vilicus.target
+wait_for "the code is there" is_pending "asks for this setup code"
+setup=https://127.0.0.1:8444 authority=$work/temporary.crt
+serves() { openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$authority" 2>/dev/null; }
+wait_for "the setup has its certificate" serves
+root_runs "vilicus status" 0 status
+gets "the code opens the setup" 200 name_needed ask /api/v1/setup/open "{\"code\":\"$(code)\"}"
+gets "a name is chosen" 200 name_chosen ask /api/v1/setup/name "{\"name\":\"$name\",\"certificate_source\":\"files\"}"
+sudo install -D -m u=rw,go= "$work/$name.chain" /etc/credstore/vilicus.tls-certificate
+sudo install -D -m u=rw,go= "$work/$name.key" /etc/credstore/vilicus.tls-key
+sudo systemctl reload-or-restart $gateway
+finds() { does ask /api/v1/setup && echo "$came" | grep -q '"kind":"ready"'; }
+wait_for "the certificate is ready" finds
+mark=$(curl -s --max-time 5 --resolve "$name:443:127.0.0.1" --cacert "$work/authority.crt" -H "Origin: $setup" \
+  "https://$name/api/v1/setup/mark" | sed -n 's/.*"mark":"\([^"]*\)".*/\1/p')
+gets "the instance has its name" 200 named ask /api/v1/setup/name/confirm "{\"name\":\"$name\",\"mark\":\"$mark\"}"
+setup=https://$name authority=$work/authority.crt
+answers() { curl -s --max-time 5 --resolve "$name:443:127.0.0.1" --cacert "$authority" -o /dev/null -f "$setup/api/v1/instance"; }
+wait_for "the name answers" answers
+root_runs "root has a code" 0 bootstrap token
+gets "it opens the setup at the name" 200 named ask /api/v1/setup/open "{\"code\":\"$(code)\"}"
+
+# --- AC1, AC9 and AC12: the passkey and the key of the browser, and the setup is over
+root_runs "there is nothing to finish yet" 1 bootstrap finish
+shows "no administrator yet"
+gets "the passkey is made" 200 ended passkey
+gets "there is no setup any more" 404 gateway.not_found ask /api/v1/setup
+gets "the instance says so" 200 '"bootstrap_complete":true' ask /api/v1/instance
+sudo test -e $data/bootstrap-ended || failed "nothing beside core.db says that the bootstrap ended"
+root_runs "there is no other code" 1 bootstrap token
+root_runs "vilicus status" 0 status
+shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
+shows "never used to sign in"
+shows "sudo vilicus bootstrap finish"
+
+# --- AC10: whatever happens now, the administrator is there and the setup goes on
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "never used to sign in"
+gets "the administrator signs in" 200 '"kind":"server"' sign-in
+is "without a number, since the server did not ask" "$(value number)" ""
+root_runs "without a terminal" 1 bootstrap finish
+shows "no terminal"
+
+# --- AC5 and AC11: at a terminal of root, with a Gateway that was started again
+number="python3 $here/administrator_browser.py $work/browser $setup $authority number"
+group="python3 $here/administrator_browser.py group"
+finish="-- /usr/bin/vilicus bootstrap finish"
+before=$(main_pid $gateway)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+sleep 1
+shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" \
+  answer "/usr/bin/vilicus bootstrap finish </dev/null >$work/second 2>&1; true" answer "$number" \
+  expect "admin recovery code" expect "Press Enter" send '\x03' $finish) || failed "finish, cut short: $shown"
+echo "$shown" | grep -vE '([0-9A-Z]{5}-)+[0-9A-Z]{5}'
+left=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
+test -n "$left" || failed "no admin recovery code"
+test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
+echo "ok: the Gateway was started again"
+shown=$(cat "$work/second")
+shows "being finished at another terminal"
+root_runs "vilicus status, after the command was cut short" 0 status
+shows "sudo vilicus bootstrap finish"
+shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" answer "$number" \
+  expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
+  expect "Read group" answer "$group" expect "good from now on" $finish) || failed "finish: $shown"
+echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
+kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
+test "$kept" != "$left" || failed "the code of the command that was cut short came again"
+echo "ok: the admin recovery code was made, and it is another one"
+for one in "$left" "$kept"; do
+  is "the code is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
+  is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
+done
+root_runs "it is made once" 1 bootstrap finish
+
+# --- AC3 and AC7: the notifications, by the shipped Core and the shipped egress proxy
+gets "the setup goes on" 200 '"kind":"destination"' signed GET /api/v1/session
+destination="{\"host\":\"$push\",\"port\":443,\"topic\":\"vilicus-gate-7f3k9q2m5x8c1v4b6n0z\",\"language\":\"fr\"}"
+gets "a server at home that nobody named is not reached" 503 push.not_sent signed POST /api/v1/admin/destination "$destination"
+is "and hears nothing" "$(journal_of vilicus-gate-network | grep -c '^pushed ' || true)" 0
+gets "it is to be named" 200 request_id signed POST /api/v1/private-destinations/name \
+  "{\"host\":\"$push\",\"port\":443,\"range\":\"10.213.0.0/24\"}"
+gets "it is named" 200 done confirm "${came#* }"
+gets "a test goes there" 200 typed signed POST /api/v1/admin/destination "$destination"
+wait_for "the notification" said vilicus-gate-network '^pushed /vilicus-gate-7f3k9q2m5x8c1v4b6n0z '
+reference=$(journal_of vilicus-gate-network | sed -n 's/^pushed .*(\([0-9A-Z]*\))$/\1/p' | tail -1)
+gets "another reference confirms nothing" 400 push.reference signed POST /api/v1/admin/destination/confirm '{"reference":"22222222"}'
+gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
+
+# --- AC4: the backup secret, and the end
+gets "a backup secret" 200 '"secret"' signed POST /api/v1/admin/setup/backup-secret
+secret=$(value secret)
+typed=
+for one in $(echo "$came" | sed 's/.*"groups":\[\([0-9,]*\)\].*/\1/' | tr ',' ' '); do
+  typed="$typed${typed:+,}\"$(echo "$secret" | cut -d- -f"$one")\""
+done
+gets "it was written down" 200 '"kind":"first_member"' signed POST /api/v1/admin/setup/backup-secret/confirm "{\"groups\":[$typed]}"
+root_runs "vilicus status" 0 status
+shows "This instance is set up"
+shows "last used to sign in"
+is "the secret is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret" || true)" 0
+is "nor in a file of the instance" "$(sudo grep -rlaF -- "$secret" $data | wc -l)" 0
+root_runs "the audit log is whole" 0 audit verify
+
+# --- It stays so
+sudo systemctl restart vilicus.target
+wait_for "the name answers" answers
+gets "the administrator signs in after a restart" 200 '"kind":"first_member"' sign-in
+unit_holds $gateway
+
+# --- Story 11.6: a sink at home, with the receiver of the package behind a web server. The administrator names and sets it
+records=$work/records.txt
+secret_path=/gate-4k8s1w6t0r9z3h5d
+echo "$secret_path" >"$work/path.txt"
+sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /usr/share/doc/vilicus/examples/audit-sink.py \
+  "$records" 8080 "$work/path.txt"
+sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
+  front "$work/$sink.chain" "$work/$sink.key" 8443 8080
+wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+since=$(date '+%Y-%m-%d %H:%M:%S')
+kept() { sudo cat "$records" 2>/dev/null | wc -l; }
+has_more_than() { test "$(kept)" -gt "$1"; }
+gets "there is no sink yet" 200 '{}' signed GET /api/v1/audit-sink
+gets "the server of the sink is to be named" 200 request_id signed POST /api/v1/private-destinations/name \
+  "{\"host\":\"$sink\",\"port\":8443,\"range\":\"10.213.0.0/24\"}"
+gets "it is named" 200 done confirm "${came#* }"
+gets "the sink is to be set" 200 request_id signed POST /api/v1/audit-sink/set "{\"url\":\"https://$sink:8443$secret_path\"}"
+gets "it is set" 200 done confirm "${came#* }"
+wait_for "a record arrives" has_more_than 0
+took() { does signed GET /api/v1/audit-sink && echo "$came" | grep -q '"taken_at"'; }
+wait_for "the page says so" took
+
+# The stop of the whole of Vilicus sends the last record, and the next start another one.
+before=$(kept)
+sudo systemctl stop vilicus.target
+is "the stop left one more record" "$(kept)" $((before + 1))
+sudo systemctl start vilicus.target
+wait_for "the start sends one" has_more_than $((before + 1))
+wait_for "the name answers" answers
+
+# Root compares a copy of the file.
+compares() {
+  sudo cp "$records" "$work/copy.txt"
+  "$@"
+  at_a_terminal "vilicus audit compare-sink, $what" "$status" expect "on this host" send "$work/copy.txt\n" expect "$text" \
+    -- /usr/bin/vilicus audit compare-sink
+}
+what="over the whole file" status=0 text="every place that the sink was sent" compares true
+what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 2d "$work/copy.txt"
+is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
+root_runs "the audit log is whole" 0 audit verify

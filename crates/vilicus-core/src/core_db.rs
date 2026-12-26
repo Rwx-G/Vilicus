@@ -37,9 +37,10 @@ use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PrivateDestinationRow,
-    PushDestinationRow, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
+    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
+    PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
+    WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -48,6 +49,7 @@ use vilicus_types::{
 use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
+use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -690,6 +692,16 @@ fn remind_of_losses(
     Ok(alerts)
 }
 
+/// What is known of the audit log from its checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditStanding {
+    /// How the chain stood when it was last checked, and when; `None` before the first time.
+    pub check: Option<AuditCheckRow>,
+    /// The log is not what the remote audit sink was sent, however whole its chain is. It stays until a comparison finds
+    /// that place again, or root acknowledges it.
+    pub not_as_sent: Option<AuditDifferenceRow>,
+}
+
 /// The losses of one kind as root was last shown them, so that an acknowledgement covers these alone while others go on.
 #[derive(Clone, Copy, Debug)]
 struct ShownLoss {
@@ -1089,6 +1101,7 @@ pub struct CoreDb {
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
     audit_end: AuditEnd,
+    sink_seal: Seal,
 }
 
 impl CoreDb {
@@ -1111,6 +1124,11 @@ impl CoreDb {
         let spool_key = instance.audit_spool_key();
         let spool_key = spool_key.map_err(CoreDbUnavailable::NoInstanceKey)?;
         let spool = Spool::new(paths.data.clone(), spool_key, spool);
+        let sink_seal = Seal::under(
+            instance
+                .audit_sink_key()
+                .map_err(CoreDbUnavailable::NoInstanceKey)?,
+        );
         let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
@@ -1148,6 +1166,7 @@ impl CoreDb {
             wrapper_writes: Arc::default(),
             suspended,
             audit_end,
+            sink_seal,
         })
     }
 
@@ -1363,6 +1382,24 @@ impl CoreDb {
         .await
     }
 
+    /// The last place the audit writer gave since the Core runs, which it has on disk.
+    pub(crate) fn last_audit_end(&self) -> Option<AuditReceipt> {
+        self.audit_end.get()
+    }
+
+    /// The same, or the last place known from before.
+    pub(crate) async fn audit_end_now(&self) -> Result<Option<AuditReceipt>, CoreDbError> {
+        match self.last_audit_end() {
+            Some(end) => Ok(Some(end)),
+            None => self.audit_end().await,
+        }
+    }
+
+    /// What seals the records for the remote audit sink.
+    pub(crate) fn sink_seal(&self) -> &Seal {
+        &self.sink_seal
+    }
+
     /// Has `end`, the last place the audit writer acknowledged, kept with a commit that is made anyway: that of
     /// the next entry owed, of the next save of the clocks, at the latest [`SAVE_INTERVAL`] and a turn from
     /// now, or of the end of the Core. A crash before it leaves an earlier place, which the log has too.
@@ -1441,10 +1478,105 @@ impl CoreDb {
         .await
     }
 
-    /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
-    /// first time. For the health of the instance (Story 11.1).
-    pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {
-        self.read(|tables| tables.audit_check()).await
+    /// What is known of the audit log from its checks. For the health of the instance (Story 11.1).
+    pub async fn audit_standing(&self) -> Result<AuditStanding, CoreDbError> {
+        self.read(|tables| {
+            Ok(AuditStanding {
+                check: tables.audit_check()?,
+                not_as_sent: tables.audit_difference()?,
+            })
+        })
+        .await
+    }
+
+    /// Keeps that the log has not the place of entry `sequence` of `log`, which the remote audit sink was sent. The one
+    /// that is known stays, unless this one is earlier in the same log: the earliest says from where on the log is not
+    /// what it was. `owed` is kept with it, as with [`note_audit_check`](Self::note_audit_check).
+    pub(crate) async fn note_audit_difference(
+        &self,
+        log: Id,
+        sequence: u64,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let found_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                let known = tables.audit_difference()?;
+                if known.is_none_or(|known| known.log == log && sequence < known.sequence) {
+                    tables.set_audit_difference(&AuditDifferenceRow {
+                        found_at,
+                        log,
+                        sequence,
+                    })?;
+                }
+                keep_entry(tables, &owed)
+            })?)
+        })
+        .await
+    }
+
+    /// Keeps that the chain is whole up to `end`, and that the log has every place that a file of the sink names, from
+    /// entry `first` to entry `last`. A difference that is known in that part is over: the log is again what the sink was
+    /// sent. It gives one that the file says nothing of, and that stays.
+    pub(crate) async fn note_audit_as_sent(
+        &self,
+        end: AuditReceipt,
+        (first, last): (u64, u64),
+        owed: OwedEntry,
+    ) -> Result<Option<AuditDifferenceRow>, CoreDbError> {
+        self.run(move |keeper| {
+            let checked_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                tables.set_audit_check(&AuditCheckRow {
+                    checked_at,
+                    result: AuditCheckResult::Whole {
+                        log: end.log,
+                        sequence: end.position.sequence,
+                        hash: end.position.hash.0.to_vec(),
+                    },
+                })?;
+                let known = tables.audit_difference()?;
+                let is_over = |known: &AuditDifferenceRow| {
+                    known.log == end.log && (first..=last).contains(&known.sequence)
+                };
+                if known.as_ref().is_some_and(is_over) {
+                    tables.remove_audit_difference()?;
+                }
+                keep_entry(tables, &owed)?;
+                tables.audit_difference()
+            })?)
+        })
+        .await
+    }
+
+    /// The instance admin acknowledges `shown`, the difference with the sink that they saw, and nothing else that is known
+    /// by now. The caller has checked that it is root on the administration socket.
+    pub(crate) async fn acknowledge_audit_difference(
+        &self,
+        shown: AuditDifferenceRow,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let known = tables.audit_difference()?;
+                if known.ok_or(CoreDbError::NothingLost)? != shown {
+                    return Err(CoreDbError::LostAgain);
+                }
+                tables.remove_audit_difference()?;
+                Ok(keep_entry(tables, &owed)?)
+            })?;
+            log::line(format_args!(
+                "the instance admin acknowledged that the audit log has not entry {} as the audit sink was sent it",
+                shown.sequence
+            ));
+            Ok(())
+        })
+        .await
+    }
+
+    /// The wall clock now.
+    pub(crate) async fn now(&self) -> Result<UtcMillis, CoreDbError> {
+        self.run(|keeper| Ok(keeper.clocks.read().wall)).await
     }
 
     /// Starts a durable deadline. It is kept once this returns.
@@ -1596,8 +1728,8 @@ impl CoreDb {
             .await
     }
 
-    /// Runs `work` on the private destinations and on who the instance admin is, in one transaction, at the time it is.
-    pub(crate) async fn private_destinations<T: Send + 'static>(
+    /// Runs `work` in one transaction, at the time it is.
+    pub(crate) async fn transaction<T: Send + 'static>(
         &self,
         work: impl FnOnce(&CoreTables<'_>, UtcMillis) -> Result<T, vilicus_storage::Error>
         + Send
@@ -1616,6 +1748,11 @@ impl CoreDb {
     ) -> Result<(Vec<PushDestinationRow>, Vec<PrivateDestinationRow>), CoreDbError> {
         self.read(|tables| Ok((tables.push_destinations()?, tables.private_destinations()?)))
             .await
+    }
+
+    /// The remote audit sink, if there is one.
+    pub(crate) async fn audit_sink(&self) -> Result<Option<AuditSinkRow>, CoreDbError> {
+        self.read(|tables| tables.audit_sink()).await
     }
 
     /// The alerts for the account `member`, for a client of theirs. That of the instance admin has those to the instance

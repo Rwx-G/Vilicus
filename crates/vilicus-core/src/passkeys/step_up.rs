@@ -51,7 +51,7 @@ pub trait StepUpAction: Wire + Send + 'static {
     /// What the Core lends it to run: never a choice of the member.
     type Context: Send + 'static;
 
-    /// The private destination it names or takes back, which its audit entry then has.
+    /// The private destination or the audit sink it names or takes back, which its audit entry then has.
     fn destination(&self) -> Option<AuditDestination> {
         None
     }

@@ -21,6 +21,7 @@ So that the household gets its data back after losing the host, without an old b
 **When** root runs `vilicus restore` and types the backup secret at the prompt
 **Then** the manifest MAC, hashes and completeness are checked before anything is written
 **And** no key unwrapped from the archive with the backup private key is used before the manifest is verified against the sequence number and hash held by the remote sink (AD-31), as HPKE usage rule U10 requires, since HPKE base mode authenticates no sender (D120, `spikes/hpke-review/REVIEW.md` section 7)
+**And** the operator brings a copy of the file of the sink, whose latest record has that number and hash in clear: Vilicus has no right to read there, and the restore has no key yet (D192, points 1 and 5)
 
 **AC2 (FR-53, D106)**
 **Given** a manifest whose MAC fails, or whose sequence number is older than the latest one recorded by the remote sink

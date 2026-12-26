@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -43,7 +43,7 @@ use crate::sockets::{PeerUnit, Stop};
 use crate::{private_destinations, push};
 
 /// The control socket of the proxy, in the directory systemd makes for its unit.
-const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
+pub(crate) const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
 
 /// Checks failed in a row before the instance admin is told.
 const FAILURES: u32 = 3;
@@ -77,21 +77,36 @@ pub struct EgressProxy {
     rules: watch::Sender<EgressRules>,
     /// The last the proxy took, `None` while there is none.
     in_force: watch::Receiver<Option<EgressRules>>,
+    /// What the Core itself may reach.
+    reach: Mutex<Reach>,
+}
+
+/// What the Core may reach, by who has it do so.
+#[derive(Debug, Default)]
+struct Reach {
+    /// The public servers of the push destinations.
+    allow: Vec<Destination>,
+    private: Vec<PrivateDestination>,
+    /// The remote audit sink.
+    sink: Option<Destination>,
 }
 
 /// How long the Core waits for rules to be in force before it goes on without. `[ASSUMPTION]`.
 const IN_FORCE: Duration = Duration::from_secs(5);
 
 impl EgressProxy {
-    /// Watches the proxy of the host from `runtime` until `stop` begins.
+    /// Watches the proxy that listens at `socket` from `runtime` until `ended` begins. What it refused is not recorded any more once
+    /// `stop` did: the entries of the end are on their way then.
     pub(crate) fn watch(
+        socket: PathBuf,
         runtime: &Handle,
         alerts: Arc<Alerts>,
         trail: Trail,
         stop: Stop,
+        ended: Stop,
     ) -> io::Result<Self> {
-        let socket = CONTROL_SOCKET.into();
-        Self::watch_at(socket, runtime, alerts, trail, stop, Bounds::CORE)
+        let stops = (stop, ended);
+        Self::watch_at(socket, runtime, alerts, trail, stops, Bounds::CORE)
     }
 
     fn watch_at(
@@ -99,7 +114,7 @@ impl EgressProxy {
         runtime: &Handle,
         alerts: Arc<Alerts>,
         trail: Trail,
-        stop: Stop,
+        (stop, ended): (Stop, Stop),
         bounds: Bounds,
     ) -> io::Result<Self> {
         let (sender, rules) = watch::channel(initial_rules());
@@ -111,15 +126,17 @@ impl EgressProxy {
             places: Arc::new(Semaphore::new(1)),
             alerts,
             trail,
+            stop,
             bounds,
         };
         runtime.spawn(async move {
             // The connection closes with the task, and nobody goes out any more.
-            first(stop.begun(), watched.keep(rules)).await;
+            first(ended.begun(), watched.keep(rules)).await;
         });
         Ok(Self {
             rules: sender,
             in_force,
+            reach: Mutex::default(),
         })
     }
 
@@ -129,14 +146,60 @@ impl EgressProxy {
         self.rules.send_replace(rules);
     }
 
-    /// Lets the Core itself reach the servers of `destinations` and what is `named` as private, and nothing else.
-    /// Whether that is in force, after a wait that has an end.
+    /// Lets the Core itself reach the servers of `destinations` and what is `named` as private, and nothing else but the
+    /// remote audit sink. Whether that is in force, after a wait that has an end.
     pub(crate) async fn let_core_reach(
         &self,
         destinations: &[PushDestinationRow],
         named: &[PrivateDestinationRow],
     ) -> bool {
         let (allow, private) = reachable(destinations, named);
+        self.change_reach(|reach| {
+            reach.allow = allow;
+            reach.private = private;
+        })
+        .await
+    }
+
+    /// Lets the Core reach `sink`, the remote audit sink, and none other that was one, beside what else it may. A sink
+    /// that is `named` as private is reached as that; without `named`, what was named last stays. Both come at once, or
+    /// the first record to a sink at home would find the proxy still closed to it.
+    pub(crate) async fn let_core_reach_sink(
+        &self,
+        sink: Option<Destination>,
+        named: Option<&[PrivateDestinationRow]>,
+    ) -> bool {
+        self.change_reach(|reach| {
+            reach.sink = sink;
+            if let Some(named) = named {
+                reach.private = private_of(named);
+            }
+        })
+        .await
+    }
+
+    async fn change_reach(&self, change: impl FnOnce(&mut Reach)) -> bool {
+        self.put_in_reach(change);
+        let mut in_force = self.in_force.clone();
+        // What another has the Core reach meanwhile is waited for too.
+        let is_there = in_force.wait_for(|rules| rules.as_ref() == Some(&*self.rules.borrow()));
+        matches!(timeout(IN_FORCE, is_there).await, Ok(Ok(_)))
+    }
+
+    fn put_in_reach(&self, change: impl FnOnce(&mut Reach)) {
+        // Held until the rules have it, so that no older one comes after.
+        let mut reach = self.reach.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut reach);
+        let (mut allow, private) = (reach.allow.clone(), reach.private.clone());
+        let is_named = |one: &Destination| {
+            let is_that =
+                |named: &PrivateDestination| named.host == one.host && named.port == one.port;
+            private.iter().any(is_that)
+        };
+        // The push destinations were read before what is private now.
+        allow.retain(|one| !is_named(one));
+        let sink = reach.sink.clone();
+        allow.extend(sink.filter(|sink| !is_named(sink) && !reach.allow.contains(sink)));
         self.rules.send_if_modified(|rules| {
             let core = rules.callers.iter_mut().find(|caller| caller.unit == UNIT);
             let Some(core) = core.filter(|core| core.allow != allow || core.private != private)
@@ -147,10 +210,6 @@ impl EgressProxy {
             core.private = private;
             true
         });
-        let wanted = self.rules.borrow().clone();
-        let mut in_force = self.in_force.clone();
-        let is_there = in_force.wait_for(|rules| rules.as_ref() == Some(&wanted));
-        matches!(timeout(IN_FORCE, is_there).await, Ok(Ok(_)))
     }
 }
 
@@ -172,12 +231,16 @@ fn reachable(
             allow.push(public);
         }
     }
+    (allow, private_of(named))
+}
+
+fn private_of(named: &[PrivateDestinationRow]) -> Vec<PrivateDestination> {
     let private = named.iter().map(|one| PrivateDestination {
         host: one.host.clone(),
         port: one.port,
         range: one.range.clone(),
     });
-    (allow, private.collect())
+    private.collect()
 }
 
 /// The rules of a Core that just started: its own socket, from which nothing may be reached yet.
@@ -204,6 +267,7 @@ struct Watched {
     places: Arc<Semaphore>,
     alerts: Arc<Alerts>,
     trail: Trail,
+    stop: Stop,
     bounds: Bounds,
 }
 
@@ -261,6 +325,9 @@ impl Watched {
 
     /// Has the audit log tell of `refusals`, by a proxy that has the rules `given`.
     fn record(&self, refusals: Vec<EgressRefusal>, given: &EgressRules, told: &mut Told) {
+        if self.stop.has_begun() {
+            return;
+        }
         for refusal in refusals {
             let is_caller = given.callers.iter().any(|one| one.unit == refusal.unit);
             let unit = PeerUnit::parse(&refusal.unit).filter(|_| is_caller);
@@ -414,4 +481,4 @@ impl Proxy {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

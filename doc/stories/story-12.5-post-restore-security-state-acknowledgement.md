@@ -31,6 +31,7 @@ So that an older state, or a chain that does not match the remote sink, never go
 **Given** a configured remote sink whose last recorded head hash is absent from the restored chain, or present at a different sequence number
 **When** the restore completes
 **Then** a mismatch is reported to every adult and in `vilicus status`
+**And** the restored instance key opens the records of the copy that the operator brought, as `vilicus audit compare-sink` does (D192)
 
 **AC4 (FR-32)**
 **Given** a restored chain that contains the sink's last head hash at its recorded sequence number

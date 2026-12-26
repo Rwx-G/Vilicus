@@ -148,6 +148,11 @@ fn a_log_has_the_places_it_gave_and_no_other() {
         assert!(!has(&mut log, &places[3]), "with {number}");
     }
     assert!(has(&mut log, &places[1]));
+    // Asked together they are answered as one by one, in their order.
+    let each: Vec<bool> = places.iter().map(|place| has(&mut log, place)).collect();
+    assert_eq!(log.has_each(&KEY, &places).expect("read"), each);
+    assert_eq!(each, [true, true, false, false]);
+    assert_eq!(log.has_each(&KEY, &[]).expect("read"), []);
 }
 
 /// A place on a page that cannot be read is none, and the log takes entries as before.
@@ -167,6 +172,8 @@ fn a_place_on_a_damaged_page_is_none_and_the_log_goes_on() {
     let mut log = reopened(&dir).expect("opened");
     let gone = |place| !log.has(&KEY, place).expect("said");
     assert!(places.iter().any(gone));
+    let each = log.has_each(&KEY, &places).expect("said");
+    assert!(each.contains(&false) && each.contains(&true), "{each:?}");
     assert_eq!(log.append(id(201), b"more").expect("added").sequence, 201);
 }
 

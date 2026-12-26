@@ -174,16 +174,18 @@ fn the_wipe_of_sigterm_leaves_a_kept_key_alone() {
     assert_eq!(kept.with_key(|_| ()), Err(KeyMemoryError::Wiped));
 }
 
-/// N1, Story 6.1 and D176: the Core keeps the MAC keys of the `core.db` rows and of the parameters in audit
-/// entries, the audit writer that of its chain, and neither any other.
+/// N1, Story 6.1, D176 and D192: the Core keeps the MAC keys of the `core.db` rows and of the parameters in audit
+/// entries and the key of the records for the audit sink, the audit writer that of its chain, and neither any other.
 #[test]
-fn only_three_mac_keys_are_kept() {
+fn only_four_keys_are_kept() {
     let instance = InstanceKey::from_key(SymmetricKey::generate().expect("key"), 1);
     let is_kept = |key: &SymmetricKey| key.slot().is_kept;
     let rows = instance.core_rows_key().expect("rows key");
     assert!(is_kept(rows.symmetric(token())));
     let parameters = instance.audit_parameters_key().expect("parameters key");
     assert!(is_kept(parameters.symmetric(token())));
+    let sink = instance.audit_sink_key().expect("sink key");
+    assert!(is_kept(sink.symmetric(token())));
     assert!(!is_kept(instance.symmetric(token())));
     let file = instance.core_metadata_key().expect("file key");
     assert!(!is_kept(file.symmetric(token())));
@@ -626,6 +628,12 @@ fn every_key_operation_is_within_the_scrub() {
     let seal_spooled = canary::take_deepest();
     spool_key.open(place, &spooled).expect("its own");
     let open_spooled = canary::take_deepest();
+    let sink_key = instance_key.audit_sink_key().expect("sink key");
+    let derive_sink_key = canary::take_deepest();
+    let sealed = sink_key.seal(b"clear", b"place").expect("seal");
+    let seal_for_sink = canary::take_deepest();
+    sink_key.open(b"clear", &sealed).expect("its own");
+    let open_of_sink = canary::take_deepest();
     let audit_key = AuditKey::from_key(SymmetricKey::generate().expect("generate"));
     canary::take_deepest();
     let chain_key = audit_key.chain_key().expect("chain key");
@@ -697,6 +705,9 @@ fn every_key_operation_is_within_the_scrub() {
         ("audit spool key", derive_spool_key),
         ("audit spool seal", seal_spooled),
         ("audit spool open", open_spooled),
+        ("audit sink key", derive_sink_key),
+        ("audit sink seal", seal_for_sink),
+        ("audit sink open", open_of_sink),
         ("audit chain key", derive_chain_key),
         ("audit chain link", link_entry),
         ("audit chain verify", verify_entry),

@@ -10,15 +10,6 @@ use vilicus_storage::{PushDestinationRow, WipedText};
 
 use super::{Sent, text};
 
-/// The most read of an answer of the proxy or of a server.
-pub(super) const ANSWER_MAX: usize = 1024;
-
-/// What asks the egress proxy for a tunnel to the server of `destination`.
-pub(super) fn tunnel_request(destination: &PushDestinationRow) -> String {
-    let PushDestinationRow { host, port, .. } = destination;
-    format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n")
-}
-
 /// What publishes `body` to `destination`. Each part of it was checked ([`super::check`]): none ends a line.
 pub(super) fn publish_request(destination: &PushDestinationRow, body: &str) -> WipedText {
     let PushDestinationRow {
@@ -40,32 +31,14 @@ pub(super) fn publish_request(destination: &PushDestinationRow, body: &str) -> W
     WipedText::new([&first, name, token, end, &rest].concat())
 }
 
-/// What an answer to [`publish_request`] says, once its first line is there.
-pub(super) fn sent(answer: &[u8]) -> Option<Sent> {
-    let end = answer.windows(2).position(|two| two == b"\r\n")?;
-    Some(match status(&answer[..end]) {
+/// What the status of an answer to [`publish_request`] says; `None` when none came.
+pub(super) fn sent(status: Option<u16>) -> Sent {
+    match status {
         Some(200..=299) => Sent::Taken,
         Some(300..=499) => Sent::Refused,
         // What is before the server may have lost its answer alone.
         _ => Sent::Unknown,
-    })
-}
-
-/// Whether the proxy opened the tunnel, once its whole answer is there, and how long that answer is.
-pub(super) fn tunnel(answer: &[u8]) -> Option<(bool, usize)> {
-    const END: &[u8] = b"\r\n\r\n";
-    let end = answer.windows(END.len()).position(|four| four == END)?;
-    let line = answer.split(|byte| *byte == b'\r').next();
-    let is_open = matches!(line.and_then(status), Some(200..=299));
-    Some((is_open, end + END.len()))
-}
-
-/// The status in the first line of an answer of HTTP/1.
-fn status(line: &[u8]) -> Option<u16> {
-    let rest = std::str::from_utf8(line).ok()?.strip_prefix("HTTP/1.")?;
-    let status = rest.split(' ').nth(1)?;
-    let is_status = status.len() == 3 && status.bytes().all(|byte| byte.is_ascii_digit());
-    is_status.then(|| status.parse().ok())?
+    }
 }
 
 #[cfg(test)]
@@ -116,36 +89,17 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_read_by_its_status_alone() {
-        for (answer, expected) in [
-            (b"HTTP/1.0 201 Created\r\n".as_slice(), Some(Sent::Taken)),
-            (b"HTTP/1.1 200\r\nX: y\r\n", Some(Sent::Taken)),
-            (b"HTTP/1.1 301 Moved\r\n", Some(Sent::Refused)),
-            (b"HTTP/1.1 403 Forbidden\r\n", Some(Sent::Refused)),
-            (b"HTTP/1.1 502 Bad Gateway\r\n", Some(Sent::Unknown)),
-            (b"HTTP/1.1 +20 OK\r\n", Some(Sent::Unknown)),
-            (b"SSH-2.0 200 x\r\n", Some(Sent::Unknown)),
-            (b"HTTP/1.1 200 OK", None),
-            (b"", None),
+    fn a_push_is_taken_or_refused_by_what_its_server_says_alone() {
+        for (status, expected) in [
+            (Some(200), Sent::Taken),
+            (Some(201), Sent::Taken),
+            (Some(301), Sent::Refused),
+            (Some(403), Sent::Refused),
+            (Some(502), Sent::Unknown),
+            (Some(100), Sent::Unknown),
+            (None, Sent::Unknown),
         ] {
-            let text = String::from_utf8_lossy(answer);
-            assert_eq!(sent(answer), expected, "{text}");
+            assert_eq!(sent(status), expected, "{status:?}");
         }
-    }
-
-    #[test]
-    fn a_tunnel_is_open_once_the_proxy_says_so() {
-        let expected =
-            "CONNECT one.example.org:8443 HTTP/1.1\r\nHost: one.example.org:8443\r\n\r\n";
-        assert_eq!(tunnel_request(&of(None)), expected);
-        let open = b"HTTP/1.1 200 Connection established\r\n\r\n";
-        assert_eq!(tunnel(open), Some((true, open.len())));
-        assert_eq!(
-            tunnel(&[open, b"x".as_slice()].concat()),
-            Some((true, open.len()))
-        );
-        assert_eq!(tunnel(&open[..open.len() - 1]), None);
-        assert_eq!(tunnel(b"HTTP/1.1 403 No\r\n\r\n"), Some((false, 19)));
-        assert_eq!(tunnel(b"200\r\n\r\n"), Some((false, 7)));
     }
 }

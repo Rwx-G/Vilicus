@@ -166,6 +166,8 @@ impl Page {
             (Method::Post, "removePrivateDestination") => {
                 self.post(path, &sample::destination_to_remove())
             }
+            (Method::Post, "setAuditSink") => self.post(path, &sample::sink_to_set()),
+            (Method::Post, "removeAuditSink") => self.post(path, &sample::sink_to_remove()),
             (Method::Post, "testDestination" | "testMemberDestination") => {
                 self.post(path, &sample::push_destination())
             }

@@ -49,6 +49,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DestinationHostRefused
         | ApiError::DestinationPortRefused
         | ApiError::DestinationRangeRefused
+        | ApiError::SinkUrlRefused
         | ApiError::SetupNameRefused
         | ApiError::SetupNameIsAddress
         | ApiError::MemberNameRefused
@@ -73,9 +74,10 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::RegistrationRefused
         | ApiError::InstanceAdminOnly
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
-        ApiError::NotFound | ApiError::StepUpUnknown | ApiError::DestinationUnknown => {
-            StatusCode::NOT_FOUND
-        }
+        ApiError::NotFound
+        | ApiError::StepUpUnknown
+        | ApiError::DestinationUnknown
+        | ApiError::SinkUnknown => StatusCode::NOT_FOUND,
         ApiError::NoInstanceName
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed

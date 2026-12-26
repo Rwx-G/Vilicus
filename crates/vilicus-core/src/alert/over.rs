@@ -15,6 +15,8 @@ pub enum Over {
         /// When the new one ends: each that ends earlier is not used any more.
         before: UtcMillis,
     },
+    /// The remote audit sink takes the records again, or there is another or none.
+    AuditSinkUnreached,
 }
 
 impl Over {
@@ -30,6 +32,10 @@ impl Over {
                 Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { not_after })
                 | Alert::EveryAdult(AdultsAlert::CertificateExpiring { not_after }),
             ) => *not_after < before,
+            (
+                Self::AuditSinkUnreached,
+                Alert::EveryAdult(AdultsAlert::AuditSinkUnreached { .. }),
+            ) => true,
             _ => false,
         }
     }

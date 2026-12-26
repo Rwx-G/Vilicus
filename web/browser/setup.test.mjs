@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS } from "../src/instance.ts";
+import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
 import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
@@ -38,6 +39,7 @@ let held;
 const faults = [];
 /** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
 const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
+const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
 
@@ -138,11 +140,11 @@ async function arrivedAt(topic, count) {
 }
 
 /** What the page of another browser shows first. */
-async function elsewhere(key) {
+async function elsewhere(key, path = "/") {
   const other = await launched.newContext({ locale: language });
   try {
     const where = await other.newPage();
-    await where.goto(`${ORIGIN}/`);
+    await where.goto(`${ORIGIN}${path}`);
     await title(key, where).waitFor();
   } finally {
     await other.close();
@@ -184,6 +186,14 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("setup.server").waitFor();
   await page.getByText(text("setup.command.finish"), { exact: true }).waitFor();
   await shoot("server");
+  // No page of the administrator is there for them before root confirmed that it is theirs (Story 11.6).
+  for (const path of ADMIN_PAGES) {
+    await page.goto(`${ORIGIN}${path}`);
+    await title("setup.server").waitFor();
+    assert.equal(await page.getByRole("textbox").count(), 0, path);
+  }
+  await page.goto(`${ORIGIN}/`);
+  await title("setup.server").waitFor();
   assert.deepEqual(await host({ finish_number: { number: "000000" } }), { refused: "admin.finish_not_begun" });
   assert.equal(await host({ finish_begin: {} }), "done");
   await title("session.signed_out").waitFor(BY_ITSELF);
@@ -255,6 +265,32 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("setup.finished").waitFor();
   await says("setup.second_passkey");
   await shoot("finished");
+
+  // Story 11.6: what an administrator sets later has a page of its own, whoever comes to its address.
+  await page.getByRole("link", { name: text("private.title"), exact: true }).click();
+  await title("private.title").waitFor();
+  await page.waitForFunction((shown) => document.title.startsWith(shown), text("private.title"));
+  await page.getByText(text("private.none"), { exact: true }).waitFor();
+  await shoot("destinations");
+  await page.getByRole("link", { name: text("not_found.home"), exact: true }).click();
+  await title("setup.finished").waitFor();
+  await page.getByRole("link", { name: text("sink.title"), exact: true }).click();
+  await title("sink.title").waitFor();
+  assert.ok(await title("sink.title").evaluate((shown) => shown.matches(":focus")), "a reader starts at the title");
+  await page.getByText(text("sink.none"), { exact: true }).waitFor();
+  await page.getByRole("textbox").fill("https://sink.example.org:8443/a-long-path");
+  await button("sink.set").click();
+  await title("confirm.waiting").waitFor();
+  await button("action.confirm").click();
+  await title("confirm.done").waitFor();
+  await button("sink.back").click();
+  await page.getByText("sink.example.org", { exact: true }).waitFor();
+  await shoot("audit-sink");
+  await page.reload();
+  await page.getByText("sink.example.org", { exact: true }).waitFor();
+  await elsewhere("device.not_paired", "/audit-sink");
+  await page.goto(`${ORIGIN}/`);
+  await title("setup.finished").waitFor();
 
   // AC7: another destination is confirmed with the passkey first, and takes the place once its test arrived.
   await button("alerts.change").click();
@@ -439,7 +475,9 @@ test(`Story 9.1: the administrator becomes the first member too, in ${browser?.n
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
 async function enrollFirstMember() {
   await page.evaluate(withAnotherTab);
-  const [ofAdministration] = await held.passkeys();
+  const [{ credentialId }] = await held.passkeys();
+  // With the count of its signatures as it is now.
+  const ofAdministration = async () => (await held.passkeys()).find((passkey) => passkey.credentialId === credentialId);
   const other = language === "fr" ? "en" : "fr";
   const said = (key, ...given) => textIn(other, key, ...given);
   const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
@@ -476,7 +514,7 @@ async function enrollFirstMember() {
       await button("enroll.make").click();
       await says("device.no_storage.explanation");
       // The authenticator of Chrome has room for three.
-      await held.holds(ofAdministration);
+      await held.holds(await ofAdministration());
     }
     await button("enroll.make").click();
     // AC6: the page is in the language of the member from the first thing it says to them.
@@ -491,11 +529,11 @@ async function enrollFirstMember() {
   // The administration is first, as nobody said that there is a member, and the other button is no dead end.
   await page.getByText(text("sign_in.unsettled"), { exact: true }).waitFor();
   await shoot("enroll-left");
-  const isNew = ({ credentialId }) => credentialId !== ofAdministration.credentialId;
-  await held.holds((await held.passkeys()).find(isNew));
+  const administrates = await ofAdministration();
+  await held.holds((await held.passkeys()).find((passkey) => passkey.credentialId !== credentialId));
   await button("action.sign_in").click();
   await title("device.not_paired").waitFor();
-  await held.holds(ofAdministration);
+  await held.holds(administrates);
   await button("action.administer").click();
   await title("setup.finished").waitFor();
   // The Core said that there is no member, so their key goes. That of a member whom another tab enrolled since stays.
@@ -586,7 +624,7 @@ async function enrollFirstMember() {
   await shoot("two-accounts");
   const passkeys = await held.passkeys();
   assert.equal(passkeys.length, 2);
-  const isOfAdministration = ({ credentialId }) => credentialId === ofAdministration.credentialId;
+  const isOfAdministration = (passkey) => passkey.credentialId === credentialId;
   const ofMember = passkeys.find((one) => !isOfAdministration(one));
   await held.holds(ofMember);
   await button("action.administer").click();

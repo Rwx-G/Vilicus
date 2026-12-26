@@ -291,6 +291,13 @@ impl Material {
         testing::with_key(&key, |bytes| *bytes).map_err(other)
     }
 
+    /// The key of the records for the audit sink the instance key of [`INSTANCE`] derives.
+    pub fn sink_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
+        let instance = InstanceKey::from_credential(&credential_path(path), 1).map_err(other)?;
+        let key = instance.audit_sink_key().map_err(other)?;
+        testing::with_key(&key, |bytes| *bytes).map_err(other)
+    }
+
     /// The key of the audit log's chain that [`INSTANCE`], read as the audit key, derives.
     pub fn chain_key(&self, path: &Path) -> io::Result<[u8; SECRET_LEN]> {
         let audit = AuditKey::from_credential(&credential_path(path)).map_err(other)?;

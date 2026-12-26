@@ -3,6 +3,7 @@
 first member (Story 9.1), whose browser has a DIRECTORY of its own.
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
+  front CHAIN KEY PORT TO    a web server on PORT with that certificate, which passes what it gets on to TO of its own host
   group                      reads what a terminal showed, and prints the group of the code that was asked for last
   DIRECTORY BASE AUTHORITY STEP...
                              one step of the browser that keeps what it has in DIRECTORY, at the origin BASE, whose
@@ -12,8 +13,8 @@ first member (Story 9.1), whose browser has a DIRECTORY of its own.
   passkey                    makes the passkey and the key of the browser
   recover                    reads what a terminal showed, brings the token on it and makes another passkey; prints an
                              empty line, for the Enter that the terminal waits for
-  enroll FROM JSON           begins the enrollment of the member JSON in the session of the administrator, whose browser is
-                             that of the directory FROM, and makes the passkey and the key of the member in this one
+  enroll FROM JSON           has the administrator, whose browser is that of the directory FROM, confirm the enrollment of
+                             the member JSON, and makes the passkey and the key of the member in this one
   sign-in                    signs in with both
   number                     signs in, and prints the number the page then shows alone
   signed METHOD PATH [JSON]  a request of the session
@@ -70,6 +71,33 @@ def network(zone: str, chain: str, key: str) -> None:
     server.socket = context.wrap_socket(server.socket, server_side=True)
     print("listening 443", flush=True)
     server.serve_forever()
+
+
+def carry(source: socket.socket, sink: socket.socket) -> None:
+    """Passes on what comes, until it ends or whoever it is for is gone."""
+    try:
+        while part := source.recv(1 << 16):
+            sink.sendall(part)
+        sink.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+def front(chain: str, key: str, port: str, to: str) -> None:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(chain, key)
+    listener = context.wrap_socket(socket.create_server(("0.0.0.0", int(port))), server_side=True)
+    print(f"listening {port}", flush=True)
+    while True:
+        try:
+            client, _ = listener.accept()
+        except OSError:
+            continue  # It spoke no TLS.
+        with client, socket.create_connection(("127.0.0.1", int(to)), PATIENCE) as behind:
+            asking = threading.Thread(target=carry, args=(client, behind), daemon=True)
+            asking.start()
+            carry(behind, client)
 
 
 def group_asked_for(shown: str) -> str:
@@ -207,6 +235,12 @@ class Browser:
         status, asked = administrator.signed("POST", "/api/v1/enrollment", member)
         if status != 200:
             return status, asked
+        status, answer = administrator.confirm(json.dumps(asked))
+        if status != 200:
+            return status, answer
+        status, asked = administrator.signed("POST", "/api/v1/enrollment/passkey/begin")
+        if status != 200:
+            return status, asked
         status, answer = administrator.signed("POST", "/api/v1/enrollment/passkey", json.dumps(self.made(asked)))
         if status == 200:
             self.keep(session=answer["session"], counter=0, cookies=administrator.kept["cookies"])
@@ -276,6 +310,8 @@ def main() -> None:
     match sys.argv[1:]:
         case ["network", zone, chain, key]:
             network(zone, chain, key)
+        case ["front", chain, key, port, to]:
+            front(chain, key, port, to)
         case ["group"]:
             print(group_asked_for(sys.stdin.read()))
         case [directory, base, authority, "number"]:

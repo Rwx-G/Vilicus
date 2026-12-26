@@ -1339,7 +1339,9 @@ impl Access {
             Ok(Kept::Added) => {}
             Ok(Kept::Recovered(now)) => {
                 *known = *now;
-                self.state().redemption.done();
+                if let Some((By::Recovery(session), _)) = first.as_deref() {
+                    self.state().redemption.recovered(*session);
+                }
             }
             Ok(Kept::KnownBefore) => return Err(refused(Refusal::KnownCredential)),
             Err(over) => return Err(Failed::new(over)),

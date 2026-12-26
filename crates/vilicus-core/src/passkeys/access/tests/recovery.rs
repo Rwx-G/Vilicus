@@ -4,6 +4,7 @@ use vilicus_crypto::NewAdminCode;
 use vilicus_proto::admin::{AdminTokenState, AdministratorStatus, OpenStep, WrongCodes};
 use vilicus_proto::client::RecoveryStep;
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::session::SESSION_SECRET_LEN;
 use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
 
 use super::finishing::{Made, alone};
@@ -600,6 +601,40 @@ fn an_administrator_comes_back_under_the_name_there_is_now() {
     administrator
         .try_login_with(&browser.0, &browser.1)
         .expect("signed in");
+}
+
+/// A browser that had no answer sends the same again, and is told what became of it: until root has another token made.
+#[test]
+fn a_browser_that_had_no_answer_is_told_what_became_of_its_passkey() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-no-answer");
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (made, (soft, device)) = administrator.make(&held, 2).expect("begun");
+    administrator.send(&held, made.clone()).expect("stored");
+    administrator
+        .send(&held, made.clone())
+        .expect("told so again");
+    assert_eq!(administrator.told(), 1);
+    // It is no other browser's, and gives this one nothing more.
+    let ended = Err(ApiError::SetupSessionEnded);
+    let other = SessionSecret::from_bytes([7; SESSION_SECRET_LEN]);
+    assert_eq!(administrator.send(&other, made.clone()), ended);
+    assert_eq!(administrator.make(&held, 3).map(drop), ended);
+    administrator
+        .try_login_with(&soft, &device)
+        .expect("signed in");
+
+    // Nothing says that of a passkey that was not stored: root has another token made first.
+    let next = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (lost, _) = administrator.make(&next, 4).expect("begun");
+    administrator.token(&code);
+    assert_eq!(administrator.send(&next, lost), ended);
+    assert_eq!(administrator.send(&held, made), ended);
+    assert_eq!(administrator.told(), 1);
 }
 
 /// What the Core answers who confirms the replacement of their code in the session `secret`.

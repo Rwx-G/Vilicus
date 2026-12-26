@@ -236,18 +236,24 @@ impl Access {
     }
 
     /// Stores what the browser that shows `secret` made, in the place of what the administrator had. It goes on to its
-    /// end when whoever asked is gone.
+    /// end when whoever asked is gone. A browser that had no answer sends the same again: it is told that it is done if it
+    /// is, until root has another token made or the Core ends.
     pub(crate) async fn finish_recovery(
         &self,
         secret: &SessionSecret,
         made: NewAdministrator,
     ) -> Result<RecoveryStep, ApiError> {
         let session = SetupSession::of(secret);
-        if !self.has_recovery(session) {
-            return Err(ApiError::SetupSessionEnded);
+        let finished = if self.has_recovery(session) {
+            self.finish_with(By::Recovery(session), made).await
+        } else {
+            Err(ApiError::SetupSessionEnded)
+        };
+        // Looked at last: the one before may have been under way.
+        match finished {
+            Err(refused) if !self.state().redemption.has_recovered(session) => Err(refused),
+            _ => Ok(RecoveryStep::Recovered),
         }
-        let finished = self.finish_with(By::Recovery(session), made);
-        finished.await.map(|()| RecoveryStep::Recovered)
     }
 
     /// Ends all that the administrator `member` had open, with what waits in it, and what was shown to finish their

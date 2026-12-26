@@ -16,9 +16,10 @@ use std::fmt::Write as _;
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, CertificateFinding,
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EntryState, FINISH_COMMAND, FileHealth, GatewayHealth, InstanceHealth, KeptHealth, LogEnd,
-    MemberHealth, OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus, SinkDifference,
-    SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState, shown_at_terminal,
+    EntryState, FINISH_COMMAND, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
+    LogEnd, MemberHealth, OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus,
+    SinkDifference, SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState,
+    shown_at_terminal,
 };
 
 use super::host::{Failure, Host};
@@ -268,6 +269,9 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
     files(&health.files, report);
     if let Some(kept) = &health.kept {
         members(&kept.members, health.entry, report);
+    }
+    if let Some(first_member) = health.first_member {
+        no_member(first_member, report);
     }
     if let Some(setup) = &health.setup {
         setup_problem(setup, report);
@@ -721,7 +725,7 @@ fn files(files: &[FileHealth], report: &mut Report) {
 }
 
 fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
-    // Until the instance has members there is nothing to tell.
+    // That there is none is told by itself.
     if members.is_empty() {
         return;
     }
@@ -748,7 +752,7 @@ fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
         };
         let _ = writeln!(
             lines,
-            "  {} members: {} unlocked, {} locked; {} suspended. Their names are left out, since this command is {why}.",
+            "  {} in all: {} unlocked, {} locked; {} suspended. Their names are left out, since this command is {why}.",
             members.len(),
             count(|one| one.is_unlocked),
             count(|one| !one.is_unlocked),
@@ -756,6 +760,27 @@ fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
         );
     }
     report.section("Members", &lines);
+}
+
+/// Why the instance has no member.
+fn no_member(why: FirstMember, report: &mut Report) {
+    match why {
+        FirstMember::Due => report.needs(
+            "There is no member yet: the administrator enrolls the first one in the browser. An enrollment that was left \
+             before its end left nothing behind, and begins anew.",
+        ),
+        FirstMember::Unsettled => report.needs_first(
+            "THE FIRST MEMBER MAY NOT BE ENROLLED: the Core was cut short as it stored them, and wrappers.db cannot be \
+             read to say whether it has their keys. Once it can, `sudo systemctl restart vilicus.target` settles it: they \
+             are a member, or the enrollment begins anew. The recovery secret they wrote down is to be kept until then.",
+        ),
+        FirstMember::OtherHousehold => report.needs_first(
+            "THE FILES HAVE A HOUSEHOLD THAT core.db DOES NOT KNOW: core.db is older than wrappers.db, or the files are of \
+             two instances. Nobody can sign in as a member, and nobody can be enrolled. Nothing was lost. Stop \
+             vilicus.target, put back all files of one backup together, and start it again.",
+        ),
+    }
+    report.section("Members", "  core.db has none.\n");
 }
 
 /// What root has to see to of the setup. That it was not begun is nothing of the kind: nobody uses the instance yet.

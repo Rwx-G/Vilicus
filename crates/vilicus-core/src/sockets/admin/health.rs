@@ -17,11 +17,11 @@ use vilicus_proto::admin::{AdminRequest, SetupStatus, TokenStatus};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::health::{
     ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, EntryState, FileHealth,
-    InstanceHealth, KeptHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached,
-    WrappersState,
+    FirstMember, InstanceHealth, KeptHealth, MemberHealth, PartitionKind, SinkHealth,
+    SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_storage::{AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables};
-use vilicus_types::{AvailabilityState, ClientFacingError as _, Partition, UtcMillis};
+use vilicus_types::{AvailabilityState, ClientFacingError as _, Id, Partition, UtcMillis};
 
 use super::{AdminRefused, AdminService, told};
 use crate::audit::{Audited, Event, Kept, Standing, watch};
@@ -53,6 +53,7 @@ struct Looked {
     /// `None` when it is not open.
     core_db: Option<CoreDbState>,
     setup: Option<SetupStatus>,
+    first_member: Option<FirstMember>,
     kept: Option<KeptHealth>,
     wrappers: Option<WrappersState>,
 }
@@ -97,6 +98,7 @@ impl AdminService {
             log_end: self.trail.log_end(),
             gateway: self.names.setup.health(std::time::Instant::now(), now),
             setup: looked.setup,
+            first_member: looked.first_member,
             kept: looked.kept,
             egress: self.parts.proxy.get().map(|proxy| proxy.now()),
             files: files.map_or_else(Vec::new, not_serving),
@@ -117,8 +119,14 @@ impl AdminService {
         let wrappers = tokio::spawn(async move { service.look_at_wrappers().await });
         let mut looked = Looked::default();
         if let Some(core_db) = core_db {
-            let kept = timeout_at(until, core_db.health(self.started.elapsed())).await;
+            let household = self.names.access.household().clone();
+            let is_unlocked = move |member| household.left(member).is_some();
+            let kept = core_db.health(self.started.elapsed(), is_unlocked);
+            let kept = timeout_at(until, kept).await;
             let setup = timeout_at(until, self.setup_status()).await;
+            // It fails with `wrappers.db`, which is told by itself.
+            let first_member = timeout_at(until, self.names.access.first_member()).await;
+            looked.first_member = first_member.ok().and_then(Result::ok).flatten();
             // It is no fault of the file when the jobs before these took the time.
             let is_late = matches!(kept, Err(_) | Ok(Err(CoreDbError::Busy)))
                 || matches!(setup, Err(_) | Ok(Err(AdminRefused::Busy)));
@@ -237,11 +245,12 @@ fn counter_findings(
     Ok(found.collect())
 }
 
-/// What `core.db` says of the instance at `now`, to a Core that runs for `running`.
+/// What `core.db` says of the instance at `now`, to a Core that runs for `running` and knows who `is_unlocked`.
 pub(crate) fn kept(
     tables: &CoreTables<'_>,
     now: UtcMillis,
     running: Duration,
+    is_unlocked: &dyn Fn(Id) -> bool,
 ) -> vilicus_storage::Result<KeptHealth> {
     let losses = tables.audit_losses()?;
     let watch = tables.audit_watch()?;
@@ -251,6 +260,14 @@ pub(crate) fn kept(
         failing_since: row.failing_since.map(|since| since.wall),
         is_told: row.is_told,
     });
+    let members = tables.members()?;
+    let name_of = |recipient| match recipient {
+        AlertRecipient::Member(id) => {
+            let row = members.iter().find(|row| row.id == id);
+            row.map(|row| row.name.clone())
+        }
+        AlertRecipient::InstanceAdmin => None,
+    };
     let administrator = tables.administrator()?;
     let has_had_destination = administrator.is_some_and(|one| one.destination_at.is_some());
     let unreached = push::reached(tables, now)?.into_iter().filter_map(|one| {
@@ -264,8 +281,7 @@ pub(crate) fn kept(
         };
         Some(Unreached {
             is_instance_admin,
-            // `core.db` has no name of a member before Epic 9.
-            name: None,
+            name: name_of(one.recipient),
             since,
         })
     });
@@ -284,8 +300,15 @@ pub(crate) fn kept(
         not_as_sent: tables.audit_difference()?.map(told),
         audit_sink,
         unreached: unreached.collect(),
-        // There are none before Epic 9.
-        members: Vec::new(),
+        members: members
+            .iter()
+            .map(|row| MemberHealth {
+                name: Some(row.name.clone()),
+                is_unlocked: is_unlocked(row.id),
+                // Nobody can be before Story 9.10.
+                is_suspended: false,
+            })
+            .collect(),
     })
 }
 

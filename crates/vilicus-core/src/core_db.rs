@@ -1707,13 +1707,17 @@ impl CoreDb {
         .await
     }
 
-    /// What there is to say of the instance to `vilicus status`.
-    pub(crate) async fn health(&self, running: Duration) -> Result<KeptHealth, CoreDbError> {
+    /// What there is to say of the instance to `vilicus status`, by a Core that runs for `running`.
+    pub(crate) async fn health(
+        &self,
+        running: Duration,
+        is_unlocked: impl Fn(Id) -> bool + Send + 'static,
+    ) -> Result<KeptHealth, CoreDbError> {
         self.run(move |keeper| {
             let now = keeper.clocks.read().wall;
             Ok(keeper
                 .store
-                .transaction(|tables| health::kept(tables, now, running))?)
+                .transaction(|tables| health::kept(tables, now, running, &is_unlocked))?)
         })
         .await
     }

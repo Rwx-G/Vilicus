@@ -896,7 +896,9 @@ fn the_wrapper_counter_is_intended_then_confirmed() {
     expected.push(AdultsAlert::CoreDbBehind.into());
     assert_eq!((copy(), adults()), (Some(9), expected.clone()));
     // Story 11.1: `vilicus status` has both, beside the queue.
-    let health = core.wait(core.db.health(Duration::ZERO)).expect("read");
+    let health = core
+        .wait(core.db.health(Duration::ZERO, |_| false))
+        .expect("read");
     let found = health.counter_findings.iter().map(|one| one.finding);
     let both = [CounterFinding::CoreDbBehind, CounterFinding::WriteMissing];
     assert_eq!(found.collect::<Vec<_>>(), both);

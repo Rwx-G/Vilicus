@@ -219,8 +219,8 @@ groups_of_it() {
 }
 typed=$(groups_of_it)
 gets "it was written down" 200 '"kind":"first_member"' signed POST /api/v1/admin/setup/backup-secret/confirm "{\"groups\":[$typed]}"
-root_runs "vilicus status" 0 status
-shows "There is nothing to see to."
+root_runs "vilicus status" 5 status
+shows "There is no member yet"
 shows "This instance is set up"
 shows "last used to sign in"
 is "the secret is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret" || true)" 0
@@ -282,7 +282,8 @@ gets "a test goes where they are alerted" 200 typed signed POST /api/v1/admin/de
 wait_for "the second test" has_tests 2
 reference=$(last_reference)
 gets "it still reaches them" 200 '"kind":"first_member"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
+shows "There is no member yet"
 shows "This instance is set up."
 printf '%s\n' "$former" "$spent" "$kept" "$token" >"$work/secrets"
 # Which programs wrote one of them. sudo writes the arguments it is given, and the search above gave it a code.
@@ -334,9 +335,15 @@ gets "the administrator signs in" 200 '"kind":"first_member"' sign-in
 sudo find "$work/member" -type f -delete
 enrolls 2
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status, for a script" 0 status
+shows "There is nothing to see to."
+shows "1 in all: 1 unlocked, 0 locked"
+is "it has no name" "$(echo "$shown" | grep -c Ella || true)" 0
+status_at_a_terminal "vilicus status, at a terminal" 0
+shows "  Ella: unlocked"
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
+wait_for "the member is locked" is_pending "1 in all: 0 unlocked, 1 locked"
 gets "the member signs in after a crash" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
 browser=("${of_administration[@]}")

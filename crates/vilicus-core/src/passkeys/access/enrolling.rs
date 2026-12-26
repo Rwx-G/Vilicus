@@ -39,6 +39,7 @@ use vilicus_proto::client::{
     NewPasskey, NewPassphrase, PushDestination, PushServer, RetypedGroups, SessionState,
     ShownSecret, TypedReference, normalized,
 };
+use vilicus_proto::health::FirstMember;
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_storage::{
@@ -491,6 +492,26 @@ impl Access {
             true => Err(ApiError::OtherHousehold),
             false => Ok(()),
         }
+    }
+
+    /// Why there is no member, for whoever asks at the host. It enrolls nobody, and alerts nobody.
+    pub(crate) async fn first_member(&self) -> Result<Option<FirstMember>, ApiError> {
+        // An enrollment that is being stored holds this until it is.
+        let known = self.known().await?;
+        if !known.members.is_empty() {
+            return Ok(None);
+        }
+        if known.is_unsettled {
+            return Ok(Some(FirstMember::Unsettled));
+        }
+        let own = known.administrator.as_ref();
+        let is_due = own.is_some_and(|own| open_step(own).is_none());
+        drop(known);
+        // Looked at now, as for whoever begins an enrollment.
+        if self.has_other_household().await? {
+            return Ok(Some(FirstMember::OtherHousehold));
+        }
+        Ok(is_due.then_some(FirstMember::Due))
     }
 
     /// Whether the data directory has a household. It is asked while `core.db` has no member.

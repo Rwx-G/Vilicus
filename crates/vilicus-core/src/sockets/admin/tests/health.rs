@@ -216,7 +216,7 @@ fn what_waits_in_core_db_is_told() {
         store
             .transaction(|tables| {
                 work(tables)?;
-                kept(tables, after(noon(), 0), Duration::ZERO)
+                kept(tables, after(noon(), 0), Duration::ZERO, &|_| false)
             })
             .expect("read")
     };
@@ -396,7 +396,7 @@ fn a_chain_that_was_never_checked_is_told_after_a_while() {
         store
             .transaction(|tables| {
                 work(tables)?;
-                kept(tables, noon(), running)
+                kept(tables, noon(), running, &|_| false)
             })
             .expect("read")
             .is_first_check_late
@@ -440,7 +440,7 @@ fn a_member_without_a_destination_is_told_after_a_day() {
     assert!(kept_one.expect("kept"));
     let mut unreached = |hours: i64| {
         let now = after(since, hours * HOUR_MILLIS);
-        let read = store.transaction(|tables| kept(tables, now, Duration::ZERO));
+        let read = store.transaction(|tables| kept(tables, now, Duration::ZERO, &|_| false));
         read.expect("read").unreached
     };
     assert_eq!(unreached(23), []);

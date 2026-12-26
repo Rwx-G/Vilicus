@@ -25,8 +25,8 @@ pub use vilicus_proto::client::{CertificateFinding, ReadyCertificate, RetypedGro
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, GatewayHealth, InstanceHealth, KeptHealth, LogEnd,
-    MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
+    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;

@@ -21,9 +21,11 @@ use crate::keys::Wrappers;
 use crate::member_keys::found_household;
 use crate::passkeys::access::enrolling::{NAME_MAX_CHARS, fresh_wrappers};
 use crate::push::tests::at_once;
+use crate::sockets::admin::AdminService;
 use crate::suspension;
-use vilicus_proto::admin::OpenStep;
+use vilicus_proto::admin::{AdminReply, AdminRequest, OpenStep};
 use vilicus_proto::client::sample::push_destination;
+use vilicus_proto::health::{FirstMember, InstanceHealth};
 use vilicus_types::{ENROLLMENT_LIFETIME, PASSPHRASE_MAX_COMBINING_RUN};
 
 const PASSPHRASE: &str = "quartz umbrella ninety lantern";
@@ -95,6 +97,18 @@ impl Wizard {
         );
         self.core()
             .wait(NameSetup::new(bootstrap, access, Arc::default()).begin());
+    }
+
+    /// What `vilicus status` gets of the Core.
+    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+        let core = self.core();
+        let bootstrap = self.made.first.bootstrap.clone();
+        let names = NameSetup::new(bootstrap, core.access.clone(), Arc::default());
+        let service = AdminService::new(Arc::clone(&core.core_db), core.trail.clone(), names);
+        match core.wait(service.answer(AdminRequest::Health { is_at_terminal })) {
+            Ok(AdminReply::Health(health)) => *health,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn begin(&self, admin: &SessionSecret, new: NewMember) -> Result<RegistrationPrompt, ApiError> {
@@ -735,6 +749,9 @@ fn keys_that_cannot_be_read_settle_nothing() {
     assert_eq!(wizard.setup_of(&admin), None);
     assert!(wizard.members().is_empty());
     assert!(wizard.read(|tables| Ok(tables.enrollment_intent()?.is_some())));
+    // Root is told that this is open, and why.
+    let status = wizard.status(true);
+    assert_eq!(status.first_member, Some(FirstMember::Unsettled));
     // Nor is their browser told that nobody has its key, and one that nobody has is told the same.
     let refused = wizard.login(&ella).map(drop);
     assert_eq!(refused, Err(ApiError::StorageUnavailable));
@@ -749,6 +766,7 @@ fn keys_that_cannot_be_read_settle_nothing() {
     // It is looked at again as somebody is to be enrolled, and they are there.
     let refused = wizard.begin(&admin, ella_by_name()).map(drop);
     assert_eq!(refused, Err(ApiError::NotFound));
+    assert_eq!(wizard.status(true).first_member, None);
     wizard.login(&ella).expect("signed in");
     wizard.has_all_of(&ella);
 }
@@ -1205,6 +1223,14 @@ fn an_older_core_db_enrolls_nobody_beside_the_household() {
     assert_eq!(refused, Err(ApiError::OtherHousehold));
     assert_eq!(told_of_another(&wizard), 0);
 
+    // Root is told at once, and once the files are apart again that the step is open.
+    let other = Some(FirstMember::OtherHousehold);
+    assert_eq!(wizard.status(false).first_member, other);
+    std::fs::rename(&path, path.with_extension("apart")).expect("moved");
+    let status = wizard.status(false);
+    assert_eq!(status.first_member, Some(FirstMember::Due));
+    std::fs::rename(path.with_extension("apart"), &path).expect("moved");
+
     // It is there as the Core starts. Nobody has to ask.
     wizard.crash();
     wizard.starts();
@@ -1385,6 +1411,63 @@ fn the_session_of_an_enrollment_does_nothing_else() {
             &"finishEnrollment"
         ]
     );
+}
+
+/// Story 11.1, AC2 and AC4: each member with their name, whether they are unlocked and whether their alerts leave, at a
+/// terminal, and all of it but the names elsewhere. An enrollment that was left is an open step.
+#[test]
+fn root_reads_who_the_members_are() {
+    let _alone = alone();
+    // Before their step nobody waits for them.
+    let early = Made::new("enroll-status-early");
+    let core = early.core();
+    assert_eq!(core.wait(core.access.first_member()), Ok(None));
+    let wizard = Wizard::new("enroll-status");
+    let ella = wizard.nearly(2);
+    let status = wizard.status(true);
+    assert_eq!(status.first_member, Some(FirstMember::Due));
+    assert_eq!(status.kept.expect("read").members, []);
+    wizard
+        .finish(&ella, &wizard.made.reference())
+        .expect("enrolled");
+    let noah = new_id();
+    let failing_since = at_once(noon());
+    wizard.read(move |tables| {
+        let mut second = tables.members()?.remove(0);
+        (second.id, second.name) = (noah, "Noah".to_owned());
+        assert!(tables.insert_member(&second)?);
+        let rows = tables.push_destinations()?.into_iter();
+        let own = AlertRecipient::Member(ella.member);
+        for row in rows.filter(|row| row.recipient == own) {
+            tables.set_push_destination(&PushDestinationRow {
+                failing_since: Some(failing_since),
+                ..row
+            })?;
+        }
+        Ok(())
+    });
+    let told = |is_at_terminal| {
+        let status = wizard.status(is_at_terminal);
+        assert_eq!(status.first_member, None);
+        let kept = status.kept.expect("read");
+        let members = kept.members.into_iter();
+        let members = members.map(|one| (one.name, one.is_unlocked));
+        let unreached = kept.unreached.into_iter();
+        let unreached = unreached.map(|one| (one.name, one.is_instance_admin, one.since));
+        (members.collect::<Vec<_>>(), unreached.collect::<Vec<_>>())
+    };
+    let named = |name: &str| Some(name.to_owned());
+    let since = Some(failing_since.wall);
+    let (members, unreached) = told(true);
+    assert_eq!(members, [(named("Ella"), true), (named("Noah"), false)]);
+    assert_eq!(unreached, [(named("Ella"), false, since)]);
+    let (members, unreached) = told(false);
+    assert_eq!(members, [(None, true), (None, false)]);
+    assert_eq!(unreached, [(None, false, since)]);
+    // Their time is over.
+    wizard.core().clocks.pass(UNLOCK_WINDOW_DEFAULT);
+    let (members, _) = told(true);
+    assert_eq!(members, [(named("Ella"), false), (named("Noah"), false)]);
 }
 
 /// The partition of a member stays open when their session ends, and until its time is over (D113).

@@ -70,6 +70,8 @@ pub struct InstanceHealth {
     pub gateway: GatewayHealth,
     /// Where the setup stands.
     pub setup: Option<SetupStatus>,
+    /// Why there is no member; `None` when there is one, when the setup did not come so far, or when it is not known.
+    pub first_member: Option<FirstMember>,
     /// What `core.db` has.
     pub kept: Option<KeptHealth>,
     /// How the egress proxy answers the checks of the Core; `None` when it has none to watch.
@@ -95,6 +97,9 @@ impl Wire for InstanceHealth {
         if let Some(setup) = &self.setup {
             fields.push(("setup", setup.to_cbor()));
         }
+        if let Some(first_member) = &self.first_member {
+            fields.push(("first_member", first_member.to_cbor()));
+        }
         if let Some(kept) = &self.kept {
             fields.push(("kept", kept.to_cbor()));
         }
@@ -115,6 +120,7 @@ impl Wire for InstanceHealth {
             log_end: fields.required("log_end")?,
             gateway: fields.required("gateway")?,
             setup: fields.optional("setup")?,
+            first_member: fields.optional("first_member")?,
             kept: fields.optional("kept")?,
             egress: fields.optional("egress")?,
             files: fields.required("files")?,
@@ -167,6 +173,19 @@ words! {
         Older => "older",
         /// The host gives nothing of it.
         Unreadable => "unreadable",
+    }
+}
+
+words! {
+    /// Why an instance has no member.
+    FirstMember {
+        /// Their enrollment is the next step of the setup. One that was left before its last step left nothing behind.
+        Due => "due",
+        /// Their enrollment was cut as their keys were written, and `wrappers.db` cannot be read to say whether it has
+        /// them.
+        Unsettled => "unsettled",
+        /// The files have a household that `core.db` does not know.
+        OtherHousehold => "other_household",
     }
 }
 
@@ -741,6 +760,7 @@ pub(crate) mod tests {
                 }),
             },
             setup: Some(SetupStatus::Closed),
+            first_member: None,
             kept: Some(kept()),
             egress: Some(EgressHealth {
                 failed: 3,
@@ -783,6 +803,12 @@ pub(crate) mod tests {
         for wrappers in WrappersState::ALL {
             round_trips(&InstanceHealth {
                 wrappers: Some(*wrappers),
+                ..full()
+            });
+        }
+        for first_member in FirstMember::ALL {
+            round_trips(&InstanceHealth {
+                first_member: Some(*first_member),
                 ..full()
             });
         }

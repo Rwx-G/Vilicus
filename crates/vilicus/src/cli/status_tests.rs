@@ -113,6 +113,7 @@ fn well() -> InstanceHealth {
             certificate: Some(good(false)),
         },
         setup: Some(SetupStatus::Done(administrator(None))),
+        first_member: None,
         kept: Some(KeptHealth {
             suspension: None,
             is_log_cut: false,
@@ -373,6 +374,18 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         (
             kept_but(|on| on.audit_sink = Some(sink(Some(at(6)), true))),
             "The remote audit sink takes no records since <6>",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::Due)),
+            "the administrator enrolls the first one in the browser",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::Unsettled)),
+            "`sudo systemctl restart vilicus.target` settles it",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::OtherHousehold)),
+            "put back all files of one backup together",
         ),
         (
             but(|on| on.setup = Some(SetupStatus::Closed)),
@@ -790,7 +803,7 @@ fn the_members_are_named_at_a_terminal_alone() {
         "{said}"
     );
     let (said, _) = kept_but(|on| on.members = members([None, None]));
-    let counts = "2 members: 1 unlocked, 1 locked; 1 suspended. Their names are left out";
+    let counts = "2 in all: 1 unlocked, 1 locked; 1 suspended. Their names are left out";
     assert!(said.contains(counts), "{said}");
     // AC4: so is who the alerts do not reach.
     let unreached = |name: Option<&str>| {

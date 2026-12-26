@@ -24,7 +24,9 @@ use std::time::Duration;
 use vilicus_crypto::{CryptoError, os_random, sha256};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::signed::SESSION_ID_LEN;
-use vilicus_types::{Id, SESSION_IDLE, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN};
+use vilicus_types::{
+    ENROLLMENT_LIFETIME, Id, SESSION_IDLE, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN,
+};
 
 use super::ceremony::{Passkey, SignIn, Stored};
 use super::device::{Bound, Device};
@@ -32,10 +34,6 @@ use super::device::{Bound, Device};
 /// The most sessions of one member. The one used longest ago ends for another. `[ASSUMPTION]`: a member has fewer
 /// browsers.
 pub(super) const SESSIONS_OF_ONE_MEMBER: usize = 16;
-
-/// The longest an enrollment lasts (Story 9.1). `[ASSUMPTION]`: it is done in a few minutes, by somebody who has paper
-/// and a phone at hand, and finds an application for it at worst.
-pub(super) const ENROLLMENT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 /// The domain of the handle, which the digest starts with (D124).
 const HANDLE_DOMAIN: &[u8] = b"vilicus/v1/session-handle";

@@ -555,6 +555,9 @@ pub enum InstanceAdminAlert {
         /// The member.
         member: Id,
     },
+    /// The keys in `wrappers.db`, or files of a household beside it, are of a household that `core.db` does not know, as after a
+    /// restore that put back one of them alone. Nobody signs in as a member, and nobody is enrolled beside it.
+    HouseholdUnknown,
     /// More was to be told to somebody than the cap on their notifications allows: the next one tells of what
     /// waits (I11). Each alert is in the queue all the same. Raised once in a while for each recipient.
     NotificationsHeld {
@@ -860,12 +863,23 @@ impl fmt::Display for InstanceAdminAlert {
                  the Core and of vilicus-gateway-directory.service, then restart vilicus.target",
             ),
             Self::MemberEnrolled { member } => {
-                write!(formatter, "member {member} was enrolled")
+                write!(
+                    formatter,
+                    "member {member} was enrolled by the administrator, and is the first of the household. This \
+                     cannot be undone. If it was not you, somebody has your session and your passkey: nothing that \
+                     this household gets is yours alone. Stop vilicus.target, take back your passkey, and set the \
+                     instance up again from an empty data directory"
+                )
             }
             Self::CertificateExpiring { not_after } => write!(
                 formatter,
                 "the certificate of the instance ends at {not_after}, and browsers refuse the instance after it: \
                  put a renewed one in its place"
+            ),
+            Self::HouseholdUnknown => formatter.write_str(
+                "the data directory has a household that core.db does not know: core.db is older than wrappers.db, or \
+                 the files are of two instances. Nobody can sign in as a member, and nobody can be enrolled. Nothing \
+                 was lost: put back all files of one backup together, then restart vilicus.target",
             ),
             Self::NotificationsHeld { member } => {
                 match member {

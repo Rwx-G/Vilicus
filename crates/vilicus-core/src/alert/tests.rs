@@ -161,6 +161,7 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditEndUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
         InstanceAdminAlert::MemberEnrolled { member: ella() }.into(),
+        InstanceAdminAlert::HouseholdUnknown.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NotificationsHeld { member: None }.into(),
         InstanceAdminAlert::NotificationsHeld {
@@ -311,12 +312,14 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
             alert,
             Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { .. })
         );
-        let of_a_member = matches!(
+        let of_the_household = matches!(
             alert,
-            Alert::InstanceAdmin(InstanceAdminAlert::MemberEnrolled { .. })
+            Alert::InstanceAdmin(
+                InstanceAdminAlert::MemberEnrolled { .. } | InstanceAdminAlert::HouseholdUnknown
+            )
         );
         let is_security = told_to_adults
-            || of_a_member
+            || of_the_household
             || counts_losses
             || of_a_socket
             || of_the_audit_log

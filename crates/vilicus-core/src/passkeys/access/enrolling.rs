@@ -6,6 +6,9 @@
 //! on it has a session in which that account is made and nothing else is done: the passphrase, the recovery secret, the
 //! destination. The session of the administrator ends with its beginning.
 //!
+//! The first member founds the household, which nothing undoes. So the administrator confirms it with their passkey, bound to
+//! the name that was typed ([`EnrollFirst`]), and only then the browser makes the passkey of the member.
+//!
 //! All of it is in memory until the last step. An enrollment that is left, by a page that is closed, a time that is over
 //! or a Core that stops, leaves nothing. The passphrase and the recovery secret are made into wrappers of the member's
 //! key as they come, and are gone then.
@@ -21,6 +24,12 @@
 //!
 //! The intent has nothing that opens a key. An empty `wrappers.db` is made before it, so that no Core that starts finds
 //! a counter without the file it counts.
+//!
+//! # A household that `core.db` does not know
+//!
+//! `core.db` may have no member while the data directory has the keys of a household, or files of its partition: one of them
+//! was put back from a backup without the other. Nobody is enrolled beside it, before anything is asked of them: a paper
+//! written now would open nothing. The administrator is told as the Core finds it, and sees it in place of the step.
 
 use std::io;
 
@@ -30,8 +39,11 @@ use vilicus_proto::client::{
     NewPasskey, NewPassphrase, PushDestination, PushServer, RetypedGroups, SessionState,
     ShownSecret, TypedReference, normalized,
 };
+use vilicus_proto::value::Cbor;
+use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_storage::{
-    EnrollmentIntentRow, KekKind, PushDestinationRow, WipedText, WrapperChange, WrapperCounterRow,
+    EnrollmentIntentRow, KekKind, Partition, PushDestinationRow, WipedText, WrapperChange,
+    WrapperCounterRow,
 };
 use vilicus_types::Language;
 
@@ -40,20 +52,17 @@ use super::finishing::{
 };
 use super::*;
 use crate::alert::{InstanceAdminAlert, queue};
-use crate::audit::Audited;
 use crate::bootstrap::administrator;
 use crate::core_db::record_owed;
 use crate::keys::{KeyError, Wrappers};
-use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, found_household};
+use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, MemberKeyRefused, found_household};
+use crate::passkeys::step_up::Done;
 use crate::push;
 use crate::recovery::recovery_wrapper_change;
 use crate::strength::{PassphraseRefused, check_passphrase_strength};
 use crate::unlock::characters::all_retypable;
 use crate::unlock::nfc::within_combining_bound;
 use crate::unlock::{PassphraseUnusable, current_cost, passphrase_wrapper_change};
-
-/// The beginning of an enrollment, in the audit log.
-const BEGIN: ActionName = ActionName::from_static("administrator.enroll_member");
 
 /// The most characters of the name of a member. `[ASSUMPTION]`: it is shown on one line of a phone.
 pub(super) const NAME_MAX_CHARS: usize = 40;
@@ -73,6 +82,8 @@ struct Enrollment {
 }
 
 enum Stage {
+    /// The administrator confirmed it in the session `by`, at `begun`. No passkey is asked for yet.
+    Confirmed { by: SessionHandle, begun: Duration },
     /// The browser makes the passkey.
     Passkey {
         /// The session it was begun in.
@@ -128,7 +139,9 @@ impl Enrolling {
     /// Forgets the enrollment, when `lasts` does not hold for its session or the passkey was not made in time.
     pub(super) fn keep_of(&mut self, lasts: impl Fn(&SessionHandle) -> bool, now: Duration) {
         self.0 = self.0.take().filter(|one| match &one.stage {
-            Stage::Passkey { by, begun, .. } => lasts(by) && !is_over(millis(*begun), millis(now)),
+            Stage::Confirmed { by, begun } | Stage::Passkey { by, begun, .. } => {
+                lasts(by) && !is_over(millis(*begun), millis(now))
+            }
             Stage::Open(open) => lasts(&open.session),
         });
     }
@@ -150,7 +163,7 @@ impl Enrolling {
                 user_handle,
                 held: Vec::new(),
             }),
-            Stage::Open(_) => None,
+            Stage::Confirmed { .. } | Stage::Open(_) => None,
         }
     }
 
@@ -158,7 +171,7 @@ impl Enrolling {
     #[cfg(test)]
     pub(super) fn step_for_tests(&self) -> Option<u8> {
         self.0.as_ref().map(|one| match &one.stage {
-            Stage::Passkey { .. } => 0,
+            Stage::Confirmed { .. } | Stage::Passkey { .. } => 0,
             Stage::Open(open) => 1 + open.due() as u8,
         })
     }
@@ -222,17 +235,94 @@ fn secret(text: WipedText) -> Result<SecretText, ApiError> {
     incoming.finish().ok_or(ApiError::StorageUnavailable)
 }
 
-/// `wrappers.db` in `data`, which is made where there is none, without a write in it yet.
-pub(super) fn fresh_wrappers(data: &std::path::Path) -> Result<Wrappers, String> {
+/// Why no household is founded in a data directory.
+#[derive(Debug)]
+pub(super) enum NotFresh {
+    /// It has one.
+    OtherHousehold,
+    /// It could not be read, or `wrappers.db` could not be made.
+    Unreadable(KeyError),
+}
+
+impl NotFresh {
+    const fn told(&self) -> ApiError {
+        match self {
+            Self::OtherHousehold => ApiError::OtherHousehold,
+            Self::Unreadable(_) => ApiError::StorageUnavailable,
+        }
+    }
+}
+
+impl std::fmt::Display for NotFresh {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherHousehold => {
+                formatter.write_str("the data directory has a household that core.db does not know")
+            }
+            Self::Unreadable(error) => error.fmt(formatter),
+        }
+    }
+}
+
+/// `wrappers.db` in `data`, which is made where there is none, without a write in it yet. There is no file of a household
+/// beside it either: its key would be another.
+pub(super) fn fresh_wrappers(data: &std::path::Path) -> Result<Wrappers, NotFresh> {
+    if has_household(data)? {
+        return Err(NotFresh::OtherHousehold);
+    }
     let wrappers = match Wrappers::open(data) {
         Err(error) if is_missing(&error) => Wrappers::create(data),
         opened => opened,
     };
-    let wrappers = wrappers.map_err(|error| error.to_string())?;
-    match wrappers.is_fresh() {
-        Ok(true) => Ok(wrappers),
-        Ok(false) => Err("it has a household that core.db does not know".to_owned()),
-        Err(error) => Err(error.to_string()),
+    wrappers.map_err(NotFresh::Unreadable)
+}
+
+/// Whether `data` has the keys of a household, or a file of its partition.
+fn has_household(data: &std::path::Path) -> Result<bool, NotFresh> {
+    let unreadable = |error| NotFresh::Unreadable(error);
+    let has_keys = match Wrappers::open(data) {
+        Err(error) if is_missing(&error) => false,
+        Err(error) => return Err(unreadable(error)),
+        Ok(wrappers) => !wrappers.is_fresh().map_err(unreadable)?,
+    };
+    if has_keys {
+        return Ok(true);
+    }
+    let of_household = format!(".{}.db", Partition::Household);
+    let io = |error| unreadable(KeyError::Storage(vilicus_storage::Error::Io(error)));
+    for file in std::fs::read_dir(data).map_err(io)? {
+        let name = file.map_err(io)?.file_name();
+        if name.to_string_lossy().ends_with(&of_household) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The enrollment of the first member, as the administrator confirms it: the name as it is stored, and the language.
+struct EnrollFirst(NewMember);
+
+impl Wire for EnrollFirst {
+    fn to_cbor(&self) -> Cbor {
+        self.0.to_cbor()
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        NewMember::from_cbor(value).map(Self)
+    }
+}
+
+impl StepUpAction for EnrollFirst {
+    const NAME: ActionName = ActionName::from_static("administrator.enroll_member");
+    /// With the session it is confirmed in.
+    type Context = (Lent, SessionHandle);
+
+    fn run(self, member: Id, (lent, by): (Lent, SessionHandle)) -> Done<'static> {
+        Box::pin(async move {
+            let access = lent.access()?;
+            let begun = access.enrollment_confirmed(by, member, self.0);
+            begun.await.map_err(|_| NotDone)
+        })
     }
 }
 
@@ -273,9 +363,14 @@ fn make_account(
     owed: &[OwedEntry],
 ) -> vilicus_storage::Result<()> {
     let (member, at) = (intent.member().id, intent.member().enrolled_at);
-    tables.insert_member(intent.member())?;
-    tables.insert_passkey(intent.passkey())?;
-    tables.insert_device(intent.device())?;
+    let is_new = tables.insert_member(intent.member())?
+        && tables.insert_passkey(intent.passkey())?
+        && tables.insert_device(intent.device())?;
+    if !is_new {
+        // Looked at before the intent was stored. An intent that was put back is not made half an account of.
+        let error = io::Error::other("the account of an intent is there already, or a part of it");
+        return Err(vilicus_storage::Error::Io(error));
+    }
     tables.set_push_destination(intent.destination())?;
     let counter = tables.wrapper_counter()?;
     tables.set_wrapper_counter(WrapperCounterRow {
@@ -386,30 +481,92 @@ impl Access {
         let own = known.administrator.as_ref();
         let own = own.filter(|own| own.member == member);
         let is_due = own.is_some_and(|own| open_step(own).is_none()) && known.members.is_empty();
-        is_due.then_some(()).ok_or(ApiError::NotFound)
+        drop(known);
+        if !is_due {
+            return Err(ApiError::NotFound);
+        }
+        // Looked at now, and not as the Core began: what comes next is written on paper.
+        match self.has_other_household().await? {
+            true => Err(ApiError::OtherHousehold),
+            false => Ok(()),
+        }
     }
 
-    /// Begins the enrollment of the first member, by the administrator in the session `by` was let into. The one before
-    /// is over.
+    /// Whether the data directory has a household. It is asked while `core.db` has no member.
+    pub(super) async fn has_other_household(&self) -> Result<bool, ApiError> {
+        let Some(data) = self.household().data().map(std::path::Path::to_owned) else {
+            return Ok(false);
+        };
+        let looked = self.0.pool.run(move || has_household(&data)).await;
+        looked
+            .map_err(|_| ApiError::StorageUnavailable)?
+            .map_err(|refused| {
+                log::line(format_args!(
+                    "whether there is a household cannot be said: {refused}"
+                ));
+                refused.told()
+            })
+    }
+
+    /// Asks the administrator in the session `by` was let into to confirm the enrollment of the first member.
     pub(crate) async fn begin_enrollment(
         &self,
         by: &Admitted,
         new: NewMember,
-    ) -> Result<NewPasskey, ApiError> {
-        let _alone = self.0.step.lock().await;
+    ) -> Result<StepUpPrompt, ApiError> {
         self.is_first_member_due(by.member).await?;
-        let name = checked_name(&new.name)?;
-        let member = administrator::new_id(self.0.clocks.read().wall)?;
-        self.may_be_recorded().await.map_err(|failed| failed.told)?;
-        let audited = Audited::new(BEGIN, Tier::HumanOnly, &member);
-        let begun = Event::SetupStep {
-            member: Some(by.member),
-            audited: &audited.map_err(|_| ApiError::NotRecorded)?,
-            outcome: AuditOutcome::Done,
+        let new = NewMember {
+            name: checked_name(&new.name)?,
+            ..new
         };
-        let recorded = self.0.trail.record(begun).await;
-        recorded.map_err(|_| ApiError::NotRecorded)?;
-        self.begin_with_passkey(by.handle, member, name, new.language)
+        let context = (self.lent(), by.handle);
+        self.begin_step_up(by, EnrollFirst(new), context).await
+    }
+
+    /// The administrator `administrator` confirmed the enrollment of `new` in the session `by`. The one before is over, with
+    /// the session it had.
+    async fn enrollment_confirmed(
+        &self,
+        by: SessionHandle,
+        administrator: Id,
+        new: NewMember,
+    ) -> Result<(), ApiError> {
+        let _alone = self.0.step.lock().await;
+        // It may have waited for a while.
+        self.is_first_member_due(administrator).await?;
+        let member = administrator::new_id(self.0.clocks.read().wall)?;
+        let begun = self.now();
+        let mut state = self.state();
+        state.sessions.end_all(|session| session.is_enrolling);
+        state.enrolling = Enrolling(Some(Enrollment {
+            member,
+            name: new.name,
+            language: new.language,
+            stage: Stage::Confirmed { by, begun },
+        }));
+        state.forget_ended(begun);
+        Ok(())
+    }
+
+    /// Begins the passkey of the member whose enrollment was confirmed in the session `by` was let into, or begins it
+    /// again when none was made.
+    pub(crate) async fn begin_member_passkey(&self, by: &Admitted) -> Result<NewPasskey, ApiError> {
+        let _alone = self.0.step.lock().await;
+        let confirmed = {
+            let now = self.now();
+            let mut state = self.state();
+            state.forget_ended(now);
+            let one = state.enrolling.0.as_ref();
+            let one = one.filter(|one| match &one.stage {
+                Stage::Confirmed { by: begun_by, .. } | Stage::Passkey { by: begun_by, .. } => {
+                    *begun_by == by.handle
+                }
+                Stage::Open(_) => false,
+            });
+            one.map(|one| (one.member, one.name.clone(), one.language))
+        };
+        let (member, name, language) = confirmed.ok_or(ApiError::RegistrationExpired)?;
+        self.begin_with_passkey(by.handle, member, name, language)
             .await
     }
 
@@ -471,6 +628,7 @@ impl Access {
         };
         let begun = begun.ok_or(ApiError::RegistrationExpired)?;
         let member = begun.member;
+        let confirmed = (begun.name.clone(), begun.language);
         match self.try_open(by, begun, made).await {
             Ok((secret, id)) => {
                 let state = self.state_in(SessionHandle::of(&secret), member).await?;
@@ -480,14 +638,28 @@ impl Access {
                     told: LoggedIn { session, state },
                 })
             }
-            // Nobody else has done anything yet: it is the administrator who failed.
-            Err(failed) => Err(self.failed(
-                Authentication::PasskeyAdded,
-                Failed {
-                    member: Some(by.member),
-                    ..failed
-                },
-            )),
+            // Nobody else has done anything yet: it is the administrator who failed. What they confirmed stands, and
+            // the browser may make another passkey.
+            Err(failed) => {
+                let (name, language) = confirmed;
+                let stage = Stage::Confirmed {
+                    by: by.handle,
+                    begun: self.now(),
+                };
+                self.state().enrolling = Enrolling(Some(Enrollment {
+                    member,
+                    name,
+                    language,
+                    stage,
+                }));
+                Err(self.failed(
+                    Authentication::PasskeyAdded,
+                    Failed {
+                        member: Some(by.member),
+                        ..failed
+                    },
+                ))
+            }
         }
     }
 
@@ -708,7 +880,7 @@ impl Access {
         };
         let dek = one.and_then(|one| match one.stage {
             Stage::Open(open) => open.keys.dek,
-            Stage::Passkey { .. } => None,
+            Stage::Confirmed { .. } | Stage::Passkey { .. } => None,
         });
         // A member whose keys are written and who is not unlocked now unlocks with the passphrase (Story 9.3).
         if let Some((dek, household_key)) = dek.zip(founded)
@@ -735,15 +907,15 @@ impl Access {
         let at = self.0.clocks.read().wall;
         let (intent, dek, changes) = self.whole(by, at)?;
         let data = self.household().data().ok_or_else(unavailable)?.to_owned();
-        let refused = |why: String| {
+        let log_it = |why: &dyn std::fmt::Display| {
             log::line(format_args!("wrappers.db takes no first member: {why}"));
-            ApiError::StorageUnavailable
         };
         let wrappers = self.0.pool.run(move || fresh_wrappers(&data));
-        let wrappers = wrappers
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(refused)?;
+        let wrappers = wrappers.await.map_err(|_| unavailable())?;
+        let wrappers = wrappers.map_err(|refused| {
+            log_it(&refused);
+            refused.told()
+        })?;
         // Held until the file is as it is known again: nobody signs in by half of it.
         let mut known = self.0.known.lock().await;
         *known = None;
@@ -751,16 +923,21 @@ impl Access {
         let founded = self.0.pool.run(move || {
             let mut wrappers = wrappers;
             let founded = found_household(&mut wrappers, core_copy, &dek, changes, at);
-            let founded = founded.map_err(|error| error.to_string())?;
+            let founded = founded?;
             if let Err(error) = wrappers.close() {
                 // It is written: what is in the log beside it is taken in at the next opening.
                 log::line(format_args!("wrappers.db: {error}"));
             }
-            Ok::<_, String>(founded.household_key)
+            Ok::<_, MemberKeyRefused>(founded.household_key)
         });
         let founded = founded.await.map_err(|_| unavailable())?;
         drop(known);
-        let founded = founded.map_err(refused);
+        let founded = founded.map_err(|refused| {
+            log_it(&refused);
+            if let Some(alert) = refused.alert() {
+                self.0.alerts.raise(alert.clone());
+            }
+        });
         // What the file has decides, and not how the write says that it ended.
         if self.is_stored(member).await? {
             Ok(founded.ok())
@@ -796,7 +973,7 @@ impl Access {
     }
 
     async fn is_stored(&self, member: Id) -> Result<bool, ApiError> {
-        let known = self.known().await?;
+        let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(ApiError::StorageUnavailable);
         }

@@ -260,6 +260,7 @@ stored! {
         AuditEndLost = "audit_end_lost" { entries_before, entries_now },
         AuditEndUnchecked = "audit_end_unchecked" {},
         MemberEnrolled = "member_enrolled" { member },
+        HouseholdUnknown = "household_unknown" {},
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
@@ -335,6 +336,7 @@ impl Alert {
                     | InstanceAdminAlert::AuditEndUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
                     | InstanceAdminAlert::MemberEnrolled { .. }
+                    | InstanceAdminAlert::HouseholdUnknown
             ),
         }
     }

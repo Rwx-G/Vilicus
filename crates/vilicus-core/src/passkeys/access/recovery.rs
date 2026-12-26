@@ -263,7 +263,8 @@ impl Access {
     }
 
     /// Ends all that the administrator `member` had open, with what waits in it, what was shown to finish their setup, and
-    /// the enrollment that was begun in one of their sessions and is not stored: it may be of whoever took the role. For the job that stores what they come back with, so that nothing is left between the two.
+    /// the enrollment that was begun in one of their sessions and is not stored: it may be of whoever took the role. For
+    /// the job that stores what they come back with, so that nothing is left between the two.
     fn end_the_former(&self, member: Id) {
         self.end_sessions_of(member);
         let mut state = self.state();

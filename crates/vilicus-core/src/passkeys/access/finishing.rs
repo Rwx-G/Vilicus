@@ -36,7 +36,7 @@ use vilicus_storage::WipedText;
 use super::*;
 use crate::audit::Audited;
 use crate::core_db::record_owed;
-use crate::passkeys::step_up::{Done, NotDone};
+use crate::passkeys::step_up::Done;
 use crate::push::destinations::NewDestination;
 use crate::push::receipt::NotConfirmed;
 use crate::push::{self, DestinationRefused};
@@ -117,10 +117,13 @@ impl Wire for ReplaceCode {
 
 impl StepUpAction for ReplaceCode {
     const NAME: ActionName = ActionName::from_static("administrator.replace_code");
-    type Context = Access;
+    type Context = Lent;
 
-    fn run(self, member: Id, access: Access) -> Done<'static> {
-        Box::pin(async move { access.replace_code(member).await.map_err(|_| NotDone) })
+    fn run(self, member: Id, lent: Lent) -> Done<'static> {
+        Box::pin(async move {
+            let replaced = lent.access()?.replace_code(member).await;
+            replaced.map_err(|_| NotDone)
+        })
     }
 }
 
@@ -269,8 +272,14 @@ impl Access {
             let own = known.administrator.as_ref();
             let own = own.filter(|own| own.member == member);
             // The browser forgets the key of a member once it hears that there is none.
-            let has_no_member = known.members.is_empty() && !known.is_unsettled;
-            let step = own.map(|own| (open_step(own), own.recovery_code.is_some(), has_no_member));
+            let first = (known.members.is_empty() && !known.is_unsettled).then_some(
+                if known.has_other_household {
+                    SetupStep::OtherHousehold
+                } else {
+                    SetupStep::FirstMember
+                },
+            );
+            let step = own.map(|own| (open_step(own), own.recovery_code.is_some(), first));
             (step, own.is_none().then(|| self.account_of(&known, member)))
         };
         let setup = match step {
@@ -282,7 +291,7 @@ impl Access {
             }
             Some((Some(OpenStep::Destination), ..)) => Some(SetupStep::Destination),
             Some((Some(OpenStep::BackupSecret), ..)) => Some(SetupStep::BackupSecret),
-            Some((None, _, has_no_member)) => has_no_member.then_some(SetupStep::FirstMember),
+            Some((None, _, first)) => first,
         };
         Ok(SessionState {
             member,
@@ -439,7 +448,7 @@ impl Access {
         if !can_be {
             return Err(ApiError::NotFound);
         }
-        self.begin_step_up(by, ReplaceCode, self.clone()).await
+        self.begin_step_up(by, ReplaceCode, self.lent()).await
     }
 
     /// Opens the step of the code again, for `member`, and has every adult told, in one transaction.

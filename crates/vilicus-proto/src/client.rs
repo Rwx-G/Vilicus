@@ -584,6 +584,8 @@ client_type! {
         BackupSecret => "backup_secret",
         /// The first member of the household.
         FirstMember => "first_member",
+        /// Nothing that can be done here: the files on the server have a household that this instance does not know.
+        OtherHousehold => "other_household",
     ]
 }
 

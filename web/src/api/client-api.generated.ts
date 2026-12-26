@@ -121,6 +121,7 @@ export type ErrorCode =
   | "private_destination.host"
   | "private_destination.port"
   | "private_destination.range"
+  | "setup.other_household"
   | "private_destination.too_many"
   | "private_destination.unknown"
   | "step_up.in_doubt";
@@ -198,6 +199,7 @@ export type ErrorMessageKey =
   | "error.private_destination.host"
   | "error.private_destination.port"
   | "error.private_destination.range"
+  | "error.setup.other_household"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
   | "error.step_up.in_doubt";
@@ -450,7 +452,9 @@ export type SetupStep =
   /** The secret that opens the backups. */
   | { readonly kind: "backup_secret" }
   /** The first member of the household. */
-  | { readonly kind: "first_member" };
+  | { readonly kind: "first_member" }
+  /** Nothing that can be done here: the files on the server have a household that this instance does not know. */
+  | { readonly kind: "other_household" };
 
 /** A push server. */
 export interface PushServer {
@@ -814,10 +818,15 @@ export const routes = {
    */
   replaceRecoveryCode: { method: "POST", path: "/api/v1/admin/recovery-code/replace", takesId: false, changesState: false, inSession: true },
   /**
-   * Begins the enrollment of a member, for the administrator, once the setup waits for it. One that was begun before and
-   * not finished is over, and leaves nothing.
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
    */
   beginEnrollment: { method: "POST", path: "/api/v1/enrollment", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+   * can be asked again when none was made.
+   */
+  beginMemberPasskey: { method: "POST", path: "/api/v1/enrollment/passkey/begin", takesId: false, changesState: false, inSession: true },
   /**
    * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
    * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
@@ -893,8 +902,8 @@ export interface Calls {
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: Call<RetypedGroups>;
   /**
-   * Begins the enrollment of a member, for the administrator, once the setup waits for it. One that was begun before and
-   * not finished is over, and leaves nothing.
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
    */
   readonly beginEnrollment: Call<NewMember>;
   /**
@@ -1004,10 +1013,15 @@ export interface Answers {
    */
   readonly replaceRecoveryCode: StepUpPrompt;
   /**
-   * Begins the enrollment of a member, for the administrator, once the setup waits for it. One that was begun before and
-   * not finished is over, and leaves nothing.
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
    */
-  readonly beginEnrollment: NewPasskey;
+  readonly beginEnrollment: StepUpPrompt;
+  /**
+   * Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+   * can be asked again when none was made.
+   */
+  readonly beginMemberPasskey: NewPasskey;
   /**
    * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
    * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
@@ -1057,3 +1071,6 @@ export const byItself = "by-itself";
 
 /** How many characters a one-time token has, without its hyphens. */
 export const oneTimeTokenLength = 28;
+
+/** After how many minutes an enrollment is over: without a request of whoever is enrolled, and in all. */
+export const enrollmentMinutes = { idle: 15, whole: 60 } as const;

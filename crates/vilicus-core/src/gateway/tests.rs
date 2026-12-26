@@ -480,6 +480,7 @@ fn session_requests() -> Vec<SessionRequest> {
         }),
         SessionRequest::BeginBackupSecret,
         SessionRequest::ReplaceRecoveryCode,
+        SessionRequest::BeginMemberPasskey,
         SessionRequest::ConfirmBackupSecret(RetypedGroups { groups: Vec::new() }),
         SessionRequest::TestDestination(sample::push_destination()),
         SessionRequest::ConfirmDestination(TypedReference {

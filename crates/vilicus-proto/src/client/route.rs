@@ -789,14 +789,24 @@ client_routes! {
         answer: ToConfirm(StepUpPrompt),
     }
 
-    /// Begins the enrollment of a member, for the administrator, once the setup waits for it. One that was begun before and
-    /// not finished is over, and leaves nothing.
+    /// Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+    /// confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
     beginEnrollment {
         method: Post,
         path: "enrollment",
         scope: in_session,
         changes: NewMember => SessionRequest::BeginEnrollment,
         sample: crate::client::sample::new_member(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+    /// can be asked again when none was made.
+    beginMemberPasskey {
+        method: Post,
+        path: "enrollment/passkey/begin",
+        scope: in_session,
+        reads: SessionRequest::BeginMemberPasskey,
         answer: EnrollmentBegun(NewPasskey),
     }
 

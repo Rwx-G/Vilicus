@@ -457,6 +457,7 @@ impl GatewayService {
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
             | SessionRequest::ReplaceRecoveryCode
+            | SessionRequest::BeginMemberPasskey
             | SessionRequest::ConfirmBackupSecret(_)
             | SessionRequest::TestDestination(_)
             | SessionRequest::ConfirmDestination(_)
@@ -555,6 +556,11 @@ impl GatewayService {
                 .map(GatewayReply::DestinationKept),
             SessionRequest::BeginEnrollment(new) => access
                 .begin_enrollment(&by, new)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::BeginMemberPasskey => access
+                .begin_member_passkey(&by)
                 .await
                 .map(GatewayReply::EnrollmentBegun)
                 .map_err(|refused| refused.to_client_error()),

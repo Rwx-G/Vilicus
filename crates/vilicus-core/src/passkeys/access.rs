@@ -44,7 +44,7 @@
 //! signature.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::MappedMutexGuard;
@@ -75,7 +75,7 @@ use super::ceremony::{
 use super::changes::Streams;
 use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
-use super::step_up::{NotTaken, Requests, StepUpAction};
+use super::step_up::{NotDone, NotTaken, Requests, StepUpAction};
 use super::tickets::Tickets;
 use crate::alert::{AdultsAlert, Alert, Alerts, queue};
 use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
@@ -155,6 +155,8 @@ struct Known {
     members: Vec<MemberRow>,
     /// Whether an account waits to be stored still: `wrappers.db` could not be read ([`enrolling`]).
     is_unsettled: bool,
+    /// Whether the data directory has a household all the same, while there is no member ([`enrolling`]).
+    has_other_household: bool,
 }
 
 impl Known {
@@ -168,6 +170,7 @@ impl Known {
             administrator: tables.administrator()?,
             members: tables.members()?,
             is_unsettled: tables.enrollment_intent()?.is_some(),
+            has_other_household: false,
         })
     }
 }
@@ -382,6 +385,15 @@ struct Shared {
 #[derive(Clone)]
 pub struct Access(Arc<Shared>);
 
+/// The same for an action that waits here to be confirmed: what it is lent keeps nothing of the Core that ends.
+struct Lent(Weak<Shared>);
+
+impl Lent {
+    fn access(&self) -> Result<Access, NotDone> {
+        self.0.upgrade().map(Access).ok_or(NotDone)
+    }
+}
+
 /// Why an attempt failed, and whose passkey it was made with, if one the Core knows.
 struct Failed {
     member: Option<Id>,
@@ -592,10 +604,29 @@ impl Access {
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
             let read = core_db.passkeys(Known::read);
-            *known = Some(read.await.map_err(|_| ApiError::StorageUnavailable)?);
+            let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            if read.members.is_empty() && !read.is_unsettled {
+                read.has_other_household = self.has_other_household().await.unwrap_or(false);
+                if read.has_other_household {
+                    self.0
+                        .alerts
+                        .raise(crate::alert::InstanceAdminAlert::HouseholdUnknown);
+                }
+            }
+            *known = Some(read);
         }
         tokio::sync::MutexGuard::try_map(known, Option::as_mut)
             .map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Reads what there is as the Core starts, before anybody asks: an enrollment that was cut short is settled, and the
+    /// administrator is told of a household that `core.db` does not know.
+    pub(crate) async fn look(&self) -> Result<(), ApiError> {
+        self.known().await.map(drop)
+    }
+
+    fn lent(&self) -> Lent {
+        Lent(Arc::downgrade(&self.0))
     }
 
     /// The name of the instance, once it has one.
@@ -693,8 +724,14 @@ impl Access {
         let (nonce, at) = read_token(&proof.token).ok_or_else(expired)?;
         let id = proof.device;
         let known = self.known().await.map_err(Failed::new)?;
-        let device = known.devices.iter().find(|device| device.id == id).copied();
+        let mut device = known.devices.iter().find(|device| device.id == id).copied();
+        let is_unsettled = known.is_unsettled;
         drop(known);
+        if device.is_none() && is_unsettled {
+            // It may be of the member whose account waits to be stored.
+            let known = self.settled_again().await.map_err(Failed::new)?;
+            device = known.devices.iter().find(|device| device.id == id).copied();
+        }
         let device = device.ok_or_else(|| Failed::new(ApiError::DeviceNotPaired))?;
         let given = self.with_key(|key| key.device_nonce(&id.to_bytes(), &nonce, at));
         let given = given.map_err(Failed::new)?;

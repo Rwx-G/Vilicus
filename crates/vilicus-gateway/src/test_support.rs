@@ -444,7 +444,7 @@ impl FakeCore {
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
                     SessionRequest::State => GatewayReply::Session(self::state()),
-                    SessionRequest::BeginEnrollment(_) => {
+                    SessionRequest::BeginMemberPasskey => {
                         GatewayReply::EnrollmentBegun(new_passkey())
                     }
                     SessionRequest::OpenEnrollment(_) => GatewayReply::LoggedIn(new_session()),
@@ -490,6 +490,7 @@ impl FakeCore {
                     }),
                     SessionRequest::ExternalContent(_)
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::BeginEnrollment(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));

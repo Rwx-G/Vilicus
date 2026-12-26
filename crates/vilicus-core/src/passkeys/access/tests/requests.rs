@@ -154,6 +154,7 @@ impl Page {
                 "proofChallenge"
                 | "beginBackupSecret"
                 | "replaceRecoveryCode"
+                | "beginMemberPasskey"
                 | "beginRecoverySecret",
             ) => self.next("POST", path, b""),
             (Method::Post, "logout") => self.logout(),

@@ -238,6 +238,9 @@ client_errors! {
         DestinationPortRefused: "private_destination.port", NotRetryable;
         /// The range is not one of a private network, or is not written as its first address and its length.
         DestinationRangeRefused: "private_destination.range", NotRetryable;
+        /// The keys on the server are of a household that `core.db` does not know, as after a restore that put back one of the
+        /// two files alone. Nobody is enrolled beside it.
+        OtherHousehold: "setup.other_household", NotRetryable;
         /// There are as many private destinations as there may be.
         DestinationsFull: "private_destination.too_many", NotRetryable;
         /// There is no such private destination.

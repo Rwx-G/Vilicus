@@ -170,8 +170,8 @@ Vilicus starts its Gateway again now, and every browser is signed out."
     };
     let alerts = if came_back { LOST_PHONE } else { "" };
     let said = host.say(&format!(
-        "The admin recovery code is good from now on, and is not shown again. {before}Keep the paper where you keep \
-         papers that matter, away from this host. If you lose your passkey, this command takes the code, on this \
+        "The admin recovery code is good from now on, and is not shown again. {before}Keep the paper at home, but \
+         not beside this host. If you lose your passkey, this command takes the code, on this \
          host:\n  sudo {RECOVER_COMMAND}\n\n\
          This terminal still has the code, and so has the window you see it in, above what it shows. Clear both now:\n  \
          clear\n\

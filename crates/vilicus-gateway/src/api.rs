@@ -90,7 +90,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpUsed
         | ApiError::StepUpExpired
         | ApiError::StepUpFailed
-        | ApiError::DestinationsFull => StatusCode::CONFLICT,
+        | ApiError::DestinationsFull
+        | ApiError::OtherHousehold => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,

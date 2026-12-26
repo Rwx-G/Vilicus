@@ -144,6 +144,8 @@ pub enum SessionRequest {
     ConfirmBackupSecret(RetypedGroups),
     /// Another admin recovery code in the place of the one there is, which waits for its confirmation then.
     ReplaceRecoveryCode,
+    /// The passkey of the member whose enrollment the administrator confirmed.
+    BeginMemberPasskey,
     /// A test notification to where the administrator wants to be alerted.
     TestDestination(PushDestination),
     /// That it arrived.
@@ -182,6 +184,7 @@ impl RequestBody for SessionRequest {
             | Self::ProofChallenge
             | Self::BeginBackupSecret
             | Self::ReplaceRecoveryCode
+            | Self::BeginMemberPasskey
             | Self::BeginRecoverySecret
             | Self::ExternalContent(_)
             | Self::PrivateDestinations => false,
@@ -215,6 +218,7 @@ impl Wire for SessionRequest {
             Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
             Self::BeginBackupSecret => Cbor::from("begin_backup_secret"),
             Self::ReplaceRecoveryCode => Cbor::from("replace_recovery_code"),
+            Self::BeginMemberPasskey => Cbor::from("begin_member_passkey"),
             Self::ConfirmBackupSecret(typed) => {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
@@ -251,6 +255,7 @@ impl Wire for SessionRequest {
             "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
             "begin_backup_secret" => read.no_payload(TYPE).map(|()| Self::BeginBackupSecret),
             "replace_recovery_code" => read.no_payload(TYPE).map(|()| Self::ReplaceRecoveryCode),
+            "begin_member_passkey" => read.no_payload(TYPE).map(|()| Self::BeginMemberPasskey),
             "confirm_backup_secret" => {
                 RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmBackupSecret)
             }
@@ -671,7 +676,7 @@ pub enum GatewayReply {
     SecretShown(ShownSecret),
     /// To [`SessionRequest::ConfirmBackupSecret`]: the key is kept, and this is how far the setup is.
     BackupSecretKept(SessionState),
-    /// To [`SessionRequest::BeginEnrollment`].
+    /// To [`SessionRequest::BeginMemberPasskey`].
     EnrollmentBegun(NewPasskey),
     /// To what is asked in the session of an enrollment: how far it is, or who the member is once it is finished.
     Enrolling(SessionState),
@@ -1166,6 +1171,7 @@ mod tests {
             SessionRequest::StepUp(sample::step_up()),
             SessionRequest::BeginBackupSecret,
             SessionRequest::ReplaceRecoveryCode,
+            SessionRequest::BeginMemberPasskey,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::TestDestination(sample::push_destination()),
             SessionRequest::ConfirmDestination(sample::typed_reference()),
@@ -1215,6 +1221,7 @@ mod tests {
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::BeginMemberPasskey
                     | SessionRequest::BeginRecoverySecret
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations => false,

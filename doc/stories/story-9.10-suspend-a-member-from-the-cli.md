@@ -26,6 +26,7 @@ So that a compromised account or a departing adult loses every access immediatel
 **Given** a successful suspension
 **When** it takes effect
 **Then** at once the member's web sessions, paired devices and unlock window are revoked, the member's keys are dropped from memory, and login is blocked
+**And** the member is none of the adults who may acknowledge a clock jump: `Part::of` of `suspension.rs` reads it in the transaction, so a step-up that was asked for before the suspension is refused too (D194)
 **And** keys, wrappers and data are kept and the household key is not rotated
 
 **AC3 (FR-107)**

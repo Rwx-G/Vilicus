@@ -2,7 +2,7 @@
 title: 'Acknowledge a wall-clock jump'
 epic: 11
 story: 9
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [AD-30, D165, D169, FR-50]

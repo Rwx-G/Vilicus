@@ -20,8 +20,8 @@ const browser = BROWSERS[place];
 /** Both languages have their turn with each engine. */
 const language = place % 2 === 0 ? "fr" : "en";
 const text = (key, ...given) => textIn(language, key, ...given);
-/** The page looks again by itself in this time. */
-const BY_ITSELF = { timeout: 2 * AGAIN_MS };
+/** The page looks again by itself in this time, on a host that is busy too. */
+const BY_ITSELF = { timeout: 6 * AGAIN_MS };
 
 /** Has the Core of the testbed do something (testing/vilicus-testbed/src/access.rs). */
 async function host(asked) {

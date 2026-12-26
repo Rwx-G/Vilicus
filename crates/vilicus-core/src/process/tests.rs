@@ -261,6 +261,20 @@ fn a_second_core_opens_no_file_of_the_first() {
     until_ended(first_runtime, &first, |_| Ok(())).expect("ended");
 }
 
+/// AC4 of Story 8.3: how long before its end a certificate is told is the operator's to set.
+#[test]
+fn the_lead_time_is_that_of_the_settings() {
+    let (_directory, paths) = installed("lead-time");
+    let (runtime, execution) = started();
+    let settings = Settings::from_toml("certificate_alert_lead_time = 30").expect("good");
+    let names = setup_of(&execution, &paths, &settings);
+    assert_eq!(
+        names.setup.lead_time(),
+        settings.certificate_alert_lead_time()
+    );
+    until_ended(runtime, &execution, |_| Ok(())).expect("ended");
+}
+
 /// The host of the tests has no directory of the peers: the Core serves its CLI all the same.
 #[test]
 fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {

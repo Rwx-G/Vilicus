@@ -68,7 +68,7 @@ export const ALLOWED = {
     "vilicus-private-place", "vilicus-setup-check", "vilicus-setup-code", "vilicus-setup-name",
   ],
   attributes: [
-    ".asked", ".chosen", ".foreign", ".place", "?checked", "?disabled", "@change", "@chosen", "@click", "@input",
+    ".asked", ".chosen", ".foreign", ".named", ".place", "?checked", "?disabled", "@change", "@chosen", "@click", "@input",
     "@named", "@opened", "@renaming", "@submit", "alt", "aria-describedby", "aria-invalid", "autocapitalize",
     "autocomplete", "class", "dir", "for", "height", "href", "id", "media", "name", "role", "sandbox", "spellcheck",
     "src", "srcset", "tabindex", "title", "type", "width",

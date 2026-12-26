@@ -505,6 +505,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         tier: Tier::ReversibleWrite,
         identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
         parameters: hash_of(entry.id, &parameters),
+        destination: None,
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };

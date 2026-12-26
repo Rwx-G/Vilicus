@@ -3,18 +3,21 @@
 //! (spine AD-55).
 //!
 //! An entry has no field for a value: what the action was given is there as one hash, and whom or what it
-//! was about as opaque identifiers. The writer stores the canonical encoding of an [`AuditRecord`] and
+//! was about as opaque identifiers. The one exception is an [`AuditDestination`], a server on the household's own network
+//! that the instance admin let the Core reach: it is of no member, and nobody could say afterwards what a hash of it
+//! stood for (D189). The writer stores the canonical encoding of an [`AuditRecord`] and
 //! hashes those bytes into its chain; another kind of record, or another request, is another variant.
 //!
 //! No request changes or removes an entry. An answer [`AuditReply::Recorded`] means that the entry is on
 //! disk; until it comes the entry may or may not be there, and it is sent again **as it was**: the writer
 //! knows it by its id, and answers with the place it has.
 
+use core::net::IpAddr;
 use core::time::Duration;
 
 use vilicus_types::{
-    ActionName, AuditFlaw, ClientFacingError, ErrorCode, Id, MessageKey, Principal, RetryClass,
-    SHA256_LEN, Taint, Tier, UtcMillis,
+    ActionName, AuditFlaw, ClientFacingError, ErrorCode, Id, InstanceName, MessageKey, Principal,
+    RetryClass, SHA256_LEN, Taint, Tier, UtcMillis,
 };
 
 use crate::audit_sink::batch;
@@ -146,6 +149,57 @@ impl Wire for AuditIdentifiers {
     }
 }
 
+/// The server that a private destination names, for the entry of its naming and of its removal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditDestination {
+    /// Its DNS name.
+    pub host: InstanceName,
+    /// The port.
+    pub port: u16,
+    /// The range its addresses must fall in: its first address and its length. A removal has none.
+    pub range: Option<(IpAddr, u8)>,
+}
+
+impl Wire for AuditDestination {
+    fn to_cbor(&self) -> Cbor {
+        let mut fields = vec![
+            ("host", self.host.as_str().to_owned().to_cbor()),
+            ("port", self.port.to_cbor()),
+        ];
+        if let Some((first, length)) = self.range {
+            fields.push(("range", format!("{first}/{length}").to_cbor()));
+        }
+        wire::record(fields)
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const NAME: &str = "AuditDestination";
+        let invalid = |reason| DecodeError::Invalid {
+            type_name: NAME,
+            reason,
+        };
+        let mut fields = Fields::open(value, NAME)?;
+        let host: String = fields.required("host")?;
+        let port = fields.required("port")?;
+        let range: Option<String> = fields.optional("range")?;
+        fields.finish()?;
+        let range = range.map(|text| {
+            let (first, length) = text.split_once('/')?;
+            let range: (IpAddr, u8) = (first.parse().ok()?, length.parse().ok()?);
+            // The one text of a range: another one would not be encoded as it was.
+            (format!("{}/{}", range.0, range.1) == text).then_some(range)
+        });
+        Ok(Self {
+            host: InstanceName::new(&host).ok_or(invalid("no DNS name"))?,
+            port,
+            range: match range {
+                None => None,
+                Some(range) => Some(range.ok_or(invalid("no range"))?),
+            },
+        })
+    }
+}
+
 /// One entry of the audit log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditEntry {
@@ -171,6 +225,8 @@ pub struct AuditEntry {
     pub identifiers: AuditIdentifiers,
     /// What stands for its parameters.
     pub parameters: ParametersHash,
+    /// The private destination it named or took back, which no other action has.
+    pub destination: Option<AuditDestination>,
     /// The taint it was decided under.
     pub taint: Taint,
     /// How it ended.
@@ -211,6 +267,9 @@ impl Wire for AuditEntry {
                 fields.push((name, id.to_cbor()));
             }
         }
+        if let Some(destination) = &self.destination {
+            fields.push(("destination", destination.to_cbor()));
+        }
         wire::record(fields)
     }
 
@@ -228,6 +287,7 @@ impl Wire for AuditEntry {
             tier: fields.required("tier")?,
             identifiers: fields.required("identifiers")?,
             parameters: fields.required("parameters")?,
+            destination: fields.optional("destination")?,
             taint: fields.required("taint")?,
             outcome: fields.required("outcome")?,
         };
@@ -818,8 +878,18 @@ mod tests {
             tier: Tier::ReversibleWrite,
             identifiers: AuditIdentifiers::new(vec![id(6), id(7)]).expect("two"),
             parameters: ParametersHash([0xab; SHA256_LEN]),
+            destination: Some(destination("fd00::/8")),
             taint: Taint::External,
             outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
+        }
+    }
+
+    fn destination(range: &str) -> AuditDestination {
+        let (first, length) = range.split_once('/').expect("a range");
+        AuditDestination {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 8443,
+            range: Some((first.parse().expect("one"), length.parse().expect("one"))),
         }
     }
 
@@ -842,6 +912,37 @@ mod tests {
         assert_eq!(decode::<T>(&bytes).as_ref(), Ok(value));
     }
 
+    /// A name that is none, and a range in another text than its own, are not in an entry.
+    #[test]
+    fn a_destination_is_a_name_and_a_range() {
+        for range in ["10.0.0.0/24", "10.0.0.7/32", "fd00::/8"] {
+            round_trips(&destination(range));
+        }
+        round_trips(&AuditDestination {
+            range: None,
+            ..destination("fd00::/8")
+        });
+        let given = |host: &str, range: &str| {
+            AuditDestination::from_cbor(&wire::record([
+                ("host", host.to_owned().to_cbor()),
+                ("port", 443_u16.to_cbor()),
+                ("range", range.to_owned().to_cbor()),
+            ]))
+        };
+        assert!(given("push.home.arpa", "10.0.0.0/24").is_ok());
+        for (host, range) in [
+            ("Call 01 23", "10.0.0.0/24"),
+            ("10.0.0.1", "10.0.0.0/24"),
+            ("push.home.arpa", ""),
+            ("push.home.arpa", "10.0.0.0"),
+            ("push.home.arpa", "10.0.0.0/024"),
+            ("push.home.arpa", "FD00::/8"),
+            ("push.home.arpa", "10.0.0.0/24 and more"),
+        ] {
+            assert!(given(host, range).is_err(), "{host} {range}");
+        }
+    }
+
     #[test]
     fn every_message_and_record_round_trips() {
         let bare = AuditEntry {
@@ -850,6 +951,7 @@ mod tests {
             task: None,
             capability_token: None,
             identifiers: AuditIdentifiers::default(),
+            destination: None,
             ..entry()
         };
         for one in [entry(), bare] {
@@ -989,6 +1091,7 @@ mod tests {
             "tier",
             "identifiers",
             "parameters",
+            "destination",
             "taint",
             "outcome",
         ];
@@ -1004,6 +1107,7 @@ mod tests {
             ("parameters", Cbor::Bytes(vec![0; SHA256_LEN + 1])),
             ("action", Cbor::from("Buy a present")),
             ("identifiers", Cbor::Array(vec![Cbor::from("a present")])),
+            ("destination", Cbor::from("a present")),
             ("outcome", wire::tagged("refused", Cbor::from("Not today"))),
             ("outcome", wire::tagged("done", Cbor::from("a.b"))),
         ] {

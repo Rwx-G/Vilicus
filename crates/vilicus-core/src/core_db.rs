@@ -1635,7 +1635,8 @@ impl CoreDb {
         self.read(|tables| tables.audit_sink()).await
     }
 
-    /// The alerts for `member`, for a client of theirs.
+    /// The alerts for the account `member`, for a client of theirs. That of the instance admin has those to the instance
+    /// admin.
     pub async fn alerts_of(&self, member: Id) -> Result<AlertList, CoreDbError> {
         self.read(move |tables| queue::list(tables, member)).await
     }

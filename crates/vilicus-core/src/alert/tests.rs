@@ -82,11 +82,14 @@ fn samples() -> Vec<Alert> {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 8443,
             range: PrivateRange::parse("fd00:1::/64").expect("a range"),
+            replaced: PrivateRange::parse("fd00:2::/64"),
+            at: noon(),
         }
         .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
+            at: noon(),
         }
         .into(),
         AdultsAlert::AuditSinkSet {
@@ -575,6 +578,12 @@ fn an_alert_is_addressed_once_to_its_audience() {
         AlertRecipient::Member(ella()),
         AlertRecipient::Member(noe()),
     );
+    // The instance admin stands in for the adults only while there is none.
+    let stands_in = within(&mut store, |tables| {
+        tables.insert_passkey(&crate::push::tests::passkey(ella()))?;
+        queue::address(tables, adults, &[ADMIN], noon())
+    });
+    assert_eq!(stands_in, Err(DeliveryRefused::WrongRecipients));
     let mut address = |id, recipients: &[AlertRecipient]| {
         within(&mut store, |tables| {
             queue::address(tables, id, recipients, noon())

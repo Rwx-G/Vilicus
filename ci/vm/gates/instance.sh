@@ -56,9 +56,6 @@ is_pending() {
   status_said=$(sudo /usr/bin/vilicus status </dev/null 2>&1) || true
   grep -qF -- "$1" <<<"$status_said"
 }
-# After a start the Core hears within seconds that the Gateway serves, and `vilicus status` has something to see to
-# until then.
-is_heard() { is_pending "Processes" && ! grep -qF "DOES NOT SAY THAT IT SERVES" <<<"$status_said"; }
 
 # The Core opened core.db: the command asks it something only core.db tells.
 opens() {

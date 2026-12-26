@@ -240,6 +240,8 @@ pub(crate) struct AdminService {
     names: NameSetup,
     parts: Parts,
     started: std::time::Instant,
+    /// Why `wrappers.db` is not as it should be, as the log had it last; empty when it is.
+    wrappers_told: Arc<std::sync::Mutex<String>>,
 }
 
 /// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
@@ -255,6 +257,7 @@ impl AdminService {
             names,
             parts: Parts::default(),
             started: std::time::Instant::now(),
+            wrappers_told: Arc::default(),
         }
     }
 

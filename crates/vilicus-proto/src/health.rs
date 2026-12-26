@@ -60,6 +60,8 @@ pub struct InstanceHealth {
     pub entry: EntryState,
     /// What `core.db` did with the questions for it. But for [`CoreDbState::Answers`], `setup` or `kept` is missing.
     pub core_db: CoreDbState,
+    /// The Core started so lately that what it did not hear or check yet may still come by itself.
+    pub is_starting: bool,
     /// `wrappers.db`; `None` when nobody could say in time.
     pub wrappers: Option<WrappersState>,
     /// Whether the end of the audit log was compared with the last entry known of it.
@@ -82,6 +84,7 @@ impl Wire for InstanceHealth {
             ("now", self.now.to_cbor()),
             ("entry", self.entry.to_cbor()),
             ("core_db", self.core_db.to_cbor()),
+            ("is_starting", self.is_starting.to_cbor()),
             ("log_end", self.log_end.to_cbor()),
             ("gateway", self.gateway.to_cbor()),
             ("files", self.files.to_cbor()),
@@ -107,6 +110,7 @@ impl Wire for InstanceHealth {
             now: fields.required("now")?,
             entry: fields.required("entry")?,
             core_db: fields.required("core_db")?,
+            is_starting: fields.required("is_starting")?,
             wrappers: fields.optional("wrappers")?,
             log_end: fields.required("log_end")?,
             gateway: fields.required("gateway")?,
@@ -159,7 +163,9 @@ words! {
         Missing => "missing",
         /// It is not a file that the Core wrote: nobody can unlock.
         Refused => "refused",
-        /// The host gives nothing of it, or of what `core.db` knows of it.
+        /// It is an earlier one than `core.db` knows: nobody can unlock.
+        Older => "older",
+        /// The host gives nothing of it.
         Unreadable => "unreadable",
     }
 }
@@ -724,6 +730,7 @@ pub(crate) mod tests {
             now: at(1),
             entry: EntryState::InLog,
             core_db: CoreDbState::Answers,
+            is_starting: true,
             wrappers: Some(WrappersState::Opens),
             log_end: LogEnd::Compared,
             gateway: GatewayHealth::Alive {

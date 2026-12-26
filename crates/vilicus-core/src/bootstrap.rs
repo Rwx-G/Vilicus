@@ -413,12 +413,12 @@ impl Bootstrap {
         matches!(*self.stage(), Stage::Pending(_))
     }
 
-    /// The `core.db` of the instance, once it is open.
     /// The data directory.
     pub(crate) fn data(&self) -> &Path {
         &self.0.data
     }
 
+    /// The `core.db` of the instance, once it is open.
     pub(crate) fn core_db(&self) -> Option<&CoreDb> {
         self.0.core_db.get()
     }

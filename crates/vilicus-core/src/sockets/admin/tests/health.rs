@@ -16,6 +16,7 @@ use vilicus_types::{AvailabilityState, ModuleName, Partition, TimeZoneName};
 use super::*;
 use crate::audit::watch::FIRST_CHECK;
 use crate::core_db::tests::seal;
+use crate::gateway::SILENT_AFTER;
 use crate::record::tests::{KEY, scratch_dir};
 use crate::sockets::admin::health::{Parts, kept, not_serving, without_secrets};
 
@@ -58,6 +59,7 @@ fn the_setup_code_is_told_at_a_terminal_alone() {
     assert_eq!(health.core_db, CoreDbState::Answers);
     assert_eq!(health.wrappers, Some(WrappersState::NoneYet));
     assert_eq!(health.gateway, GatewayHealth::Silent, "it never spoke");
+    assert!(health.is_starting);
     assert_eq!(health.entry, EntryState::InLog);
     assert!(health.kept.is_some());
     let TokenStatus::Waiting {
@@ -82,6 +84,35 @@ fn the_setup_code_is_told_at_a_terminal_alone() {
         })
         .collect();
     assert_eq!(of_health, [1, 1], "{entries:?}");
+}
+
+/// The status sends root to the journal for what is wrong with `wrappers.db`: it is there, once until it changes.
+#[test]
+fn why_wrappers_are_refused_is_in_the_journal_once() {
+    let mut core = Core::new("health-wrappers");
+    let started = std::time::Instant::now().checked_sub(SILENT_AFTER);
+    core.service.started = started.expect("the host runs for longer");
+    let file = core.service.names.bootstrap.data().join("wrappers.db");
+    // The log is that of every test, and the reason has the path.
+    let path = file.display().to_string();
+    let is_of_this =
+        |line: &&String| line.contains("status: wrappers.db: ") && line.contains(&path);
+    let lines = || {
+        let all = crate::log::captured::lines();
+        all.iter().filter(is_of_this).count()
+    };
+    let refused = Some(WrappersState::Refused);
+    for times in 1..=2 {
+        std::fs::write(&file, [0x5a; 4096]).expect("written");
+        for _ in 0..3 {
+            let health = core.health(true);
+            assert_eq!(health.wrappers, refused);
+            assert!(!health.is_starting);
+            assert_eq!(lines(), times);
+        }
+        std::fs::remove_file(&file).expect("removed");
+        assert_ne!(core.health(true).wrappers, refused);
+    }
 }
 
 /// The other commands are refused then, and this one is not: with a spool it says that its entry waits, and without one

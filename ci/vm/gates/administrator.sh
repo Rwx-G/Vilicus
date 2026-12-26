@@ -86,7 +86,6 @@ wait_for "the code is there" is_pending "A setup code waits"
 setup=https://127.0.0.1:8444 authority=$work/temporary.crt
 serves() { openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$authority" 2>/dev/null; }
 wait_for "the setup has its certificate" serves
-wait_for "the Core hears the Gateway" is_heard
 status_at_a_terminal "vilicus status" 0
 gets "the code opens the setup" 200 name_needed ask /api/v1/setup/open "{\"code\":\"$(code)\"}"
 gets "a name is chosen" 200 name_chosen ask /api/v1/setup/name "{\"name\":\"$name\",\"certificate_source\":\"files\"}"

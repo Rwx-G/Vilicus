@@ -50,7 +50,9 @@ pub(super) fn all_retypable(text: &str) -> bool {
 /// each character that shows nothing, or that no person types, replaced by one that shows. A tag never stays, since those
 /// that follow a flag can spell anything unseen.
 pub fn shown_at_terminal(name: &str) -> String {
-    if all_retypable(name) && !name.chars().any(is_tag) {
+    // They mark a text above another one, and no terminal shows that.
+    let is_annotation = |one: char| matches!(one, '\u{FFF9}'..='\u{FFFB}');
+    if all_retypable(name) && !name.chars().any(|one| is_tag(one) || is_annotation(one)) {
         return name.to_owned();
     }
     let is_shown = |one: char| {
@@ -58,6 +60,7 @@ pub fn shown_at_terminal(name: &str) -> String {
             || (is_public_assigned(one)
                 && !one.is_control()
                 && !one.is_whitespace()
+                && !is_annotation(one)
                 && !shows_nothing(one))
     };
     let shown = name.chars();
@@ -153,7 +156,7 @@ mod tests {
             assert_eq!(shown_at_terminal(name), name);
         }
         let controls = "\u{1b}\n\u{7f}\u{85}\u{61c}\u{200e}\u{202e}\u{2028}\u{2029}\u{2066}";
-        let unseen = "\u{a0}\u{ad}\u{180e}\u{200b}\u{200d}\u{3164}\u{fe0f}\u{feff}\u{e0041}";
+        let unseen = "\u{a0}\u{ad}\u{180e}\u{200b}\u{200d}\u{3164}\u{fe0f}\u{feff}\u{fff9}\u{fffa}\u{fffb}\u{e0041}";
         let unassigned = "\u{e000}\u{378}";
         for one in [controls, unseen, unassigned].concat().chars() {
             let shown = shown_at_terminal(&["No", &String::from(one), "e"].concat());

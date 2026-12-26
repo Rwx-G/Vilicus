@@ -106,6 +106,7 @@ fn well() -> InstanceHealth {
         now: at(1_000),
         entry: EntryState::InLog,
         core_db: CoreDbState::Answers,
+        is_starting: false,
         wrappers: Some(WrappersState::Opens),
         log_end: LogEnd::Compared,
         gateway: GatewayHealth::Alive {
@@ -238,6 +239,10 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         (
             but(|on| on.wrappers = Some(WrappersState::Refused)),
             "NOBODY CAN UNLOCK: wrappers.db is not a file that the Core wrote",
+        ),
+        (
+            but(|on| on.wrappers = Some(WrappersState::Older)),
+            "NOBODY CAN UNLOCK: wrappers.db is older than the one core.db knows",
         ),
         (
             but(|on| on.wrappers = Some(WrappersState::Unreadable)),
@@ -469,6 +474,23 @@ fn what_goes_on_by_itself_needs_nobody() {
         status == 0 && said.contains("Vilicus does not see it"),
         "{said}"
     );
+    // What a Core that started just now did not hear or check yet comes by itself.
+    for (unheard, what) in [
+        (GatewayHealth::Silent, "did not hear from the Gateway yet"),
+        (
+            GatewayHealth::Alive {
+                certificate: Some(good(false)),
+            },
+            "did not check the egress proxy yet",
+        ),
+    ] {
+        let (said, status) = but(|on| {
+            on.is_starting = true;
+            on.gateway = unheard.clone();
+            on.egress.as_mut().expect("there").is_checked = false;
+        });
+        assert!(status == 0 && said.contains(what), "{said}");
+    }
     let (said, status) = but(|on| on.log_end = LogEnd::NotYet);
     assert!(
         status == 0 && said.contains("is not compared yet"),
@@ -487,6 +509,7 @@ fn what_stops_everybody_comes_first() {
     let ill = |is_broken: bool| {
         but(|on| {
             on.wrappers = Some(WrappersState::Missing);
+            on.core_db = CoreDbState::Unreadable;
             on.entry = EntryState::Waits;
             on.gateway = GatewayHealth::Silent;
             if is_broken {

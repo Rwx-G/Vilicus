@@ -9,7 +9,7 @@
 //! never told as well. What the Core tells the household in alerts is asked here where it is known, and not in the list of
 //! the alerts, which has room for some of them alone.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::time::{Instant, timeout_at};
@@ -29,6 +29,7 @@ use crate::availability::ModuleStates;
 use crate::clock::{Clocks as _, HostClocks};
 use crate::core_db::{CoreDbError, wrappers_state};
 use crate::egress::ProxyHealth;
+use crate::gateway::SILENT_AFTER;
 use crate::log;
 use crate::push::{self, DestinationState};
 
@@ -91,6 +92,7 @@ impl AdminService {
             now,
             entry,
             core_db: looked.core_db.unwrap_or(CoreDbState::NotOpen),
+            is_starting: self.started.elapsed() < SILENT_AFTER,
             wrappers: looked.wrappers,
             log_end: self.trail.log_end(),
             gateway: self.names.setup.health(std::time::Instant::now(), now),
@@ -109,11 +111,10 @@ impl AdminService {
     /// What `core.db` and `wrappers.db` say, as far as they do in time.
     async fn look(&self) -> Looked {
         let until = Instant::now() + LOOK;
-        let data = self.names.bootstrap.data().to_owned();
         let core_db = self.core_db.get();
         // First, and in a task of its own: a disk that hangs keeps it, and nothing of what `core.db` has.
-        let opening = Arc::clone(&self.core_db);
-        let wrappers = tokio::spawn(async move { wrappers_state(data, opening.get()).await });
+        let service = self.clone();
+        let wrappers = tokio::spawn(async move { service.look_at_wrappers().await });
         let mut looked = Looked::default();
         if let Some(core_db) = core_db {
             let kept = timeout_at(until, core_db.health(self.started.elapsed())).await;
@@ -141,6 +142,22 @@ impl AdminService {
         let wrappers = timeout_at(until, wrappers).await;
         looked.wrappers = wrappers.ok().and_then(Result::ok).flatten();
         looked
+    }
+
+    /// How `wrappers.db` is. The CLI sends root to the journal for why, which has it once, until it changes.
+    async fn look_at_wrappers(&self) -> Option<WrappersState> {
+        let data = self.names.bootstrap.data();
+        let (state, why) = wrappers_state(data, self.core_db.get()).await?;
+        let why = why.map_or_else(String::new, |why| why.to_string());
+        let told = self.wrappers_told.lock();
+        let mut told = told.unwrap_or_else(PoisonError::into_inner);
+        if *told != why {
+            if !why.is_empty() {
+                log::line(format_args!("status: wrappers.db: {why}"));
+            }
+            *told = why;
+        }
+        Some(state)
     }
 
     /// Where the setup stands.

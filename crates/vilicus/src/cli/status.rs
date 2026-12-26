@@ -130,6 +130,7 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
     let mut report = Report::default();
     let mut processes = services(&observed, &mut report);
     if let Ok(AdminReply::Health(health)) = &observed.core {
+        processes += starting(health, &observed);
         processes += &egress(health, &observed, &mut report);
     }
     report.section("Processes", &processes);
@@ -151,6 +152,16 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
     match count {
         0 => Ok(()),
         count => Err(Failure::ToSeeTo(count)),
+    }
+}
+
+/// What comes by itself within seconds after a start of the Core is no finding, and not told as well either.
+fn starting(health: &InstanceHealth, observed: &Observed) -> &'static str {
+    let is_unheard = health.gateway == GatewayHealth::Silent && !observed.is_down(Service::Gateway);
+    if health.is_starting && is_unheard {
+        "  The Core started just now, and did not hear from the Gateway yet whether it serves.\n"
+    } else {
+        ""
     }
 }
 
@@ -270,13 +281,19 @@ fn wrappers(health: &InstanceHealth, report: &mut Report) {
     match health.wrappers {
         Some(WrappersState::Opens | WrappersState::NoneYet) => {}
         Some(WrappersState::Missing) => report.needs_first(
-            "NOBODY CAN UNLOCK: wrappers.db is missing, and with it every way to the data of the members. Stop \
-             vilicus.target and put /var/lib/vilicus/wrappers.db back from your last backup. Without one the data of the \
-             members is lost.",
+            "NOBODY CAN UNLOCK: wrappers.db is missing, and with it every way to the data of the members. Copy \
+             /var/lib/vilicus away, stop vilicus.target, and put back the files of one backup together: wrappers.db alone \
+             is refused when it is older than core.db. Without a backup the data of the members is lost.",
         ),
         Some(WrappersState::Refused) => report.needs_first(
             "NOBODY CAN UNLOCK: wrappers.db is not a file that the Core wrote. `journalctl -u vilicus-core` says what is \
-             wrong. Copy /var/lib/vilicus away, then stop vilicus.target and put wrappers.db back from your last backup.",
+             wrong. Copy /var/lib/vilicus away, stop vilicus.target, and put back the files of one backup together: \
+             wrappers.db alone is refused when it is older than core.db.",
+        ),
+        Some(WrappersState::Older) => report.needs_first(
+            "NOBODY CAN UNLOCK: wrappers.db is older than the one core.db knows. An earlier copy of it was put back, by \
+             you or by somebody else. Copy /var/lib/vilicus away, stop vilicus.target, and put back the later \
+             wrappers.db if you have it, or else the files of one backup together.",
         ),
         Some(WrappersState::Unreadable) => report.needs_first(
             "wrappers.db could not be read, and nobody can unlock while that lasts: see whether its disk works, and \
@@ -304,10 +321,11 @@ fn gateway(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, re
         }
         // That it does not run was said.
         GatewayHealth::Silent if is_down => None,
+        GatewayHealth::Silent if health.is_starting => None,
         GatewayHealth::Silent => {
             report.needs(
                 "THE GATEWAY DOES NOT SAY THAT IT SERVES: it hangs, or clients have all its places, and no browser gets an \
-                 answer. If it or the Core started just now, run the command again. `journalctl -u vilicus-gateway` may \
+                 answer. If it started just now, run the command again. `journalctl -u vilicus-gateway` may \
                  say more, and `sudo systemctl restart vilicus-gateway` starts it again.",
             );
             None
@@ -390,10 +408,13 @@ fn egress(health: &InstanceHealth, observed: &Observed, report: &mut Report) -> 
         return String::new();
     }
     match health.egress.filter(|egress| egress.is_checked) {
+        None if health.is_starting => {
+            "  The Core started just now, and did not check the egress proxy yet.\n".to_owned()
+        }
         None => {
             report.needs(
-                "The Core did not check the egress proxy yet, so it is not known whether anything leaves this host. If \
-                 the Core did not start just now, `journalctl -u vilicus-core` says why.",
+                "The Core did not check the egress proxy yet, so it is not known whether anything leaves this host. \
+                 `journalctl -u vilicus-core` says why.",
             );
             "  The Core did not check the egress proxy yet.\n".to_owned()
         }

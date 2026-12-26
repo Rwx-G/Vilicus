@@ -65,7 +65,6 @@ at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The 
 begun=$(date '+%Y-%m-%d %H:%M:%S')
 starts
 wait_for "the code is there" is_pending "A setup code waits"
-wait_for "the Core hears the Gateway" is_heard
 root_runs "vilicus status, for a script" 0 status
 is "a script gets no code" "$(code)" ""
 status_at_a_terminal "vilicus status, at a terminal" 0
@@ -151,7 +150,6 @@ sudo systemctl restart vilicus.target
 wait_for "the setup has its certificate" serves
 wait_for "there is a code again" is_pending "A setup code waits"
 is "nobody has the setup" "$(state_of two)" code_needed
-wait_for "the Core hears the Gateway" is_heard
 status_at_a_terminal "vilicus status" 0
 third=$(code)
 test "$third" != "$first" || failed "the code of the start before"
@@ -239,7 +237,6 @@ at_the_name
 is "the setup is at the name, and asks for a code" "$(state_of four)" code_needed
 at_name / https://$name "${trusted[@]}" >/dev/null
 if grep -qi '^strict-transport-security' "$work/head"; then failed "a name that can still be taken back is held to HTTPS"; fi
-wait_for "the Core hears the Gateway" is_heard
 root_runs "vilicus status" 0 status
 shows "https://$name/"
 opens four
@@ -247,7 +244,6 @@ is "it goes on where it was" "$(state_of four)" named
 sudo systemctl restart vilicus.target
 wait_for "the name answers" name_answers
 stays_closed "after a restart of the target"
-wait_for "the Core hears the Gateway" is_heard
 root_runs "vilicus status" 0 status
 shows "No setup code works now. For a new one:"
 is "the instance made no code by itself" "$(code)" ""

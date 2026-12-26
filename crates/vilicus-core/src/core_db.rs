@@ -2049,10 +2049,11 @@ impl CoreDb {
 }
 
 /// Looks at `wrappers.db` in `data` as the Core starts, before any member unlocks, and alerts every
-/// adult when it is refused, or when it is missing though `core.db` knows that there was one (D162).
-/// Without `core.db`, a missing one says nothing: the household may be new.
+/// adult when it is refused, one that is older than `core.db` knows included, or when it is missing though
+/// `core.db` knows that there was one (D162). Without `core.db`, a missing one says nothing: the household
+/// may be new.
 pub(crate) async fn check_wrappers(data: &Path, core_db: Option<&CoreDb>, alerts: &Alerts) {
-    match look_at_wrappers(open_wrappers(data), core_db).await {
+    match look_at_wrappers(data, core_db).await {
         Ok(WrappersState::Missing) => alerts.raise(AdultsAlert::WrappersMissing),
         Ok(_) => {}
         Err(NoWrappers::NotOpen(error)) => {
@@ -2064,64 +2065,80 @@ pub(crate) async fn check_wrappers(data: &Path, core_db: Option<&CoreDb>, alerts
             }
         }
         Err(NoWrappers::NotKnown(Some(error))) => {
-            log::line(format_args!("wrappers.db is missing, and {error}"));
+            log::line(format_args!(
+                "wrappers.db could not be compared with core.db: {error}"
+            ));
         }
         Err(NoWrappers::NotKnown(None)) => {}
     }
 }
 
-/// Opens `wrappers.db` in `data` and closes it again; false when there is none. It waits for the disk.
-fn open_wrappers(data: &Path) -> Result<bool, KeyError> {
-    match Wrappers::open(data) {
-        Ok(_) => Ok(true),
+/// The counter of `wrappers.db` in `data`, which is opened and closed again; `None` when there is none.
+async fn counter_of_wrappers(data: &Path) -> Result<Option<u64>, NoWrappers> {
+    let data = data.to_owned();
+    let opened = tokio::task::spawn_blocking(move || Wrappers::open(&data)?.counter()).await;
+    // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+    match opened.map_err(|_| NoWrappers::NotKnown(None))? {
+        Ok(counter) => Ok(Some(counter)),
         Err(KeyError::Storage(vilicus_storage::Error::Io(error)))
             if error.kind() == io::ErrorKind::NotFound =>
         {
-            Ok(false)
+            Ok(None)
         }
-        Err(error) => Err(error),
+        Err(error) => Err(NoWrappers::NotOpen(error)),
     }
 }
 
 /// Why it is not known how `wrappers.db` is.
 enum NoWrappers {
+    /// It is refused, or could not be read.
     NotOpen(KeyError),
-    /// It is not there, and `core.db` did not say whether it should be; `None` when that is not open.
+    /// `core.db` did not say whether there should be one, nor how old it may be; `None` when that is not open.
     NotKnown(Option<CoreDbError>),
 }
 
-/// What [`open_wrappers`] gave, beside what `core_db` knows.
+/// Looks at `wrappers.db` in `data`, beside what `core_db` knows of it. A file that is behind the counter confirmed
+/// there is refused at every unlock, and so it is here. One that is ahead has a write that is not confirmed yet, or
+/// that a crash kept from it.
 async fn look_at_wrappers(
-    opened: Result<bool, KeyError>,
+    data: &Path,
     core_db: Option<&CoreDb>,
 ) -> Result<WrappersState, NoWrappers> {
-    if opened.map_err(NoWrappers::NotOpen)? {
-        return Ok(WrappersState::Opens);
-    }
+    let mut found = counter_of_wrappers(data).await?;
     let core_db = core_db.ok_or(NoWrappers::NotKnown(None))?;
     let row = core_db.read(|tables| tables.wrapper_counter()).await;
     let row = row.map_err(|error| NoWrappers::NotKnown(Some(error)))?;
-    Ok(if row.confirmed.max(row.intended) > Some(0) {
-        WrappersState::Missing
-    } else {
-        WrappersState::NoneYet
-    })
+    if found < row.confirmed {
+        // A write may have ended between the two looks. The file is never behind what was confirmed before it is read.
+        found = counter_of_wrappers(data).await?;
+    }
+    match (found, row.confirmed) {
+        (Some(wrappers), Some(core)) if wrappers < core => {
+            Err(NoWrappers::NotOpen(KeyError::RolledBack { wrappers, core }))
+        }
+        (Some(_), _) => Ok(WrappersState::Opens),
+        (None, _) if row.confirmed.max(row.intended) > Some(0) => Ok(WrappersState::Missing),
+        (None, _) => Ok(WrappersState::NoneYet),
+    }
 }
 
-/// How `wrappers.db` in `data` is now, for `vilicus status`; `None` when nobody can say. One that a member's unlock would
-/// refuse for what is in it opens here: only the household key shows that.
+/// How `wrappers.db` in `data` is now, for `vilicus status`, with why when it is not as it should be; `None` when nobody
+/// can say. One that a member's unlock would refuse for what is in it opens here: only the household key shows that.
 pub(crate) async fn wrappers_state(
-    data: PathBuf,
+    data: &Path,
     core_db: Option<&CoreDb>,
-) -> Option<WrappersState> {
-    let opened = tokio::task::spawn_blocking(move || open_wrappers(&data));
-    match look_at_wrappers(opened.await.ok()?, core_db).await {
-        Ok(state) => Some(state),
-        Err(NoWrappers::NotOpen(error)) if error.shows_tampering() => Some(WrappersState::Refused),
-        Err(NoWrappers::NotOpen(_) | NoWrappers::NotKnown(Some(_))) => {
-            Some(WrappersState::Unreadable)
+) -> Option<(WrappersState, Option<KeyError>)> {
+    match look_at_wrappers(data, core_db).await {
+        Ok(state) => Some((state, None)),
+        Err(NoWrappers::NotOpen(error)) => {
+            let state = match &error {
+                KeyError::RolledBack { .. } => WrappersState::Older,
+                error if error.shows_tampering() => WrappersState::Refused,
+                _ => WrappersState::Unreadable,
+            };
+            Some((state, Some(error)))
         }
-        Err(NoWrappers::NotKnown(None)) => None,
+        Err(NoWrappers::NotKnown(_)) => None,
     }
 }
 

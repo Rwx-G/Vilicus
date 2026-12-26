@@ -1082,6 +1082,12 @@ fn wrappers_refused_or_missing_at_the_start_are_told() {
         .expect("confirmed");
     assert_eq!(told(Some(&core.db)), missing);
     assert!(told(None).is_empty(), "nothing is known without core.db");
+    drop(Wrappers::create(&core.paths.data).expect("created"));
+    assert_eq!(
+        told(Some(&core.db)),
+        refused,
+        "an older one, as every unlock"
+    );
 
     fs::write(&file, [0x5a; 4096]).expect("written");
     for core_db in [Some(&core.db), None] {
@@ -1095,12 +1101,26 @@ fn how_wrappers_are_is_told_whenever_it_is_asked() {
     let core = Core::new("core-wrappers-now", BesideNewCoreDb::NewWrappers);
     let data = &core.paths.data;
     let file = data.join("wrappers.db");
-    let now = |core_db: Option<&CoreDb>| core.wait(wrappers_state(data.clone(), core_db));
+    let look = |core_db: Option<&CoreDb>| core.wait(wrappers_state(data, core_db));
+    let now = |core_db: Option<&CoreDb>| look(core_db).map(|(state, _)| state);
     assert_eq!(now(Some(&core.db)), Some(WrappersState::NoneYet));
     drop(Wrappers::create(data).expect("created"));
     assert_eq!(now(Some(&core.db)), Some(WrappersState::Opens));
-    assert_eq!(now(None), Some(WrappersState::Opens));
-    drop(core.wait(core.db.intend_wrapper_write(0)).expect("next"));
+    assert_eq!(now(None), None, "nobody knows how old it may be");
+    let mut intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let on_its_way = now(Some(&core.db));
+    assert_eq!(on_its_way, Some(WrappersState::Opens), "it is not written");
+    core.wait(core.db.confirm_wrapper_write(&mut intended))
+        .expect("confirmed");
+    let (state, why) = look(Some(&core.db)).expect("known");
+    assert_eq!(state, WrappersState::Older, "the file has no such write");
+    assert!(matches!(
+        why,
+        Some(KeyError::RolledBack {
+            wrappers: 0,
+            core: 1
+        })
+    ));
     fs::remove_file(&file).expect("removed");
     assert_eq!(now(Some(&core.db)), Some(WrappersState::Missing));
     assert_eq!(now(None), None, "nobody knows whether there was one");

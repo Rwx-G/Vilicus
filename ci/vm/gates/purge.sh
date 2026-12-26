@@ -55,7 +55,7 @@ an_instance() {
 # The host but for what is of Vilicus, and for what dpkg, apt and useradd keep for themselves.
 rest_of_the_host() {
   sudo find /etc /usr /var/lib /srv /root /home -xdev \( -path /var/lib/dpkg -o -path /var/lib/apt -o -path $data \
-    -o -path /etc/vilicus -o -path '/etc/credstore*/vilicus*' -o -path '/var/lib/systemd/deb-systemd-helper-*' \
+    -o -path $data-host -o -path /etc/vilicus -o -path '/etc/credstore*/vilicus*' -o -path '/var/lib/systemd/deb-systemd-helper-*' \
     -o -path '/var/lib/systemd/timers' -o -path '/etc/passwd*' -o -path '/etc/group*' -o -path '/etc/shadow*' \
     -o -path '/etc/gshadow*' -o -path '/etc/subuid*' -o -path '/etc/subgid*' -o -path /etc/.pwd.lock \) -prune \
     -o -printf '%p %y %m %U %G %l\n' | sort
@@ -209,6 +209,11 @@ sudo rmdir $data/mounted
 sudo mount --bind "$aside/elsewhere/canary" $sealed
 blocked "a file of the host mounted on a key" "something is mounted on $sealed that is not of Vilicus"
 sudo umount $sealed
+sudo mkdir $host/mounted
+sudo mount --bind "$aside/elsewhere" $host/mounted
+blocked "a directory of the host mounted beside the copy" "something is mounted in $host. Unmount $host/mounted"
+sudo umount $host/mounted
+sudo rmdir $host/mounted
 # A chroot into a plain directory can give the script no view of its own. The way out it names keeps the household.
 sudo tee "$aside/chroot" >/dev/null <<'SCRIPT'
 set -e
@@ -273,10 +278,12 @@ sudo test -s "$generated/addresses.conf" || failed "no drop-in was made for the 
 sudo touch $data/fixed
 sudo chattr +i $data/fixed
 before=$(rest_of_the_host)
+if test -z "$has_tpm"; then sudo test -s $host/credential.secret || failed "there is no copy to erase"; fi
 # shellcheck disable=SC2086
-at_a_terminal "a file that cannot be removed" 1 expect "$led" expect "$first" send 'yes\n' expect "$second" \
+at_a_terminal "a file that cannot be removed" 1 expect "the copy of the" expect "($host)" expect "$led" expect "$first" send 'yes\n' expect "$second" \
   send 'erase everything\n' expect "NOT ALL WAS ERASED" expect "$data" expect "the user vilicus-core" expect "$led" $as_dpkg
 is "the keys went first" "$(sudo sh -c "ls $store/vilicus.*" 2>/dev/null || true)" "$store/vilicus.instance-key (old)"
+sudo test ! -e $host || failed "the copy of the secret of the host stayed"
 is "dpkg can purge again" "$(state)" "pc "
 is "what stays keeps its owner" "$(getent passwd $users | wc -l)" 4
 sudo find /etc/credstore -name vilicus.instance-key -delete

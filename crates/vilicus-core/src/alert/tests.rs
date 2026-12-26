@@ -82,11 +82,14 @@ fn samples() -> Vec<Alert> {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 8443,
             range: PrivateRange::parse("fd00:1::/64").expect("a range"),
+            replaced: PrivateRange::parse("fd00:2::/64"),
+            at: noon(),
         }
         .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
+            at: noon(),
         }
         .into(),
         InstanceAdminAlert::NewerThanCode {

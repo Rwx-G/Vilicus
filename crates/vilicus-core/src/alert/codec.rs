@@ -224,8 +224,8 @@ stored! {
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
         CertificateExpiring = "certificate_expiring" { not_after },
-        PrivateDestinationNamed = "private_destination_named" { host, port, range },
-        PrivateDestinationRemoved = "private_destination_removed" { host, port },
+        PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
+        PrivateDestinationRemoved = "private_destination_removed" { host, port, at },
     }
 }
 

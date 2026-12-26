@@ -40,7 +40,10 @@ const NAMEABLE: [(IpAddr, u8); 4] = [
 
 /// A range of a private network.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrivateRange(String);
+pub struct PrivateRange {
+    first: IpAddr,
+    length: u8,
+}
 
 impl PrivateRange {
     /// The range `text` is: its first address, `/` and its length, as they are written shortest. Nothing is
@@ -57,13 +60,14 @@ impl PrivateRange {
         };
         let is_first = bits.checked_shl(length.into()).unwrap_or(0) == 0;
         let is_range = NAMEABLE.iter().any(is_in) && is_first;
-        (is_range && format!("{first}/{length}") == text).then(|| Self(text.to_owned()))
+        let range = Self { first, length };
+        (is_range && range.to_string() == text).then_some(range)
     }
 }
 
 impl fmt::Display for PrivateRange {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        write!(formatter, "{}/{}", self.first, self.length)
     }
 }
 
@@ -197,9 +201,15 @@ impl StepUpAction for NameIt {
         Box::pin(async move {
             let (host, port, range) = checked(&self.0).map_err(|_| NotDone)?;
             change(&core_db, member, move |tables, now| {
-                if is_too_many(&tables.private_destinations()?, &self.0) {
+                let named = tables.private_destinations()?;
+                if is_too_many(&named, &self.0) {
                     return Ok(None);
                 }
+                let before = named
+                    .iter()
+                    .find(|one| one.host == self.0.host && one.port == port);
+                let before = before.and_then(|one| PrivateRange::parse(&one.range));
+                let replaced = before.filter(|before| *before != range);
                 tables.set_private_destination(&PrivateDestinationRow {
                     host: self.0.host,
                     port,
@@ -210,6 +220,8 @@ impl StepUpAction for NameIt {
                     host,
                     port,
                     range,
+                    replaced,
+                    at: now,
                 }))
             })
             .await
@@ -237,10 +249,10 @@ impl StepUpAction for RemoveIt {
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {
             let DestinationToRemove { host, port } = self.0;
-            change(&core_db, member, move |tables, _| {
+            change(&core_db, member, move |tables, at| {
                 let is_removed = tables.remove_private_destination(&host, port)?;
                 let host = InstanceName::new(&host).filter(|_| is_removed);
-                Ok(host.map(|host| AdultsAlert::PrivateDestinationRemoved { host, port }))
+                Ok(host.map(|host| AdultsAlert::PrivateDestinationRemoved { host, port, at }))
             })
             .await
         })

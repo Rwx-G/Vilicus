@@ -1581,8 +1581,8 @@ impl CoreDb {
             .await
     }
 
-    /// Runs `work` on the private destinations and on who the instance admin is, in one transaction, at the time it is.
-    pub(crate) async fn private_destinations<T: Send + 'static>(
+    /// Runs `work` in one transaction, at the time it is.
+    pub(crate) async fn transaction<T: Send + 'static>(
         &self,
         work: impl FnOnce(&CoreTables<'_>, UtcMillis) -> Result<T, vilicus_storage::Error>
         + Send

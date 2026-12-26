@@ -56,6 +56,7 @@ pub mod handlers;
 pub mod host_cli;
 mod https;
 pub mod instance;
+mod instance_admin;
 pub mod instances;
 pub mod keys;
 mod log;

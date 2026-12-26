@@ -18,11 +18,12 @@ use vilicus_proto::client::{
 };
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{DecodeError, Wire};
-use vilicus_storage::{CoreTables, PrivateDestinationRow};
-use vilicus_types::{ActionName, Id, InstanceName, UtcMillis};
+use vilicus_storage::PrivateDestinationRow;
+use vilicus_types::{ActionName, Id, InstanceName};
 
-use crate::alert::{AdultsAlert, Alert, queue};
+use crate::alert::AdultsAlert;
 use crate::core_db::Opening;
+use crate::instance_admin;
 use crate::passkeys::access::{Access, Admitted};
 use crate::passkeys::step_up::{Done, NotDone, StepUpAction};
 
@@ -92,7 +93,7 @@ fn checked(asked: &DestinationToName) -> Result<(InstanceName, u16, PrivateRange
 
 /// The private destinations, for the instance admin.
 pub(crate) async fn list(access: &Access, by: &Admitted) -> Result<NamedDestinations, ApiError> {
-    let named = of_admin(access, by).await?;
+    let named = instance_admin::read(access, by, |tables| tables.private_destinations()).await?;
     let told = named.into_iter().map(|one| NamedDestination {
         host: one.host,
         port: one.port,
@@ -110,7 +111,7 @@ pub(crate) async fn begin_naming(
     by: &Admitted,
     asked: DestinationToName,
 ) -> Result<StepUpPrompt, ApiError> {
-    let named = of_admin(access, by).await?;
+    let named = instance_admin::read(access, by, |tables| tables.private_destinations()).await?;
     checked(&asked)?;
     if is_too_many(&named, &asked) {
         return Err(ApiError::DestinationsFull);
@@ -125,7 +126,7 @@ pub(crate) async fn begin_removing(
     by: &Admitted,
     asked: DestinationToRemove,
 ) -> Result<StepUpPrompt, ApiError> {
-    let named = of_admin(access, by).await?;
+    let named = instance_admin::read(access, by, |tables| tables.private_destinations()).await?;
     if !has(&named, &asked.host, asked.port) {
         return Err(ApiError::DestinationUnknown);
     }
@@ -135,45 +136,6 @@ pub(crate) async fn begin_removing(
 
 fn is_too_many(named: &[PrivateDestinationRow], asked: &DestinationToName) -> bool {
     named.len() >= PRIVATE_DESTINATIONS_MAX && !has(named, &asked.host, asked.port)
-}
-
-/// Every private destination, if it is the instance admin who asks.
-async fn of_admin(access: &Access, by: &Admitted) -> Result<Vec<PrivateDestinationRow>, ApiError> {
-    let core_db = access.core_db_opening();
-    let core_db = core_db.get().ok_or(ApiError::StorageUnavailable)?;
-    let member = by.member();
-    let named = core_db.private_destinations(move |tables, _| {
-        let is_admin = tables.instance_admin()? == Some(member);
-        is_admin.then(|| tables.private_destinations()).transpose()
-    });
-    let named = named.await.map_err(|_| ApiError::StorageUnavailable)?;
-    named.ok_or(ApiError::InstanceAdminOnly)
-}
-
-/// Runs `change` for `member` in a transaction that has it told to every adult; nothing changes when it gives no alert.
-async fn change(
-    core_db: &Opening,
-    member: Id,
-    change: impl FnOnce(&CoreTables<'_>, UtcMillis) -> vilicus_storage::Result<Option<AdultsAlert>>
-    + Send
-    + 'static,
-) -> Result<(), NotDone> {
-    let core_db = core_db.get().ok_or(NotDone)?;
-    let changed = core_db.private_destinations(move |tables, now| {
-        // They may be the instance admin no more since they asked.
-        if tables.instance_admin()? != Some(member) {
-            return Ok(false);
-        }
-        let Some(alert) = change(tables, now)? else {
-            return Ok(false);
-        };
-        queue::raise(tables, &Alert::from(alert), 1, now)?;
-        Ok(true)
-    });
-    match changed.await {
-        Ok(true) => Ok(()),
-        Ok(false) | Err(_) => Err(NotDone),
-    }
 }
 
 /// The naming of a private destination, as it is confirmed.
@@ -196,7 +158,7 @@ impl StepUpAction for NameIt {
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {
             let (host, port, range) = checked(&self.0).map_err(|_| NotDone)?;
-            change(&core_db, member, move |tables, now| {
+            instance_admin::change(&core_db, member, move |tables, now| {
                 if is_too_many(&tables.private_destinations()?, &self.0) {
                     return Ok(None);
                 }
@@ -237,7 +199,7 @@ impl StepUpAction for RemoveIt {
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {
             let DestinationToRemove { host, port } = self.0;
-            change(&core_db, member, move |tables, _| {
+            instance_admin::change(&core_db, member, move |tables, _| {
                 let is_removed = tables.remove_private_destination(&host, port)?;
                 let host = InstanceName::new(&host).filter(|_| is_removed);
                 Ok(host.map(|host| AdultsAlert::PrivateDestinationRemoved { host, port }))

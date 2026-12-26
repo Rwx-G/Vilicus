@@ -16,12 +16,12 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R192 (with gaps) | Revision 2 |
-| [`threat-model.md`](threat-model.md) | Threats T1 to T171 (with gaps) against adversaries A1 to A20 | Revision 2 |
+| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R197 (with gaps) | Revision 2 |
+| [`threat-model.md`](threat-model.md) | Threats T1 to T177 (with gaps) against adversaries A1 to A20 | Revision 2 |
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D191 | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D192 | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -41,6 +41,7 @@ Terms are used with one meaning across all documents.
 | **Member** | A person with an account and a personal partition. Adults and children are both members |
 | **Instance admin** | The role that manages the system (plugins, exposure, updates, backups); cannot add a member alone (see D34). Holds no data key. Regains control with the **admin recovery code**, printed only on the host console at bootstrap and redeemed only at the host CLI (`vilicus admin recover`, see D101), which gives the **admin enrollment token**: it lets one browser store the new passkey (see D191) |
 | **Partition** | A unit of key isolation, of one of three kinds: one **personal partition** per member, one **household partition** shared by the members, and one **home partition** per instance (see D53) |
+| **Remote audit sink** | A server outside the host, set by the instance admin, that keeps a sealed record of where the audit log ended each quarter of an hour, so that a log which root cut or wrote again is found by comparison (see D192) |
 | **Core** | The only component that holds keys, but for the audit key, which the audit writer holds, and for `vilicus instance create`, a command of root that makes the instance key and the audit key, then ends (D170). Identity, policy, bus, registry, migrations, and the internal MCP endpoint used by its own AI processes only (see D49) |
 | **Gateway** | The exposed, low-trust process that serves the front end and relays traffic. Holds no keys |
 | **Units helper** | `vilicus-units`, a small executable of root that systemd starts for one question: it tells the Core which cgroup a unit has, and the egress proxy and the audit writer which the Core has, and starts or stops AI process and plugin instances for the Core (D166, D168, D171) |

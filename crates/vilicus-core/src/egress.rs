@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -386,15 +386,25 @@ impl Told {
 
 /// How many checks of the proxy failed since the last one that passed, for whoever asks how the instance is.
 #[derive(Debug, Default)]
-pub(crate) struct ProxyHealth(pub(crate) AtomicU32);
+pub(crate) struct ProxyHealth {
+    pub(crate) failed: AtomicU32,
+    /// One passed or failed.
+    pub(crate) is_checked: AtomicBool,
+}
 
 impl ProxyHealth {
     pub(crate) fn now(&self) -> EgressHealth {
-        let failed = self.0.load(Ordering::Relaxed);
+        let failed = self.failed.load(Ordering::Relaxed);
         EgressHealth {
             failed: failed.into(),
             is_told: failed >= FAILURES,
+            is_checked: self.is_checked.load(Ordering::Relaxed),
         }
+    }
+
+    fn checked(&self, failed: u32) {
+        self.failed.store(failed, Ordering::Relaxed);
+        self.is_checked.store(true, Ordering::Relaxed);
     }
 }
 
@@ -427,7 +437,7 @@ impl Checks {
             log::line(format_args!("egress: the proxy is back, and has its rules"));
         }
         self.failed = 0;
-        self.health.0.store(0, Ordering::Relaxed);
+        self.health.checked(0);
         self.next = Instant::now() + self.every;
     }
 
@@ -455,7 +465,7 @@ impl Checks {
     fn count(&mut self) -> bool {
         self.next = Instant::now() + self.every;
         self.failed = self.failed.saturating_add(1);
-        self.health.0.store(self.failed, Ordering::Relaxed);
+        self.health.checked(self.failed);
         self.failed == FAILURES
     }
 }

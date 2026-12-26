@@ -206,6 +206,7 @@ fn answer(request: GatewayRequest, held: &Held) -> Result<GatewayReply, ClientEr
             naming: Naming::Named(held.name.clone()),
             chosen: None,
         })),
+        GatewayRequest::Alive { .. } => Ok(GatewayReply::Heard),
         GatewayRequest::Instance => Ok(GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
             is_proxy_silent: None,

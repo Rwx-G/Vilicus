@@ -4,8 +4,8 @@ use std::io::ErrorKind;
 
 use vilicus_core::host_cli::{
     AuditAdminReply, AuditAdminRequest, AuditFlaw, ClientError, EgressHealth, ErrorCode, Id,
-    MessageKey, ModuleName, OneTimeToken, PendingSetup, RetryClass, SecretText, SuspendedDelays,
-    TokenStatus, UtcMillis,
+    MessageKey, ModuleName, OneTimeToken, PendingSetup, ReadyCertificate, RetryClass, SecretText,
+    SuspendedDelays, TokenStatus, UtcMillis,
 };
 
 use super::super::COMMANDS;
@@ -88,12 +88,29 @@ fn shown(observed: Observed) -> (String, u8) {
 
 const WELL: [UnitState; 4] = [UnitState::Runs; 4];
 
+/// A certificate that browsers take.
+fn good(is_near: bool) -> CertificateHealth {
+    CertificateHealth {
+        finding: CertificateFinding::Ready(ReadyCertificate {
+            valid_until: at(8),
+            has_own_authority: false,
+        }),
+        ends: Some(at(8)),
+        is_near,
+    }
+}
+
 /// An instance that is set up, and of which everything is well.
 fn well() -> InstanceHealth {
     InstanceHealth {
         now: at(1_000),
         entry: EntryState::InLog,
-        is_core_db_open: true,
+        core_db: CoreDbState::Answers,
+        wrappers: Some(WrappersState::Opens),
+        log_end: LogEnd::Compared,
+        gateway: GatewayHealth::Alive {
+            certificate: Some(good(false)),
+        },
         setup: Some(SetupStatus::Done(administrator(None))),
         kept: Some(KeptHealth {
             suspension: None,
@@ -105,17 +122,17 @@ fn well() -> InstanceHealth {
                 is_cut_since: false,
                 is_replaced_since: false,
             }),
-            is_check_late: false,
+            is_first_check_late: false,
+            counter_findings: Vec::new(),
             not_as_sent: None,
             audit_sink: None,
             unreached: Vec::new(),
-            certificate_ends: None,
-            is_gateway_shut: false,
             members: Vec::new(),
         }),
         egress: Some(EgressHealth {
             failed: 0,
             is_told: false,
+            is_checked: true,
         }),
         files: Vec::new(),
     }
@@ -140,6 +157,19 @@ fn kept_but(change: impl FnOnce(&mut KeptHealth)) -> (String, u8) {
     but(|health| change(health.kept.as_mut().expect("there")))
 }
 
+/// One that is well but for what the Gateway has for its name.
+fn with_certificate(certificate: Option<CertificateHealth>) -> (String, u8) {
+    but(|on| on.gateway = GatewayHealth::Alive { certificate })
+}
+
+fn with_finding(finding: CertificateFinding) -> (String, u8) {
+    with_certificate(Some(CertificateHealth {
+        finding,
+        ends: Some(at(8)),
+        is_near: true,
+    }))
+}
+
 /// AC1, AC7: nothing to see to is said first, and ends with 0.
 #[test]
 fn an_instance_that_is_well_needs_nobody() {
@@ -155,6 +185,7 @@ fn an_instance_that_is_well_needs_nobody() {
         "It is open, and has 42 entries.",
         "It takes entries",
         "Last check of its chain: <500>. It was whole, with 41 entries.",
+        "It is good for the name of the instance, until <8>.",
         "Nobody is known not to get them.",
         "No migration waits or failed.",
         "This instance is set up.",
@@ -180,11 +211,54 @@ fn what_needs_somebody_comes_first_with_what_helps() {
     let open = |step| SetupStatus::Done(administrator(Some(step)));
     let cases = [
         (
-            but(|on| on.is_core_db_open = false),
+            but(|on| {
+                on.core_db = CoreDbState::NotOpen;
+                on.wrappers = None;
+            }),
             "journalctl -u vilicus-core",
         ),
-        (but(|on| on.setup = None), "core.db did not answer in time"),
-        (but(|on| on.kept = None), "core.db did not answer in time"),
+        (
+            but(|on| {
+                on.core_db = CoreDbState::Late;
+                on.setup = None;
+            }),
+            "core.db did not answer in time",
+        ),
+        (
+            but(|on| {
+                on.core_db = CoreDbState::Unreadable;
+                on.kept = None;
+            }),
+            "core.db could not be read",
+        ),
+        (
+            but(|on| on.wrappers = Some(WrappersState::Missing)),
+            "NOBODY CAN UNLOCK: wrappers.db is missing",
+        ),
+        (
+            but(|on| on.wrappers = Some(WrappersState::Refused)),
+            "NOBODY CAN UNLOCK: wrappers.db is not a file that the Core wrote",
+        ),
+        (
+            but(|on| on.wrappers = Some(WrappersState::Unreadable)),
+            "wrappers.db could not be read",
+        ),
+        (
+            but(|on| on.wrappers = None),
+            "it is not known whether anybody can unlock",
+        ),
+        (
+            but(|on| on.log_end = LogEnd::Unchecked),
+            "nobody would see that the log lost its end",
+        ),
+        (
+            but(|on| on.gateway = GatewayHealth::Silent),
+            "sudo systemctl restart vilicus-gateway",
+        ),
+        (
+            with_certificate(None),
+            "The Gateway does not know the name of the instance",
+        ),
         (
             but(|on| on.entry = EntryState::Waits),
             "systemctl status vilicus-audit",
@@ -193,15 +267,17 @@ fn what_needs_somebody_comes_first_with_what_helps() {
             but(|on| on.entry = EntryState::Unrecorded),
             "Neither the audit log nor the disk",
         ),
+        (but(|on| on.egress = None), "did not check the egress proxy"),
         (
-            but(|on| on.egress = None),
-            "does not check the egress proxy",
+            but(|on| on.egress.as_mut().expect("there").is_checked = false),
+            "did not check the egress proxy",
         ),
         (
             but(|on| {
                 on.egress = Some(EgressHealth {
                     failed: 3,
                     is_told: true,
+                    is_checked: true,
                 });
             }),
             "systemctl status vilicus-egress",
@@ -224,14 +300,17 @@ fn what_needs_somebody_comes_first_with_what_helps() {
             "sudo vilicus audit acknowledge",
         ),
         (
-            kept_but(|on| on.is_check_late = true),
+            kept_but(|on| {
+                on.is_first_check_late = true;
+                on.check = None;
+            }),
             "sudo vilicus audit verify",
         ),
         (
-            kept_but(|on| on.is_gateway_shut = true),
+            but(|on| on.gateway = GatewayHealth::NoSocket),
             "sudo systemctl restart vilicus.target",
         ),
-        (kept_but(|on| on.certificate_ends = Some(at(8))), "ends <8>"),
+        (with_certificate(Some(good(true))), "ends <8>"),
         (
             kept_but(|on| on.unreached.push(unreached())),
             "see \"Alerts\" below",
@@ -302,6 +381,35 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         assert!(first.contains(helps), "no '{helps}' in {first}");
         assert!(!first.contains("\n  2. "), "one alone: {first}");
     }
+    // Whatever keeps a browser from taking the certificate, after the setup as well.
+    let refused = [
+        (CertificateFinding::Missing, "there is no certificate"),
+        (CertificateFinding::Incomplete, "without its key"),
+        (CertificateFinding::Unreadable, "cannot be read"),
+        (CertificateFinding::OtherKey, "that of another certificate"),
+        (CertificateFinding::OtherName, "for other names"),
+        (CertificateFinding::Expired, "the certificate ended <8>"),
+        (CertificateFinding::NotYetValid, "good later"),
+        (CertificateFinding::ChainIncomplete, "the authority"),
+        (CertificateFinding::Refused, "journalctl -u vilicus-gateway"),
+    ];
+    for (finding, why) in refused {
+        let (said, status) = with_finding(finding);
+        assert_eq!(status, 5, "{said}");
+        assert!(
+            said.starts_with("TO SEE TO\n  1. BROWSERS REFUSE THE INSTANCE: "),
+            "{said}"
+        );
+        let (first, sections) = said.split_once("\nProcesses\n").expect("the first section");
+        assert!(first.contains(why) && sections.contains(why), "{said}");
+    }
+    for finding in CounterFinding::ALL {
+        let finding = *finding;
+        let (said, status) =
+            kept_but(|on| on.counter_findings = vec![CounterFound { finding, at: at(9) }]);
+        assert_eq!(status, 5, "{said}");
+        assert!(said.contains("as an unlock found <9>"), "{said}");
+    }
     // Each command it sends root to is one.
     for command in [
         "clock acknowledge",
@@ -350,8 +458,55 @@ fn what_goes_on_by_itself_needs_nobody() {
             page: None,
             name: None,
         }));
+        on.wrappers = Some(WrappersState::NoneYet);
+        on.gateway = GatewayHealth::Alive { certificate: None };
     });
     assert!(status == 0 && said.contains("A setup code waits"), "{said}");
+    assert!(!said.contains("\nCertificate\n"), "{said}");
+    // What nobody here can look at is said to be so.
+    let (said, status) = with_finding(CertificateFinding::BehindProxy);
+    assert!(
+        status == 0 && said.contains("Vilicus does not see it"),
+        "{said}"
+    );
+    let (said, status) = but(|on| on.log_end = LogEnd::NotYet);
+    assert!(
+        status == 0 && said.contains("is not compared yet"),
+        "{said}"
+    );
+    let (said, status) = but(|on| on.egress.as_mut().expect("there").failed = 2);
+    assert!(
+        status == 0 && said.contains("The egress proxy failed the last checks of the Core: 2."),
+        "{said}"
+    );
+}
+
+/// D195: that nobody can unlock comes before what else there is, and after a log that is not what it was.
+#[test]
+fn what_stops_everybody_comes_first() {
+    let ill = |is_broken: bool| {
+        but(|on| {
+            on.wrappers = Some(WrappersState::Missing);
+            on.entry = EntryState::Waits;
+            on.gateway = GatewayHealth::Silent;
+            if is_broken {
+                let check = on.kept.as_mut().expect("there").check.as_mut();
+                check.expect("one").result = ChainResult::Broken {
+                    sequence: 7,
+                    flaw: AuditFlaw::Hash,
+                };
+            }
+        })
+    };
+    let (said, status) = ill(false);
+    assert_eq!(status, 5);
+    assert!(
+        said.starts_with("TO SEE TO\n  1. NOBODY CAN UNLOCK"),
+        "{said}"
+    );
+    let (said, status) = ill(true);
+    assert_eq!(status, 3);
+    assert!(said.contains("\n  2. NOBODY CAN UNLOCK"), "{said}");
 }
 
 /// The chain that was found broken is the first thing told, and its status wins over any other.
@@ -443,7 +598,7 @@ fn a_log_that_is_not_as_it_was_sent_ends_as_a_broken_one() {
             sequence: 4,
             found_at: at(6),
         });
-        on.is_check_late = true;
+        on.is_log_cut = true;
     };
     let words = "THE AUDIT LOG IS NOT WHAT THE REMOTE AUDIT SINK WAS SENT: entry 4";
     let (said, status) = kept_but(ill);
@@ -477,9 +632,26 @@ fn the_last_check_is_told_with_what_came_after_it() {
         said.contains("That check was before the log lost its last entries."),
         "{said}"
     );
+    // An instance that is new has not had its first one.
     let (said, status) = kept_but(|on| on.check = None);
     assert_eq!(status, 0, "{said}");
     assert!(said.contains("Its chain was not checked yet."), "{said}");
+    // One that is too old says nothing of now, nor does one of a time to come.
+    let bound = i64::try_from(UNCHECKED.as_millis()).expect("few");
+    for (checked, now, expected) in [
+        (0, bound, 0),
+        (0, bound + 1, 5),
+        (bound, 0, 0),
+        (bound + 1, 0, 5),
+    ] {
+        let (said, status) = but(|on| {
+            on.now = at(now);
+            let check = on.kept.as_mut().expect("there").check.as_mut();
+            check.expect("one").at = at(checked);
+        });
+        assert_eq!(status, expected, "{checked}, {now}: {said}");
+        assert_eq!(said.contains("was not checked lately"), expected == 5);
+    }
 }
 
 /// AC1: each process that does not run is told, once, and a host whose Core gives no answer never ends with 0.
@@ -502,6 +674,12 @@ fn what_does_not_run_is_told() {
             }
             if service == Service::AuditWriter {
                 seen.audit_writer = Err(AskError::NoAnswer);
+            }
+            if service == Service::Gateway {
+                let Ok(AdminReply::Health(health)) = &mut seen.core else {
+                    panic!("well");
+                };
+                health.gateway = GatewayHealth::Silent;
             }
             let (said, status) = shown(seen);
             assert_eq!(status, 5, "{said}");
@@ -552,6 +730,14 @@ fn nobody_is_well_for_want_of_an_answer() {
     let mut other = observed(well());
     other.core = Ok(AdminReply::BootstrapRestarted);
     assert_eq!(shown(other).1, 5);
+    let mut other = observed(well());
+    other.audit_writer = Ok(None);
+    let (said, status) = shown(other);
+    assert_eq!(status, 5);
+    assert!(
+        said.contains("The audit writer gave the answer to another question."),
+        "{said}"
+    );
 }
 
 /// AC2: each member with their name at a terminal, their number elsewhere, and no name that a terminal obeys.
@@ -573,7 +759,7 @@ fn the_members_are_named_at_a_terminal_alone() {
         ]
     };
     let (said, status) =
-        kept_but(|on| on.members = members([Some("Ella"), Some("No\u{1b}[2J\u{202e}e")]));
+        kept_but(|on| on.members = members([Some("Ella"), Some("No\u{1b}[2J\u{e0041}e")]));
     assert_eq!(status, 0, "{said}");
     assert!(said.contains("\n  Ella: unlocked\n"), "{said}");
     assert!(

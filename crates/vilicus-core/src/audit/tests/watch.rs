@@ -351,6 +351,89 @@ fn an_answer_that_is_none_ends_no_check() {
     }
 }
 
+/// So does one that is always at the same place, which would be asked for ever: it is asked no further.
+#[test]
+fn a_writer_that_stays_at_one_place_ends_no_check() {
+    let core = Core::new("watch-stays", PATIENT);
+    core.settled();
+    core.writer.serve_in_parallel();
+    let steps = [4, 4, 5].map(|at| Ok(AuditReply::CheckedTo(place(at))));
+    core.writer.answer_steps(steps);
+    let once = Times {
+        every: LONG,
+        ..LOOKING
+    };
+    let _stop = core.watch(once);
+    until(|| core.known().failing_since.is_some());
+    assert_eq!(core.writer.steps(), [None, Some(place(4))]);
+    assert_eq!((core.checks(), core.result()), (0, None));
+}
+
+/// What a writer says to another question is no finding.
+#[test]
+fn an_answer_to_another_request_ends_no_check() {
+    let core = Core::new("watch-astray", PATIENT);
+    core.settled();
+    core.writer.serve_in_parallel();
+    core.writer.go_astray(true);
+    let _stop = core.watch(LOOKING);
+    until(|| core.known().failing_since.is_some());
+    assert_eq!((core.checks(), core.result()), (0, None));
+    core.writer.go_astray(false);
+    until(|| core.checks() == 1);
+}
+
+/// The whole of a check has its bound, however long each step may take.
+#[test]
+fn a_check_that_goes_on_for_too_long_did_not_end() {
+    let core = Core::new("watch-long", PATIENT);
+    core.settled();
+    core.writer.serve_in_parallel();
+    core.writer.hold_steps();
+    let short = Times {
+        whole: Duration::from_millis(50),
+        ..LOOKING
+    };
+    let _stop = core.watch(short);
+    until(|| core.known().failing_since.is_some());
+    assert_eq!((core.checks(), core.result()), (0, None));
+}
+
+/// The first look leaves the Core and the writer the time to start.
+#[test]
+fn the_first_look_is_waited_for() {
+    let core = Core::new("watch-first", PATIENT);
+    core.settled();
+    core.writer.serve_in_parallel();
+    let later = Times {
+        first: LONG,
+        ..LOOKING
+    };
+    let _stop = core.watch(later);
+    core.looks_again();
+    assert!(core.writer.steps().is_empty());
+}
+
+/// D195: what failed before a stop, however long that was, is no hour of attempts: the first that fails after it tells
+/// nobody.
+#[test]
+fn attempts_before_a_stop_do_not_count() {
+    let (core, stop) = Core::watching("watch-before");
+    until(|| core.checks() == 1);
+    core.writer.refuse_steps();
+    core.pass(CHECK_EVERY);
+    until(|| core.known().failing_since.is_some());
+    stop.begin();
+    let off = i64::try_from(2 * UNCHECKED.as_millis()).expect("few");
+    core.clocks.move_wall(off);
+    let before = core.writer.steps().len();
+    let _stop = core.watch(LOOKING);
+    until(|| core.writer.steps().len() > before + 2);
+    assert!(core.told_unchecked().is_empty());
+    core.pass(FAILING);
+    until(|| core.told_unchecked() == [(1, false)]);
+}
+
 /// The entries go on over their own connection while the writer is at a step, and a stop does not wait for it.
 #[test]
 fn a_check_holds_up_neither_an_entry_nor_the_stop() {

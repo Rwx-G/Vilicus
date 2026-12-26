@@ -305,6 +305,9 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
             execution.trail(),
             execution.alerts(),
         );
+        // Story 11.1: `vilicus status` has it, whatever became of the alert.
+        let health = names.setup.health(std::time::Instant::now(), noon());
+        assert_eq!(health, vilicus_proto::health::GatewayHealth::NoSocket);
         Ok(())
     };
     until_ended(runtime, &execution, started).expect("started");

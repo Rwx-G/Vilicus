@@ -5,16 +5,20 @@
 //! waits for none of them longer than its bound, and says which gave no answer and what is not known then. It changes
 //! nothing and unlocks nothing.
 //!
+//! What was not looked at, or not lately, is never told as well: it is to be seen to as a fault is, or said in its section
+//! when it comes by itself.
+//!
 //! The setup code and the names of the members are for a terminal alone: what a script reads ends in a file or in a
 //! mail. The Core leaves them out by itself ([`AdminRequest::Health`]).
 
 use std::fmt::Write as _;
 
 use vilicus_core::host_cli::{
-    AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, ChainCheck,
-    ChainResult, EntryState, FINISH_COMMAND, FileHealth, InstanceHealth, KeptHealth, MemberHealth,
-    OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus, SinkDifference, SinkHealth,
-    SuspensionCause, Unreached,
+    AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, CertificateFinding,
+    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
+    EntryState, FINISH_COMMAND, FileHealth, GatewayHealth, InstanceHealth, KeptHealth, LogEnd,
+    MemberHealth, OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus, SinkDifference,
+    SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState, shown_at_terminal,
 };
 
 use super::host::{Failure, Host};
@@ -100,6 +104,11 @@ impl Report {
         self.to_see_to.push(what.into());
     }
 
+    /// The same, before what was told until now.
+    fn needs_first(&mut self, what: impl Into<String>) {
+        self.to_see_to.insert(0, what.into());
+    }
+
     fn section(&mut self, title: &str, lines: &str) {
         let _ = write!(self.sections, "\n{title}\n{lines}");
     }
@@ -119,7 +128,11 @@ impl Report {
 fn status(host: &mut dyn Host) -> Result<(), Failure> {
     let observed = host.observe()?;
     let mut report = Report::default();
-    services(&observed, &mut report);
+    let mut processes = services(&observed, &mut report);
+    if let Ok(AdminReply::Health(health)) = &observed.core {
+        processes += &egress(health, &observed, &mut report);
+    }
+    report.section("Processes", &processes);
     match &observed.core {
         Ok(AdminReply::Health(health)) => core(host, health, &observed, &mut report),
         Ok(_) => report.needs("The Core gave the answer to another question."),
@@ -142,7 +155,7 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
 }
 
 /// The four processes: what systemd says, and what each does with a question.
-fn services(observed: &Observed, report: &mut Report) {
+fn services(observed: &Observed, report: &mut Report) -> String {
     let mut lines = String::new();
     if observed.units.is_none() {
         report.needs(
@@ -189,7 +202,7 @@ fn services(observed: &Observed, report: &mut Report) {
     if matches!(observed.audit_writer, Ok(None)) {
         report.needs("The audit writer gave the answer to another question.");
     }
-    report.section("Processes", &lines);
+    lines
 }
 
 /// What is said when the Core gives no answer: of the audit log all the same what its writer knows.
@@ -203,7 +216,8 @@ fn without_the_core(error: &AskError, observed: &Observed, report: &mut Report) 
     report.section("Audit log", &log_of_its_writer(observed));
     report.section(
         "Not known, since the Core gave no answer",
-        "  The setup, the members, the alerts, the module files, and what the last check of the audit log found.\n  \
+        "  Whether the Gateway serves and with which certificate, the setup, the members, the alerts, wrappers.db, the \
+         module files, and what the last check of the audit log found.\n  \
          `sudo vilicus audit verify` checks that log without the Core.\n",
     );
 }
@@ -217,17 +231,22 @@ fn log_of_its_writer(observed: &Observed) -> String {
 }
 
 fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, report: &mut Report) {
-    if !health.is_core_db_open {
-        report.needs(
+    match health.core_db {
+        CoreDbState::Answers => {}
+        CoreDbState::NotOpen => report.needs_first(
             "core.db is not open: nobody can sign in, and no alert is kept. `journalctl -u vilicus-core` says why.",
-        );
-    } else if health.setup.is_none() || health.kept.is_none() {
-        report.needs(
+        ),
+        CoreDbState::Late => report.needs(
             "core.db did not answer in time, so that part of this is missing. Run the command again; if it stays so, \
              `journalctl -u vilicus-core` says why.",
-        );
+        ),
+        CoreDbState::Unreadable => report.needs_first(
+            "core.db could not be read, so that part of this is missing: the file or its disk is damaged, or somebody \
+             changed it. `journalctl -u vilicus-core` says what failed. Copy /var/lib/vilicus away before anything else.",
+        ),
     }
-    egress(health, observed, report);
+    wrappers(health, report);
+    gateway(host, health, observed, report);
     if let Some(kept) = &health.kept {
         kept_problems(host, kept, report);
     }
@@ -246,22 +265,152 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
     }
 }
 
-fn egress(health: &InstanceHealth, observed: &Observed, report: &mut Report) {
-    // That it does not run was said.
-    if observed.is_down(Service::Egress) {
+/// Whether anybody can unlock, as far as a look at `wrappers.db` without a key says it.
+fn wrappers(health: &InstanceHealth, report: &mut Report) {
+    match health.wrappers {
+        Some(WrappersState::Opens | WrappersState::NoneYet) => {}
+        Some(WrappersState::Missing) => report.needs_first(
+            "NOBODY CAN UNLOCK: wrappers.db is missing, and with it every way to the data of the members. Stop \
+             vilicus.target and put /var/lib/vilicus/wrappers.db back from your last backup. Without one the data of the \
+             members is lost.",
+        ),
+        Some(WrappersState::Refused) => report.needs_first(
+            "NOBODY CAN UNLOCK: wrappers.db is not a file that the Core wrote. `journalctl -u vilicus-core` says what is \
+             wrong. Copy /var/lib/vilicus away, then stop vilicus.target and put wrappers.db back from your last backup.",
+        ),
+        Some(WrappersState::Unreadable) => report.needs_first(
+            "wrappers.db could not be read, and nobody can unlock while that lasts: see whether its disk works, and \
+             `journalctl -u vilicus-core`.",
+        ),
+        // That core.db does not answer was said, and that says whether there should be one.
+        None if health.core_db != CoreDbState::Answers => {}
+        None => report.needs(
+            "wrappers.db was not looked at in time, so it is not known whether anybody can unlock. Run the command \
+             again; if it stays so, see whether its disk works.",
+        ),
+    }
+}
+
+/// Whether the Gateway serves, and what a browser finds there.
+fn gateway(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, report: &mut Report) {
+    let is_down = observed.is_down(Service::Gateway);
+    let certificate = match &health.gateway {
+        GatewayHealth::NoSocket => {
+            report.needs(
+                "The Gateway has no way to the Core, and serves nobody. `journalctl -u vilicus-gateway-directory` says \
+                 why; then `sudo systemctl restart vilicus.target`.",
+            );
+            None
+        }
+        // That it does not run was said.
+        GatewayHealth::Silent if is_down => None,
+        GatewayHealth::Silent => {
+            report.needs(
+                "THE GATEWAY DOES NOT SAY THAT IT SERVES: it hangs, or clients have all its places, and no browser gets an \
+                 answer. If it or the Core started just now, run the command again. `journalctl -u vilicus-gateway` may \
+                 say more, and `sudo systemctl restart vilicus-gateway` starts it again.",
+            );
+            None
+        }
+        GatewayHealth::Alive { certificate } => certificate.as_ref(),
+    };
+    // Until then the section of the setup says it.
+    if matches!(health.setup, Some(SetupStatus::Pending(_))) {
         return;
     }
-    match health.egress {
-        None => report.needs(
-            "The Core does not check the egress proxy, so nothing leaves this host. If the Core did not start just \
-             now, `journalctl -u vilicus-core` says why.",
-        ),
-        Some(egress) if egress.is_told => report.needs(format!(
-            "The egress proxy failed the last {} checks of the Core: no alert and nothing else leaves this host. \
-             `systemctl status vilicus-egress` says more.",
+    let text = match certificate {
+        Some(certificate) => self::certificate(host, certificate, report),
+        None => {
+            // A Gateway that serves knows the name of the instance, unless core.db does not say it.
+            if matches!(health.gateway, GatewayHealth::Alive { .. }) && health.setup.is_some() {
+                report.needs(
+                    "The Gateway does not know the name of the instance yet, so it is not known whether browsers take its \
+                     certificate. Run the command again; if it stays so, `journalctl -u vilicus-gateway` says why.",
+                );
+            }
+            "  Not known.\n".to_owned()
+        }
+    };
+    report.section("Certificate", &text);
+}
+
+fn certificate(host: &mut dyn Host, found: &CertificateHealth, report: &mut Report) -> String {
+    const HELP: &str = "see \"Where Vilicus listens\" in /usr/share/doc/vilicus/README.md";
+    let ends = found.ends.map(|ends| host.local_time(ends));
+    let why = match &found.finding {
+        CertificateFinding::BehindProxy => {
+            return "  Your reverse proxy has it. Vilicus does not see it, nor when it ends.\n"
+                .to_owned();
+        }
+        CertificateFinding::Ready(ready) => {
+            let ends = ends.unwrap_or_else(|| host.local_time(ready.valid_until));
+            if found.is_near {
+                report.needs(format!(
+                    "The certificate of the instance ends {ends}, and browsers refuse the instance after it. Put a \
+                     renewed one in its place: {HELP}."
+                ));
+            }
+            return format!("  It is good for the name of the instance, until {ends}.\n");
+        }
+        CertificateFinding::Missing => "there is no certificate".to_owned(),
+        CertificateFinding::Incomplete => {
+            "there is a certificate without its key, or a key without its certificate".to_owned()
+        }
+        CertificateFinding::Unreadable => {
+            "what is there cannot be read as a certificate and a key".to_owned()
+        }
+        CertificateFinding::OtherKey => "the key is that of another certificate".to_owned(),
+        CertificateFinding::OtherName => {
+            "the certificate is for other names than that of the instance".to_owned()
+        }
+        CertificateFinding::Expired => match ends {
+            Some(ends) => format!("the certificate ended {ends}"),
+            None => "the certificate is over".to_owned(),
+        },
+        CertificateFinding::NotYetValid => {
+            "the certificate is good later, or the clock of this host is wrong".to_owned()
+        }
+        CertificateFinding::ChainIncomplete => {
+            "the certificate comes without that of the authority that gave it".to_owned()
+        }
+        CertificateFinding::Refused => {
+            "the certificate is refused, and `journalctl -u vilicus-gateway` says why".to_owned()
+        }
+    };
+    report.needs(format!(
+        "BROWSERS REFUSE THE INSTANCE: {why}. Put a good one in its place: {HELP}."
+    ));
+    format!("  No browser takes it: {why}.\n")
+}
+
+/// Whether the egress proxy answers the Core, for the section of the processes.
+fn egress(health: &InstanceHealth, observed: &Observed, report: &mut Report) -> String {
+    // That it does not run was said.
+    if observed.is_down(Service::Egress) {
+        return String::new();
+    }
+    match health.egress.filter(|egress| egress.is_checked) {
+        None => {
+            report.needs(
+                "The Core did not check the egress proxy yet, so it is not known whether anything leaves this host. If \
+                 the Core did not start just now, `journalctl -u vilicus-core` says why.",
+            );
+            "  The Core did not check the egress proxy yet.\n".to_owned()
+        }
+        Some(egress) if egress.is_told => {
+            report.needs(format!(
+                "The egress proxy failed the last {} checks of the Core: no alert and nothing else leaves this host. \
+                 `systemctl status vilicus-egress` says more.",
+                egress.failed
+            ));
+            String::new()
+        }
+        Some(egress) if egress.failed > 0 => format!(
+            "  The egress proxy failed the last checks of the Core: {}. It is checked again, and to be seen to if that \
+             goes on.\n",
             egress.failed
-        )),
-        Some(_) => {}
+        ),
+        Some(_) => String::new(),
     }
 }
 
@@ -281,17 +430,25 @@ fn kept_problems(host: &mut dyn Host, kept: &KeptHealth, report: &mut Report) {
             host.local_time(suspension.since)
         ));
     }
-    if kept.is_gateway_shut {
-        report.needs(
-            "The Gateway has no way to the Core, and serves nobody. `journalctl -u vilicus-gateway-directory` says \
-             why; then `sudo systemctl restart vilicus.target`.",
-        );
-    }
-    if let Some(ends) = kept.certificate_ends {
+    for CounterFound { finding, at } in &kept.counter_findings {
+        let at = host.local_time(*at);
+        let what = match finding {
+            CounterFinding::CoreDbBehind => format!(
+                "core.db was an older copy, as an unlock found {at}: its security delays, passkeys, alerts and settings \
+                 are of the day of that copy. If you put a backup back, have the administrator look at each of them in the \
+                 browser; if you did not, somebody else did."
+            ),
+            CounterFinding::Unchecked => format!(
+                "core.db was new, as an unlock found {at}, so an older wrappers.db would not have been noticed. If you did \
+                 not replace core.db, find out who did."
+            ),
+            CounterFinding::WriteMissing => format!(
+                "The last change of wrappers.db was not in it, as an unlock found {at}: the Core ended before it, or an \
+                 older file was put back. Whoever changed a passphrase or a recovery code just before does it again."
+            ),
+        };
         report.needs(format!(
-            "The certificate of the instance ends {}, and browsers refuse the instance after it. Put a renewed one in \
-             its place: see \"Where Vilicus listens\" in /usr/share/doc/vilicus/README.md.",
-            host.local_time(ends)
+            "{what} This is told for a while, since nothing ends it."
         ));
     }
 }
@@ -321,6 +478,21 @@ fn audit_log(
             "  It takes no entries, and this command has none.\n"
         }
     });
+    match health.log_end {
+        LogEnd::Compared => {}
+        LogEnd::NotYet => lines.push_str(
+            "  Whether it still has the last entry that the Core knows of is not compared yet.\n",
+        ),
+        LogEnd::Unchecked => {
+            report.needs(
+                "The Core cannot compare the end of the audit log with the last entry it knows of, so nobody would see \
+                 that the log lost its end. `journalctl -u vilicus-core -u vilicus-audit` says why.",
+            );
+            lines.push_str(
+                "  Whether it still has the last entry that the Core knows of is not known.\n",
+            );
+        }
+    }
     if let Some(kept) = &health.kept {
         if kept.is_log_cut {
             report.needs(
@@ -333,10 +505,18 @@ fn audit_log(
                  known of it.",
             );
         }
-        if kept.is_check_late {
+        if kept.is_first_check_late {
             report.needs(
-                "The chain of the audit log was not checked for two weeks: each check fails. \
+                "The chain of the audit log was never checked, although the Core had the time to. \
                  `sudo vilicus audit verify` checks it and says what fails.",
+            );
+        } else if kept
+            .check
+            .is_some_and(|check| is_long_ago(check.at, health.now))
+        {
+            report.needs(
+                "The chain of the audit log was not checked lately. If this host was not off, the checks fail, and \
+                 `journalctl -u vilicus-core` says why. `sudo vilicus audit verify` checks it now.",
             );
         }
         lines += &not_as_sent(host, kept.not_as_sent.as_ref(), report);
@@ -399,6 +579,11 @@ fn audit_sink(host: &mut dyn Host, sink: Option<&SinkHealth>, report: &mut Repor
     )
 }
 
+/// Whether a check at `at` is too old at `now` to say how the chain is. So is one that is as far ahead: a clock was wrong.
+fn is_long_ago(at: UtcMillis, now: UtcMillis) -> bool {
+    u128::from(now.as_millis().abs_diff(at.as_millis())) > UNCHECKED.as_millis()
+}
+
 /// What the last check of the chain found.
 fn chain(host: &mut dyn Host, check: Option<&ChainCheck>, report: &mut Report) -> String {
     let Some(check) = check else {
@@ -445,7 +630,7 @@ fn alerts(host: &mut dyn Host, kept: &KeptHealth, report: &mut Report) {
             } => "the instance admin".to_owned(),
             Unreached {
                 name: Some(name), ..
-            } => shown_name(name),
+            } => shown_at_terminal(name),
             Unreached { name: None, .. } => {
                 unnamed += 1;
                 continue;
@@ -532,7 +717,7 @@ fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
         } else {
             ""
         };
-        let _ = writeln!(lines, "  {}: {lock}{suspended}", shown_name(name));
+        let _ = writeln!(lines, "  {}: {lock}{suspended}", shown_at_terminal(name));
     }
     if lines.is_empty() {
         let count = |is: fn(&MemberHealth) -> bool| members.iter().filter(|one| is(one)).count();
@@ -604,15 +789,6 @@ fn unfinished(administrator: &AdministratorStatus) -> Option<String> {
         }
     };
     Some(text)
-}
-
-/// A name a person chose, with nothing in it that a terminal obeys, and nothing unseen that turns the text around it.
-fn shown_name(name: &str) -> String {
-    let is_unseen = |one: char| matches!(one, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-    let is_safe = |one: char| !one.is_control() && !is_unseen(one);
-    name.chars()
-        .map(|one| if is_safe(one) { one } else { '\u{fffd}' })
-        .collect()
 }
 
 fn capital(text: &str) -> String {

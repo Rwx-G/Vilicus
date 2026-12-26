@@ -35,6 +35,8 @@ const INSTANCE: &str = "/api/v1/instance";
 /// Limits that no test of something else meets, with a Core asked often.
 const LIMITS: Limits = Limits {
     ask_again: Duration::from_millis(20),
+    alive_again: Duration::from_millis(20),
+    alive_soon: Duration::from_millis(20),
     ..Limits::GATEWAY
 };
 
@@ -1217,13 +1219,123 @@ fn a_kernel_that_hands_over_nothing_is_not_asked_without_end() {
         std::future::ready(Err(io::Error::from_raw_os_error(24)))
     };
     let address = SocketAddr::from(([10, 9, 8, 7], 443));
+    let (asks, mut asked_if_alive) = mpsc::channel(1);
+    let mut pulse = Pulse {
+        listeners: vec![(Kind::Https, asks)],
+    };
     runtime().block_on(async {
-        let accepting = accept(Kind::Https, address, next, &shared);
-        assert!(timeout(ACCEPT_AGAIN * 5, accepting).await.is_err());
+        let accepting = accept(Kind::Https, address, next, &shared, &mut asked_if_alive);
+        let beating = async {
+            sleep(ACCEPT_AGAIN / 2).await;
+            assert!(!pulse.beat().await, "it takes nobody");
+            std::future::pending::<()>().await;
+        };
+        let both = http::first(accepting, beating);
+        assert!(timeout(ACCEPT_AGAIN * 5, both).await.is_err());
     });
     let asked = asked.into_inner();
     assert!((2..=6).contains(&asked), "{asked}");
     assert_eq!(log::captured::with("10.9.8.7:443").len(), 1);
+}
+
+/// Story 11.1: a listener is alive for as long as its loop answers, and takes clients while it has a place for them. That
+/// of the setup may end; no other may.
+#[test]
+fn only_a_loop_that_answers_has_a_pulse() {
+    let runtime = runtime();
+    let few = Limits {
+        connections: 1,
+        ..LIMITS
+    };
+    let shared = shared(true, few);
+    let (listener, address) = loopback();
+    listener.set_nonblocking(true).expect("set");
+    let (asks, asked) = mpsc::channel(1);
+    let pulse_of = |kind, asks: &mpsc::Sender<Asker>| Pulse {
+        listeners: vec![(kind, asks.clone())],
+    };
+    runtime.block_on(async {
+        // Nobody reads what is asked: so is a loop that hangs.
+        let mut pulse = pulse_of(Kind::Https, &asks);
+        assert!(timeout(ACCEPT_AGAIN, pulse.beat()).await.is_err());
+
+        let socket = TcpListener::from_std(listener).expect("a socket");
+        let serving = tokio::spawn(listen(
+            Kind::Https,
+            address,
+            socket,
+            Arc::clone(&shared),
+            asked,
+        ));
+        assert!(timeout(SOON, pulse.beat()).await.expect("it answers"));
+
+        // One client has the one place, and the next waits for it.
+        let clients = [(), ()].map(|()| std::net::TcpStream::connect(address).expect("connected"));
+        let full = async { while pulse.beat().await {} };
+        timeout(SOON, full).await.expect("it has no place left");
+        drop(clients);
+        let free = async { while !pulse.beat().await {} };
+        timeout(SOON, free).await.expect("it has one again");
+
+        serving.abort();
+        assert!(serving.await.is_err());
+        assert!(!pulse.beat().await, "it takes nobody any more");
+        let mut of_setup = pulse_of(Kind::Setup, &asks);
+        assert!(of_setup.beat().await, "it is over in order");
+        assert!(of_setup.listeners.is_empty());
+    });
+}
+
+/// Story 11.1: the Core hears again and again that the Gateway is alive, with what it has for the name of the instance,
+/// also of a certificate that no browser takes.
+#[test]
+fn the_core_hears_that_the_gateway_is_alive() {
+    let certificate = Certificate::of_loopback();
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(
+        &[Kind::Https],
+        Some(&certificate),
+        core.socket.clone(),
+        LIMITS,
+    );
+    let words = || core.alive.lock().expect("the words").clone();
+    wait_until("it says so twice", || words().len() > 1);
+    assert_eq!(words()[0], None, "it knows no name yet");
+    core.set(ListenerState {
+        naming: named("other.example.org"),
+        ..NOT_SET_UP
+    });
+    let of_the_name = || words().into_iter().flatten().next();
+    wait_until("it knows the name", || of_the_name().is_some());
+    let report = of_the_name().expect("one");
+    assert_eq!(report.name.as_str(), "other.example.org");
+    assert_eq!(report.finding, CertificateFinding::OtherName);
+    drop(gateway);
+}
+
+/// Nor does it wait with a name that it learned: root who asks just after a start would be told that it knows none.
+#[test]
+fn the_core_hears_of_a_name_as_it_is_learned() {
+    let certificate = Certificate::of_loopback();
+    let core = FakeCore::new(NOT_SET_UP);
+    let gateway = Gateway::new(
+        &[Kind::Https],
+        Some(&certificate),
+        core.socket.clone(),
+        Limits {
+            alive_again: Duration::from_secs(3600),
+            ..LIMITS
+        },
+    );
+    let words = || core.alive.lock().expect("the words").clone();
+    wait_until("it says that it serves", || words().len() == 1);
+    core.set(ListenerState {
+        naming: named("other.example.org"),
+        ..NOT_SET_UP
+    });
+    wait_until("it says what it has for the name", || words().len() == 2);
+    assert!(words()[0].is_none() && words()[1].is_some());
+    drop(gateway);
 }
 
 /// What the Core said last holds, also that the bootstrap is not completed after all: a Core that was restarted
@@ -1671,10 +1783,10 @@ fn what_the_core_does_not_say_is_told_once() {
     let (tell, _known) = watch::channel(Known::default());
     let asked = Arc::new(Core::at(core.socket.clone(), SOON));
     let runtime = runtime();
-    let has = Has {
+    let has = Arc::new(Has {
         given: Given::Nothing,
         has_proxy: false,
-    };
+    });
     runtime.spawn(follow(
         asked,
         has,

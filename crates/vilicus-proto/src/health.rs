@@ -7,18 +7,65 @@
 use vilicus_types::{AuditFlaw, AvailabilityState, ModuleName, SuspensionCause, UtcMillis};
 
 use crate::admin::{SetupStatus, SinkDifference};
+use crate::client::CertificateFinding;
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
-/// How the instance is, as far as the Core knows. What is missing could not be asked in time.
+/// An enum whose values are told by their words alone.
+macro_rules! words {
+    ($(#[$meta:meta])* $name:ident { $($(#[$of:meta])* $value:ident => $word:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$of])* $value,)+
+        }
+
+        impl $name {
+            /// Each of them.
+            pub const ALL: &'static [Self] = &[$(Self::$value,)+];
+
+            /// Its word.
+            pub const fn word(self) -> &'static str {
+                match self {
+                    $(Self::$value => $word,)+
+                }
+            }
+        }
+
+        impl Wire for $name {
+            fn to_cbor(&self) -> Cbor {
+                Cbor::from(self.word())
+            }
+
+            fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+                const TYPE: &str = stringify!($name);
+                let read = wire::variant(value, TYPE)?;
+                let word = match read.name {
+                    $($word => Self::$value,)+
+                    _ => return Err(read.unknown(TYPE)),
+                };
+                read.no_payload(TYPE).map(|()| word)
+            }
+        }
+    };
+}
+
+/// How the instance is, as far as the Core knows. It says of each part whether it was looked at: what was not is never
+/// told as well.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceHealth {
     /// The wall clock of the host, as the Core reads it.
     pub now: UtcMillis,
     /// What became of the entry of this very command, which says whether the audit log takes entries now.
     pub entry: EntryState,
-    /// Whether `core.db` is open.
-    pub is_core_db_open: bool,
+    /// What `core.db` did with the questions for it. But for [`CoreDbState::Answers`], `setup` or `kept` is missing.
+    pub core_db: CoreDbState,
+    /// `wrappers.db`; `None` when nobody could say in time.
+    pub wrappers: Option<WrappersState>,
+    /// Whether the end of the audit log was compared with the last entry known of it.
+    pub log_end: LogEnd,
+    /// The Gateway.
+    pub gateway: GatewayHealth,
     /// Where the setup stands.
     pub setup: Option<SetupStatus>,
     /// What `core.db` has.
@@ -34,9 +81,14 @@ impl Wire for InstanceHealth {
         let mut fields = vec![
             ("now", self.now.to_cbor()),
             ("entry", self.entry.to_cbor()),
-            ("is_core_db_open", self.is_core_db_open.to_cbor()),
+            ("core_db", self.core_db.to_cbor()),
+            ("log_end", self.log_end.to_cbor()),
+            ("gateway", self.gateway.to_cbor()),
             ("files", self.files.to_cbor()),
         ];
+        if let Some(wrappers) = &self.wrappers {
+            fields.push(("wrappers", wrappers.to_cbor()));
+        }
         if let Some(setup) = &self.setup {
             fields.push(("setup", setup.to_cbor()));
         }
@@ -54,7 +106,10 @@ impl Wire for InstanceHealth {
         let read = Self {
             now: fields.required("now")?,
             entry: fields.required("entry")?,
-            is_core_db_open: fields.required("is_core_db_open")?,
+            core_db: fields.required("core_db")?,
+            wrappers: fields.optional("wrappers")?,
+            log_end: fields.required("log_end")?,
+            gateway: fields.required("gateway")?,
             setup: fields.optional("setup")?,
             kept: fields.optional("kept")?,
             egress: fields.optional("egress")?,
@@ -65,37 +120,175 @@ impl Wire for InstanceHealth {
     }
 }
 
-/// What became of the audit entry of a command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryState {
-    /// The audit log has it.
-    InLog,
-    /// It waits in the spool, on the disk: the audit writer does not record now.
-    Waits,
-    /// Neither is known to have it. No answer but this one is given then, and it leaves out the setup code and
-    /// the names.
-    Unrecorded,
+words! {
+    /// What became of the audit entry of a command.
+    EntryState {
+        /// The audit log has it.
+        InLog => "in_log",
+        /// It waits in the spool, on the disk: the audit writer does not record now.
+        Waits => "waits",
+        /// Neither is known to have it. No answer but this one is given then, and it leaves out the setup code and
+        /// the names.
+        Unrecorded => "unrecorded",
+    }
 }
 
-impl Wire for EntryState {
+words! {
+    /// What `core.db` did with what it was asked.
+    CoreDbState {
+        /// It is not open.
+        NotOpen => "not_open",
+        /// It answered all of it.
+        Answers => "answers",
+        /// It did not in time.
+        Late => "late",
+        /// It could not be read.
+        Unreadable => "unreadable",
+    }
+}
+
+words! {
+    /// What a look at `wrappers.db` found, without any key: whether its records are those the Core wrote shows at the
+    /// unlock of a member.
+    WrappersState {
+        /// It opens.
+        Opens => "opens",
+        /// There is none, and there never was one.
+        NoneYet => "none_yet",
+        /// There is none, and `core.db` knows that there was one: nobody can unlock.
+        Missing => "missing",
+        /// It is not a file that the Core wrote: nobody can unlock.
+        Refused => "refused",
+        /// The host gives nothing of it, or of what `core.db` knows of it.
+        Unreadable => "unreadable",
+    }
+}
+
+words! {
+    /// Whether the audit log still had its last entry when the Core last connected to its writer.
+    LogEnd {
+        /// The two were compared.
+        Compared => "compared",
+        /// Not yet.
+        NotYet => "not_yet",
+        /// Not for so long that the instance admin was told.
+        Unchecked => "unchecked",
+    }
+}
+
+words! {
+    /// What an unlock found of the counter of `wrappers.db`, beside the copy that `core.db` keeps.
+    CounterFinding {
+        /// `core.db` is an older copy.
+        CoreDbBehind => "core_db_behind",
+        /// `core.db` was new, so an older `wrappers.db` would not have been found.
+        Unchecked => "unchecked",
+        /// The last write of `wrappers.db` is not there.
+        WriteMissing => "write_missing",
+    }
+}
+
+/// The Gateway, as the Core knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GatewayHealth {
+    /// The Core has no socket for it.
+    NoSocket,
+    /// It did not say lately that it takes its clients.
+    Silent,
+    /// It did.
+    Alive {
+        /// The certificate of the instance; `None` when the Gateway does not know the name of the instance.
+        certificate: Option<CertificateHealth>,
+    },
+}
+
+impl Wire for GatewayHealth {
     fn to_cbor(&self) -> Cbor {
-        Cbor::from(match self {
-            Self::InLog => "in_log",
-            Self::Waits => "waits",
-            Self::Unrecorded => "unrecorded",
-        })
+        match self {
+            Self::NoSocket => Cbor::from("no_socket"),
+            Self::Silent => Cbor::from("silent"),
+            Self::Alive { certificate } => {
+                let certificate = certificate.as_ref();
+                let certificate = certificate.map(|found| ("certificate", found.to_cbor()));
+                wire::tagged("alive", wire::record(certificate))
+            }
+        }
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        const TYPE: &str = "EntryState";
+        const TYPE: &str = "GatewayHealth";
         let read = wire::variant(value, TYPE)?;
-        let word = match read.name {
-            "in_log" => Self::InLog,
-            "waits" => Self::Waits,
-            "unrecorded" => Self::Unrecorded,
-            _ => return Err(read.unknown(TYPE)),
+        match read.name {
+            "no_socket" => read.no_payload(TYPE).map(|()| Self::NoSocket),
+            "silent" => read.no_payload(TYPE).map(|()| Self::Silent),
+            "alive" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let certificate = fields.optional("certificate")?;
+                fields.finish().map(|()| Self::Alive { certificate })
+            }
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+/// What the Gateway has for the name of the instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertificateHealth {
+    /// What a browser finds.
+    pub finding: CertificateFinding,
+    /// When it ends, as far as that is known.
+    pub ends: Option<UtcMillis>,
+    /// That is within the lead time of the settings, or over.
+    pub is_near: bool,
+}
+
+impl Wire for CertificateHealth {
+    fn to_cbor(&self) -> Cbor {
+        let always = [
+            ("finding", self.finding.to_cbor()),
+            ("is_near", self.is_near.to_cbor()),
+        ];
+        let ends = self.ends.map(|ends| ("ends", ends.to_cbor()));
+        wire::record(always.into_iter().chain(ends))
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "CertificateHealth")?;
+        let read = Self {
+            finding: fields.required("finding")?,
+            ends: fields.optional("ends")?,
+            is_near: fields.required("is_near")?,
         };
-        read.no_payload(TYPE).map(|()| word)
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// Something that was found once, and that nothing takes back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CounterFound {
+    /// What.
+    pub finding: CounterFinding,
+    /// When.
+    pub at: UtcMillis,
+}
+
+impl Wire for CounterFound {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("finding", self.finding.to_cbor()),
+            ("at", self.at.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "CounterFound")?;
+        let read = Self {
+            finding: fields.required("finding")?,
+            at: fields.required("at")?,
+        };
+        fields.finish()?;
+        Ok(read)
     }
 }
 
@@ -110,8 +303,10 @@ pub struct KeptHealth {
     pub is_log_replaced: bool,
     /// What the last check of the audit chain found; `None` before the first one.
     pub check: Option<ChainCheck>,
-    /// The chain could not be checked for two weeks.
-    pub is_check_late: bool,
+    /// The chain was never checked, although the Core had the time to.
+    pub is_first_check_late: bool,
+    /// What the unlocks found of `wrappers.db` lately.
+    pub counter_findings: Vec<CounterFound>,
     /// The log is not what the remote audit sink was sent, though its chain may be whole, and nobody explained or
     /// acknowledged it.
     pub not_as_sent: Option<SinkDifference>,
@@ -119,10 +314,6 @@ pub struct KeptHealth {
     pub audit_sink: Option<SinkHealth>,
     /// Who is not reached by the alerts of the instance outside the browser.
     pub unreached: Vec<Unreached>,
-    /// When the certificate of the instance ends, once that is soon.
-    pub certificate_ends: Option<UtcMillis>,
-    /// The Gateway has no way to the Core.
-    pub is_gateway_shut: bool,
     /// The members.
     pub members: Vec<MemberHealth>,
 }
@@ -132,9 +323,9 @@ impl Wire for KeptHealth {
         let mut fields = vec![
             ("is_log_cut", self.is_log_cut.to_cbor()),
             ("is_log_replaced", self.is_log_replaced.to_cbor()),
-            ("is_check_late", self.is_check_late.to_cbor()),
+            ("is_first_check_late", self.is_first_check_late.to_cbor()),
+            ("counter_findings", self.counter_findings.to_cbor()),
             ("unreached", self.unreached.to_cbor()),
-            ("is_gateway_shut", self.is_gateway_shut.to_cbor()),
             ("members", self.members.to_cbor()),
         ];
         if let Some(suspension) = &self.suspension {
@@ -149,9 +340,6 @@ impl Wire for KeptHealth {
         if let Some(audit_sink) = &self.audit_sink {
             fields.push(("audit_sink", audit_sink.to_cbor()));
         }
-        if let Some(certificate_ends) = &self.certificate_ends {
-            fields.push(("certificate_ends", certificate_ends.to_cbor()));
-        }
         wire::record(fields)
     }
 
@@ -162,12 +350,11 @@ impl Wire for KeptHealth {
             is_log_cut: fields.required("is_log_cut")?,
             is_log_replaced: fields.required("is_log_replaced")?,
             check: fields.optional("check")?,
-            is_check_late: fields.required("is_check_late")?,
+            is_first_check_late: fields.required("is_first_check_late")?,
+            counter_findings: fields.required("counter_findings")?,
             not_as_sent: fields.optional("not_as_sent")?,
             audit_sink: fields.optional("audit_sink")?,
             unreached: fields.required("unreached")?,
-            certificate_ends: fields.optional("certificate_ends")?,
-            is_gateway_shut: fields.required("is_gateway_shut")?,
             members: fields.required("members")?,
         };
         fields.finish()?;
@@ -406,6 +593,8 @@ pub struct EgressHealth {
     pub failed: u64,
     /// They are so many that the instance admin was told.
     pub is_told: bool,
+    /// One passed or failed since the Core started.
+    pub is_checked: bool,
 }
 
 impl Wire for EgressHealth {
@@ -413,6 +602,7 @@ impl Wire for EgressHealth {
         wire::record([
             ("failed", self.failed.to_cbor()),
             ("is_told", self.is_told.to_cbor()),
+            ("is_checked", self.is_checked.to_cbor()),
         ])
     }
 
@@ -421,6 +611,7 @@ impl Wire for EgressHealth {
         let read = Self {
             failed: fields.required("failed")?,
             is_told: fields.required("is_told")?,
+            is_checked: fields.required("is_checked")?,
         };
         fields.finish()?;
         Ok(read)
@@ -459,36 +650,15 @@ impl Wire for FileHealth {
     }
 }
 
-/// The partition of a file, without the id of a member.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PartitionKind {
-    /// That of the household.
-    Household,
-    /// That of the home.
-    Home,
-    /// That of a member.
-    Member,
-}
-
-impl Wire for PartitionKind {
-    fn to_cbor(&self) -> Cbor {
-        Cbor::from(match self {
-            Self::Household => "household",
-            Self::Home => "home",
-            Self::Member => "member",
-        })
-    }
-
-    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        const TYPE: &str = "PartitionKind";
-        let read = wire::variant(value, TYPE)?;
-        let word = match read.name {
-            "household" => Self::Household,
-            "home" => Self::Home,
-            "member" => Self::Member,
-            _ => return Err(read.unknown(TYPE)),
-        };
-        read.no_payload(TYPE).map(|()| word)
+words! {
+    /// The partition of a file, without the id of a member.
+    PartitionKind {
+        /// That of the household.
+        Household => "household",
+        /// That of the home.
+        Home => "home",
+        /// That of a member.
+        Member => "member",
     }
 }
 
@@ -517,7 +687,14 @@ pub(crate) mod tests {
                 is_cut_since: false,
                 is_replaced_since: true,
             }),
-            is_check_late: true,
+            is_first_check_late: true,
+            counter_findings: CounterFinding::ALL
+                .iter()
+                .map(|finding| CounterFound {
+                    finding: *finding,
+                    at: at(6),
+                })
+                .collect(),
             not_as_sent: Some(SinkDifference {
                 log: Id::new_v7(at(7), [7; 10]).expect("an id"),
                 sequence: 4,
@@ -534,8 +711,6 @@ pub(crate) mod tests {
                 name: Some("Ella".to_owned()),
                 since: Some(at(5)),
             }],
-            certificate_ends: Some(at(6)),
-            is_gateway_shut: true,
             members: vec![MemberHealth {
                 name: Some("Ella".to_owned()),
                 is_unlocked: true,
@@ -548,12 +723,22 @@ pub(crate) mod tests {
         InstanceHealth {
             now: at(1),
             entry: EntryState::InLog,
-            is_core_db_open: true,
+            core_db: CoreDbState::Answers,
+            wrappers: Some(WrappersState::Opens),
+            log_end: LogEnd::Compared,
+            gateway: GatewayHealth::Alive {
+                certificate: Some(CertificateHealth {
+                    finding: CertificateFinding::Expired,
+                    ends: Some(at(6)),
+                    is_near: true,
+                }),
+            },
             setup: Some(SetupStatus::Closed),
             kept: Some(kept()),
             egress: Some(EgressHealth {
                 failed: 3,
                 is_told: true,
+                is_checked: true,
             }),
             files: vec![FileHealth {
                 module: ModuleName::from_static("tasks"),
@@ -571,10 +756,10 @@ pub(crate) mod tests {
     #[test]
     fn what_is_known_and_what_is_not_round_trips() {
         round_trips(&full());
-        for entry in [EntryState::InLog, EntryState::Waits, EntryState::Unrecorded] {
+        for entry in EntryState::ALL {
             round_trips(&InstanceHealth {
-                entry,
-                is_core_db_open: false,
+                entry: *entry,
+                wrappers: None,
                 setup: None,
                 kept: None,
                 egress: None,
@@ -582,10 +767,42 @@ pub(crate) mod tests {
                 ..full()
             });
         }
+        for core_db in CoreDbState::ALL {
+            round_trips(&InstanceHealth {
+                core_db: *core_db,
+                ..full()
+            });
+        }
+        for wrappers in WrappersState::ALL {
+            round_trips(&InstanceHealth {
+                wrappers: Some(*wrappers),
+                ..full()
+            });
+        }
+        for log_end in LogEnd::ALL {
+            round_trips(&InstanceHealth {
+                log_end: *log_end,
+                ..full()
+            });
+        }
+        let not_dated = CertificateHealth {
+            finding: CertificateFinding::BehindProxy,
+            ends: None,
+            is_near: false,
+        };
+        for gateway in [
+            GatewayHealth::NoSocket,
+            GatewayHealth::Silent,
+            GatewayHealth::Alive { certificate: None },
+            GatewayHealth::Alive {
+                certificate: Some(not_dated),
+            },
+        ] {
+            round_trips(&InstanceHealth { gateway, ..full() });
+        }
         for flaw in AuditFlaw::ALL {
             let mut kept = kept();
             kept.suspension = None;
-            kept.certificate_ends = None;
             kept.not_as_sent = None;
             kept.audit_sink = Some(SinkHealth {
                 set_at: at(8),
@@ -613,13 +830,9 @@ pub(crate) mod tests {
                 ..full()
             });
         }
-        for partition in [
-            PartitionKind::Household,
-            PartitionKind::Home,
-            PartitionKind::Member,
-        ] {
+        for partition in PartitionKind::ALL {
             let mut health = full();
-            health.files[0].partition = partition;
+            health.files[0].partition = *partition;
             round_trips(&health);
         }
     }

@@ -239,6 +239,7 @@ pub(crate) struct AdminService {
     trail: Trail,
     names: NameSetup,
     parts: Parts,
+    started: std::time::Instant,
 }
 
 /// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
@@ -253,6 +254,7 @@ impl AdminService {
             trail,
             names,
             parts: Parts::default(),
+            started: std::time::Instant::now(),
         }
     }
 

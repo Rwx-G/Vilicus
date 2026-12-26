@@ -3,17 +3,18 @@
 use std::sync::atomic::Ordering;
 
 use vilicus_proto::health::{
-    ChainCheck, ChainResult, EgressHealth, EntryState, InstanceHealth, KeptHealth, MemberHealth,
-    PartitionKind, SinkHealth, Unreached,
+    ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, EgressHealth, EntryState,
+    GatewayHealth, InstanceHealth, KeptHealth, MemberHealth, PartitionKind, SinkHealth, Unreached,
+    WrappersState,
 };
 use vilicus_storage::{
     AdministratorRow, AlertRecipient, AuditCheckRow, AuditDifferenceRow, AuditLossRow,
-    AuditSinkRow, AuditWatchRow, CoreTables, create_core,
+    AuditSinkRow, AuditWatchRow, CoreStore, CoreTables, create_core,
 };
 use vilicus_types::{AvailabilityState, ModuleName, Partition, TimeZoneName};
 
 use super::*;
-use crate::alert::{InstanceAdminAlert, queue};
+use crate::audit::watch::FIRST_CHECK;
 use crate::core_db::tests::seal;
 use crate::record::tests::{KEY, scratch_dir};
 use crate::sockets::admin::health::{Parts, kept, not_serving, without_secrets};
@@ -54,7 +55,9 @@ fn the_setup_code_is_told_at_a_terminal_alone() {
     let core = Core::new("health-code");
     let first = core.token();
     let health = core.health(true);
-    assert!(health.is_core_db_open);
+    assert_eq!(health.core_db, CoreDbState::Answers);
+    assert_eq!(health.wrappers, Some(WrappersState::NoneYet));
+    assert_eq!(health.gateway, GatewayHealth::Silent, "it never spoke");
     assert_eq!(health.entry, EntryState::InLog);
     assert!(health.kept.is_some());
     let TokenStatus::Waiting {
@@ -122,21 +125,28 @@ fn it_is_answered_without_core_db() {
     };
     let health = ask();
     assert_eq!(health.entry, EntryState::InLog);
-    assert!(!health.is_core_db_open);
+    assert_eq!(health.core_db, CoreDbState::NotOpen);
+    assert_eq!(health.wrappers, None);
     assert_eq!(
         (health.setup, health.kept, health.egress),
         (None, None, None)
     );
 
     let proxy = Arc::<crate::egress::ProxyHealth>::default();
-    proxy.0.store(2, Ordering::Relaxed);
+    proxy.failed.store(2, Ordering::Relaxed);
     parts.proxy.set(Arc::clone(&proxy)).expect("once");
     writer.set(Mode::Leaves);
     let health = ask();
     assert_eq!(health.entry, EntryState::Unrecorded);
-    let failed = |failed, is_told| Some(EgressHealth { failed, is_told });
+    let failed = |failed, is_told| {
+        Some(EgressHealth {
+            failed,
+            is_told,
+            is_checked: false,
+        })
+    };
     assert_eq!(health.egress, failed(2, false));
-    proxy.0.store(3, Ordering::Relaxed);
+    proxy.failed.store(3, Ordering::Relaxed);
     assert_eq!(ask().egress, failed(3, true));
 }
 
@@ -148,9 +158,13 @@ fn a_core_db_that_is_busy_is_not_waited_for() {
     core.wait_no_longer_than(Bounds::CORE);
     let held = core.db().hold();
     // It would not end if it waited for `core.db`.
+    let begun = std::time::Instant::now();
     let health = core.health(true);
+    // Before the queue of `core.db` gives up by itself, which the CLI would not wait for.
+    let budget = vilicus_types::HANDLER_TIME_BUDGET;
+    assert!(begun.elapsed() < budget, "{:?}", begun.elapsed());
     drop(held);
-    assert!(health.is_core_db_open);
+    assert_eq!(health.core_db, CoreDbState::Late);
     assert_eq!((health.setup, health.kept), (None, None));
 }
 
@@ -171,7 +185,7 @@ fn what_waits_in_core_db_is_told() {
         store
             .transaction(|tables| {
                 work(tables)?;
-                kept(tables, after(noon(), 0))
+                kept(tables, after(noon(), 0), Duration::ZERO)
             })
             .expect("read")
     };
@@ -180,12 +194,11 @@ fn what_waits_in_core_db_is_told() {
         is_log_cut: false,
         is_log_replaced: false,
         check: None,
-        is_check_late: false,
+        is_first_check_late: false,
+        counter_findings: Vec::new(),
         not_as_sent: None,
         audit_sink: None,
         unreached: Vec::new(),
-        certificate_ends: None,
-        is_gateway_shut: false,
         members: Vec::new(),
     };
     // Before the setup came to the destination, its absence is no failure.
@@ -218,18 +231,6 @@ fn what_waits_in_core_db_is_told() {
     assert_eq!(told(&over), nothing);
 
     let ends = after(noon(), HOUR_MILLIS);
-    let alerts = [
-        InstanceAdminAlert::GatewaySocketMissing,
-        InstanceAdminAlert::CertificateExpiring { not_after: ends },
-    ];
-    let raised = told(&|on| {
-        alerts.iter().try_for_each(|alert| {
-            queue::raise(on, &Alert::from(alert.clone()), 1, noon()).map(drop)
-        })
-    });
-    assert!(raised.is_gateway_shut);
-    assert_eq!(raised.certificate_ends, Some(ends));
-
     let watch = AuditWatchRow {
         waiting_since: crate::push::tests::at_once(noon()),
         failing_since: None,
@@ -248,7 +249,6 @@ fn what_waits_in_core_db_is_told() {
             },
         })
     });
-    assert!(checked.is_check_late);
     let expected = ChainCheck {
         at: noon(),
         result: ChainResult::Broken {
@@ -259,6 +259,17 @@ fn what_waits_in_core_db_is_told() {
         is_replaced_since: false,
     };
     assert_eq!(checked.check, Some(expected));
+
+    // What an unlock found is told for a while, and not for ever.
+    let word = CounterFinding::CoreDbBehind.word();
+    let long_ago = after(noon(), -14 * 24 * HOUR_MILLIS);
+    let mut found = |at| told(&|on| on.set_counter_finding(word, at)).counter_findings;
+    let recent = CounterFound {
+        finding: CounterFinding::CoreDbBehind,
+        at: after(long_ago, 1),
+    };
+    assert_eq!(found(recent.at), [recent]);
+    assert_eq!(found(long_ago), []);
 
     // Of the sink no address and no path, which the type has no place for.
     let sink = |taken, failing_since| AuditSinkRow {
@@ -337,6 +348,77 @@ fn what_waits_in_core_db_is_told() {
             .unreached
             .is_empty()
     );
+}
+
+/// A `core.db` of `label` alone.
+fn store(label: &str) -> CoreStore {
+    let zone = TimeZoneName::parse("UTC").expect("a name");
+    let created = create_core(&scratch_dir(label), &KEY, seal(), &zone, None, noon());
+    created.expect("created")
+}
+
+/// D195: a chain that nobody checked is told once the Core had the time to, whether it began to look or not.
+#[test]
+fn a_chain_that_was_never_checked_is_told_after_a_while() {
+    let mut store = store("health-first-check");
+    let mut is_late = |work: &dyn Fn(&CoreTables<'_>) -> vilicus_storage::Result<()>, running| {
+        store
+            .transaction(|tables| {
+                work(tables)?;
+                kept(tables, noon(), running)
+            })
+            .expect("read")
+            .is_first_check_late
+    };
+    let nothing = |_: &CoreTables<'_>| Ok(());
+    assert!(!is_late(&nothing, FIRST_CHECK - Duration::from_secs(1)));
+    assert!(is_late(&nothing, FIRST_CHECK), "it never looked");
+    let waits = |hours: i64| {
+        move |on: &CoreTables<'_>| {
+            on.set_audit_watch(&AuditWatchRow {
+                waiting_since: crate::push::tests::at_once(after(noon(), hours * HOUR_MILLIS)),
+                failing_since: None,
+                is_unchecked_told: false,
+                is_broken_told: false,
+                is_cut_since: false,
+                is_replaced_since: false,
+            })
+        }
+    };
+    assert!(!is_late(&waits(0), 9 * FIRST_CHECK), "it just looked");
+    assert!(is_late(&waits(-1), Duration::ZERO));
+    let checked = |on: &CoreTables<'_>| {
+        on.set_audit_check(&AuditCheckRow {
+            checked_at: noon(),
+            result: AuditCheckResult::Broken {
+                sequence: 7,
+                flaw: AuditFlaw::Hash,
+            },
+        })
+    };
+    assert!(!is_late(&checked, 9 * FIRST_CHECK));
+}
+
+/// AC4: a member whom no alert reaches is told once that lasts for too long, and not the hour they joined.
+#[test]
+fn a_member_without_a_destination_is_told_after_a_day() {
+    let mut store = store("health-unreached");
+    let joined = crate::push::tests::passkey(ella());
+    let since = joined.registered_at.wall;
+    let kept_one = store.transaction(|tables| tables.insert_passkey(&joined));
+    assert!(kept_one.expect("kept"));
+    let mut unreached = |hours: i64| {
+        let now = after(since, hours * HOUR_MILLIS);
+        let read = store.transaction(|tables| kept(tables, now, Duration::ZERO));
+        read.expect("read").unreached
+    };
+    assert_eq!(unreached(23), []);
+    let ella = Unreached {
+        is_instance_admin: false,
+        name: None,
+        since: None,
+    };
+    assert_eq!(unreached(24), [ella]);
 }
 
 /// Without an entry, or when no terminal reads it, no name of a member leaves the Core.

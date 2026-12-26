@@ -21,11 +21,12 @@ pub use vilicus_proto::audit_sink::SinkRecord;
 pub use vilicus_proto::audit_sink::{
     SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
-pub use vilicus_proto::client::{RetypedGroups, ShownSecret};
+pub use vilicus_proto::client::{CertificateFinding, ReadyCertificate, RetypedGroups, ShownSecret};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::health::{
-    ChainCheck, ChainResult, EgressHealth, EntryState, FileHealth, InstanceHealth, KeptHealth,
-    MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached,
+    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
+    EgressHealth, EntryState, FileHealth, GatewayHealth, InstanceHealth, KeptHealth, LogEnd,
+    MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;
@@ -36,8 +37,10 @@ pub use vilicus_types::{
     MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
 };
 
+pub use crate::audit::watch::UNCHECKED;
 pub use crate::bootstrap::TOKEN_COMMAND;
 pub use crate::bootstrap::administrator::FINISH_COMMAND;
 pub use crate::bootstrap::name::RESTART_COMMAND;
 pub use crate::passkeys::access::recovery::{RECOVER_COMMAND, RECOVERY_PAGE};
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};
+pub use crate::unlock::characters::shown_at_terminal;

@@ -44,8 +44,8 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -54,6 +54,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AUDIT_CHECK_HOLD, AuditError, AuditOutcome};
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::health::LogEnd;
 use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Intruder, SocketName};
@@ -241,6 +242,8 @@ struct Shared {
     /// The entries that no file has, from when they are asked for until something has them or they are lost.
     held: Progress,
     losses: Arc<Losses>,
+    /// Whether the end of the log was compared with what was known of it.
+    log_end: Arc<Mutex<LogEnd>>,
     /// Told when an entry `core.db` holds could not be sent.
     owed: Notify,
     bounds: Bounds,
@@ -265,12 +268,14 @@ impl Trail {
         let thread = SocketThread::start()?;
         let held = Progress::new();
         let losses = Arc::new(Losses::new(Arc::clone(&alerts)));
+        let log_end = Arc::new(Mutex::new(LogEnd::NotYet));
         let serving = Link::new(
             socket,
             thread,
             Arc::clone(&alerts),
             Arc::clone(&core_db),
             (Held::default(), Arc::clone(&losses)),
+            Arc::clone(&log_end),
             bounds,
         );
         runtime.spawn(serving.serve(asked));
@@ -283,6 +288,7 @@ impl Trail {
             actions: Progress::new(),
             held,
             losses,
+            log_end,
             owed: Notify::new(),
             bounds,
         })))
@@ -291,6 +297,15 @@ impl Trail {
     /// What stands for the parameters of an action in its entry.
     pub(crate) fn parameter_hashes(&self) -> &ParameterHashes {
         self.0.core_db.parameter_hashes()
+    }
+
+    /// Whether the end of the log was compared with the last entry known of it, for `vilicus status`.
+    pub(crate) fn log_end(&self) -> LogEnd {
+        *self
+            .0
+            .log_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What the end of the process waits for.

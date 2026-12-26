@@ -200,7 +200,7 @@ fn how_the_instance_is_reaches_the_cli() {
     let Ok(vilicus_proto::admin::AdminReply::Health(health)) = answer else {
         panic!("{answer:?}");
     };
-    assert!(!health.is_core_db_open);
+    assert_eq!(health.core_db, vilicus_proto::health::CoreDbState::NotOpen);
 }
 
 /// A listener of this process, whose thread says how many bytes its first client sent.

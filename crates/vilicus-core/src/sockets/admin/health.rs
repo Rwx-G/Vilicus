@@ -5,7 +5,9 @@
 //! entry. It is given to root alone, changes nothing, and has then neither the setup code nor a name in it. Both are
 //! left out as well when root does not read at a terminal: what a script writes ends in a file or in a mail.
 //!
-//! Every wait has an end, and what `core.db` does not say in time is missing in the answer.
+//! Every wait has an end, and the answer says of each part whether it was looked at: what was not, or not lately, is
+//! never told as well. What the Core tells the household in alerts is asked here where it is known, and not in the list of
+//! the alerts, which has room for some of them alone.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -14,22 +16,27 @@ use tokio::time::{Instant, timeout_at};
 use vilicus_proto::admin::{AdminRequest, SetupStatus, TokenStatus};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::health::{
-    ChainCheck, ChainResult, EntryState, FileHealth, InstanceHealth, KeptHealth, PartitionKind,
-    SinkHealth, SuspendedDelays, Unreached,
+    ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, EntryState, FileHealth,
+    InstanceHealth, KeptHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached,
+    WrappersState,
 };
 use vilicus_storage::{AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables};
-use vilicus_types::{AvailabilityState, Partition, UtcMillis};
+use vilicus_types::{AvailabilityState, ClientFacingError as _, Partition, UtcMillis};
 
 use super::{AdminRefused, AdminService, told};
-use crate::alert::{Alert, InstanceAdminAlert, queue};
-use crate::audit::{Audited, Event, Kept, Standing};
+use crate::audit::{Audited, Event, Kept, Standing, watch};
 use crate::availability::ModuleStates;
 use crate::clock::{Clocks as _, HostClocks};
+use crate::core_db::{CoreDbError, wrappers_state};
 use crate::egress::ProxyHealth;
+use crate::log;
 use crate::push::{self, DestinationState};
 
 /// How long `core.db` may take for all that is asked of it. `[ASSUMPTION]`. The CLI waits for longer.
 const LOOK: Duration = Duration::from_secs(3);
+
+/// How long what was found once is told: nothing says that somebody saw to it. `[ASSUMPTION]`.
+const TOLD_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// What the Core knows of its parts beside `core.db`.
 #[derive(Clone, Default)]
@@ -37,6 +44,16 @@ pub(crate) struct Parts {
     pub(crate) files: Option<Arc<ModuleStates>>,
     /// Set once the Core watches the proxy.
     pub(crate) proxy: Arc<OnceLock<Arc<ProxyHealth>>>,
+}
+
+/// What the files of the data directory say.
+#[derive(Default)]
+struct Looked {
+    /// `None` when it is not open.
+    core_db: Option<CoreDbState>,
+    setup: Option<SetupStatus>,
+    kept: Option<KeptHealth>,
+    wrappers: Option<WrappersState>,
 }
 
 impl AdminService {
@@ -67,14 +84,18 @@ impl AdminService {
             Err(_) => EntryState::Unrecorded,
         };
         // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
-        let (setup, kept) = looking.await.unwrap_or_default();
+        let looked = looking.await.unwrap_or_default();
         let files = self.parts.files.as_ref().map(|files| files.known());
+        let now = HostClocks::default().read().wall;
         let health = InstanceHealth {
-            now: HostClocks::default().read().wall,
+            now,
             entry,
-            is_core_db_open: self.core_db.get().is_some(),
-            setup,
-            kept,
+            core_db: looked.core_db.unwrap_or(CoreDbState::NotOpen),
+            wrappers: looked.wrappers,
+            log_end: self.trail.log_end(),
+            gateway: self.names.setup.health(std::time::Instant::now(), now),
+            setup: looked.setup,
+            kept: looked.kept,
             egress: self.parts.proxy.get().map(|proxy| proxy.now()),
             files: files.map_or_else(Vec::new, not_serving),
         };
@@ -85,18 +106,41 @@ impl AdminService {
         }
     }
 
-    /// What `core.db` says, as far as it does in time.
-    async fn look(&self) -> (Option<SetupStatus>, Option<KeptHealth>) {
+    /// What `core.db` and `wrappers.db` say, as far as they do in time.
+    async fn look(&self) -> Looked {
         let until = Instant::now() + LOOK;
-        let Some(core_db) = self.core_db.get() else {
-            return (None, None);
-        };
-        let kept = timeout_at(until, core_db.health()).await;
-        let setup = timeout_at(until, self.setup_status()).await;
-        (
-            setup.ok().and_then(Result::ok),
-            kept.ok().and_then(Result::ok),
-        )
+        let data = self.names.bootstrap.data().to_owned();
+        let core_db = self.core_db.get();
+        // First, and in a task of its own: a disk that hangs keeps it, and nothing of what `core.db` has.
+        let opening = Arc::clone(&self.core_db);
+        let wrappers = tokio::spawn(async move { wrappers_state(data, opening.get()).await });
+        let mut looked = Looked::default();
+        if let Some(core_db) = core_db {
+            let kept = timeout_at(until, core_db.health(self.started.elapsed())).await;
+            let setup = timeout_at(until, self.setup_status()).await;
+            // It is no fault of the file when the jobs before these took the time.
+            let is_late = matches!(kept, Err(_) | Ok(Err(CoreDbError::Busy)))
+                || matches!(setup, Err(_) | Ok(Err(AdminRefused::Busy)));
+            // The CLI sends root to the journal for why.
+            if let Ok(Err(error)) = &kept {
+                log::line(format_args!("status: {error}"));
+            }
+            if let Ok(Err(refused)) = &setup {
+                log::line(format_args!("status: the setup: {}", refused.code()));
+            }
+            looked.kept = kept.ok().and_then(Result::ok);
+            looked.setup = setup.ok().and_then(Result::ok);
+            looked.core_db = Some(if is_late {
+                CoreDbState::Late
+            } else if looked.kept.is_none() || looked.setup.is_none() {
+                CoreDbState::Unreadable
+            } else {
+                CoreDbState::Answers
+            });
+        }
+        let wrappers = timeout_at(until, wrappers).await;
+        looked.wrappers = wrappers.ok().and_then(Result::ok).flatten();
+        looked
     }
 
     /// Where the setup stands.
@@ -158,22 +202,32 @@ fn chain_check(check: AuditCheckRow, watch: Option<&AuditWatchRow>) -> ChainChec
     }
 }
 
-/// What `core.db` says of the instance at `now`. The alerts are asked only for what the Core also learns the end of
-/// ([`crate::alert::Over`]): any other one stays in the list long after it was seen to.
-pub(crate) fn kept(tables: &CoreTables<'_>, now: UtcMillis) -> vilicus_storage::Result<KeptHealth> {
+/// What the unlocks found of `wrappers.db` lately, as of `now`.
+fn counter_findings(
+    tables: &CoreTables<'_>,
+    now: UtcMillis,
+) -> vilicus_storage::Result<Vec<CounterFound>> {
+    let found = tables.counter_findings()?.into_iter();
+    let is_lately =
+        |at: UtcMillis| u128::from(now.as_millis().abs_diff(at.as_millis())) < TOLD_FOR.as_millis();
+    let found = found
+        .filter(|(_, at)| is_lately(*at))
+        .flat_map(|(word, at)| {
+            let is_it = move |one: &&CounterFinding| one.word() == word;
+            let finding = CounterFinding::ALL.iter().find(is_it).copied();
+            finding.map(|finding| CounterFound { finding, at })
+        });
+    Ok(found.collect())
+}
+
+/// What `core.db` says of the instance at `now`, to a Core that runs for `running`.
+pub(crate) fn kept(
+    tables: &CoreTables<'_>,
+    now: UtcMillis,
+    running: Duration,
+) -> vilicus_storage::Result<KeptHealth> {
     let losses = tables.audit_losses()?;
     let watch = tables.audit_watch()?;
-    let alerts = queue::all(tables)?.into_iter();
-    let lasting: Vec<Alert> = alerts
-        .filter(|one| one.over_at.is_none())
-        .map(|one| one.alert)
-        .collect();
-    let certificate_ends = lasting.iter().filter_map(|alert| match alert {
-        Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { not_after }) => {
-            Some(*not_after)
-        }
-        _ => None,
-    });
     let audit_sink = tables.audit_sink()?.map(|row| SinkHealth {
         set_at: row.set_at,
         taken_at: row.taken.map(|(_, at)| at),
@@ -208,12 +262,11 @@ pub(crate) fn kept(tables: &CoreTables<'_>, now: UtcMillis) -> vilicus_storage::
         check: tables
             .audit_check()?
             .map(|check| chain_check(check, watch.as_ref())),
-        is_check_late: watch.is_some_and(|watch| watch.is_unchecked_told),
+        is_first_check_late: watch::is_first_check_late(tables, now, running)?,
+        counter_findings: counter_findings(tables, now)?,
         not_as_sent: tables.audit_difference()?.map(told),
         audit_sink,
         unreached: unreached.collect(),
-        certificate_ends: certificate_ends.max(),
-        is_gateway_shut: lasting.contains(&InstanceAdminAlert::GatewaySocketMissing.into()),
         // There are none before Epic 9.
         members: Vec::new(),
     })

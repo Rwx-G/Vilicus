@@ -55,8 +55,9 @@ use vilicus_proto::gateway::{
     TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::health::{
-    ChainCheck, ChainResult, EgressHealth, EntryState, FileHealth, InstanceHealth, KeptHealth,
-    MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached,
+    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
+    EgressHealth, EntryState, FileHealth, GatewayHealth, InstanceHealth, KeptHealth, LogEnd,
+    MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -1319,6 +1320,13 @@ closed_types!(
     PasskeyStatus,
     ChainCheck,
     ChainResult,
+    CoreDbState,
+    WrappersState,
+    LogEnd,
+    CounterFinding,
+    CounterFound,
+    GatewayHealth,
+    CertificateHealth,
     EgressHealth,
     EntryState,
     FileHealth,

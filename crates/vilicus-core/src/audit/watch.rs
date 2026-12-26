@@ -45,10 +45,14 @@ use crate::sockets::race::first;
 pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// How long none may end before the instance admin is told (D174).
-pub(crate) const UNCHECKED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+pub const UNCHECKED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// How long attempts must have failed as well: a host that was off for weeks tried nothing. `[ASSUMPTION]`.
 pub(crate) const FAILING: Duration = Duration::from_secs(60 * 60);
+
+/// How long the first check may take to come, before `vilicus status` tells that there was none: longer than the first
+/// look and a few more. `[ASSUMPTION]`.
+pub(crate) const FIRST_CHECK: Duration = Duration::from_secs(60 * 60);
 
 /// The action of a check in the audit log, whoever asked for it.
 const VERIFY: ActionName = ActionName::from_static("audit.verify");
@@ -161,6 +165,34 @@ pub(crate) fn checked(
     Ok(alerts)
 }
 
+/// Notes that this Core begins to look. That the attempts of an earlier one failed, before a stop that may have been
+/// long, is no failure of now.
+pub(crate) fn begins(tables: &CoreTables<'_>) -> Result<()> {
+    match tables.audit_watch()? {
+        Some(watch) if watch.failing_since.is_some() => tables.set_audit_watch(&AuditWatchRow {
+            failing_since: None,
+            ..watch
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the chain was never checked, although this Core, which runs for `running`, or an earlier one had the time to.
+pub(crate) fn is_first_check_late(
+    tables: &CoreTables<'_>,
+    now: UtcMillis,
+    running: Duration,
+) -> Result<bool> {
+    if tables.audit_check()?.is_some() {
+        return Ok(false);
+    }
+    let now = tables.moment(now)?;
+    Ok(match tables.audit_watch()? {
+        Some(watch) => has_lasted(watch.waiting_since, now, FIRST_CHECK),
+        None => running >= FIRST_CHECK,
+    })
+}
+
 /// Notes that a check that was due did not end. It gives the alert, once, when none did for too long.
 pub(crate) fn failed(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Option<Alert>> {
     let moment = tables.moment(now)?;
@@ -206,6 +238,8 @@ pub(crate) struct ChainWatch {
     thread: Arc<SocketThread>,
     places: Arc<Semaphore>,
     times: Times,
+    /// `core.db` has that this Core begins to look.
+    has_begun: bool,
     /// The log said that the last attempt failed.
     is_failing: bool,
 }
@@ -228,6 +262,7 @@ impl ChainWatch {
             thread: SocketThread::start()?,
             places: Arc::new(Semaphore::new(1)),
             times,
+            has_begun: false,
             is_failing: false,
         };
         runtime.spawn(async move {
@@ -251,7 +286,17 @@ impl ChainWatch {
             return;
         };
         // What `core.db` does not say now it says at the next look.
-        if !matches!(core_db.is_chain_check_due().await, Ok(true)) {
+        let due = match core_db.is_chain_check_due(!self.has_begun).await {
+            Ok(is_due) => {
+                self.has_begun = true;
+                is_due
+            }
+            Err(error) => {
+                self.did_not_end(&error);
+                return;
+            }
+        };
+        if !due {
             return;
         }
         let checked = timeout(self.times.whole, self.check()).await;
@@ -264,13 +309,17 @@ impl ChainWatch {
             self.is_failing = false;
             return;
         };
-        if !std::mem::replace(&mut self.is_failing, true) {
-            log::line(format_args!(
-                "audit: the weekly check of the chain did not end, and is tried again: {error}"
-            ));
-        }
+        self.did_not_end(&error);
         if let Err(error) = core_db.chain_check_failed().await {
             log::line(format_args!("audit: that is not kept: {error}"));
+        }
+    }
+
+    fn did_not_end(&mut self, why: &impl std::fmt::Display) {
+        if !std::mem::replace(&mut self.is_failing, true) {
+            log::line(format_args!(
+                "audit: the weekly check of the chain did not end, and is tried again: {why}"
+            ));
         }
     }
 

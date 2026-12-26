@@ -362,7 +362,25 @@ fn an_absent_proxy_is_told_after_three_checks_and_once() {
         assert!(start.elapsed() < LONG, "it answers");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!egress.health().now().is_told);
+    let health = egress.health().now();
+    assert!(health.is_checked && !health.is_told, "{health:?}");
+}
+
+/// Story 11.1: before the first check nothing is known, and one or two that fail are counted and not told.
+#[test]
+fn a_few_failures_of_the_proxy_are_counted_alone() {
+    let health = ProxyHealth::default();
+    let now = || {
+        let now = health.now();
+        (now.is_checked, now.failed, now.is_told)
+    };
+    assert_eq!(now(), (false, 0, false));
+    for failed in 1..=FAILURES {
+        health.checked(failed);
+        assert_eq!(now(), (true, failed.into(), failed == FAILURES));
+    }
+    health.checked(0);
+    assert_eq!(now(), (true, 0, false));
 }
 
 /// Every way of not working: it leaves, says nothing, refuses the rules, or gives a wrong answer.

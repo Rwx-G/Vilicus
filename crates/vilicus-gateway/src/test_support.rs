@@ -25,8 +25,8 @@ use vilicus_proto::client::{
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
-    NewSetupSession, SessionRequest, TemporaryCertificate,
+    CertificateReport, GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming,
+    NewSession, NewSetupSession, SessionRequest, TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
@@ -375,6 +375,8 @@ pub(crate) struct FakeCore {
     pub(crate) socket: PathBuf,
     pub(crate) state: Arc<Mutex<ListenerState>>,
     pub(crate) asked: Arc<Mutex<Vec<GatewayRequest>>>,
+    /// What came with each word that the Gateway is alive, which is in no list of what was asked.
+    pub(crate) alive: Arc<Mutex<Vec<Option<CertificateReport>>>>,
     pub(crate) hellos: Arc<Mutex<Vec<Hello>>>,
 }
 
@@ -399,6 +401,7 @@ impl FakeCore {
             let state = held.lock().expect("the state").clone();
             Some(Ok(match request {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state),
+                GatewayRequest::Alive { .. } => GatewayReply::Heard,
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
                     is_proxy_silent: None,
@@ -509,6 +512,15 @@ impl FakeCore {
         let listener = UnixListener::bind(&socket).expect("bound");
         let asked: Arc<Mutex<Vec<GatewayRequest>>> = Arc::default();
         let hellos: Arc<Mutex<Vec<Hello>>> = Arc::default();
+        let alive: Arc<Mutex<Vec<Option<CertificateReport>>>> = Arc::default();
+        let words = Arc::clone(&alive);
+        let answer = move |request: &GatewayRequest| match request {
+            GatewayRequest::Alive { certificate } => {
+                words.lock().expect("the words").push(certificate.clone());
+                Some(Ok(GatewayReply::Heard))
+            }
+            _ => answer(request),
+        };
         let (all, greeted, answer) = (Arc::clone(&asked), Arc::clone(&hellos), Arc::new(answer));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -524,6 +536,7 @@ impl FakeCore {
             socket,
             state: Arc::new(Mutex::new(NOT_SET_UP)),
             asked,
+            alive,
             hellos,
         }
     }
@@ -560,10 +573,11 @@ fn serve(
         let Message::Request(request) = message else {
             panic!("no request");
         };
-        asked
-            .lock()
-            .expect("what was asked")
-            .push(request.body.clone());
+        // It comes by itself, whatever a test is about.
+        if !matches!(request.body, GatewayRequest::Alive { .. }) {
+            let mut asked = asked.lock().expect("what was asked");
+            asked.push(request.body.clone());
+        }
         let (answer, answers) = (Arc::clone(answer), Arc::clone(&answers));
         std::thread::spawn(move || {
             let result = answer(&request.body);

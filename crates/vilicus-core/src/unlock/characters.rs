@@ -46,6 +46,26 @@ pub(super) fn all_retypable(text: &str) -> bool {
     accepted && !keycap_due
 }
 
+/// `name`, which a member chose, as a terminal of root shows it: as it is when somebody could type it again, and with
+/// each character that shows nothing, or that no person types, replaced by one that shows. A tag never stays, since those
+/// that follow a flag can spell anything unseen.
+pub fn shown_at_terminal(name: &str) -> String {
+    if all_retypable(name) && !name.chars().any(is_tag) {
+        return name.to_owned();
+    }
+    let is_shown = |one: char| {
+        one == ' '
+            || (is_public_assigned(one)
+                && !one.is_control()
+                && !one.is_whitespace()
+                && !shows_nothing(one))
+    };
+    let shown = name.chars();
+    shown
+        .map(|one| if is_shown(one) { one } else { '\u{FFFD}' })
+        .collect()
+}
+
 fn retypable_after(previous: char, character: char) -> bool {
     match character {
         ' ' | '\u{3000}' => true,
@@ -123,6 +143,26 @@ mod tests {
             assert_eq!(all_retypable(&form), verdict, "{text:?}");
         }
         verdict
+    }
+
+    /// Story 11.1: what a member can type is shown as it is. What shows nothing, turns the text around it or is obeyed by a
+    /// terminal is seen.
+    #[test]
+    fn a_name_at_a_terminal_has_nothing_unseen() {
+        for name in ["Ella", "Noé 2", "می\u{200C}خواهم", "👨\u{200D}👩\u{200D}👧"] {
+            assert_eq!(shown_at_terminal(name), name);
+        }
+        let controls = "\u{1b}\n\u{7f}\u{85}\u{61c}\u{200e}\u{202e}\u{2028}\u{2029}\u{2066}";
+        let unseen = "\u{a0}\u{ad}\u{180e}\u{200b}\u{200d}\u{3164}\u{fe0f}\u{feff}\u{e0041}";
+        let unassigned = "\u{e000}\u{378}";
+        for one in [controls, unseen, unassigned].concat().chars() {
+            let shown = shown_at_terminal(&["No", &String::from(one), "e"].concat());
+            assert_eq!(shown, "No\u{fffd}e", "{one:?}");
+        }
+        // The tags of a flag as well, which can spell what they like.
+        let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E007F}";
+        assert!(all_retypable(flag));
+        assert_eq!(shown_at_terminal(flag), "\u{1F3F4}\u{fffd}\u{fffd}\u{fffd}");
     }
 
     #[test]

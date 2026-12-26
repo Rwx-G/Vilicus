@@ -270,10 +270,9 @@ fn listen_gateway(
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
     let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail.clone(), clocks);
-    tell_listening(
-        sockets.listen_peer(unit, cgroups, Arc::new(service)),
-        alerts,
-    );
+    let listened = sockets.listen_peer(unit, cgroups, Arc::new(service));
+    names.setup.has_socket(listened.is_ok());
+    tell_listening(listened, alerts);
 }
 
 /// Says that the Gateway has no socket, or that this is over.

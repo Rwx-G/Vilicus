@@ -110,6 +110,8 @@ struct Log {
     /// What it answers to that, one after the other, before `chain`.
     answers: VecDeque<Result<AuditReply, AuditError>>,
     chain: Chain,
+    /// It answers each step as if another one had been asked.
+    is_astray: bool,
 }
 
 /// What the writer says of its chain once it has no other answer.
@@ -178,6 +180,7 @@ impl Writer {
             steps: Vec::new(),
             answers: VecDeque::new(),
             chain: Chain::Whole,
+            is_astray: false,
         };
         let writer = Self {
             socket,
@@ -230,6 +233,11 @@ impl Writer {
     /// Has it refuse each step of a check that no other answer waits for.
     fn refuse_steps(&self) {
         self.log().chain = Chain::Refused;
+    }
+
+    /// Has it give what it answers to a step the number of another request, from now on or no longer.
+    fn go_astray(&self, is_astray: bool) {
+        self.log().is_astray = is_astray;
     }
 
     /// Has it answer no step of a check.
@@ -428,8 +436,9 @@ impl Writer {
                         let _ = std::io::copy(&mut client, &mut std::io::sink());
                         return None;
                     };
+                    let is_astray = self.log().is_astray;
                     Message::Response(Response {
-                        request_id,
+                        request_id: if is_astray { id(99) } else { request_id },
                         result: result.map_err(|error| error.to_client_error()),
                     })
                 }

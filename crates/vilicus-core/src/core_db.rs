@@ -36,7 +36,7 @@ use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
-use vilicus_proto::health::KeptHealth;
+use vilicus_proto::health::{CounterFinding, KeptHealth, WrappersState};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
     AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
@@ -487,14 +487,22 @@ impl WrapperCounterCopy {
 /// What `row`, the copy, says of `wrappers.db` found at `counter`, no lower than the copy. Every write
 /// is intended here first, so the counter is ahead of the copy only by the write a crash kept from
 /// being confirmed.
-fn counter_alert(row: WrapperCounterRow, counter: u64) -> Option<AdultsAlert> {
+fn counter_finding(row: WrapperCounterRow, counter: u64) -> Option<CounterFinding> {
     let Some(confirmed) = row.confirmed else {
-        return Some(AdultsAlert::WrappersUnchecked);
+        return Some(CounterFinding::Unchecked);
     };
     if counter == confirmed {
-        return row.intended.map(|_| AdultsAlert::WrapperWriteMissing);
+        return row.intended.map(|_| CounterFinding::WriteMissing);
     }
-    (row.intended != Some(counter)).then_some(AdultsAlert::CoreDbBehind)
+    (row.intended != Some(counter)).then_some(CounterFinding::CoreDbBehind)
+}
+
+fn alert_of(finding: CounterFinding) -> AdultsAlert {
+    match finding {
+        CounterFinding::Unchecked => AdultsAlert::WrappersUnchecked,
+        CounterFinding::WriteMissing => AdultsAlert::WrapperWriteMissing,
+        CounterFinding::CoreDbBehind => AdultsAlert::CoreDbBehind,
+    }
 }
 
 /// What [`CoreDb::clock_state`] gives.
@@ -1490,12 +1498,15 @@ impl CoreDb {
     }
 
     /// Whether the weekly check of the audit chain is due ([`watch`]).
-    pub(crate) async fn is_chain_check_due(&self) -> Result<bool, CoreDbError> {
-        self.run(|keeper| {
+    pub(crate) async fn is_chain_check_due(&self, is_first: bool) -> Result<bool, CoreDbError> {
+        self.run(move |keeper| {
             let now = keeper.clocks.read().wall;
-            Ok(keeper
-                .store
-                .transaction(|tables| watch::is_due(tables, now))?)
+            Ok(keeper.store.transaction(|tables| {
+                if is_first {
+                    watch::begins(tables)?;
+                }
+                watch::is_due(tables, now)
+            })?)
         })
         .await
     }
@@ -1623,12 +1634,12 @@ impl CoreDb {
     }
 
     /// What there is to say of the instance to `vilicus status`.
-    pub(crate) async fn health(&self) -> Result<KeptHealth, CoreDbError> {
-        self.run(|keeper| {
+    pub(crate) async fn health(&self, running: Duration) -> Result<KeptHealth, CoreDbError> {
+        self.run(move |keeper| {
             let now = keeper.clocks.read().wall;
             Ok(keeper
                 .store
-                .transaction(|tables| health::kept(tables, now))?)
+                .transaction(|tables| health::kept(tables, now, running))?)
         })
         .await
     }
@@ -1994,7 +2005,7 @@ impl CoreDb {
 
     /// Brings the copy to the counter of `verified`, a set whose MAC was checked and whose counter was
     /// compared with `copy`, and alerts every adult when the two do not tell of an ordinary past
-    /// ([`counter_alert`]). It waits for a write under way, and answers
+    /// ([`counter_finding`]). It waits for a write under way, and answers
     /// [`VerifyAgain`](CoreDbError::VerifyAgain) after one: what was verified may be from before it.
     pub async fn settle_wrapper_counter(
         &self,
@@ -2020,10 +2031,11 @@ impl CoreDb {
                 if row.confirmed.is_some_and(|confirmed| counter < confirmed) {
                     return Err(CoreDbError::WrapperCounter);
                 }
-                if let Some(alert) = counter_alert(row, counter) {
-                    let alert = Alert::from(alert);
+                if let Some(finding) = counter_finding(row, counter) {
+                    let alert = Alert::from(alert_of(finding));
                     log::line(format_args!("{alert}"));
                     queue::raise(tables, &alert, 1, now.wall)?;
+                    tables.set_counter_finding(finding.word(), now.wall)?;
                 }
                 tables.set_wrapper_counter(WrapperCounterRow {
                     confirmed: Some(counter),
@@ -2040,29 +2052,76 @@ impl CoreDb {
 /// adult when it is refused, or when it is missing though `core.db` knows that there was one (D162).
 /// Without `core.db`, a missing one says nothing: the household may be new.
 pub(crate) async fn check_wrappers(data: &Path, core_db: Option<&CoreDb>, alerts: &Alerts) {
-    let Err(error) = Wrappers::open(data) else {
-        return;
-    };
-    let is_missing = matches!(&error, KeyError::Storage(vilicus_storage::Error::Io(error))
-        if error.kind() == io::ErrorKind::NotFound);
-    if !is_missing {
-        log::line(format_args!(
-            "wrappers.db is refused, and nobody can unlock: {error}"
-        ));
-        if let Some(alert) = error.alert() {
-            alerts.raise(alert);
-        }
-        return;
-    }
-    let Some(core_db) = core_db else {
-        return;
-    };
-    match core_db.read(|tables| tables.wrapper_counter()).await {
-        Ok(row) if row.confirmed.max(row.intended) > Some(0) => {
-            alerts.raise(AdultsAlert::WrappersMissing);
-        }
+    match look_at_wrappers(open_wrappers(data), core_db).await {
+        Ok(WrappersState::Missing) => alerts.raise(AdultsAlert::WrappersMissing),
         Ok(_) => {}
-        Err(error) => log::line(format_args!("wrappers.db is missing, and {error}")),
+        Err(NoWrappers::NotOpen(error)) => {
+            log::line(format_args!(
+                "wrappers.db is refused, and nobody can unlock: {error}"
+            ));
+            if let Some(alert) = error.alert() {
+                alerts.raise(alert);
+            }
+        }
+        Err(NoWrappers::NotKnown(Some(error))) => {
+            log::line(format_args!("wrappers.db is missing, and {error}"));
+        }
+        Err(NoWrappers::NotKnown(None)) => {}
+    }
+}
+
+/// Opens `wrappers.db` in `data` and closes it again; false when there is none. It waits for the disk.
+fn open_wrappers(data: &Path) -> Result<bool, KeyError> {
+    match Wrappers::open(data) {
+        Ok(_) => Ok(true),
+        Err(KeyError::Storage(vilicus_storage::Error::Io(error)))
+            if error.kind() == io::ErrorKind::NotFound =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Why it is not known how `wrappers.db` is.
+enum NoWrappers {
+    NotOpen(KeyError),
+    /// It is not there, and `core.db` did not say whether it should be; `None` when that is not open.
+    NotKnown(Option<CoreDbError>),
+}
+
+/// What [`open_wrappers`] gave, beside what `core_db` knows.
+async fn look_at_wrappers(
+    opened: Result<bool, KeyError>,
+    core_db: Option<&CoreDb>,
+) -> Result<WrappersState, NoWrappers> {
+    if opened.map_err(NoWrappers::NotOpen)? {
+        return Ok(WrappersState::Opens);
+    }
+    let core_db = core_db.ok_or(NoWrappers::NotKnown(None))?;
+    let row = core_db.read(|tables| tables.wrapper_counter()).await;
+    let row = row.map_err(|error| NoWrappers::NotKnown(Some(error)))?;
+    Ok(if row.confirmed.max(row.intended) > Some(0) {
+        WrappersState::Missing
+    } else {
+        WrappersState::NoneYet
+    })
+}
+
+/// How `wrappers.db` in `data` is now, for `vilicus status`; `None` when nobody can say. One that a member's unlock would
+/// refuse for what is in it opens here: only the household key shows that.
+pub(crate) async fn wrappers_state(
+    data: PathBuf,
+    core_db: Option<&CoreDb>,
+) -> Option<WrappersState> {
+    let opened = tokio::task::spawn_blocking(move || open_wrappers(&data));
+    match look_at_wrappers(opened.await.ok()?, core_db).await {
+        Ok(state) => Some(state),
+        Err(NoWrappers::NotOpen(error)) if error.shows_tampering() => Some(WrappersState::Refused),
+        Err(NoWrappers::NotOpen(_) | NoWrappers::NotKnown(Some(_))) => {
+            Some(WrappersState::Unreadable)
+        }
+        Err(NoWrappers::NotKnown(None)) => None,
     }
 }
 

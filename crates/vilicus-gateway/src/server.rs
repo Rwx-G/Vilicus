@@ -7,19 +7,29 @@
 //! certificate, which is read as the Gateway starts. What it does not know yet it takes for the
 //! stricter answer: with the Core away since the start, only private peers are served, and the setup listener
 //! has no certificate, so it closes every connection.
+//!
+//! # Whether it is alive
+//!
+//! A process that systemd has as active may serve nobody. So each task that takes the clients of a listener answers, in
+//! its own loop, whether it could take one now ([`Pulse`]). Two ask them, again and again: the one that tells the Core
+//! ([`say_alive`]), from which `vilicus status` learns it, and the one that tells systemd, which starts a Gateway again
+//! whose loops do not answer ([`crate::process`]). The second does not mind that all the places are taken: to start it
+//! again would end every connection, and help whoever took them.
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use rustls::ServerConfig;
 use rustls::pki_types::UnixTime;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use vilicus_proto::client::Ask;
@@ -55,6 +65,9 @@ pub(crate) struct Limits {
     pub(crate) ask_again: Duration,
     /// The same once nothing but the time changes what the Core is told: the end of the instance certificate.
     pub(crate) tell_again: Duration,
+    /// Time between two words to the Core that it is alive, and the same after one that did not get there.
+    pub(crate) alive_again: Duration,
+    pub(crate) alive_soon: Duration,
     pub(crate) http: HttpLimits,
 }
 
@@ -66,6 +79,9 @@ impl Limits {
         ask_again: Duration::from_secs(3),
         // `[ASSUMPTION]`. The lead time of the alert is told in days.
         tell_again: Duration::from_secs(24 * 60 * 60),
+        // `[ASSUMPTION]`. The Core takes it for silent after some of them.
+        alive_again: Duration::from_secs(5),
+        alive_soon: Duration::from_secs(1),
         http: HttpLimits::GATEWAY,
     };
 }
@@ -165,14 +181,71 @@ struct Shared {
     limits: Limits,
 }
 
-/// Serves `listeners` on `runtime`, for as long as it lives.
+/// Asks the task of a listener whether it takes its clients now.
+pub(crate) type Asker = oneshot::Sender<bool>;
+
+/// The tasks that take the clients, as those see them who ask whether they do.
+#[derive(Clone)]
+pub(crate) struct Pulse {
+    listeners: Vec<(Kind, mpsc::Sender<Asker>)>,
+}
+
+impl Pulse {
+    /// That of `listeners`.
+    pub(crate) fn of(listeners: Vec<(Kind, mpsc::Sender<Asker>)>) -> Self {
+        Self { listeners }
+    }
+
+    /// Whether each listener takes its clients now, and has a place for one. It returns once every loop answered, so
+    /// never while one of them hangs. The listener of the setup leaves as the setup ends, and is asked no more.
+    pub(crate) async fn beat(&mut self) -> bool {
+        let mut takes_clients = true;
+        let mut ended = Vec::new();
+        for (place, (kind, listener)) in self.listeners.iter().enumerate() {
+            let (asker, answer) = oneshot::channel();
+            let answer = match listener.send(asker).await {
+                Ok(()) => answer.await.ok(),
+                Err(_) => None,
+            };
+            match answer {
+                Some(has_place) => takes_clients &= has_place,
+                None if *kind == Kind::Setup => ended.push(place),
+                None => takes_clients = false,
+            }
+        }
+        for place in ended.into_iter().rev() {
+            self.listeners.remove(place);
+        }
+        takes_clients
+    }
+}
+
+/// Waits for `work` in the loop of a listener, and answers meanwhile whoever asks over `asked` whether it takes clients:
+/// `takes_clients`.
+async fn answering<T>(
+    work: impl Future<Output = T>,
+    asked: &mut mpsc::Receiver<Asker>,
+    takes_clients: bool,
+) -> T {
+    let mut work = pin!(work);
+    poll_fn(|context| {
+        while let Poll::Ready(Some(asker)) = asked.poll_recv(context) {
+            // Whoever asked may have left.
+            let _ = asker.send(takes_clients);
+        }
+        work.as_mut().poll(context)
+    })
+    .await
+}
+
+/// Serves `listeners` on `runtime`, for as long as it lives, and gives what says that it does.
 pub(crate) fn start(
     runtime: &Handle,
     listeners: Vec<Listener>,
     given: Given,
     core: Core,
     limits: Limits,
-) -> io::Result<()> {
+) -> io::Result<Pulse> {
     let _entered = runtime.enter();
     let core = Arc::new(core);
     let has_proxy = listeners.iter().any(|listener| listener.kind.is_of_proxy());
@@ -202,6 +275,7 @@ pub(crate) fn start(
         not_accepted: Seldom::default(),
         limits,
     });
+    let mut pulse = Pulse::of(Vec::new());
     for Listener {
         kind,
         address,
@@ -210,22 +284,68 @@ pub(crate) fn start(
     {
         socket.set_nonblocking(true)?;
         let socket = TcpListener::from_std(socket)?;
-        runtime.spawn(listen(kind, address, socket, Arc::clone(&shared)));
+        let (asks, asked) = mpsc::channel(1);
+        pulse.listeners.push((kind, asks));
+        runtime.spawn(listen(kind, address, socket, Arc::clone(&shared), asked));
     }
     runtime.spawn(changes::relay(Arc::clone(&core)));
-    let has = Has { given, has_proxy };
+    let has = Arc::new(Has { given, has_proxy });
+    let known = shared.known.clone();
+    let word = say_alive(
+        Arc::clone(&core),
+        pulse.clone(),
+        Arc::clone(&has),
+        known,
+        limits,
+    );
+    runtime.spawn(word);
     runtime.spawn(follow(core, has, setup, tell, limits));
-    Ok(())
+    Ok(pulse)
+}
+
+/// Tells the Core again and again that each listener takes its clients, with what there is for the name of the instance.
+/// While one of them does not it says nothing.
+async fn say_alive(
+    core: Arc<Core>,
+    mut pulse: Pulse,
+    has: Arc<Has>,
+    mut known: watch::Receiver<Known>,
+    limits: Limits,
+) {
+    loop {
+        let mut is_heard = false;
+        let name = known.borrow().name().cloned();
+        if pulse.beat().await {
+            let certificate = name.clone().map(|name| has.look(name).0);
+            let request = GatewayRequest::Alive { certificate };
+            is_heard = core.ask(None, Ask::read(request)).await.is_ok();
+        }
+        // A Core that was started again hears of it soon, and each one at once what there is for a name that was learned.
+        let again = if is_heard {
+            limits.alive_again
+        } else {
+            limits.alive_soon
+        };
+        // Whoever learns the name keeps the other end for as long as this has its own.
+        let _ = timeout(again, known.wait_for(|known| known.name() != name.as_ref())).await;
+    }
 }
 
 /// Serves one listener. That of the setup ends once the instance has its certificate, for systemd too.
-async fn listen(kind: Kind, address: SocketAddr, socket: TcpListener, shared: Arc<Shared>) {
+async fn listen(
+    kind: Kind,
+    address: SocketAddr,
+    socket: TcpListener,
+    shared: Arc<Shared>,
+    mut asked: mpsc::Receiver<Asker>,
+) {
     let has_ended = end_of_setup(kind, shared.known.clone());
     http::first(
         has_ended,
-        accept(kind, address, || socket.accept(), &shared),
+        accept(kind, address, || socket.accept(), &shared, &mut asked),
     )
     .await;
+    drop(asked);
     let name = kind.name();
     match listener::end(&socket) {
         Ok(()) => log::line(format_args!("the {name} listener on {address} is closed")),
@@ -237,14 +357,19 @@ async fn listen(kind: Kind, address: SocketAddr, socket: TcpListener, shared: Ar
 
 /// Takes the clients that `next` gives, each into a task of its own, until the socket listens no more. A client
 /// waits for its place here, not the listener before it has one: a listener nobody uses holds none.
-async fn accept<F>(kind: Kind, address: SocketAddr, next: impl Fn() -> F, shared: &Arc<Shared>)
-where
+async fn accept<F>(
+    kind: Kind,
+    address: SocketAddr,
+    next: impl Fn() -> F,
+    shared: &Arc<Shared>,
+    asked: &mut mpsc::Receiver<Asker>,
+) where
     F: Future<Output = io::Result<(TcpStream, SocketAddr)>>,
 {
     let refused = Seldom::default();
     let name = kind.name();
     loop {
-        let (stream, peer) = match next().await {
+        let (stream, peer) = match answering(next(), asked, true).await {
             Ok(client) => client,
             // It was shut down, by the Gateway that ran before this one: systemd hands it over again.
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => return,
@@ -252,11 +377,12 @@ where
                 shared.not_accepted.line(format_args!(
                     "{name}: no connection is taken on {address}: {error}"
                 ));
-                sleep(ACCEPT_AGAIN).await;
+                answering(sleep(ACCEPT_AGAIN), asked, false).await;
                 continue;
             }
         };
-        let Ok(one) = Arc::clone(&shared.places.all).acquire_owned().await else {
+        let place = Arc::clone(&shared.places.all).acquire_owned();
+        let Ok(one) = answering(place, asked, false).await else {
             return;
         };
         let peer = peer.ip().to_canonical();
@@ -349,12 +475,8 @@ struct Has {
 }
 
 impl Has {
-    /// What this is for `name`, which is told in `told` when it changed and there is something wrong with it.
-    fn report(
-        &self,
-        name: InstanceName,
-        told: &mut Option<CertificateFinding>,
-    ) -> CertificateReport {
+    /// What this is for `name` now, and what is wrong with it.
+    fn look(&self, name: InstanceName) -> (CertificateReport, Option<String>) {
         let Found {
             finding,
             ends,
@@ -368,17 +490,29 @@ impl Has {
         } else {
             self.given.finding(&name, UnixTime::now())
         };
-        if let Some(problem) = problem.filter(|_| told.as_ref() != Some(&finding)) {
-            log::line(format_args!(
-                "what it was given for {name} is not a certificate a browser takes: {problem}"
-            ));
-        }
-        *told = Some(finding.clone());
-        CertificateReport {
+        let report = CertificateReport {
             name,
             finding,
             ends,
+        };
+        (report, problem)
+    }
+
+    /// The same, which is told in `told` when it changed and there is something wrong with it.
+    fn report(
+        &self,
+        name: InstanceName,
+        told: &mut Option<CertificateFinding>,
+    ) -> CertificateReport {
+        let (report, problem) = self.look(name);
+        if let Some(problem) = problem.filter(|_| told.as_ref() != Some(&report.finding)) {
+            log::line(format_args!(
+                "what it was given for {} is not a certificate a browser takes: {problem}",
+                report.name
+            ));
         }
+        *told = Some(report.finding.clone());
+        report
     }
 
     /// Whether it serves a certificate, whose end the Core watches.
@@ -409,7 +543,7 @@ pub(crate) async fn is_setup_pending(core: &Core) -> bool {
 /// certificate goes on, seldom, as the Core learns from it that the end of it is near.
 async fn follow(
     core: Arc<Core>,
-    has: Has,
+    has: Arc<Has>,
     mut setup: Vec<ListenerAddress>,
     tell: watch::Sender<Known>,
     limits: Limits,

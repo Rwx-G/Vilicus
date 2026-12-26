@@ -19,10 +19,16 @@
 //! did, so a clock that is wrong makes it early or late and never false. The queue in `core.db` says whether they have
 //! it, so that a start brings no other. The next certificate ends it. A proxy's certificate is the operator's own to
 //! watch, and the Gateway says no end of it.
+//!
+//! # Whether it serves
+//!
+//! The Gateway says every few seconds that it takes its clients, and what it has for the name of the instance at that
+//! moment ([`GatewayRequest::Alive`]). `vilicus status` takes one that did not lately for silent ([`Setup::health`]),
+//! whatever systemd has of it. That word needs nothing of `core.db`, which may be what does not answer.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
@@ -34,6 +40,7 @@ use vilicus_proto::gateway::{
     CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
     SessionRequest, TemporaryCertificate,
 };
+use vilicus_proto::health::{CertificateHealth, GatewayHealth};
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_types::{
     CallId, CertificateSource, ClientError, ClientFacingError, ErrorCode, Id, InstanceName,
@@ -58,6 +65,10 @@ pub(crate) const UNIT: &str = "vilicus-gateway.service";
 /// The least time between two temporary certificates: each one is a line in the log and a key drawn, and it is
 /// the Gateway that asks. `[ASSUMPTION]`.
 const ISSUE_AGAIN: Duration = Duration::from_secs(10);
+
+/// How long after its last word that it takes its clients the Gateway counts as silent: some of the times between two of
+/// them. `[ASSUMPTION]`.
+pub(crate) const SILENT_AFTER: Duration = Duration::from_secs(20);
 
 /// The most addresses told in the line about a temporary certificate: one is enough to find the setup page.
 const PLACES_TOLD: usize = 8;
@@ -105,6 +116,17 @@ pub struct Setup {
     /// How long before the end of the instance certificate it is told.
     lead_time: Duration,
     state: Mutex<State>,
+    /// Beside the state of the setup, which may begin again.
+    life: Mutex<Life>,
+}
+
+/// What is known of the Gateway itself.
+#[derive(Default)]
+struct Life {
+    /// The Core could make no socket for it.
+    has_no_socket: bool,
+    /// When it last said that it takes its clients, and what it had then for the name of the instance.
+    heard: Option<(Instant, Option<CertificateReport>)>,
 }
 
 #[derive(Default)]
@@ -150,12 +172,51 @@ impl Setup {
     pub(crate) fn telling(lead_time: Duration) -> Self {
         Self {
             lead_time,
-            state: Mutex::default(),
+            ..Self::default()
         }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn life(&self) -> MutexGuard<'_, Life> {
+        self.life.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the Core could make the socket of the Gateway.
+    pub(crate) fn has_socket(&self, has_socket: bool) {
+        self.life().has_no_socket = !has_socket;
+    }
+
+    /// The Gateway said at `now` that it takes its clients, with `certificate` for the name of the instance.
+    fn heard(&self, certificate: Option<CertificateReport>, now: Instant) {
+        self.life().heard = Some((now, certificate));
+    }
+
+    /// How the Gateway is at `now`, which `wall` is for the end of its certificate.
+    pub(crate) fn health(&self, now: Instant, wall: UtcMillis) -> GatewayHealth {
+        let life = self.life();
+        if life.has_no_socket {
+            return GatewayHealth::NoSocket;
+        }
+        match &life.heard {
+            Some((at, certificate)) if now.saturating_duration_since(*at) < SILENT_AFTER => {
+                let certificate = certificate.as_ref().map(|report| CertificateHealth {
+                    finding: report.finding.clone(),
+                    ends: report.ends,
+                    is_near: report.ends.is_some_and(|ends| self.is_near(ends, wall)),
+                });
+                GatewayHealth::Alive { certificate }
+            }
+            _ => GatewayHealth::Silent,
+        }
+    }
+
+    /// Whether `ends` is within the lead time at `now`, or was before.
+    fn is_near(&self, ends: UtcMillis, now: UtcMillis) -> bool {
+        let lead_time = i64::try_from(self.lead_time.as_millis()).unwrap_or(i64::MAX);
+        ends.as_millis().saturating_sub(now.as_millis()) <= lead_time
     }
 
     /// The instance has its name and the certificate for it: the temporary one is dropped, its key wiped, and none
@@ -195,8 +256,7 @@ impl Setup {
             is_another: state.watched.is_some(),
             is_told: false,
         });
-        let lead_time = i64::try_from(self.lead_time.as_millis()).unwrap_or(i64::MAX);
-        let is_near = ends.as_millis().saturating_sub(now.as_millis()) <= lead_time;
+        let is_near = self.is_near(ends, now);
         state.watched = Some(Watched {
             is_told: watched.is_told || is_near,
             ..watched
@@ -598,6 +658,10 @@ impl Service for GatewayService {
                 .await
                 .map(GatewayReply::Listeners)
                 .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::Alive { certificate } => {
+                names.setup.heard(certificate, Instant::now());
+                Ok(GatewayReply::Heard)
+            }
             GatewayRequest::Instance => match names.bootstrap.instance() {
                 Ok(state) => Ok(GatewayReply::Instance(InstanceState {
                     is_unconfirmed: names.access.is_unconfirmed().await,

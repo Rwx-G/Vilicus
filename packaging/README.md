@@ -174,8 +174,11 @@ told. Nothing of a member or of the household becomes readable. A member who is 
 The code keeps out who has the page or a copy of `core.db`. It does not keep out root, who can replace what is stored of it.
 `vilicus status` shows a token that waits, and a recovery that is not finished. A token is over as you run `vilicus bootstrap finish`.
 
-**If the phone you lost got your alerts, choose another place for them now.** A recovery does not change it: whoever has that phone sees
-when there is an alert, and you do not. Sign in, and choose "Change where Vilicus alerts you".
+**One step is left in the browser: where you are alerted.** A recovery leaves your alerts where they went, which may be the phone you
+lost: whoever has it sees when there is an alert, and not what about. Send a test there and type what it shows, or choose another
+place, which your new passkey confirms. Nothing else waits for this step, except the first member of a household that has none.
+If the push server is away for days, use the instance meanwhile, or choose a server that answers. The page shows the step first, and
+`vilicus status` says so at each call, until a test arrived. The alert that says that the administrator came back still goes to the place before.
 
 ### Another admin recovery code
 

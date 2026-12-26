@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use vilicus_crypto::{MemberDek, PartitionRoot};
+use vilicus_crypto::{MemberDek, PartitionRoot, SecretText};
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_types::{ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName};
 
@@ -103,6 +103,20 @@ impl Host {
     pub async fn ask(&self, request: AdminRequest) -> Result<AdminReply, ErrorCode> {
         let answered = self.service.answer_to(request, None).await;
         answered.map_err(|refused| refused.code())
+    }
+
+    /// Has the Core look at `code`, which root types at `vilicus admin recover`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn recover(&self, code: &str) -> Result<AdminReply, ErrorCode> {
+        let mut incoming = SecretText::incoming(code.len()).expect("room for a secret");
+        incoming.space().copy_from_slice(code.as_bytes());
+        incoming.advance(code.len());
+        let typed = incoming.finish().expect("a text");
+        let answered = self.service.answer_to(AdminRequest::Recover, Some(typed));
+        answered.await.map_err(|refused| refused.code())
     }
 }
 

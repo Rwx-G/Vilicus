@@ -525,6 +525,43 @@ fn the_state_of_each_destination_is_told() {
     assert_eq!(told, expected);
 }
 
+/// Story 11.9: which of several moments came first or last is said by the uptime, since the wall clock may have been put
+/// back between them.
+#[test]
+fn moments_are_ordered_by_the_uptime() {
+    let of = |wall, uptime| Moment {
+        wall: minute(wall),
+        uptime,
+    };
+    let (ahead, put_back) = (of(100, 1), of(0, 2));
+    let failing = [ahead, put_back].map(|since| PushDestinationRow {
+        failing_since: Some(since),
+        ..destination(ADMIN, false)
+    });
+    assert_eq!(
+        DestinationState::of(&failing),
+        DestinationState::Failing { since: put_back }
+    );
+
+    let mut store = for_admin("push-joined");
+    within(&mut store, |tables| {
+        for (number, registered_at) in [(1, ahead), (2, put_back)] {
+            tables.insert_passkey(&PasskeyRow {
+                credential_id: vec![number],
+                registered_at,
+                ..passkey(ella())
+            })?;
+        }
+        Ok(())
+    });
+    let mut is_too_long = |now| {
+        let told = within(&mut store, |tables| reached(tables, minute(now)));
+        told[1].is_too_long
+    };
+    assert!(!is_too_long(24 * 60 + 99));
+    assert!(is_too_long(24 * 60 + 100));
+}
+
 /// AC1: a public topic that can be guessed is refused, and so is what is no name, topic or token.
 #[test]
 fn a_destination_is_checked() {

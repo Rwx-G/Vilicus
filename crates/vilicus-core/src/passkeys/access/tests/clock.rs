@@ -5,7 +5,7 @@ use std::time::Duration;
 use vilicus_proto::client::{ClockToAcknowledge, DelaysSuspended};
 use vilicus_proto::step_up::StepUpRequest;
 use vilicus_storage::{Acknowledger, DeadlineId};
-use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, RECOVERY_WAIT, SuspensionCause};
+use vilicus_types::{ADULT_VETO_DELAY, DeadlineKind, RECOVERY_CAP, SuspensionCause};
 
 use super::*;
 use crate::alert::Alert;
@@ -216,6 +216,31 @@ fn whoever_gains_by_the_delay_gains_no_time() {
     assert!(home.is_over_after(Duration::from_millis(1)));
 }
 
+/// A delay that is over waits for nothing, also before what it was for is done: it is neither shown as held up nor
+/// anybody's own. The alert that says that one was theirs stays beside the one that does not.
+#[test]
+fn a_delay_that_is_over_is_not_held_up() {
+    let home = Home::new("clock-over");
+    let acknowledge = |shown: &DelaysSuspended| {
+        let prompt = home.ask(&home.of_noe, shown).expect("asked");
+        home.confirm(&prompt).expect("done");
+    };
+    home.jump(5);
+    acknowledge(&home.shown(&home.of_noe).expect("it lasts"));
+    assert!(home.is_over_after(ADULT_VETO_DELAY));
+    let recovery = home.core.wait(home.db().start_recovery(new_id()));
+    recovery.expect("started");
+    home.jump(5);
+    let shown = home.shown(&home.of_noe).expect("it lasts");
+    let held = [DeadlineKind::RecoveryWait, DeadlineKind::RecoveryCap];
+    assert_eq!(shown.delays, held);
+    assert!(!shown.is_own);
+    acknowledge(&shown);
+    let mut told = home.told_who();
+    told.sort_by_key(|alert| *alert == by(noe(), false));
+    assert_eq!(told, [by(noe(), true), by(noe(), false)]);
+}
+
 /// AC2: the suspension that was shown and no other, and not once the clocks came in doubt again.
 #[test]
 fn what_was_not_shown_is_not_acknowledged() {
@@ -284,8 +309,16 @@ fn an_account_that_is_being_recovered_acknowledges_nothing() {
 
     let prompt = home.ask(&home.of_ella, &shown).expect("asked");
     home.confirm(&prompt).expect("done");
-    // Until it is settled, and not only until its wait is over.
-    home.core.clocks.pass(2 * RECOVERY_WAIT);
+    // Until it is settled, and not only until both its times are over.
+    home.core.clocks.pass(2 * RECOVERY_CAP);
+    let state = home.core.wait(home.db().clock_state()).expect("read");
+    assert!(state.deadlines.iter().all(|deadline| deadline.is_over));
+    let veto = StartDeadline::AdultVeto {
+        change: new_id(),
+        by: ella(),
+    };
+    let started = home.core.wait(home.db().start_deadline(veto));
+    started.expect("started");
     home.jump(5);
     let shown = home.shown(&home.of_noe).expect("it lasts");
     assert!(!shown.may_acknowledge);

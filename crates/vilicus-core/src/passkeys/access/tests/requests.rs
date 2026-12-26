@@ -117,6 +117,7 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
 }
 
 pub(super) const STATE: &str = "/api/v1/session";
+pub(super) const CLOCK: &str = "/api/v1/clock";
 const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 /// This one too.

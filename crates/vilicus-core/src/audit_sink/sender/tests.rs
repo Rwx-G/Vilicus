@@ -429,7 +429,8 @@ fn a_failure_from_the_future_begins_now() {
     assert!(core.told().is_empty());
 }
 
-/// Story 11.9: whoever puts the clock back again and again, over restarts too, does not keep the adults from being told.
+/// Story 11.9: whoever puts the clock back again and again, each time to before the first failure and over restarts too,
+/// does not keep the adults from being told.
 #[test]
 fn a_clock_that_is_put_back_each_hour_silences_nothing() {
     let paths = files();
@@ -442,7 +443,9 @@ fn a_clock_that_is_put_back_each_hour_silences_nothing() {
         // The next one starts on the clock that this one had at its start.
         core.end();
         core = Core::start(&paths, &to, FAST);
-        to.wait_more();
+        core.clocks.move_wall(-60_000 * hour);
+        let now = core.clocks.read().wall;
+        until(|| core.failing_since() == Some(now));
     }
     until(|| core.told() == [false]);
 }

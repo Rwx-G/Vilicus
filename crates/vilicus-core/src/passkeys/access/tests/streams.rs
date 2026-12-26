@@ -8,7 +8,7 @@ use vilicus_proto::changes::{HeldStream, MAX_CHANGED_RECORDS, MAX_STREAMS, Strea
 use vilicus_proto::client::{BY_ITSELF, Changed, ChangedRecord};
 use vilicus_types::{SESSION_LIFETIME, SESSION_PROOF};
 
-use super::requests::{Page, RECORD, STATE, signed_in};
+use super::requests::{CLOCK, Page, RECORD, STATE, signed_in};
 use super::*;
 use crate::passkeys::changes::{Readers, STREAMS_OF_ONE_MEMBER, UNASKED};
 
@@ -366,6 +366,8 @@ fn what_a_page_asks_by_itself_is_no_use_of_the_session() {
         (CHANGES.to_owned(), false),
         (by_itself(CHANGES), false),
         (by_itself(STATE), false),
+        (CLOCK.to_owned(), false),
+        (by_itself(CLOCK), false),
         (by_itself(RECORD), false),
         (RECORD.to_owned(), true),
     ] {

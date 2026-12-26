@@ -221,8 +221,8 @@ enrolls() {
 enrolls 1
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
-gets "an enrollment that was cut short is over" 401 session.ended signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
-gets "and nobody can sign in with its passkey" 401 login. sign-in
+gets "an enrollment that was cut short is over" 403 session.ended signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+gets "and nobody can sign in with its passkey" 403 login.refused sign-in
 is "nothing of it is left" "$(files_of_partitions)" "$none"
 browser=("${of_administration[@]}")
 gets "the administrator signs in" 200 '"kind":"first_member"' sign-in

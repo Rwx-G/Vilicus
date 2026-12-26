@@ -537,14 +537,16 @@ fn serve(
             EgressProxy::watch(
                 runtime.handle(),
                 Arc::clone(execution.alerts()),
+                execution.trail().clone(),
                 sockets_stop.clone(),
             )
         });
         let egress = egress.transpose().map_err(StartError::Runtime)?;
         if let Some(egress) = egress {
             let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
-            let stage = Stage::of(&execution, servers, sockets_stop.clone());
-            runtime.spawn(Arc::new(stage).run());
+            let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
+            names.access.destinations().are_of(&stage);
+            runtime.spawn(stage.run());
         }
         // What a gate makes the loop do starts tasks.
         let _entered = runtime.enter();

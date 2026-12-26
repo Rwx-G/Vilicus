@@ -4,8 +4,11 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use vilicus_crypto::{AuditParametersKey, CryptoError, InstanceKey};
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
+use vilicus_proto::audit::{
+    AuditDestination, AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash,
+};
 use vilicus_proto::canonical::CanonicalBytes;
+use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::profile::Rejection;
 use vilicus_proto::{Wire, wire};
 use vilicus_types::{
@@ -15,6 +18,7 @@ use vilicus_types::{
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
 use crate::record::{Call, RecordChange, call_member};
+use crate::sockets::PeerUnit;
 
 /// The SHA-256 of the canonical encoding of an action's parameters (AD-13). Whoever has it can try likely
 /// values against it, so it is not shown, and an entry has it only under the key of [`ParameterHashes`].
@@ -90,6 +94,7 @@ pub struct Audited {
     action: ActionName,
     tier: Tier,
     parameters: Digest,
+    destination: Option<AuditDestination>,
 }
 
 impl Audited {
@@ -111,15 +116,22 @@ impl Audited {
             action,
             tier,
             parameters: Digest(vilicus_crypto::sha256(canonical.as_bytes())),
+            destination: None,
         })
     }
 
-    /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for.
-    pub(crate) fn of_canonical(action: ActionName, canonical: &[u8]) -> Self {
+    /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for. What
+    /// those say of a private destination is in the entry as it is.
+    pub(crate) fn of_canonical(
+        action: ActionName,
+        canonical: &[u8],
+        destination: Option<AuditDestination>,
+    ) -> Self {
         Self {
             action,
             tier: Tier::HumanOnly,
             parameters: Digest(vilicus_crypto::sha256(canonical)),
+            destination,
         }
     }
 
@@ -301,6 +313,12 @@ pub(crate) enum Event<'a> {
         member: Option<Id>,
         audited: &'a Audited,
     },
+    /// The egress proxy did not open a connection that `caller` asked for.
+    EgressRefused {
+        caller: &'a PeerUnit,
+        reason: EgressRefusalReason,
+        audited: &'a Audited,
+    },
 }
 
 impl Event<'_> {
@@ -317,7 +335,9 @@ impl Event<'_> {
             }
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
-            Self::Intrusion { .. } | Self::NotificationHeld { .. } => return Standing::Ordinary,
+            Self::Intrusion { .. } | Self::NotificationHeld { .. } | Self::EgressRefused { .. } => {
+                return Standing::Ordinary;
+            }
         };
         match outcome {
             AuditOutcome::Done => standing,
@@ -387,6 +407,7 @@ impl Event<'_> {
                 parameters: hashes
                     .of(id, Digest(vilicus_crypto::sha256(&[EMPTY_MAP])))
                     .map_err(NotMade::Parameters)?,
+                destination: None,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -404,6 +425,16 @@ impl Event<'_> {
                 member,
                 ..plain(id, at, audited, outcome::NOTIFICATION_CAP, hashes)?
             },
+            Self::EgressRefused {
+                caller,
+                reason,
+                audited,
+            } => AuditEntry {
+                // The Core and the backup act by themselves.
+                principal: instance_of(caller).unwrap_or(Principal::Event),
+                taint: Taint::External,
+                ..plain(id, at, audited, outcome::of_egress(reason), hashes)?
+            },
         };
         Ok(OwedEntry(Box::new(entry)))
     }
@@ -413,10 +444,17 @@ impl Event<'_> {
 fn passed_for(socket: &SocketName) -> Principal {
     match socket {
         SocketName::Admin => Principal::Cli,
-        SocketName::Peer(unit) if unit.as_str().starts_with("vilicus-ai@") => Principal::AiTask,
-        SocketName::Peer(unit) if unit.as_str().starts_with("vilicus-plugin@") => Principal::Plugin,
-        // The Gateway, which speaks for the members.
-        SocketName::Peer(_) => Principal::Member,
+        // The Gateway speaks for the members.
+        SocketName::Peer(unit) => instance_of(unit).unwrap_or(Principal::Member),
+    }
+}
+
+/// What `unit` is an instance of: an AI process, a plugin, or neither.
+fn instance_of(unit: &PeerUnit) -> Option<Principal> {
+    match unit.as_str() {
+        unit if unit.starts_with("vilicus-ai@") => Some(Principal::AiTask),
+        unit if unit.starts_with("vilicus-plugin@") => Some(Principal::Plugin),
+        _ => None,
     }
 }
 
@@ -446,6 +484,7 @@ fn plain(
         tier: audited.tier,
         identifiers: AuditIdentifiers::default(),
         parameters,
+        destination: audited.destination.clone(),
         taint: Taint::Trusted,
         outcome,
     })

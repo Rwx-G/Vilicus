@@ -16,6 +16,12 @@
 //! sent again, and the caller is told that it may be a repeat ([`Attempt::may_repeat`]), so that no
 //! repeat goes out unknown.
 //!
+//! # While there is no adult
+//!
+//! What is for the adults is then addressed to the instance admin, who is the only one there is to tell (D189). The first
+//! adults have it too ([`hand_over`]), unless what it is about is over: that nobody but the instance admin was there
+//! to be told is what they need to know.
+//!
 //! # The bound
 //!
 //! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, those about security
@@ -73,9 +79,18 @@ pub struct AlertList {
     pub devices: usize,
 }
 
-/// The alerts for `member`, the last raised first.
+/// Whom the alerts for the account `member` are addressed to: that of the instance admin is no member (D189).
+pub(crate) fn recipient_of(tables: &CoreTables<'_>, member: Id) -> Result<AlertRecipient> {
+    Ok(if tables.instance_admin()? == Some(member) {
+        AlertRecipient::InstanceAdmin
+    } else {
+        AlertRecipient::Member(member)
+    })
+}
+
+/// The alerts for the account `member`, the last raised first.
 pub(crate) fn list(tables: &CoreTables<'_>, member: Id) -> Result<AlertList> {
-    let recipient = AlertRecipient::Member(member);
+    let recipient = recipient_of(tables, member)?;
     let mut alerts = all(tables)?;
     alerts.retain(|one| one.deliveries.iter().any(|to| to.recipient == recipient));
     alerts.sort_by_key(|one| std::cmp::Reverse((one.last_raised_at, one.id)));
@@ -200,11 +215,13 @@ pub(crate) fn end(tables: &CoreTables<'_>, over: Over, at: UtcMillis) -> Result<
     Ok(())
 }
 
-/// The members who are told what is for the adults: those who have a passkey (D188).
+/// The members who are told what is for the adults: those who have a passkey (D188), but for the instance admin, whose
+/// account is no member (D189).
 pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
+    let admin = tables.instance_admin()?;
     let mut adults = Vec::new();
     for passkey in tables.passkeys()? {
-        if !adults.contains(&passkey.member) {
+        if Some(passkey.member) != admin && !adults.contains(&passkey.member) {
             adults.push(passkey.member);
         }
     }
@@ -308,11 +325,12 @@ pub(crate) fn address(
     if !row.deliveries.is_empty() {
         return Ok(Err(DeliveryRefused::AlreadyAddressed));
     }
+    let is_without_adults = adults(tables)?.is_empty();
     let fits = |recipient: &AlertRecipient| match (row.audience, recipient) {
         (AlertAudience::InstanceAdmin, AlertRecipient::InstanceAdmin)
         | (AlertAudience::EveryAdult, AlertRecipient::Member(_)) => true,
-        (AlertAudience::InstanceAdmin, AlertRecipient::Member(_))
-        | (AlertAudience::EveryAdult, AlertRecipient::InstanceAdmin) => false,
+        (AlertAudience::InstanceAdmin, AlertRecipient::Member(_)) => false,
+        (AlertAudience::EveryAdult, AlertRecipient::InstanceAdmin) => is_without_adults,
     };
     if recipients.is_empty() || !recipients.iter().all(fits) {
         return Ok(Err(DeliveryRefused::WrongRecipients));
@@ -321,6 +339,28 @@ pub(crate) fn address(
         tables.put_delivery(id, &new_delivery(*recipient, at))?;
     }
     Ok(Ok(()))
+}
+
+/// Addresses `one` to the first `adults` too, if it was for the adults and went to the instance admin in their place, and
+/// if it is not over.
+pub(crate) fn hand_over(
+    tables: &CoreTables<'_>,
+    one: &QueuedAlert,
+    adults: &[AlertRecipient],
+    at: UtcMillis,
+) -> Result<()> {
+    let is_with_admin = !one.deliveries.is_empty()
+        && one
+            .deliveries
+            .iter()
+            .all(|to| to.recipient == AlertRecipient::InstanceAdmin);
+    let is_for_adults = one.alert.audience() == AlertAudience::EveryAdult;
+    if is_for_adults && is_with_admin && one.over_at.is_none() {
+        for adult in adults {
+            tables.put_delivery(one.id, &new_delivery(*adult, at))?;
+        }
+    }
+    Ok(())
 }
 
 /// The delivery of the alert `id` to `recipient`, and how many times the alert was raised.

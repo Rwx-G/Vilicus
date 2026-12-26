@@ -101,6 +101,12 @@ export type ErrorCode =
   | "step_up.refused"
   | "step_up.failed"
   | "step_up.unrecorded"
+  | "instance.admin_only"
+  | "private_destination.host"
+  | "private_destination.port"
+  | "private_destination.range"
+  | "private_destination.too_many"
+  | "private_destination.unknown"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -156,6 +162,12 @@ export type ErrorMessageKey =
   | "error.step_up.refused"
   | "error.step_up.failed"
   | "error.step_up.unrecorded"
+  | "error.instance.admin_only"
+  | "error.private_destination.host"
+  | "error.private_destination.port"
+  | "error.private_destination.range"
+  | "error.private_destination.too_many"
+  | "error.private_destination.unknown"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -188,23 +200,6 @@ export interface Call<Body> {
 export interface InstanceState {
   /** Whether it has its first administrator: a client shows the setup page until then. */
   readonly bootstrap_complete: boolean;
-}
-
-/** What a member is asked to confirm with a passkey. */
-export interface StepUpPrompt {
-  /** The id of the request, which comes back with the assertion. */
-  readonly request_id: Base64Url;
-  /**
-   * The request itself, in the canonical bytes the Core executes. A client shows what they say, and sends
-   * back their SHA-256.
-   */
-  readonly request: Base64Url;
-  /** What the passkey signs. */
-  readonly challenge: Base64Url;
-  /** The relying party: the name of the instance. */
-  readonly rp_id: string;
-  /** How long the browser may ask the member, in seconds. */
-  readonly timeout_seconds: Uint16;
 }
 
 export type CertificateSource =
@@ -427,6 +422,62 @@ export interface StepUp {
   readonly assertion: PasskeyAssertion;
 }
 
+/** A private destination that is in force. */
+export interface NamedDestination {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** The private range its addresses must fall in. */
+  readonly range: string;
+  /** When it was named. */
+  readonly named_at: Timestamp;
+}
+
+/** Every private destination that is in force. */
+export interface NamedDestinations {
+  /** They are in the order they were named. */
+  readonly destinations: ReadonlyArray<NamedDestination>;
+}
+
+/** What a member is asked to confirm with a passkey. */
+export interface StepUpPrompt {
+  /** The id of the request, which comes back with the assertion. */
+  readonly request_id: Base64Url;
+  /**
+   * The request itself, in the canonical bytes the Core executes. A client shows what they say, and sends
+   * back their SHA-256.
+   */
+  readonly request: Base64Url;
+  /** What the passkey signs. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** How long the browser may ask the member, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** A host of the household's own network that the server is to be let reach. */
+export interface DestinationToName {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /**
+   * The private range its addresses must fall in, as the first address of it, `/` and its length. A name that
+   * leads anywhere else is refused as the server connects.
+   */
+  readonly range: string;
+}
+
+/** A private destination that is to be taken back. */
+export interface DestinationToRemove {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -505,6 +556,15 @@ export const routes = {
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
   stepUp: { method: "POST", path: "/api/v1/step-up", takesId: false, changesState: true, inSession: true },
+  /** The private destinations, for the instance admin. */
+  privateDestinations: { method: "GET", path: "/api/v1/private-destinations", takesId: false, changesState: false, inSession: true },
+  /**
+   * Asks to name a private destination, in the place of the one of that host and port. Nothing is changed before
+   * the instance admin confirmed it.
+   */
+  namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
+  /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
+  removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -531,6 +591,13 @@ export interface Calls {
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
   readonly stepUp: Call<StepUp>;
+  /**
+   * Asks to name a private destination, in the place of the one of that host and port. Nothing is changed before
+   * the instance admin confirmed it.
+   */
+  readonly namePrivateDestination: Call<DestinationToName>;
+  /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
+  readonly removePrivateDestination: Call<DestinationToRemove>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -579,6 +646,15 @@ export interface Answers {
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */
   readonly stepUp: StepUpResult;
+  /** The private destinations, for the instance admin. */
+  readonly privateDestinations: NamedDestinations;
+  /**
+   * Asks to name a private destination, in the place of the one of that host and port. Nothing is changed before
+   * the instance admin confirmed it.
+   */
+  readonly namePrivateDestination: StepUpPrompt;
+  /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
+  readonly removePrivateDestination: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.

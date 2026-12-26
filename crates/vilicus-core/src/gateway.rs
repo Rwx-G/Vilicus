@@ -45,6 +45,7 @@ use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Admitted;
+use crate::private_destinations;
 use crate::sockets::{Connection, Service};
 
 mod external;
@@ -481,6 +482,22 @@ impl GatewayService {
                 self.to_its_end(async move { access.step_up(&by, &step_up, call).await })
                     .await?;
                 Ok(GatewayReply::StepUp(StepUpResult::Done))
+            }
+            SessionRequest::PrivateDestinations => private_destinations::list(&access, &by)
+                .await
+                .map(GatewayReply::PrivateDestinations)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::NameDestination(asked) => {
+                private_destinations::begin_naming(&access, &by, asked)
+                    .await
+                    .map(GatewayReply::ToConfirm)
+                    .map_err(|refused| refused.to_client_error())
+            }
+            SessionRequest::RemoveDestination(asked) => {
+                private_destinations::begin_removing(&access, &by, asked)
+                    .await
+                    .map(GatewayReply::ToConfirm)
+                    .map_err(|refused| refused.to_client_error())
             }
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;

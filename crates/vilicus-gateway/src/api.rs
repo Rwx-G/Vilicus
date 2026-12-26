@@ -40,6 +40,9 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::QueryRefused
         | ApiError::BodyInvalid
         | ApiError::SetupCodeMistyped
+        | ApiError::DestinationHostRefused
+        | ApiError::DestinationPortRefused
+        | ApiError::DestinationRangeRefused
         | ApiError::SetupNameRefused
         | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
@@ -56,8 +59,11 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::LoginRefused
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
+        | ApiError::InstanceAdminOnly
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
-        ApiError::NotFound | ApiError::StepUpUnknown => StatusCode::NOT_FOUND,
+        ApiError::NotFound | ApiError::StepUpUnknown | ApiError::DestinationUnknown => {
+            StatusCode::NOT_FOUND
+        }
         ApiError::NoInstanceName
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed
@@ -69,7 +75,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpAltered
         | ApiError::StepUpUsed
         | ApiError::StepUpExpired
-        | ApiError::StepUpFailed => StatusCode::CONFLICT,
+        | ApiError::StepUpFailed
+        | ApiError::DestinationsFull => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,

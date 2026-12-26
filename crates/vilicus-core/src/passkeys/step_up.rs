@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use vilicus_crypto::{os_random, sha256};
+use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::ApiError;
 use vilicus_proto::step_up::{STEP_UP_ID_LEN, StepUpRequest};
 use vilicus_proto::{CanonicalBytes, Wire, wire};
@@ -50,22 +51,37 @@ pub trait StepUpAction: Wire + Send + 'static {
     /// What the Core lends it to run: never a choice of the member.
     type Context: Send + 'static;
 
+    /// The private destination it names or takes back, which its audit entry then has.
+    fn destination(&self) -> Option<AuditDestination> {
+        None
+    }
+
     /// Does it, for `member`.
     fn run(self, member: Id, context: Self::Context) -> Done<'static>;
 }
 
 /// Runs the action of the canonical parameters it is given.
-type Runner = Box<dyn FnOnce(&[u8], Id) -> Done<'static> + Send>;
+type Run = Box<dyn FnOnce(&[u8], Id) -> Done<'static> + Send>;
+
+/// What is done with the canonical parameters of an action, once it is confirmed.
+struct Runner {
+    run: Run,
+    /// What its audit entry says of them.
+    destination: fn(&[u8]) -> Option<AuditDestination>,
+}
 
 /// The runner of an `A`. It never sees the value the request was made of: only its context comes from here.
 fn runner<A: StepUpAction>(context: A::Context) -> Runner {
-    Box::new(
-        move |parameters, member| match wire::decode::<A>(parameters) {
-            Ok(action) => action.run(member, context),
-            // What was encoded by the same type and is not read back is no action to guess at.
-            Err(_) => Box::pin(std::future::ready(Err(NotDone))),
-        },
-    )
+    Runner {
+        run: Box::new(
+            move |parameters, member| match wire::decode::<A>(parameters) {
+                Ok(action) => action.run(member, context),
+                // What was encoded by the same type and is not read back is no action to guess at.
+                Err(_) => Box::pin(std::future::ready(Err(NotDone))),
+            },
+        ),
+        destination: |parameters| wire::decode::<A>(parameters).ok()?.destination(),
+    }
 }
 
 /// How far a request is.
@@ -100,18 +116,20 @@ pub(crate) struct Prompt {
 pub(super) struct Taken {
     pub(super) challenge: Challenge<Confirming>,
     request: StepUpRequest,
-    run: Runner,
+    runner: Runner,
 }
 
 impl Taken {
     /// Does what the stored bytes say, for the member they name, whose passkey `_confirmed` is.
     pub(super) fn run(self, _confirmed: Stored<Confirming>) -> Done<'static> {
-        (self.run)(&self.request.parameters, self.request.member)
+        (self.runner.run)(&self.request.parameters, self.request.member)
     }
 
     /// What its audit entry says of it.
     pub(super) fn audited(&self) -> Audited {
-        Audited::of_canonical(self.request.action.clone(), &self.request.parameters)
+        let parameters = &self.request.parameters;
+        let destination = (self.runner.destination)(parameters);
+        Audited::of_canonical(self.request.action.clone(), parameters, destination)
     }
 }
 
@@ -228,10 +246,10 @@ impl Requests {
         }
         let spent = Stage::Spent { by, outcome: None };
         match std::mem::replace(&mut pending.stage, spent) {
-            Stage::Waits(run) => Ok(Taken {
+            Stage::Waits(runner) => Ok(Taken {
                 challenge: pending.challenge,
                 request,
-                run,
+                runner,
             }),
             Stage::Spent { .. } => Err(ApiError::StepUpUsed.into()),
         }

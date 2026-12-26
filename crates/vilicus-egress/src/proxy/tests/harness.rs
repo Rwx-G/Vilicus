@@ -36,6 +36,7 @@ use crate::proxy::{Limits, Proxy};
 use crate::rules::CORE_UNIT;
 
 pub(super) const PLUGIN: &str = "vilicus-plugin@a.service";
+pub(super) const AI: &str = "vilicus-ai@reader.service";
 pub(super) const OTHER_PLUGIN: &str = "vilicus-plugin@b.service";
 /// A caller this process is not.
 pub(super) const STRANGER: &str = "vilicus-plugin@stranger.service";
@@ -193,7 +194,7 @@ impl Harness {
         let run = directory.join("run");
         fs::create_dir(&run).expect("made");
         let cgroups = directory.join("cgroup");
-        for unit in [CORE_UNIT, PLUGIN, OTHER_PLUGIN, STRANGER, BACKUP] {
+        for unit in [CORE_UNIT, PLUGIN, OTHER_PLUGIN, AI, STRANGER, BACKUP] {
             let cgroup = cgroups.join(&cgroup_of(unit)[1..]);
             fs::create_dir_all(&cgroup).expect("made");
             let pid = if unit == STRANGER {
@@ -487,16 +488,17 @@ pub(super) fn push(range: &str) -> Vec<PrivateDestination> {
     }]
 }
 
-/// Two plugins, one this process is not, the Core and the backup caller, on a test network.
+/// Two plugins, one this process is not, an AI process, the Core and the backup caller, on a test network.
 pub(super) fn rules() -> EgressRules {
     let mut callers = vec![
         caller(PLUGIN, &["allowed.test", "internal.test"]),
         caller(OTHER_PLUGIN, &["other.test", "allowed.test"]),
         caller(STRANGER, &["allowed.test"]),
+        caller(AI, &["allowed.test"]),
         caller(CORE_UNIT, &["allowed.test"]),
         caller(BACKUP, &[]),
     ];
-    for caller in &mut callers[3..] {
+    for caller in &mut callers[4..] {
         caller.private = push("10.77.0.10/32");
     }
     EgressRules {

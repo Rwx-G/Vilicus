@@ -196,6 +196,18 @@ client_errors! {
         StepUpFailed: "step_up.failed", NotRetryable;
         /// It was done, and its entry is not known to be in the audit log yet.
         StepUpUnrecorded: "step_up.unrecorded", NotRetryable;
+        /// Only the instance admin may ask this.
+        InstanceAdminOnly: "instance.admin_only", NotRetryable;
+        /// The host of a private destination is no DNS name: an address is none.
+        DestinationHostRefused: "private_destination.host", NotRetryable;
+        /// There is no such port.
+        DestinationPortRefused: "private_destination.port", NotRetryable;
+        /// The range is not one of a private network, or is not written as its first address and its length.
+        DestinationRangeRefused: "private_destination.range", NotRetryable;
+        /// There are as many private destinations as there may be.
+        DestinationsFull: "private_destination.too_many", NotRetryable;
+        /// There is no such private destination.
+        DestinationUnknown: "private_destination.unknown", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

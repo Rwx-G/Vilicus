@@ -67,7 +67,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// to the name of the instance (D183), and an older choice of the setup would have the setup listener open again
 /// (D186). Without the row that says that the bootstrap ended, whoever comes first could make themselves the
 /// administrator (D185). An older device key may be one that was removed since (D184).
-/// An older destination would have the alerts pushed where nobody reads them any more (D188).
+/// An older destination would have the alerts pushed where nobody reads them any more (D188). With an older private
+/// destination the Core would reach a host of the household that was taken back since, and with another instance admin
+/// somebody else would name one (D189).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -88,6 +90,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
+    ("instance_admin", "SELECT * FROM instance_admin"),
+    ("private_destinations", "SELECT * FROM private_destinations"),
     (
         "sqlite_sequence",
         "SELECT * FROM sqlite_sequence WHERE name = 'deadlines'",
@@ -245,12 +249,22 @@ const SCHEMA: &str = "
         place INTEGER NOT NULL CHECK (place IN (0, 1)),
         host TEXT NOT NULL,
         port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
-        private_range TEXT,
         topic TEXT NOT NULL,
         token TEXT,
         language TEXT NOT NULL,
         confirmed_at INTEGER NOT NULL,
         failing_since INTEGER
+    ) STRICT;
+    CREATE TABLE instance_admin (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        account BLOB NOT NULL CHECK (length(account) = 16)
+    ) STRICT;
+    CREATE TABLE private_destinations (
+        seq INTEGER PRIMARY KEY,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        address_range TEXT NOT NULL,
+        named_at INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE alert_pushes (
         alert INTEGER NOT NULL,
@@ -596,8 +610,6 @@ pub struct PushDestinationRow {
     pub host: String,
     /// Its port.
     pub port: u16,
-    /// The private range its addresses are in, for a named private destination.
-    pub private_range: Option<String>,
     /// The topic.
     pub topic: String,
     /// The access token, where the server asks for one.
@@ -619,6 +631,19 @@ impl std::fmt::Debug for PushDestinationRow {
             .field("failing_since", &self.failing_since)
             .finish_non_exhaustive()
     }
+}
+
+/// A host of the household's own network that the instance admin lets the Core reach (D105, D133).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateDestinationRow {
+    /// Its name.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// The range its addresses must fall in, as `address/length`.
+    pub range: String,
+    /// When it was named, on the wall clock.
+    pub named_at: UtcMillis,
 }
 
 /// The last push of an alert to a recipient that arrived, or may have.
@@ -1073,25 +1098,33 @@ fn setup_choice_of(row: &Row<'_>) -> Result<SetupChoiceRow> {
 
 fn push_destination_of(row: &Row<'_>) -> Result<PushDestinationRow> {
     let column = |column| malformed("push_destinations", column);
-    let failing_since: Option<i64> = row.get(9)?;
+    let failing_since: Option<i64> = row.get(8)?;
     Ok(PushDestinationRow {
         recipient: recipient_of(row.get(0)?, || column("recipient"))?,
         is_second: row.get(1)?,
         host: row.get(2)?,
         port: row.get(3)?,
-        private_range: row.get(4)?,
-        topic: row.get(5)?,
-        token: row.get::<_, Option<String>>(6)?.map(WipedText::new),
+        topic: row.get(4)?,
+        token: row.get::<_, Option<String>>(5)?.map(WipedText::new),
         language: member_of(
             Language::ALL,
             Language::as_str,
-            &row.get::<_, String>(7)?,
+            &row.get::<_, String>(6)?,
             column("language"),
         )?,
-        confirmed_at: instant(row.get(8)?, column("confirmed_at"))?,
+        confirmed_at: instant(row.get(7)?, column("confirmed_at"))?,
         failing_since: failing_since
             .map(|since| instant(since, column("failing_since")))
             .transpose()?,
+    })
+}
+
+fn private_destination_of(row: &Row<'_>) -> Result<PrivateDestinationRow> {
+    Ok(PrivateDestinationRow {
+        host: row.get(0)?,
+        port: row.get(1)?,
+        range: row.get(2)?,
+        named_at: instant(row.get(3)?, malformed("private_destinations", "named_at"))?,
     })
 }
 
@@ -1306,8 +1339,7 @@ impl CoreTables<'_> {
     /// Every destination, in the order they were set.
     pub fn push_destinations(&self) -> Result<Vec<PushDestinationRow>> {
         self.rows(
-            "SELECT recipient, place, host, port, private_range, topic, token, language, confirmed_at, \
-             failing_since \
+            "SELECT recipient, place, host, port, topic, token, language, confirmed_at, failing_since \
              FROM push_destinations ORDER BY seq",
             [],
             push_destination_of,
@@ -1318,14 +1350,13 @@ impl CoreTables<'_> {
     pub fn set_push_destination(&self, destination: &PushDestinationRow) -> Result<()> {
         self.remove_push_destination(destination.recipient, destination.is_second)?;
         self.change_one(
-            "INSERT INTO push_destinations (recipient, place, host, port, private_range, topic, token, language, \
-             confirmed_at, failing_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO push_destinations (recipient, place, host, port, topic, token, language, confirmed_at, \
+             failing_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 recipient_bytes(destination.recipient),
                 destination.is_second,
                 destination.host,
                 destination.port,
-                destination.private_range,
                 destination.topic,
                 destination.token.as_deref(),
                 destination.language.as_str(),
@@ -1349,6 +1380,62 @@ impl CoreTables<'_> {
         self.change_one(
             "DELETE FROM push_destinations WHERE recipient = ?1 AND place = ?2",
             rusqlite::params![recipient_bytes(recipient), is_second],
+        )?;
+        Ok(true)
+    }
+
+    /// The account of the instance admin, once there is one.
+    pub fn instance_admin(&self) -> Result<Option<Id>> {
+        let rows = self.rows("SELECT account FROM instance_admin", [], |row| {
+            id_of(row.get(0)?, || malformed("instance_admin", "account"))
+        })?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Makes `account` that of the instance admin; false when there is one already, which stays.
+    pub fn set_instance_admin(&self, account: Id) -> Result<bool> {
+        if self.instance_admin()?.is_some() {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO instance_admin (id, account) VALUES (1, ?1)",
+            [account.to_bytes()],
+        )?;
+        Ok(true)
+    }
+
+    /// Every private destination, in the order they were named.
+    pub fn private_destinations(&self) -> Result<Vec<PrivateDestinationRow>> {
+        self.rows(
+            "SELECT host, port, address_range, named_at FROM private_destinations ORDER BY seq",
+            [],
+            private_destination_of,
+        )
+    }
+
+    /// Stores `destination` in place of the one of its host and port.
+    pub fn set_private_destination(&self, destination: &PrivateDestinationRow) -> Result<()> {
+        self.remove_private_destination(&destination.host, destination.port)?;
+        self.change_one(
+            "INSERT INTO private_destinations (host, port, address_range, named_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                destination.host,
+                destination.port,
+                destination.range,
+                destination.named_at.as_millis(),
+            ],
+        )
+    }
+
+    /// Removes the private destination `host`, `port`; false when there is none.
+    pub fn remove_private_destination(&self, host: &str, port: u16) -> Result<bool> {
+        let is_it = |row: &PrivateDestinationRow| row.host == host && row.port == port;
+        if !self.private_destinations()?.iter().any(is_it) {
+            return Ok(false);
+        }
+        self.change_one(
+            "DELETE FROM private_destinations WHERE host = ?1 AND port = ?2",
+            rusqlite::params![host, port],
         )?;
         Ok(true)
     }

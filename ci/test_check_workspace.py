@@ -658,6 +658,34 @@ checksum = "aa"
         other = self.LOCKED.replace('checksum = "aa"', 'checksum = "bb"')
         self.assert_single(self.lockfiles(self.LOCKED, other), "locks argon2 0.6.0 with another checksum")
 
+    def test_an_oracle_lockfile_has_the_dependencies_the_crates_declare(self) -> None:
+        """After 8.1: the Core took a dependency that the oracle's lockfile did not have."""
+        crypto = self.full_graph()["crypto"]
+        declared = self.workspace.packages[crypto]["dependencies"]
+        declared[:] = [
+            {"name": "argon2", "kind": None, "source": "registry"},
+            {"name": "cc", "kind": "build", "source": "registry"},
+            {"name": "probe", "kind": "dev", "source": "registry"},
+            {"name": "extra", "kind": None, "source": "registry", "optional": True},
+        ]
+        directory = self.oracle("")
+        for locked, fragment in (
+            (["argon2", "cc"], None),
+            (["argon2 0.6.0", "cc", "extra"], None),
+            (["argon2"], f"lacks cc below {crypto}"),
+            (["cc"], f"lacks argon2 below {crypto}"),
+            (["argon2", "cc", "gone"], f"still has gone below {crypto}"),
+            (["argon2", "cc", "probe"], f"still has probe below {crypto}"),
+        ):
+            with self.subTest(locked=locked):
+                lock = f'version = 4\n[[package]]\nname = "{crypto}"\nversion = "0.0.0"\ndependencies = {json.dumps(locked)}\n'
+                (directory / "Cargo.lock").write_text(lock, encoding="utf-8")
+                violations = self.check()
+                if fragment is None:
+                    self.assertEqual(violations, [])
+                else:
+                    self.assert_single(violations, fragment)
+
     def test_the_repository_oracle_lockfile_is_within_the_workspace_lockfile(self) -> None:
         _, table = self.table()
         oracle_lock = cw.REPO_ROOT / table["path"] / "Cargo.lock"
@@ -700,6 +728,7 @@ class UnvendoredOracleTest(WorkspaceTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.full_graph()
+        self.workspace.packages["vilicus-crypto"]["dependencies"] = [{"name": "kem", "kind": None, "source": "registry"}]
         self.fields = {"unvendored": "a tree of its own", "independent": ["other-kem"]}
         # The workspace's kem 1.0.0 over curve 4; the second implementation over curve 5.
         self.workspace_lock = [

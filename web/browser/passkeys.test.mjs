@@ -129,11 +129,15 @@ async function cuttingProxy() {
 
 let changing;
 let confirming;
+let destinations;
+/** The instance admin, once there is one: each browser has a passkey of theirs. */
+let admin;
 let pairing;
 let elsewhere;
 before(async () => {
   changing = await moduleOf("changing");
   confirming = await moduleOf("confirming");
+  destinations = await moduleOf("destinations");
   pairing = await moduleOf("pairing");
   elsewhere = await witness(9444, { "/": { type: "text/html", body: "<title>another origin</title>" } });
 });
@@ -800,6 +804,106 @@ for (const browser of BROWSERS) {
       await old.goto(`${ORIGIN}/`);
       await old.getByRole("heading", { level: 1, name: text("device.too_old"), exact: true }).waitFor();
       assert.equal(await old.getByRole("button").count(), 0);
+    });
+
+    test("Story 11.7, AC1: the instance admin names a private destination and removes it, each with a passkey", async () => {
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: destinations }),
+      );
+      await open();
+      await enrol();
+      await signIn();
+      const showDestinations = async () => {
+        await page.evaluate(() => globalThis.showDestinations());
+        await title("private.title").waitFor();
+      };
+      const field = (key) => page.getByRole("textbox", { name: text(key), exact: true });
+      const fill = async (host, port, range) => {
+        await field("private.host").fill(host);
+        await field("private.port").fill(port);
+        await field("private.range").fill(range);
+      };
+      const shows = (words) => page.locator("vilicus-foreign-text bdi").getByText(words, { exact: true });
+      const entries = async (action) =>
+        (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${action} `)).length;
+
+      // It is for nobody else, and what was typed stays.
+      await showDestinations();
+      await says("error.instance.admin_only");
+      await fill("push.home.arpa", "8443", "10.0.0.0/24");
+      await button("private.name_it").click();
+      await says("error.instance.admin_only");
+      await begin();
+      await page.route(/\/assets\/client-.*\.js$/, (route) =>
+        route.fulfill({ contentType: "text/javascript", body: destinations }),
+      );
+      await open();
+      if (admin === undefined) {
+        admin = newMember();
+        await answered({ make_admin: { member: admin } });
+      }
+      await addPasskey(admin);
+      await pair(admin);
+      await signIn();
+      await showDestinations();
+      await page.getByText(text("private.none")).waitFor();
+      for (const [host, port, range, error] of [
+        ["10.0.0.10", "8443", "10.0.0.0/24", "host"],
+        ["push.home.arpa", "http", "10.0.0.0/24", "port"],
+        ["push.home.arpa", "65536", "10.0.0.0/24", "port"],
+        ["push.home.arpa", "8443", "10.0.0.10/24", "range"],
+        ["push.home.arpa", "8443", "203.0.113.0/24", "range"],
+      ]) {
+        await fill(host, port, range);
+        await button("private.name_it").click();
+        await says(`error.private_destination.${error}`);
+        assert.equal(await field("private.range").inputValue(), range);
+      }
+
+      const names = await entries("instance.name_private_destination");
+      await fill("push.home.arpa", "8443", "10.0.0.0/24");
+      await button("private.name_it").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("private.confirm.name")).waitFor();
+      assert.equal(await page.getByText(text("private.confirm.replaces")).count(), 0);
+      await shows("push.home.arpa").waitFor();
+      await shows("10.0.0.0/24").waitFor();
+      await page.getByText(textIn("en", "private.port.is", { port: "8443" })).waitFor();
+      // Without the passkey, nothing is named.
+      await button("private.back").click();
+      await page.getByText(text("private.none")).waitFor();
+      await fill("push.home.arpa", "8443", "10.0.0.0/24");
+      await button("private.name_it").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("private.back").click();
+      await page.getByRole("listitem").waitFor();
+      await shows("push.home.arpa").waitFor();
+      assert.equal(await entries("instance.name_private_destination"), names + 1);
+
+      // The same server with another range: the one it has now is shown beside it, and is replaced.
+      assert.equal(await page.getByText(text("private.confirm.replaces")).count(), 0);
+      await fill("push.home.arpa", "8443", "10.0.0.7/32");
+      await button("private.name_it").click();
+      await page.getByText(text("private.confirm.replaces")).waitFor();
+      await shows("10.0.0.7/32").waitFor();
+      await shows("10.0.0.0/24").waitFor();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("private.back").click();
+      await shows("10.0.0.7/32").waitFor();
+      assert.equal(await shows("10.0.0.0/24").count(), 0);
+
+      await button("private.remove").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("private.confirm.remove")).waitFor();
+      await shows("push.home.arpa").waitFor();
+      await shows("10.0.0.7/32").waitFor();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("private.back").click();
+      await page.getByText(text("private.none")).waitFor();
+      assert.deepEqual(faults, []);
     });
 
     test("Story 7.7: what became of a request whose answer was lost is told as it is", async () => {

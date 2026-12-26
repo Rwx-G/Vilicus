@@ -8,10 +8,12 @@ import type {
   LoggedIn,
   LoginChallenge,
   LogoutScope,
+  NamedDestinations,
   SessionId,
   SessionState,
   SetupMark,
   SetupState,
+  StepUpPrompt,
   StepUpResult,
 } from "./client-api.generated.ts";
 import { byItself, routes } from "./client-api.generated.ts";
@@ -367,6 +369,27 @@ export function isChanged(value: unknown): value is Changed {
         hasFields(record) && typeof record["id"] === "string" && typeof record["version"] === "string",
     )
   );
+}
+
+export function isStepUpPrompt(value: unknown): value is StepUpPrompt {
+  return (
+    hasFields(value) &&
+    typeof value["request_id"] === "string" &&
+    typeof value["request"] === "string" &&
+    typeof value["challenge"] === "string" &&
+    typeof value["rp_id"] === "string" &&
+    typeof value["timeout_seconds"] === "number"
+  );
+}
+
+export function isNamedDestinations(value: unknown): value is NamedDestinations {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["host"] === "string" &&
+    typeof one["port"] === "number" &&
+    typeof one["range"] === "string" &&
+    typeof one["named_at"] === "string";
+  return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

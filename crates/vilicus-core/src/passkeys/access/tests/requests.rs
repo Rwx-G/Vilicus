@@ -1,7 +1,7 @@
 //! Story 7.7: what a request of a session must bring (AC2, AC4), how long one goes on without its member (AC6), and
 //! what the frame of external content is asked for with.
 
-use vilicus_proto::client::{Call, Method, ROUTES, SessionProof, read_signed, to_json};
+use vilicus_proto::client::{Call, Method, ROUTES, SessionProof, read_signed, sample, to_json};
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
     REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest, request_bytes,
@@ -851,6 +851,12 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.path == "/api/v1/logout" => Some(page.logout()),
             Method::Post if route.path == "/api/v1/step-up" => {
                 Some(page.post(route.path, &step_up))
+            }
+            Method::Post if route.name == "namePrivateDestination" => {
+                Some(page.post(route.path, &sample::destination_to_name()))
+            }
+            Method::Post if route.name == "removePrivateDestination" => {
+                Some(page.post(route.path, &sample::destination_to_remove()))
             }
             Method::Post if route.path == "/api/v1/session/proof" => {
                 Some(page.post(route.path, &proof))

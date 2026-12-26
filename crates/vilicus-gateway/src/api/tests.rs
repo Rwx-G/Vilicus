@@ -13,7 +13,8 @@ use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
     Asked, BY_ITSELF, Changed, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope,
-    Made, Method as RouteMethod, SessionId, SetupCode, SetupMark, SetupState, StepUpResult,
+    Made, Method as RouteMethod, NamedDestinations, SessionId, SetupCode, SetupMark, SetupState,
+    StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -640,6 +641,17 @@ fn a_reply_to_another_request_is_none() {
         }),
         GatewayReply::LoggedOut(LogoutScope::ThisSession),
         GatewayReply::StepUp(StepUpResult::Done),
+        GatewayReply::PrivateDestinations(NamedDestinations {
+            destinations: Vec::new(),
+        }),
+        // Of two routes, which ask for the confirmation of what they were given.
+        GatewayReply::ToConfirm(StepUpPrompt {
+            request_id: ByteString(Vec::new()),
+            request: ByteString(Vec::new()),
+            challenge: ByteString(Vec::new()),
+            rp_id: String::new(),
+            timeout_seconds: 1,
+        }),
         GatewayReply::TicketedContent(TicketedContent {
             content: ExternalContent {
                 member: member(),

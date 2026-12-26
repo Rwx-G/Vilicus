@@ -59,3 +59,5 @@ aws-lc-rs.workspace = true
 # normal dependency, with that feature in test builds only, so `cargo test -p vilicus-core` runs
 # them too (story 4.3 review, L2).
 vilicus-crypto = { workspace = true, features = ["testing"] }
+# The samples of the client API, in test builds only, for the same reason.
+vilicus-proto = { workspace = true, features = ["testing"] }

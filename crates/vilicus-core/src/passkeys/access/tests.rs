@@ -6,6 +6,7 @@ use std::task::{Context, Poll, Waker};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 mod devices;
+mod private_destinations;
 mod requests;
 mod streams;
 

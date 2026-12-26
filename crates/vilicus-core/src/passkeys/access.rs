@@ -56,7 +56,7 @@ use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
-use vilicus_storage::{CoreTables, PasskeyRow};
+use vilicus_storage::{AlertRecipient, CoreTables, PasskeyRow};
 use vilicus_types::{
     CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName, PASSKEY_PROMPT_TIMEOUT,
     SESSION_PROOF, Tier,
@@ -72,12 +72,13 @@ use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
 use super::tickets::Tickets;
-use crate::alert::{AdultsAlert, Alerts};
+use crate::alert::{AdultsAlert, Alerts, queue};
 use crate::audit::{Authentication, Event, Standing, Trail};
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::log;
+use crate::push::destinations::Destinations;
 
 mod devices;
 mod requests;
@@ -263,6 +264,7 @@ struct Shared {
     /// `None` until it was read. Held while the file is written, so that it never says less than it.
     known: tokio::sync::Mutex<Option<Known>>,
     state: Mutex<State>,
+    destinations: Destinations,
 }
 
 /// The logins, the sessions and the step-ups of the Core. Each clone is the same one.
@@ -416,6 +418,7 @@ impl Access {
             alerts,
             clocks,
             known: tokio::sync::Mutex::default(),
+            destinations: Destinations::default(),
             state: Mutex::new(State {
                 key: None,
                 spent: VecDeque::new(),
@@ -442,6 +445,24 @@ impl Access {
 
     fn core_db(&self) -> Result<&CoreDb, ApiError> {
         self.0.core_db.get().ok_or(ApiError::StorageUnavailable)
+    }
+
+    /// Where a destination for notifications is tested and confirmed.
+    pub fn destinations(&self) -> &Destinations {
+        &self.0.destinations
+    }
+
+    /// Whom the notifications for `by` are addressed to: the instance admin has a destination of their own.
+    pub async fn recipient(&self, by: &Admitted) -> Result<AlertRecipient, ApiError> {
+        let member = by.member;
+        let core_db = self.0.core_db.get().ok_or(ApiError::StorageUnavailable)?;
+        let recipient = core_db.passkeys(move |tables| queue::recipient_of(tables, member));
+        recipient.await.map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// `core.db`, for an action that a member confirms here.
+    pub(crate) fn core_db_opening(&self) -> Arc<Opening> {
+        Arc::clone(&self.0.core_db)
     }
 
     /// What the file has, read once. Whoever writes the file holds this until it changed here too.
@@ -1120,6 +1141,7 @@ impl Access {
                 let is_stored = tables.insert_passkey(&row)?;
                 if is_stored && of_setup.is_some() {
                     tables.end_bootstrap(row.registered_at)?;
+                    tables.set_instance_admin(row.member)?;
                 }
                 Ok(Ok(is_stored))
             })

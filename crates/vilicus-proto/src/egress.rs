@@ -25,10 +25,12 @@ pub enum EgressRequest {
     Configure(Box<EgressRules>),
     /// Say that the proxy works.
     Health,
+    /// Say whom the proxy refused since this was last asked. It forgets what it told.
+    Refusals,
 }
 
 impl RequestBody for EgressRequest {
-    /// Neither changes anything that lasts, and giving the same rules twice is giving them once.
+    /// None changes anything that lasts, and giving the same rules twice is giving them once.
     fn writes(&self) -> bool {
         false
     }
@@ -50,6 +52,7 @@ impl Wire for EgressRequest {
         match self {
             Self::Configure(rules) => wire::tagged("configure", rules.to_cbor()),
             Self::Health => Cbor::from("health"),
+            Self::Refusals => Cbor::from("refusals"),
         }
     }
 
@@ -60,40 +63,102 @@ impl Wire for EgressRequest {
             "configure" => EgressRules::from_cbor(read.payload(TYPE)?)
                 .map(|rules| Self::Configure(Box::new(rules))),
             "health" => read.no_payload(TYPE).map(|()| Self::Health),
+            "refusals" => read.no_payload(TYPE).map(|()| Self::Refusals),
             _ => Err(read.unknown(TYPE)),
         }
     }
 }
 
 /// The proxy's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EgressReply {
     /// The rules are in force.
     Configured,
     /// The proxy works.
     Healthy,
+    /// Whom the proxy refused, each caller once for each reason.
+    Refused(Vec<EgressRefusal>),
 }
 
-impl EgressReply {
-    /// Every answer, in declaration order.
-    pub const ALL: &'static [Self] = &[Self::Configured, Self::Healthy];
-
-    /// Its name on the wire.
-    pub const fn as_str(self) -> &'static str {
+impl Wire for EgressReply {
+    fn to_cbor(&self) -> Cbor {
         match self {
-            Self::Configured => "configured",
-            Self::Healthy => "healthy",
+            Self::Configured => Cbor::from("configured"),
+            Self::Healthy => Cbor::from("healthy"),
+            Self::Refused(refusals) => wire::tagged("refused", refusals.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "EgressReply";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "configured" => read.no_payload(TYPE).map(|()| Self::Configured),
+            "healthy" => read.no_payload(TYPE).map(|()| Self::Healthy),
+            "refused" => Vec::from_cbor(read.payload(TYPE)?).map(Self::Refused),
+            _ => Err(read.unknown(TYPE)),
         }
     }
 }
 
-impl Wire for EgressReply {
+/// That a caller was refused a connection, once or more. It does not say to where: a caller chooses the names it
+/// asks for, and could write what it likes in the audit log with them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EgressRefusal {
+    /// The unit of the caller.
+    pub unit: String,
+    /// Why.
+    pub reason: EgressRefusalReason,
+}
+
+impl Wire for EgressRefusal {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("unit", self.unit.to_cbor()),
+            ("reason", self.reason.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "EgressRefusal")?;
+        let refusal = Self {
+            unit: fields.required("unit")?,
+            reason: fields.required("reason")?,
+        };
+        fields.finish()?;
+        Ok(refusal)
+    }
+}
+
+/// Why a caller was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EgressRefusalReason {
+    /// The caller may not reach what it asked for, a named private destination of the Core among others.
+    NotAllowed,
+    /// It may, and the name led to an address that it may not reach.
+    Address,
+}
+
+impl EgressRefusalReason {
+    /// Every reason, in declaration order.
+    pub const ALL: &'static [Self] = &[Self::NotAllowed, Self::Address];
+
+    /// Its name on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotAllowed => "not_allowed",
+            Self::Address => "address",
+        }
+    }
+}
+
+impl Wire for EgressRefusalReason {
     fn to_cbor(&self) -> Cbor {
         Cbor::from(self.as_str())
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        wire::closed_name(value, "EgressReply", Self::ALL, Self::as_str)
+        wire::closed_name(value, "EgressRefusalReason", Self::ALL, Self::as_str)
     }
 }
 
@@ -364,12 +429,25 @@ mod tests {
             let bytes = encode(&message).expect("in the profile");
             assert_eq!(decode::<EgressMessage>(&bytes), Ok(message));
         }
-        let health = EgressRequest::Health.message(id);
-        let bytes = encode(&health).expect("in the profile");
-        assert_eq!(decode::<EgressMessage>(&bytes), Ok(health));
-        for reply in EgressReply::ALL {
-            let bytes = encode(reply).expect("in the profile");
-            assert_eq!(decode::<EgressReply>(&bytes).as_ref(), Ok(reply));
+        for request in [EgressRequest::Health, EgressRequest::Refusals] {
+            let message = request.message(id);
+            let bytes = encode(&message).expect("in the profile");
+            assert_eq!(decode::<EgressMessage>(&bytes), Ok(message));
+        }
+        let refusals = EgressRefusalReason::ALL
+            .iter()
+            .map(|&reason| EgressRefusal {
+                unit: "vilicus-plugin@a.service".to_owned(),
+                reason,
+            });
+        for reply in [
+            EgressReply::Configured,
+            EgressReply::Healthy,
+            EgressReply::Refused(vec![]),
+            EgressReply::Refused(refusals.collect()),
+        ] {
+            let bytes = encode(&reply).expect("in the profile");
+            assert_eq!(decode::<EgressReply>(&bytes), Ok(reply));
         }
     }
 

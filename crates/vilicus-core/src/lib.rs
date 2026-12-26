@@ -27,7 +27,7 @@
 //! [`process`] is the Core as a process: its start order, its main loop and its orderly end;
 //! [`execution`] is the threads it runs on, one writer per open file and a bounded pool (AD-9, D136);
 //! [`sockets`] is who may talk to it and over what (AD-24, AD-55); [`egress`] tells the egress proxy who may
-//! reach what (AD-16); [`audit`] is the one way an entry reaches the audit log (AD-17);
+//! reach what (AD-16), [`private_destinations`] which hosts of the household's own network the Core may (D105); [`audit`] is the one way an entry reaches the audit log (AD-17);
 //! [`settings`] holds the three values the host may tune (AD-22). [`core_db`] is the Core's own
 //! metadata file, with the durable [`deadlines`] (AD-30) and the queue of its typed alerts
 //! ([`alert`], AD-32); [`clock`] is what time is read from. [`instance`] makes a new instance, in a command
@@ -61,6 +61,7 @@ mod log;
 pub mod member_keys;
 mod outgoing;
 pub mod passkeys;
+pub mod private_destinations;
 pub mod process;
 pub mod push;
 pub mod record;

@@ -7,13 +7,13 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, CheckNumber, ClientJson, DestinationNext, DestinationToName,
-    DestinationToRemove, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
-    LoginChallenge, LogoutScope, NamedDestinations, NewAdministrator, NewName, NewPasskey,
-    PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    to_json,
+    ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
+    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
+    NewAdministrator, NewName, NewPasskey, PasskeyCheck, PushDestination, ReachedName,
+    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -895,6 +895,25 @@ client_routes! {
         scope: in_session,
         changes: SinkToRemove => SessionRequest::RemoveAuditSink,
         sample: crate::client::sample::sink_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Whether the server trusts its clock, or an adult has to look at it.
+    clock {
+        method: Get,
+        path: "clock",
+        scope: in_session,
+        reads: SessionRequest::Clock,
+        answer: Clock(ClockStatus),
+    }
+
+    /// Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it.
+    acknowledgeClock {
+        method: Post,
+        path: "clock/acknowledge",
+        scope: in_session,
+        changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
+        sample: crate::client::sample::clock_to_acknowledge(),
         answer: ToConfirm(StepUpPrompt),
     }
 

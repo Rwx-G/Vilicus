@@ -12,6 +12,7 @@ import type {
   LogoutScope,
   NewPasskey,
   NamedDestinations,
+  ClockStatus,
   RecoveryStep,
   SinkStatus,
   SessionId,
@@ -485,6 +486,25 @@ export function isSinkStatus(value: unknown): value is SinkStatus {
     ["undefined", "string"].includes(typeof sink["taken_at"]) &&
     ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === undefined || isInForce(value["sink"]));
+}
+
+export function isClockStatus(value: unknown): value is ClockStatus {
+  const isOne = (suspended: unknown): boolean =>
+    hasFields(suspended) &&
+    typeof suspended["suspension"] === "string" &&
+    typeof suspended["last_doubt"] === "string" &&
+    typeof suspended["cause"] === "string" &&
+    ["undefined", "string"].includes(typeof suspended["before"]) &&
+    typeof suspended["after"] === "string" &&
+    typeof suspended["is_measured"] === "boolean" &&
+    typeof suspended["is_own"] === "boolean" &&
+    typeof suspended["may_acknowledge"] === "boolean" &&
+    Array.isArray(suspended["delays"]);
+  return (
+    hasFields(value) &&
+    typeof value["now"] === "string" &&
+    (value["suspended"] === undefined || isOne(value["suspended"]))
+  );
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

@@ -227,7 +227,7 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
-        SuspensionAcknowledged = "suspension_acknowledged" { by },
+        SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
         WrappersUnchecked = "wrappers_unchecked" {},

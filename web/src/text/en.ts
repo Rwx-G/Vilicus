@@ -409,6 +409,60 @@ export const en = {
     "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told":
     "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "clock.title": "The clock of the server has to be checked",
+  "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
+  "clock.cause.clock_jump.ahead":
+    "The clock of the server jumped ahead. The server may have slept in between, or its clock may have been set, by itself or by hand.",
+  "clock.cause.clock_behind": "When Vilicus started, the clock of the server was behind the time it had last seen.",
+  "clock.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "clock.before": "Before, it showed {when:instant}.",
+  "clock.before.last": "Before, Vilicus last saw it show {when:instant}.",
+  "clock.after": "Then it showed {when:instant}.",
+  "clock.restored": "It has been put back since, within a minute.",
+  "clock.not_measured": "How far it moved is not known: Vilicus did not run all of that time.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "That is about {minutes:number} minute.",
+      other: "That is about {minutes:number} minutes.",
+    },
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "That is about {hours:number} hour.",
+      other: "That is about {hours:number} hours.",
+    },
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "That is about {days:number} day.",
+      other: "That is about {days:number} days.",
+    },
+  },
+  "clock.held": "Until an adult has looked at it, these do not go on:",
+  "clock.held.none": "No delay waits for it now. One that begins would not end until an adult has looked at the clock.",
+  "clock.held.adult_veto": "The time in which the adults can refuse another adult",
+  "clock.held.recovery_wait": "The wait before an account is recovered",
+  "clock.held.other": "Another delay that protects the household",
+  "clock.own": "One of them is for something that you asked for. Every adult will be told that it was you who checked the clock.",
+  "clock.now": "The server now has {when:instant}.",
+  "clock.here": "This device has {when:instant}.",
+  "clock.differ": "The two are more than a minute apart, so one of them is wrong. Do not confirm before you know which.",
+  "clock.compare":
+    "Compare the time of the server with a watch or a phone that is right. If it is wrong, have the person who looks after the server set it first.",
+  "clock.check": "The time of the server is right",
+  "clock.not_yours":
+    "You cannot confirm this yourself. Show it to another adult, or to the person who looks after the server.",
+  "clock.not_yours.admin":
+    "You cannot confirm this here. Ask an adult of the household to do it on their own device. Or do it at the server, once its clock is right, with this command:",
+  "clock.command": "sudo vilicus clock acknowledge",
+  "clock.confirm": "When you were asked, the clock of the server showed {when:instant}. You confirm that this was right.",
+  "clock.confirm.goes_on":
+    "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
+  "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
+  "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation":
     "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
@@ -585,6 +639,10 @@ export const en = {
     "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
+  "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
+  "error.clock.moved_again":
+    "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",
+  "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url":
     "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",

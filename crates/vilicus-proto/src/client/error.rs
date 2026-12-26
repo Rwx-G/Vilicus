@@ -242,6 +242,12 @@ client_errors! {
         SinkUrlRefused: "audit_sink.url", NotRetryable;
         /// There is no such remote audit sink.
         SinkUnknown: "audit_sink.unknown", NotRetryable;
+        /// The security delays are not suspended: there is nothing to acknowledge.
+        ClockNotSuspended: "clock.not_suspended", NotRetryable;
+        /// The clock moved again, or the server was restarted, since the suspension was shown.
+        ClockMovedAgain: "clock.moved_again", NotRetryable;
+        /// It is for another adult to acknowledge: the account of this one is being recovered.
+        ClockNotTheirs: "clock.not_theirs", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

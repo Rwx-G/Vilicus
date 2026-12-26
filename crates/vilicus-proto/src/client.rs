@@ -35,7 +35,7 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, Id, Language, UtcMillis};
+use vilicus_types::{CertificateSource, DeadlineKind, Id, Language, SuspensionCause, UtcMillis};
 
 use crate::wire::ByteString;
 
@@ -778,6 +778,53 @@ client_type! {
     SinkStatus {
         /// The one it has.
         sink: Option<SinkInForce>,
+    }
+}
+
+client_type! {
+    /// A suspension of the security delays, as an adult is shown it: none of them ends before it is acknowledged.
+    DelaysSuspended {
+        /// What names it, for its acknowledgement.
+        suspension: u64,
+        /// Names the last time the clocks came in doubt, for the same.
+        last_doubt: u64,
+        /// Why.
+        cause: SuspensionCause,
+        /// When it began, on the clock that was in doubt.
+        since: UtcMillis,
+        /// What the clock of the server showed before it moved, or would show without that. Absent when the server saw
+        /// no such time.
+        before: Option<UtcMillis>,
+        /// What it showed after.
+        after: UtcMillis,
+        /// Whether the difference of the two was measured. When it was not, how far the clock moved is not known.
+        is_measured: bool,
+        /// The delays that are held up, by what each is for.
+        delays: Vec<DeadlineKind>,
+        /// Whether one of them is for a change that the member themselves asked for.
+        is_own: bool,
+        /// Whether the member may acknowledge it. Somebody whose account is being recovered may not.
+        may_acknowledge: bool,
+    }
+}
+
+client_type! {
+    /// Whether the server trusts its clock.
+    ClockStatus {
+        /// What the clock of the server shows.
+        now: UtcMillis,
+        /// The suspension that lasts.
+        suspended: Option<DelaysSuspended>,
+    }
+}
+
+client_type! {
+    /// The suspension that an adult acknowledges, as they were shown it.
+    ClockToAcknowledge {
+        /// What names it.
+        suspension: u64,
+        /// The last time the clocks came in doubt, which came with it.
+        last_doubt: u64,
     }
 }
 

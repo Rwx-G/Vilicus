@@ -48,7 +48,7 @@ use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Admitted;
 use crate::sockets::{Connection, Service};
-use crate::{audit_sink, private_destinations};
+use crate::{audit_sink, private_destinations, suspension};
 
 mod external;
 
@@ -467,6 +467,8 @@ impl GatewayService {
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
             | SessionRequest::RemoveAuditSink(_)
+            | SessionRequest::Clock
+            | SessionRequest::AcknowledgeClock(_)
             | SessionRequest::ExternalContent(_) => false,
         };
         if !is_of_the_session {
@@ -556,6 +558,14 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::Clock => suspension::status(&access, &by)
+                .await
+                .map(GatewayReply::Clock)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::AcknowledgeClock(asked) => suspension::begin(&access, &by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::TestDestination(given) => self
                 .to_its_end(async move { access.test_destination(&by, given).await })
                 .await

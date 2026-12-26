@@ -312,6 +312,8 @@ struct State {
     requests: Requests,
     tickets: Tickets,
     streams: Streams,
+    /// The [news](CoreDb::clock_news) of the clock that the streams were told of.
+    clock_news: u64,
     registering: VecDeque<Begun>,
     finishing: Finishing,
     redemption: Redemption,
@@ -531,6 +533,7 @@ impl Access {
                 requests: Requests::default(),
                 tickets: Tickets::default(),
                 streams: Streams::default(),
+                clock_news: 0,
                 registering: VecDeque::new(),
                 finishing: Finishing::default(),
                 redemption: Redemption::default(),
@@ -1277,7 +1280,8 @@ impl Access {
             }
             _ => None,
         };
-        let row = PasskeyRow {
+        let credential = passkey.credential_id.clone();
+        let row = move |registered_at| PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,
             credential_id: passkey.credential_id,
@@ -1285,11 +1289,10 @@ impl Access {
             sign_count: passkey.sign_count,
             backup_eligible: passkey.backup_eligible,
             backed_up: passkey.backed_up,
-            registered_at: at,
+            registered_at,
             signed_in_at: None,
         };
         let mut known = self.known().await.map_err(Failed::new)?;
-        let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
         let of_setup = first.clone();
@@ -1308,11 +1311,13 @@ impl Access {
                         return Ok(Err(ApiError::SetupSessionEnded));
                     }
                     Some((By::Recovery(session), with)) => {
+                        let row = row(tables.moment(at)?);
                         return access.recovered(tables, *session, &row, with, at);
                     }
                     None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
                     _ => {}
                 }
+                let row = row(tables.moment(at)?);
                 // One handle for one member: two first registrations at once drew two.
                 let is_apart = |held: &PasskeyRow| {
                     (held.member == row.member) != (held.user_handle == row.user_handle)

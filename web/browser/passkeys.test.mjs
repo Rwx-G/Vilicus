@@ -265,13 +265,13 @@ for (const browser of BROWSERS) {
       await where.evaluate((path) => import(path).then(() => null), path);
     }
 
-    /** What a page reads by itself. */
+    /** What a page reads by itself: who is signed in, and whether the clock of the server is trusted. */
     const AGAIN = `${routes.session.path}?${byItself}`;
+    const CLOCK_AGAIN = `${routes.clock.path}?${byItself}`;
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
-      const [open, sent, readings] = [new Set(), [], new Set()];
-      let hasRead = false;
+      const [open, sent, readings, hasRead] = [new Set(), [], new Set(), new Set()];
       const pathOf = (request) => {
         const { pathname, search } = new URL(request.url());
         return pathname + search;
@@ -280,12 +280,12 @@ for (const browser of BROWSERS) {
       context.on("request", (request) => {
         const path = pathOf(request);
         if (isStream(path)) {
-          hasRead = false;
+          hasRead.clear();
           readings.clear();
           open.add(request);
         } else if (path.startsWith("/api/")) {
           sent.push(path);
-          if (path === AGAIN) {
+          if (path === AGAIN || path === CLOCK_AGAIN) {
             readings.add(request);
           }
         }
@@ -293,11 +293,13 @@ for (const browser of BROWSERS) {
       for (const end of ["requestfinished", "requestfailed"]) {
         context.on(end, (request) => {
           open.delete(request);
-          hasRead ||= readings.has(request);
+          if (readings.has(request)) {
+            hasRead.add(pathOf(request));
+          }
         });
       }
       const streams = () => [...open].map((request) => request.frame().page()).filter((where) => !where.isClosed());
-      return { sent, streams, isSettled: () => streams().length === 1 && hasRead };
+      return { sent, streams, isSettled: () => streams().length === 1 && hasRead.size === 2 };
     }
 
     /** Waits until the page has its stream and read what it says first: it then sends nothing by itself for a while. */
@@ -995,6 +997,124 @@ for (const browser of BROWSERS) {
       assert.deepEqual(faults, []);
     });
 
+    test("Story 11.9: an adult sees that the clock jumped, compares it and acknowledges it, with no push", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const ACTION = "clock.acknowledge_jump";
+      const move = (by, days) => answered({ move_clock: { change: newMember(), by, millis: days * DAY_MS } });
+      const notice = page.getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const shows = (words) => page.locator("vilicus-clock-notice").getByText(words, { exact: false }).waitFor();
+      const entries = async () => (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${ACTION} `));
+      await open();
+      const own = await enrol();
+      await signIn();
+      assert.equal(await notice.count(), 0);
+      const before = (await entries()).length;
+
+      // The page that is open learns of it, without a push and without its member.
+      await move(own, 3);
+      await notice.waitFor();
+      await shows(text("clock.cause.clock_jump.ahead"));
+      await shows(textIn("en", "clock.days", { days: 3 }));
+      await shows(text("clock.held.adult_veto"));
+      await shows(text("clock.own"));
+      await shows(text("clock.compare"));
+      await shows(text("clock.differ"));
+      await button("clock.check").click();
+      await title("confirm.waiting").waitFor();
+      await shows(text("clock.confirm.own"));
+
+      // It moves again before they confirm: they said that another time is right.
+      await move(newMember(), -3);
+      await button("action.confirm").click();
+      await says("error.step_up.failed");
+      await button("sink.back").click();
+      await notice.waitFor();
+      await shows(text("clock.restored"));
+      assert.equal(await page.getByText(text("clock.differ")).count(), 0);
+      await button("clock.check").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await notice.waitFor({ state: "detached" });
+      const [failed, done, ...more] = (await entries()).slice(before);
+      assert.match(failed, /Failed/);
+      assert.equal(done, `${ACTION} Done`);
+      assert.deepEqual(more, []);
+
+      // It is there as soon as the client is opened, and takes the place of a confirmation that is done. The clock is
+      // right again for the tests after this one.
+      for (const days of [1, -1]) {
+        await move(newMember(), days);
+        if (days === 1) {
+          await page.reload();
+        }
+        await notice.waitFor();
+        await shows(text(days === 1 ? "clock.cause.clock_jump.ahead" : "clock.cause.clock_jump"));
+        await button("clock.check").click();
+        await button("action.confirm").click();
+        await title("confirm.done").waitFor();
+      }
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 11.9: the pages of the way back and of the check have no clock notice, and ask the instance nothing", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
+      const noticeOf = (where) => where.locator("vilicus-clock-notice");
+      const jumped = (where) => noticeOf(where).getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const asked = [];
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/")) {
+          asked.push(pathname);
+        }
+      });
+      await open();
+      await enrol();
+      await signIn();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      await move(1);
+      await jumped(page).waitFor();
+      await jumped(other).waitFor();
+
+      for (const [path, name, days, told] of [
+        ["/admin-recovery", "recovery.title", -1, "clock.restored"],
+        ["/check", "check.title", 1, "clock.cause.clock_jump.ahead"],
+      ]) {
+        // As the buttons of the browser lead there, without a load.
+        await page.evaluate((path) => {
+          history.pushState(null, "", path);
+          dispatchEvent(new PopStateEvent("popstate"));
+        }, path);
+        await title(name).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        await until("the stream of another page", () => requests.streams().every((where) => where !== page));
+        asked.length = 0;
+        await move(days);
+        await noticeOf(other).getByText(text(told)).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        assert.deepEqual(asked, []);
+
+        await page.reload();
+        await title(name).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        assert.deepEqual(asked, []);
+        await page.goto(`${ORIGIN}/`);
+        await jumped(page).waitFor();
+      }
+
+      // The clock is right again for the tests after this one. Firefox asks for a passkey in the page in front alone.
+      await other.close();
+      await page.bringToFront();
+      await move(-1);
+      await noticeOf(page).getByText(text("clock.restored")).waitFor();
+      await button("clock.check").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
     test("Story 7.7: what became of a request whose answer was lost is told as it is", async () => {
       await loadWith(confirming);
       await open();
@@ -1192,7 +1312,7 @@ for (const browser of BROWSERS) {
       }
       assert.deepEqual(streams(), [page]);
       // Nobody did anything: no request says that the member was there.
-      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN), String(sent));
+      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN || path === CLOCK_AGAIN), String(sent));
 
       // The tab with the stream is hidden, or closed, and another takes its place.
       const isOf = (where) => () => streams().length === 1 && streams()[0] === where;

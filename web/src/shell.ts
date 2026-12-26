@@ -14,6 +14,7 @@ import {
   readAgain,
 } from "./api/request.ts";
 import { followChanges, whenChanged } from "./changes.ts";
+import "./clock-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
@@ -350,12 +351,21 @@ class Shell extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
-    const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
-    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    return offer === "sign_out" ? "not_found" : "home";
+    return this.instance.offer === "sign_out" ? "not_found" : "home";
+  }
+
+  /** Whether it is the instance admin who is there, with the setup done. */
+  private get isAdmin(): boolean {
+    const { offer } = this.instance;
+    return offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
+  }
+
+  /** Whether the pages of a member are there, of whom an adult has to see that the clock of the server is in doubt. */
+  private get isSignedIn(): boolean {
+    return this.isOfInstance && (this.isAdmin || this.instance.offer === "sign_out");
   }
 
   private get titleKey(): TextKey {
@@ -389,7 +399,9 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
-    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
+    const { offer } = this.instance;
+    const isToBeTold = offer === "sign_out" || offer === "finished" || offer === "destination_again";
+    followChanges(this.isConnected && this.isOfInstance && isToBeTold);
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 
@@ -404,7 +416,10 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.pageShown()}</main>
+      <main>
+        ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
+        ${this.pageShown()}
+      </main>
     `;
   }
 

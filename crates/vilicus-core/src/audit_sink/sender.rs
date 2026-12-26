@@ -19,16 +19,16 @@ use vilicus_crypto::os_random;
 use vilicus_proto::audit::AuditReceipt;
 use vilicus_proto::audit_sink::{SINK_RECORD_EVERY, SinkNote};
 use vilicus_proto::egress::Destination;
-use vilicus_storage::{AuditSinkRow, CoreTables, PrivateDestinationRow};
+use vilicus_storage::{AuditSinkRow, CoreTables, Moment, PrivateDestinationRow};
 use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::alert::{AdultsAlert, Alert, Over, queue};
 use crate::clock::Clocks;
 use crate::core_db::{CoreDb, Opening};
+use crate::deadlines::has_lasted;
 use crate::egress::EgressProxy;
 use crate::https::{Failure, Servers};
 use crate::log;
-use crate::push::limits::is_recent;
 use crate::sockets::Stop;
 use crate::sockets::race::first;
 
@@ -350,10 +350,13 @@ fn note(
         }
         return Ok(());
     }
-    // One from the future is of a clock that was put back.
-    let since = kept.failing_since.filter(|since| *since <= now);
-    let since = since.unwrap_or(now);
-    let is_told = kept.is_told || !is_recent(since, now, told_after);
+    let moment = tables.moment(now)?;
+    // One from the future is of a clock that was put back. The uptime goes on counting.
+    let since = kept.failing_since.map_or(moment, |since| Moment {
+        wall: since.wall.min(now),
+        ..since
+    });
+    let is_told = kept.is_told || has_lasted(since, moment, told_after);
     if is_told
         && !kept.is_told
         && let Some(host) = InstanceName::new(&kept.host)

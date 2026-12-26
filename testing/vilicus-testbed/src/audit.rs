@@ -70,6 +70,7 @@ impl Audit {
             identifiers: AuditIdentifiers::default(),
             parameters: ParametersHash([0; 32]),
             destination: None,
+            own_delay: None,
             taint: Taint::Trusted,
             outcome: AuditOutcome::Done,
         };

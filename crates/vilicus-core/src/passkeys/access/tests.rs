@@ -7,6 +7,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 mod audit_sink;
 mod checking;
+mod clock;
 mod devices;
 mod finishing;
 mod first;
@@ -448,6 +449,7 @@ impl Access {
             registering,
             entries: _,
             counters_told: _,
+            clock_news: _,
         } = &*state;
         (
             sessions.times(),

@@ -709,7 +709,9 @@ makes another setup code, and `vilicus bootstrap finish` the admin recovery code
 and brings the administrator back.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
-suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
+suspended, how the clock moved, and the clock of the host: set that clock right first. How far it moved is not known
+where the Core did not run all of that time, and a host that slept looks like one whose clock jumped. An adult can do
+the same in Vilicus, where each page says it. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 `vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
@@ -941,7 +943,7 @@ chrony once the limits are installed or changed, then run the check. Nothing rep
 hour takes 83 days. Debian's configuration sets the clock at once only for an offset above a second in the first
 three updates after chrony starts. For one found later, run `chronyc makestep` as root. This shortens no
 security delay. But when the step is above 60 seconds and a security delay is pending, the Core doubts its
-clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it or root runs `vilicus clock acknowledge` (D165).
+clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it in Vilicus or root runs `vilicus clock acknowledge` (D165).
 
 **The start.** `vilicus-clock-wait.service` has the Core wait at the first start after a boot until chrony
 has set the clock, for 60 seconds at most, so that a host without a battery-backed clock does not start in the

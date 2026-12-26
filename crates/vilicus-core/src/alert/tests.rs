@@ -66,10 +66,12 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrappersRefused.into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::Adult(ella()),
+            is_own: true,
         }
         .into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         }
         .into(),
         AdultsAlert::WrappersMissing.into(),

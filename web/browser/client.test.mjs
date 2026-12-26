@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 
 import { bundle } from "../build.mjs";
 import { errorsOfApi } from "../catalogs.mjs";
-import { routes } from "../src/api/client-api.generated.ts";
+import { byItself, routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
 import { pageAt, pages } from "../src/pages.ts";
@@ -354,6 +354,8 @@ for (const browser of BROWSERS) {
         await context.addInitScript(() => {
           globalThis.isHidden = true;
           Object.defineProperty(document, "hidden", { get: () => globalThis.isHidden });
+          // A script that comes late, as on a slow host, is not silent: here it always comes at once.
+          performance.now = () => 0;
         });
         const show = (isHidden) => page.evaluate((isHidden) => {
           globalThis.isHidden = isHidden;
@@ -583,6 +585,47 @@ for (const browser of BROWSERS) {
         await typed.fill("BBBBB");
         await typed.press("Enter");
         await title("setup.finished").waitFor();
+        await assertClean();
+      });
+
+      test("Story 11.9: the instance admin is told what to do about the clock themselves, and what waits is told as it is", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const suspended = {
+          suspension: "1",
+          last_doubt: "1",
+          cause: "clock_jump",
+          since: "2026-12-25T13:00:00.000Z",
+          before: "2026-12-25T12:00:00.000Z",
+          after: "2026-12-25T13:00:00.000Z",
+          is_measured: true,
+          delays: ["adult_veto"],
+          is_own: false,
+          may_acknowledge: false,
+        };
+        const ofAdmin = ["clock.not_yours.admin", "clock.command"];
+        for (const [setup, delays, shown, hidden] of [
+          ...["first_member", "destination_again"].map((kind) => [{ kind }, ["adult_veto"], [...ofAdmin, "clock.held"], ["clock.not_yours", "clock.held.none"]]),
+          [undefined, [], ["clock.not_yours", "clock.held.none"], [...ofAdmin, "clock.held"]],
+        ]) {
+          session = json(200, { member: "a", proof_minutes: 240, setup });
+          ofAdministrator[`${routes.clock.path}?${byItself}`] = json(200, {
+            now: "2026-12-25T13:00:00.000Z",
+            suspended: { ...suspended, delays },
+          });
+          // What the notice says later, the change stream brings.
+          const stream = page.waitForRequest((request) => new URL(request.url()).pathname === routes.changes.path);
+          await page.goto(`${ANSWERED}/`);
+          await stream;
+          const notice = page.locator("vilicus-clock-notice");
+          const says = (key) => notice.getByText(text(key), { exact: true });
+          await says("clock.cause.clock_jump.ahead").waitFor();
+          for (const key of shown) {
+            await says(key).waitFor();
+          }
+          for (const key of [...hidden, "clock.check"]) {
+            assert.equal(await says(key).count(), 0, key);
+          }
+        }
         await assertClean();
       });
 

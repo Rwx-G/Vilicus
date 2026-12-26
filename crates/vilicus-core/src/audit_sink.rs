@@ -77,7 +77,7 @@ pub(crate) async fn status(access: &Access, by: &Admitted) -> Result<SinkStatus,
         port: row.port,
         set_at: row.set_at,
         taken_at: row.taken.map(|(_, at)| at),
-        failing_since: row.failing_since,
+        failing_since: row.failing_since.map(|since| since.wall),
     });
     Ok(SinkStatus { sink })
 }

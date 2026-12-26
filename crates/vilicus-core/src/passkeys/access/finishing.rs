@@ -388,7 +388,7 @@ impl Access {
                     .into_iter()
                     .filter(|passkey| passkey.member == administrator.member)
                     .map(|passkey| PasskeyStatus {
-                        registered_at: passkey.registered_at,
+                        registered_at: passkey.registered_at.wall,
                         signed_in_at: passkey.signed_in_at,
                     })
                     .collect(),

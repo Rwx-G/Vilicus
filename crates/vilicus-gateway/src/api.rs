@@ -69,6 +69,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
         | ApiError::InstanceAdminOnly
+        | ApiError::ClockNotTheirs
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound
         | ApiError::StepUpUnknown
@@ -90,6 +91,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpUsed
         | ApiError::StepUpExpired
         | ApiError::StepUpFailed
+        | ApiError::ClockNotSuspended
+        | ApiError::ClockMovedAgain
         | ApiError::DestinationsFull => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,

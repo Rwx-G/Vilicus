@@ -177,6 +177,8 @@ pub enum AdultsAlert {
     SuspensionAcknowledged {
         /// Who ended it.
         by: Acknowledger,
+        /// Whether one of the delays holds back something of theirs.
+        is_own: bool,
     },
     /// There is no `wrappers.db`, and `core.db` knows that there was one: nobody can unlock until it
     /// is put back.
@@ -284,7 +286,7 @@ impl fmt::Display for AdultsAlert {
                 "the clocks of the host cannot be trusted ({cause}): the security delays are \
                  suspended until an adult acknowledges it"
             ),
-            Self::SuspensionAcknowledged { by } => {
+            Self::SuspensionAcknowledged { by, is_own } => {
                 match by {
                     Acknowledger::Adult(adult) => write!(formatter, "member {adult}")?,
                     Acknowledger::InstanceAdmin => formatter.write_str("the instance admin")?,
@@ -292,7 +294,11 @@ impl fmt::Display for AdultsAlert {
                 formatter.write_str(
                     " ended the suspension of the security delays: each goes on for the time it \
                      still lacks",
-                )
+                )?;
+                if *is_own {
+                    formatter.write_str(". One of them is for a change of their own")?;
+                }
+                Ok(())
             }
             Self::WrappersMissing => formatter
                 .write_str("wrappers.db is missing: nobody can unlock until it is put back"),

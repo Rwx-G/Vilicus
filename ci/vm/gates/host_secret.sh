@@ -16,6 +16,7 @@ if test "$has_tpm" = yes; then
   opens "keys sealed to the TPM"
   sudo test ! -e $copy || failed "a copy was made of a secret that opens no key"
   if sudo vilicus status | grep -F "secret of the host"; then failed "a host with a TPM hears of the secret"; fi
+  if sudo journalctl --no-pager -o cat -u $check | grep -F "it is not known what"; then failed "a key of a TPM is not known"; fi
   # Whatever the machine id is.
   first=$(cat /etc/machine-id)
   back() { echo "$first" | sudo tee /etc/machine-id >/dev/null; reset_units; }
@@ -105,7 +106,8 @@ at_a_terminal "nor does the command that makes an instance" 1 expect "The machin
 is_there "after vilicus instance create"
 apt install --reinstall "$package"/vilicus_*.deb >/dev/null || failed "the installation under another machine id"
 is_there "after an installation"
-unchanged "nothing changed" "$before"
+is "the secret is kept once" "$(sudo sha256sum $copy.before-* | cut -d ' ' -f 1)" "$now"
+unchanged "nothing else changed" "$before" $copy.before-1
 machine "$first"
 runs "with the first machine id again"
 is_there "with the first machine id again"
@@ -149,13 +151,13 @@ for top in places:
     for directory, _, files in os.walk(top):
         for file in files:
             path = os.path.join(directory, file)
-            if path in allowed or os.path.islink(path) or not os.path.isfile(path):
+            if path in allowed or path.startswith("/var/lib/vilicus-host/credential.secret.before-") or os.path.islink(path) or not os.path.isfile(path):
                 continue
             with open(path, "rb") as opened:
                 content = opened.read()
             if any(part in content for part in parts):
                 sys.exit(f"{name}: {path} has the secret of the host")
-print(f"ok: {name}: the secret is in its two files alone")
+print(f"ok: {name}: the secret is in its own files alone")
 E
 }
 log_id() { sudo journalctl --no-pager -o cat "$journals" -u vilicus-audit | sed -n 's/^vilicus audit: the log \(.*\) is open, .*/\1/p' | tail -n 1; }
@@ -214,7 +216,30 @@ at_a_terminal "held back in time" 0 expect "$twice" expect "systemd deletes the 
 opens "held back in time"
 sudo systemctl stop vilicus.target
 
+# What the other service sealed was under the secret that systemd deleted. The guide opens it with the one that is kept.
+if sudo systemd-creds decrypt --name=gate.other "$aside/other" - 2>/dev/null; then failed "the secret of before is still there"; fi
+of_before=$(sudo sha256sum $copy.before-* | sed -n "s/^$others  //p")
+test -n "$of_before" || failed "the secret of before was not kept"
+recipe=$(sed -n '/^umask 077$/,/^```$/p' "$files/packaging/README.md" | grep -v '^```$')
+for part in /var/lib/vilicus-host/credential.secret.before-1 "<name>" "<sealed file>"; do
+  echo "$recipe" | grep -qF -- "$part" || failed "the guide has no $part to put another in the place of"
+done
+opened=$(echo "$recipe" | sed "s|/var/lib/vilicus-host/credential.secret.before-1|$of_before|; s|<name>|gate.other|; s|<sealed file>|$aside/other|" | sudo bash -e)
+is "it opens with the secret of before" "$opened" "of another service"
+
+# An instance from before the copy, whose machine id changes before its first start with it.
+sudo find "$(dirname $copy)" -type f -delete
+machine 44444444444444444444444444444444
+at_a_terminal "without a copy, the secret in its place" 0 expect "$twice" expect "systemd deletes" expect "$again" send 'yes\n' \
+  expect "The keys are sealed under" -- /usr/bin/vilicus host-secret restore
+is "its copy is of the secret of now" "$(sum $copy)" "$(sum $secret)"
+opens "without a copy, the secret in its place"
+sudo systemctl stop vilicus.target
+machine "$first"
+at_a_terminal "back again" 0 expect "$again" send 'yes\n' expect "is kept as" -- /usr/bin/vilicus host-secret restore
+
 # --- AC5, AC6: nothing to put back
+sudo find "$(dirname $copy)" -name '*.before-*' -delete
 sudo mv $copy "$aside/copy"
 sudo mv $secret "$aside/secret-of-now"
 before=$(household)
@@ -223,7 +248,7 @@ at_a_terminal "no copy" 1 expect "this host has no copy" expect "Keep every file
 says "no copy" "There is no copy of the secret of the host that could help"
 sudo cp -p "$aside/secret" $copy
 # shellcheck disable=SC2086
-at_a_terminal "a copy of another secret" 1 expect "the copy is of another secret" expect "Keep every file" $restore
+at_a_terminal "a copy of another secret" 1 expect "does not open with any secret this host has" expect "Keep every file" $restore
 says "a copy of another secret" "does not open all of them either"
 sudo rm $copy
 unchanged "neither changed anything" "$before"

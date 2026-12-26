@@ -51,6 +51,9 @@ keys and your changes to the settings. Vilicus is stopped meanwhile, so every me
 package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
 Vilicus stays stopped until you start it.
 
+On a host without a TPM, the first start of a version that has it makes a second copy of the secret the keys are sealed
+under, and says so in the journal ("The machine id" below). There is nothing to do for it.
+
 ## Setting up a new instance
 
 A new instance belongs to nobody yet. Its setup page, on port 8444, is served to private addresses alone, and opens
@@ -329,10 +332,12 @@ another machine, and **deletes it**, also when the first machine id is back late
 
 - **No start of Vilicus has it deleted.** `vilicus-host-secret.service` runs before the Core, the audit writer and the
   Gateway, and compares the file with the machine id without having systemd read it. When they do not fit, none of the three
-  starts, nothing is lost, and `journalctl -u vilicus-host-secret` says why. Whatever else is wrong with that check, a full
-  disk for one, is said there and holds no start back.
+  starts, nothing is lost, and `journalctl -u vilicus-host-secret` says why. Whatever else that check finds wrong, a full
+  disk for one, is said there and holds no start back. If the check itself is cut off or cannot run, the three do not start
+  either: `systemctl status vilicus-host-secret` shows it.
 - **There is a second copy**, `/var/lib/vilicus-host/credential.secret`, for root alone. `vilicus instance create` makes it, or
   the first start of an instance from before, once both keys opened. A secret that does not open them never takes its place.
+  As the check finds a file that does not fit, it keeps that one too, as `credential.secret.before-1` beside the copy.
 
 Neither helps against another service of the host that has a sealed credential: systemd deletes the file as it starts. The copy
 is for that. `sudo vilicus status` says what is wrong, and works without the Core. Then there are two ways:
@@ -348,9 +353,26 @@ is for that. `sudo vilicus status` says what is wrong, and works without the Cor
   systemctl start vilicus.target
   ```
 
-  It opens both keys with the copy and seals them again under the secret this host has now. The household and the audit log stay
-  as they are, and so does what other services sealed, unless the command says otherwise before it asks. It can be run
-  again if it was cut off. The key of a certificate that you sealed yourself (`vilicus.tls-key`) is named, and you seal it again.
+  It opens each key with whichever secret this host still has for it, the copy or the file of systemd, and seals it again
+  under the secret the host has now. The household and the audit log stay as they are. It can be run again if it was cut off.
+  Before it asks, it says what will not open any more: what other services sealed under a secret that systemd deleted, or
+  deletes now, and the key of a certificate that you sealed yourself (`vilicus.tls-key`), which you seal again.
+
+**The secrets of before are kept**, as `/var/lib/vilicus-host/credential.secret.before-1` and so on, for root alone. None is
+overwritten, and a purge erases them with the copy. With one of them you can still open what another service sealed. Never
+name the file itself to systemd, which would delete it, but a copy with the head of the secret of now, as root:
+
+```
+umask 077
+{ head -c 16 /var/lib/systemd/credential.secret; tail -c +17 /var/lib/vilicus-host/credential.secret.before-1; } >/run/secret-of-before
+chmod 0400 /run/secret-of-before
+SYSTEMD_CREDENTIAL_SECRET=/run/secret-of-before systemd-creds decrypt --name=<name> <sealed file> -
+shred -u /run/secret-of-before
+```
+
+The name is mostly that of the sealed file. It writes the credential in clear to the terminal. If the secret of now is gone,
+`systemd-creds setup` makes one. Delete a secret of before once Vilicus starts, `sudo vilicus status` says nothing of the secret of
+the host, and every other credential you need opens: with it and a copy of the disk of then, the keys open.
 
 **A clone of a virtual machine is a second host with the keys of the household.** With a machine id of its own it does not start
 Vilicus by itself. After `vilicus host-secret restore` it does, and the household runs twice: both send to one push destination
@@ -372,8 +394,9 @@ again after each `vilicus host-secret restore`. Keep them as you would keep the 
   mode 0400, and start it again. Without them the keys are lost ("When a key does not open" below).
 
 What the file of systemd looks like is no promise of systemd's. All this was tried with systemd 257, the one of Debian 13. On any
-other version a file that does not fit holds no start back, since nobody knows what it means there, and
-`vilicus status` says so.
+other version a file that does not fit holds no start back, since nobody knows what it means there. It is kept as
+`credential.secret.before-1` first, for `vilicus host-secret restore`. The journal and `vilicus status` name such a version also
+while all is well.
 
 **With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
 which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer

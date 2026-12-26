@@ -42,8 +42,14 @@ So that a lost admin passkey or a rename never locks the instance, without the c
 **When** it completes
 **Then** every adult is notified on the out-of-browser channel on success, and failures are rate limited and audited
 
+**AC6 (FR-5, D190)**
+**Given** an instance whose setup is finished, and an admin recovery code that was lost or read by somebody else
+**When** the instance admin, signed in with their passkey, has it replaced, and root finishes that at the host
+**Then** another code is on the terminal of root alone, counts once groups of it were typed back, and ends the one before
+**And** root alone cannot do it, nor the admin alone, and every adult is told
+
 **Dependencies:**
-- Story 8.4 (admin recovery code generated and hashed)
+- Story 8.4 (admin recovery code generated and hashed: `AdministratorRow::recovery_code`; `vilicus bootstrap finish` makes one only while there is none)
 
 **References:**
 - `doc/prd.md` FR-5

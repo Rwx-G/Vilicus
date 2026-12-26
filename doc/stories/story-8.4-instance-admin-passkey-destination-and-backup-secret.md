@@ -2,7 +2,7 @@
 title: 'Instance admin passkey, destination and backup secret'
 epic: 8
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-4, FR-5, FR-53, FR-56, AD-52, D76, D101, D105, UJ-1, FR-50, D128, D135]
@@ -77,7 +77,7 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **And** a sign-in that fails, a second passkey, or no sign-in at that moment is told as a sign that somebody else made themselves the administrator, with what to do: purge the instance and set it up again, since the backup secret was not shown yet or is not to be trusted
 **And** a test registers another passkey in the place of the operator's: the operator's sign-in fails, and `vilicus status` shows no sign-in
 
-This catches a Gateway that was compromised as the passkey was made, is honest after its restart and left nothing in the operator's browser. It does not catch one that did: a page that is still open, a service worker or a page in the cache can show the number of another session. The command has every tab closed, the honest Gateway ends a worker that asks for its script, and the document names the digests of its files, which makes that narrower and does not close it (R157; open in D190). Nor does it catch one that is taken over again after the restart, or a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
+This catches a Gateway that was compromised as the passkey was made, is honest after its restart and left nothing in the operator's browser. It does not catch one that did: a page that is still open, a service worker or a page in the cache can show the number of another session. The command has every tab closed, the honest Gateway ends a worker when the browser asks for its script, which it may not do for a day if the cache keeps that script, and the document names the digests of its files, which makes that narrower and does not close it (R157; open in D190). Nor does it catch one that is taken over again after the restart, or a Gateway whose program itself is false: for those only a way that does not pass through the Gateway helps, which is for after V0.1 (D185). That a compromise does not outlive the process rests on the unit of the Gateway, which has no writable directory and executes nothing outside `/usr`; the story tests it.
 
 **AC12 (D184, D185)**
 **Given** the browser that creates the passkey of AC1

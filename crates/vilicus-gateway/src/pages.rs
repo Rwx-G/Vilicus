@@ -38,8 +38,9 @@ impl Content {
 
 /// The service worker that this instance has: one that ends. The client has none, so a browser that asks for one was given
 /// it by somebody else who had this origin, as a Gateway that was taken over (D190). Such a worker answers for the honest
-/// Gateway, for good, and the browser asks for its script alone past it. This one takes its place, forgets what it kept,
-/// goes, and has its pages come from here.
+/// Gateway, for good, and only the question for its script goes past it. When the browser asks, this one takes its place,
+/// forgets what it kept, goes, and has its pages come from here. A worker whose script the HTTP cache keeps is not reached:
+/// the browser may ask nobody for up to a day (R157).
 const ENDING_WORKER: &str = r#"self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {

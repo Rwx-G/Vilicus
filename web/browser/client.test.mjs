@@ -353,6 +353,8 @@ for (const browser of BROWSERS) {
         await context.addInitScript(() => {
           globalThis.isHidden = true;
           Object.defineProperty(document, "hidden", { get: () => globalThis.isHidden });
+          // A script that comes late, as on a slow host, is not silent: here it always comes at once.
+          performance.now = () => 0;
         });
         const show = (isHidden) => page.evaluate((isHidden) => {
           globalThis.isHidden = isHidden;

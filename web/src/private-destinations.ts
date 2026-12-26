@@ -11,7 +11,7 @@ import { errorTextKey, type TextKey, text, unsignedTextKey } from "./text.ts";
 
 /**
  * The private destinations, for the instance admin (Story 11.7): a server of the household's own network that Vilicus
- * may reach. The page that has this element is Story 8.4's, which gives the instance admin a way to sign in.
+ * may reach.
  */
 
 interface Place {
@@ -283,7 +283,7 @@ class PrivateDestinations extends Component {
       `;
     }
     return html`
-      <h1>${text("private.title")}</h1>
+      <h1 tabindex="-1">${text("private.title")}</h1>
       <p>${text("private.explanation")}</p>
       ${this.named === null ? nothing : this.listed(this.named)}
       <form @submit=${this.beginNaming}>

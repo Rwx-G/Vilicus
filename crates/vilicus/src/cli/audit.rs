@@ -32,11 +32,8 @@ fn verify(host: &mut dyn Host) -> Result<(), Failure> {
 }
 
 fn compare(host: &mut dyn Host) -> Result<(), Failure> {
-    // Nobody types a note for a writer that will not be asked. What it answers now is of no use: a log that does
-    // not open is checked too.
-    match host.ask_audit_writer(AuditAdminRequest::Status) {
-        Ok(_) | Err(Failure::Asked(_, AskError::Refused(_))) => {}
-        Err(unasked) => return conclude(host, None, Err(unasked)),
+    if let Err(unasked) = is_there(host) {
+        return conclude(host, None, Err(unasked));
     }
     let sequence = host.answer("The entry count that was noted: ")?;
     let hash = host.answer("The head hash that was noted with it: ")?;
@@ -52,8 +49,17 @@ fn compare(host: &mut dyn Host) -> Result<(), Failure> {
     conclude(host, noted, found)
 }
 
+/// Whether the audit writer can be asked: nobody types a note for one that will not be. What it answers now is of no
+/// use: a log that does not open is checked too.
+pub(super) fn is_there(host: &mut dyn Host) -> Result<(), Failure> {
+    match host.ask_audit_writer(AuditAdminRequest::Status) {
+        Ok(_) | Err(Failure::Asked(_, AskError::Refused(_))) => Ok(()),
+        Err(unasked) => Err(unasked),
+    }
+}
+
 /// Shows what was found and tells the Core.
-fn conclude(
+pub(super) fn conclude(
     host: &mut dyn Host,
     noted: Option<AuditPosition>,
     found: Result<AuditFinding, Failure>,
@@ -68,14 +74,7 @@ fn conclude(
         Ok(AuditFinding::Whole { log, head }) => host.say(&whole(log, head, noted.as_ref())),
         _ => Ok(()),
     };
-    let request = AdminRequest::AuditChecked {
-        finding: found.as_ref().ok().copied(),
-    };
-    let kept = match host.ask(request) {
-        Ok(AdminReply::AuditCheckKept) => Ok(()),
-        Ok(_) => Err(Failure::OtherAnswer(Server::Core)),
-        Err(failure) => Err(failure),
-    };
+    let kept = keep(host, found.as_ref().ok().copied());
     match (found, kept) {
         (Ok(AuditFinding::Broken { sequence, flaw }), kept) => Err(Failure::Broken {
             sequence,
@@ -100,8 +99,24 @@ fn conclude(
     }
 }
 
+/// Has the Core keep what was found.
+pub(super) fn keep(host: &mut dyn Host, finding: Option<AuditFinding>) -> Result<(), Failure> {
+    kept(host, AdminRequest::AuditChecked { finding })
+}
+
+/// Has the Core keep `result`, a request that tells one.
+pub(super) fn kept(host: &mut dyn Host, result: AdminRequest) -> Result<(), Failure> {
+    match host.ask(result)? {
+        AdminReply::AuditCheckKept => Ok(()),
+        _ => Err(Failure::OtherAnswer(Server::Core)),
+    }
+}
+
 /// Has the audit writer check the chain, one step after the other.
-fn found(host: &mut dyn Host, noted: Option<AuditPosition>) -> Result<AuditFinding, Failure> {
+pub(super) fn found(
+    host: &mut dyn Host,
+    noted: Option<AuditPosition>,
+) -> Result<AuditFinding, Failure> {
     let mut after: Option<AuditPosition> = None;
     loop {
         let step = AuditCheckStep { after, noted };

@@ -50,6 +50,21 @@ pub(crate) enum Failure {
         /// Why the Core does not have the result.
         unkept: Option<Box<Failure>>,
     },
+    /// The chain of the audit log holds, and has not a place that the remote audit sink was sent.
+    NotAsSent {
+        /// What the comparison found.
+        found: String,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
+    /// The chain of the audit log holds, with every place that the file of the remote audit sink names, and the file shows
+    /// something that needs an explanation.
+    Unexplained {
+        /// What the comparison found.
+        found: String,
+        /// Why the Core does not have the result.
+        unkept: Option<Box<Failure>>,
+    },
     /// The check of the audit log ended, or could not be made, for the first reason, and the Core does not
     /// have that either, for the second one.
     NotKept(Option<Box<Failure>>, Box<Failure>),
@@ -108,6 +123,10 @@ impl fmt::Display for Failure {
                 unkept,
             } => {
                 not_as_noted(*noted, *head, formatter)?;
+                and_unkept(unkept.as_deref(), formatter)
+            }
+            Self::NotAsSent { found, unkept } | Self::Unexplained { found, unkept } => {
+                formatter.write_str(found)?;
                 and_unkept(unkept.as_deref(), formatter)
             }
             Self::NotKept(Some(why), unkept) => write!(formatter, "{why}\n{NOT_KEPT} {unkept}"),
@@ -205,7 +224,8 @@ impl Failure {
     /// The status the command ends with.
     pub(crate) fn status(&self) -> u8 {
         match self {
-            Self::Broken { .. } | Self::NotAsNoted { .. } => 3,
+            Self::Broken { .. } | Self::NotAsNoted { .. } | Self::NotAsSent { .. } => 3,
+            Self::Unexplained { .. } => 5,
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
             {

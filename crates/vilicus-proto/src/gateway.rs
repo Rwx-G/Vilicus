@@ -15,8 +15,8 @@ use crate::client::{
     InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
     NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName, RecoveryStep,
     RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference, base64url,
-    from_base64url,
+    SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -157,6 +157,12 @@ pub enum SessionRequest {
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
     RemoveDestination(DestinationToRemove),
+    /// The remote audit sink, for the instance admin.
+    AuditSink,
+    /// The setting of one, which waits for its confirmation then.
+    SetAuditSink(SinkToSet),
+    /// The removal of it, which waits in the same way.
+    RemoveAuditSink(SinkToRemove),
 }
 
 impl RequestBody for SessionRequest {
@@ -169,12 +175,15 @@ impl RequestBody for SessionRequest {
             | Self::BeginBackupSecret
             | Self::ReplaceRecoveryCode
             | Self::ExternalContent(_)
-            | Self::PrivateDestinations => false,
+            | Self::PrivateDestinations
+            | Self::AuditSink => false,
             Self::Prove(_)
             | Self::Logout(_)
             | Self::StepUp(_)
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
+            | Self::SetAuditSink(_)
+            | Self::RemoveAuditSink(_)
             | Self::ConfirmBackupSecret(_)
             | Self::TestDestination(_)
             | Self::ConfirmDestination(_) => true,
@@ -203,6 +212,9 @@ impl Wire for SessionRequest {
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
             Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
+            Self::AuditSink => Cbor::from("audit_sink"),
+            Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
+            Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
         }
     }
 
@@ -235,6 +247,11 @@ impl Wire for SessionRequest {
             }
             "remove_destination" => {
                 DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
+            }
+            "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
+            "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
+            "remove_audit_sink" => {
+                SinkToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveAuditSink)
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -629,6 +646,8 @@ pub enum GatewayReply {
     ExternalContent(ExternalContent),
     /// To [`SessionRequest::PrivateDestinations`].
     PrivateDestinations(NamedDestinations),
+    /// To [`SessionRequest::AuditSink`].
+    AuditSink(SinkStatus),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -736,6 +755,7 @@ impl GatewayReply {
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
+            | Self::AuditSink(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -778,6 +798,7 @@ impl Wire for GatewayReply {
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
             }
+            Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -817,6 +838,7 @@ impl Wire for GatewayReply {
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
+            "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -1011,7 +1033,8 @@ mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
     use crate::client::{
-        Changed, ChangedRecord, NamedDestination, ServerStep, SetupName, SetupStep, sample,
+        Changed, ChangedRecord, NamedDestination, ServerStep, SetupName, SetupStep, SinkInForce,
+        sample,
     };
     use crate::wire::{ByteString, decode, encode};
 
@@ -1109,6 +1132,9 @@ mod tests {
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
+            SessionRequest::AuditSink,
+            SessionRequest::SetAuditSink(sample::sink_to_set()),
+            SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
         .map(|request| GatewayRequest::InSession {
             signed: SignedRequest {
@@ -1145,7 +1171,8 @@ mod tests {
                     | SessionRequest::BeginBackupSecret
                     | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::ExternalContent(_)
-                    | SessionRequest::PrivateDestinations => false,
+                    | SessionRequest::PrivateDestinations
+                    | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
                     | SessionRequest::ConfirmBackupSecret(_)
@@ -1153,7 +1180,9 @@ mod tests {
                     | SessionRequest::ConfirmDestination(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
-                    | SessionRequest::RemoveDestination(_) => true,
+                    | SessionRequest::RemoveDestination(_)
+                    | SessionRequest::SetAuditSink(_)
+                    | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
             assert_eq!(request.writes(), writes);
@@ -1386,6 +1415,16 @@ mod tests {
                     range: "10.0.0.0/24".to_owned(),
                     named_at: UtcMillis::UNIX_EPOCH,
                 }],
+            }),
+            GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::AuditSink(SinkStatus {
+                sink: Some(SinkInForce {
+                    host: "sink.example.org".to_owned(),
+                    port: 443,
+                    set_at: UtcMillis::UNIX_EPOCH,
+                    taken_at: Some(UtcMillis::UNIX_EPOCH),
+                    failing_since: None,
+                }),
             }),
             GatewayReply::ToConfirm(StepUpPrompt {
                 request_id: ByteString(vec![6; 16]),

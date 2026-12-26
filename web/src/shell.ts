@@ -17,11 +17,13 @@ import { followChanges, whenChanged } from "./changes.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
-import { type Page, pageAt } from "./pages.ts";
+import { type Page, pageAt, type pages } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
+import "./audit-sink.ts";
+import "./private-destinations.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
@@ -33,6 +35,9 @@ import { type TextKey, text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
 const OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" } as const;
+
+/** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
+const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -124,7 +129,7 @@ class Shell extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
-    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS;
+    this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
   override connectedCallback(): void {
@@ -165,11 +170,16 @@ class Shell extends Component {
     this.look(true);
   };
 
+  /** Whether the page has something of the instance, which is asked nothing for another one. */
+  private get isOfInstance(): boolean {
+    return this.page !== "admin_recovery" && this.page !== "not_found";
+  }
+
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private look(isByItself: boolean): void {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
-    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
+    if (isOpen && !this.isSigning && this.isOfInstance && !document.hidden) {
       void this.ask(isByItself);
     }
   }
@@ -199,7 +209,7 @@ class Shell extends Component {
       await this.updateComplete;
       // The button may be gone, and the focus with it.
       if (!this.shadowRoot?.activeElement) {
-        this.focusTitle();
+        await this.focusTitle();
       }
     }
   }
@@ -260,7 +270,7 @@ class Shell extends Component {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
 
   private readonly signIn = (): Promise<void> => {
@@ -305,7 +315,7 @@ class Shell extends Component {
     this.signings += 1;
     this.instance = await next();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
 
   private readonly runOffer = (): Promise<void> => {
@@ -325,11 +335,39 @@ class Shell extends Component {
     this.endSilence();
     this.wake();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   };
 
-  private focusTitle(): void {
-    this.renderRoot.querySelector("h1")?.focus();
+  private async focusTitle(): Promise<void> {
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink");
+    await page?.updateComplete;
+    (page ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+
+  /**
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
+   * another member, and for anybody else what the home page says, until it says who they are.
+   */
+  private get shown(): Page {
+    const { offer } = this.instance;
+    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
+    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+      return this.page;
+    }
+    return offer === "sign_out" ? "not_found" : "home";
+  }
+
+  private get titleKey(): TextKey {
+    switch (this.shown) {
+      case "home":
+        return this.instance.title;
+      case "admin_recovery":
+        return "recovery.title";
+      case "not_found":
+        return "page.not_found";
+      default:
+        return ADMIN_PAGES[this.shown];
+    }
   }
 
   /** Follows a link to a page of the client without loading the document again. */
@@ -349,7 +387,7 @@ class Shell extends Component {
 
   protected override updated(): void {
     followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey()) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 
   protected override render(): TemplateResult {
@@ -363,30 +401,8 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.shown()}</main>
+      <main>${this.pageShown()}</main>
     `;
-  }
-
-  private titleKey(): TextKey {
-    switch (this.page) {
-      case "home":
-        return this.instance.title;
-      case "admin_recovery":
-        return "recovery.title";
-      default:
-        return "page.not_found";
-    }
-  }
-
-  private shown(): TemplateResult {
-    switch (this.page) {
-      case "home":
-        return this.home();
-      case "admin_recovery":
-        return this.recovery();
-      default:
-        return this.notFound();
-    }
   }
 
   /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
@@ -396,6 +412,31 @@ class Shell extends Component {
       <p>${text("recovery.explanation")}</p>
       <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
+  }
+
+  private pageShown(): TemplateResult {
+    switch (this.shown) {
+      case "home":
+        return this.home();
+      case "admin_recovery":
+        return this.recovery();
+      case "not_found":
+        return this.notFound();
+      case "private_destinations":
+        return html`
+          <vilicus-private-destinations></vilicus-private-destinations>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "audit_sink":
+        return html`
+          <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+    }
+  }
+
+  private linkTo(path: keyof typeof pages, words: TextKey): TemplateResult {
+    return html`<a href=${path} @click=${this.follow}>${text(words)}</a>`;
   }
 
   private home(): TemplateResult {
@@ -466,6 +507,10 @@ class Shell extends Component {
         `;
       case "finished":
         return html`
+          <ul>
+            <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
+            <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+          </ul>
           <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
@@ -522,7 +567,7 @@ class Shell extends Component {
     return html`
       <h1 tabindex="-1">${text("page.not_found")}</h1>
       <p>${text("not_found.explanation")}</p>
-      <p><a href="/" @click=${this.follow}>${text("not_found.home")}</a></p>
+      <p>${this.linkTo("/", "not_found.home")}</p>
     `;
   }
 }

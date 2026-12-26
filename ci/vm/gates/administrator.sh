@@ -9,6 +9,7 @@ gateway=vilicus-gateway.service
 net=vilicus-gate
 name=home.example.org
 push=push.example.org
+sink=sink.example.org
 work=$(mktemp -d)
 cleanup() {
   reset_units
@@ -33,6 +34,7 @@ certificate() {
 }
 certificate $name
 certificate $push
+certificate $sink
 sudo install -m 0644 "$work/authority.crt" /usr/local/share/ca-certificates/vilicus-gate.crt
 sudo update-ca-certificates >/dev/null
 
@@ -45,7 +47,7 @@ sudo ip link set vgate0 up
 sudo ip netns exec $net ip link set lo up
 sudo ip netns exec $net ip addr add $server/24 dev vgate1
 sudo ip netns exec $net ip link set vgate1 up
-echo "{\"$push\": [\"$server\"]}" >"$work/zone.json"
+echo "{\"$push\": [\"$server\"], \"$sink\": [\"$server\"]}" >"$work/zone.json"
 echo "nameserver $server" >"$work/resolv.conf"
 sudo install -m 0644 "$work/resolv.conf" "$opt/resolv.conf"
 sudo systemd-run --quiet --unit=vilicus-gate-network ip netns exec $net "$opt/python3" "$opt/administrator_browser.py" \
@@ -243,3 +245,46 @@ sudo systemctl restart vilicus.target
 wait_for "the name answers" answers
 gets "the administrator signs in after a restart" 200 '"kind":"first_member"' sign-in
 unit_holds $gateway
+
+# --- Story 11.6: a sink at home, with the receiver of the package behind a web server. The administrator names and sets it
+records=$work/records.txt
+secret_path=/gate-4k8s1w6t0r9z3h5d
+echo "$secret_path" >"$work/path.txt"
+sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /usr/share/doc/vilicus/examples/audit-sink.py \
+  "$records" 8080 "$work/path.txt"
+sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
+  front "$work/$sink.chain" "$work/$sink.key" 8443 8080
+wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+since=$(date '+%Y-%m-%d %H:%M:%S')
+kept() { sudo cat "$records" 2>/dev/null | wc -l; }
+has_more_than() { test "$(kept)" -gt "$1"; }
+gets "there is no sink yet" 200 '{}' signed GET /api/v1/audit-sink
+gets "the server of the sink is to be named" 200 request_id signed POST /api/v1/private-destinations/name \
+  "{\"host\":\"$sink\",\"port\":8443,\"range\":\"10.213.0.0/24\"}"
+gets "it is named" 200 done confirm "${came#* }"
+gets "the sink is to be set" 200 request_id signed POST /api/v1/audit-sink/set "{\"url\":\"https://$sink:8443$secret_path\"}"
+gets "it is set" 200 done confirm "${came#* }"
+wait_for "a record arrives" has_more_than 0
+took() { does signed GET /api/v1/audit-sink && echo "$came" | grep -q '"taken_at"'; }
+wait_for "the page says so" took
+
+# The stop of the whole of Vilicus sends the last record, and the next start another one.
+before=$(kept)
+sudo systemctl stop vilicus.target
+is "the stop left one more record" "$(kept)" $((before + 1))
+sudo systemctl start vilicus.target
+wait_for "the start sends one" has_more_than $((before + 1))
+wait_for "the name answers" answers
+
+# Root compares a copy of the file.
+compares() {
+  sudo cp "$records" "$work/copy.txt"
+  "$@"
+  at_a_terminal "vilicus audit compare-sink, $what" "$status" expect "on this host" send "$work/copy.txt\n" expect "$text" \
+    -- /usr/bin/vilicus audit compare-sink
+}
+what="over the whole file" status=0 text="every place that the sink was sent" compares true
+# The first: that of the stop is named by none after it.
+what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
+is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
+root_runs "the audit log is whole" 0 audit verify

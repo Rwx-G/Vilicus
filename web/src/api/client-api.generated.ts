@@ -118,6 +118,8 @@ export type ErrorCode =
   | "private_destination.range"
   | "private_destination.too_many"
   | "private_destination.unknown"
+  | "audit_sink.url"
+  | "audit_sink.unknown"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -190,6 +192,8 @@ export type ErrorMessageKey =
   | "error.private_destination.range"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
+  | "error.audit_sink.url"
+  | "error.audit_sink.unknown"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -630,6 +634,40 @@ export interface DestinationToRemove {
   readonly port: Uint16;
 }
 
+/** The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there. */
+export interface SinkInForce {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** When it was set. */
+  readonly set_at: Timestamp;
+  /** When it last took a record; absent when it took none yet. */
+  readonly taken_at?: Timestamp;
+  /** Since when it takes none, while it does not. */
+  readonly failing_since?: Timestamp;
+}
+
+/** Whether the instance has a remote audit sink. */
+export interface SinkStatus {
+  /** The one it has. */
+  readonly sink?: SinkInForce;
+}
+
+/** A remote audit sink that is to be set, in the place of the one there is. */
+export interface SinkToSet {
+  /** Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path. */
+  readonly url: string;
+}
+
+/** The remote audit sink that is to be removed. */
+export interface SinkToRemove {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -755,6 +793,15 @@ export const routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The remote audit sink, for the instance admin. */
+  auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -812,6 +859,13 @@ export interface Calls {
   readonly namePrivateDestination: Call<DestinationToName>;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: Call<DestinationToRemove>;
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  readonly setAuditSink: Call<SinkToSet>;
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  readonly removeAuditSink: Call<SinkToRemove>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -907,6 +961,15 @@ export interface Answers {
   readonly namePrivateDestination: StepUpPrompt;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: StepUpPrompt;
+  /** The remote audit sink, for the instance admin. */
+  readonly auditSink: SinkStatus;
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  readonly setAuditSink: StepUpPrompt;
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  readonly removeAuditSink: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.

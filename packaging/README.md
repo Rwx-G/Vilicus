@@ -42,6 +42,10 @@ says what to do. One that was interrupted is run again: it ends what the first b
 key and the `wrappers.db` of a household that lost its `core.db`, it makes `core.db` alone, once you confirmed it;
 put a backup of `core.db` back instead if you have one. It makes nothing beside a key that does not open.
 
+**On a host without a TPM, never change `/etc/machine-id` once the instance is made, and keep a copy of two files away
+from the host.** A clone that gets a machine id of its own, and a system that was installed again, can lose both keys
+for good ("The machine id" below).
+
 There is no repository and no automatic upgrade: `apt install` of a newer file upgrades, and keeps the data, the
 keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again. As with any
 package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
@@ -274,6 +278,34 @@ Each is sealed by `systemd-creds`, and systemd gives each to its own unit alone.
   is switched off in the firmware, and to the system that looks as if there were none: switch it on first. No later
   command seals the keys to a TPM.
 
+### The machine id
+
+This is for a host without a TPM. `/var/lib/systemd/credential.secret` belongs to the machine id under which systemd made
+it, that of `/etc/machine-id`. When systemd reads it under another one, it takes it for a file that was left over from
+another machine, and **deletes it**. Both keys are then lost, also once the first machine id is back. The start of Vilicus
+reads it, and so does any other service of the host that has a sealed credential.
+
+As soon as the instance is made, copy these two together to a place away from the host, and keep them as you would keep the
+keys, since with a copy of the disk they open them:
+
+```
+/etc/machine-id
+/var/lib/systemd/credential.secret
+```
+
+- **A clone of a virtual machine** that is given a machine id of its own, as the tools for templates do, loses the keys at the
+  first start. The machine it was made from keeps them.
+- **A system that was installed again** has another machine id. Put both files back together with the data and
+  `/etc/credstore.encrypted`, before Vilicus is started for the first time.
+- **`/etc/machine-id` that is empty or gone** closes the keys, and loses nothing yet: systemd makes another one at the next start of
+  the host, and the first read after that deletes the secret. Put the old one back first. If you do not know it any more, the
+  directory of the journal in `/var/log/journal` has it as its name.
+- **If the secret is gone already**, stop Vilicus, put both files of the copy back, the secret with the owner root and the mode
+  0400, and start it again. Without a copy the keys are lost ("When a key does not open" below).
+
+Read in the source of systemd 257.13 and tried with that version, the one of Debian 13: the start under another machine id,
+and the two files put back.
+
 **With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
 which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer
 open, and it often cannot be undone: `dbx` is made to grow only. A later version seals the keys again before one.
@@ -292,7 +324,9 @@ too. Delete nothing, and move nothing away, before you know it.
 - *The TPM is off:* enable it in the firmware.
 - *The disk is in another host, or the TPM or the mainboard was replaced:* the keys are lost here. Take them from a
   backup.
-- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* the same.
+- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* put your copy of it back, with the machine id it
+  belongs to. systemd deletes it itself when the machine id changed ("The machine id" above). Without a copy, the same as
+  in another host.
 
 This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
 
@@ -371,7 +405,7 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
   hash kept elsewhere shows it. The Core keeps one in `core.db`, and tells the instance admin when the log has it no
   more. That misses the entries of about the last minute before a crash of the Core, and `core.db` and the log put back
-  together. Nothing leaves this host by itself: note the entry count and the head hash that
+  together. Unless a remote audit sink is set (below), nothing leaves this host by itself: note the entry count and the head hash that
   `vilicus audit verify` shows, off this host, and `vilicus audit compare` asks for them and checks that the log still
   has that entry. One that does not match may be mistyped: the command says that first, and what `vilicus audit verify`
   found last stays. A running writer sees a change of its files at the next
@@ -391,6 +425,111 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   the log with the place the Core keeps came to an end. Entries may be recorded all the same, and a log that was cut
   meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
   compared again.
+
+## The remote audit sink
+
+Whoever is root on this host can write another audit log that is whole. A server elsewhere, the **remote audit sink**,
+keeps the end that the log had every quarter of an hour: a log that is cut or written again afterwards no longer has
+those. The instance admin sets its URL in Vilicus, on the page `/audit-sink` that the home page leads to, with a passkey, and every adult is told. There is none until then.
+
+**What it needs.** An HTTPS server with TLS 1.3, under a name whose certificate this host trusts. A sink on the network
+of the household is first named as a private destination on the page `/private-destinations`, as for a push server. It takes a `POST` to the path of the
+URL, with a body of 512 bytes at most, and answers with a status of 200 to 299 once it has kept the record, and never
+before. For each record it adds one line to a file: the time by its own clock (RFC 3339), a space, and the body in
+hexadecimal.
+
+**It must only ever add.** Vilicus asks for no right to read, change or delete there: give it none. If the sink runs on
+this host, or if a key or a password on this host lets somebody delete there, it proves nothing.
+`/usr/share/doc/vilicus/examples/audit-sink.py` is such a receiver, for Python 3.11 or later. Copy it to the other
+host, choose a long random path, write it to a file that only the user of the receiver can read, and put a web server with
+a certificate in front of it, which passes that path on and no other. The access log of that web server has the path of each
+request: turn it off for this one. Whoever knows the path can add lines, not change any: they are told apart from the records of this instance,
+and they fill the file. When the disk of the sink is full, it takes nothing more, says so, and Vilicus tells every
+adult after a day.
+
+**What its operator learns.** The address that your connection comes from, or that of this host if the sink is at home;
+when Vilicus runs, stops, and has no network; and when a backup is made, with its number and hash. Not when something
+happened in the household: a record goes at the same interval and with the same length whether or not anything was
+recorded, and what it says of the log is encrypted.
+
+**Without the instance key the copy is worth nothing**: it cannot be opened. This version makes no backup, so whoever loses
+this host, or its TPM, cannot use the copy any more.
+
+**To compare**, bring a copy of the sink's file to the host as `/path/to/records.txt`, and as root:
+
+```
+vilicus audit compare-sink
+```
+
+It asks for the path, checks the whole log as `vilicus audit verify` does, and says whether the log still has each
+place that the sink was sent. If one is missing, it gives the last record that holds and the first that does not, with
+the times of the sink: what was changed was changed after the second of the two was taken. If the sink began a new file, join
+its files in their order first: otherwise the first record of the new one names one that is not there.
+
+A log that has every place may still not be well. The command ends with status 5 when the file is not what a host and a sink
+that always run leave behind: more than half an hour without a record, the same entry named for more than a day, records that
+go back, that name no place any more, that are there twice or are missing, or a file that ends long before the log does. It
+says how many of each there are, and shows each up to a bound, the longest times first of all. **A hole counts like the end
+of the file**: what was changed in the log of that time is not found. A host that was off, an outage of the network, a holiday
+or the time since the file was copied are good explanations. Look for one for **each** of the times, not for the longest alone.
+
+A shorter hole or stay is not one of those, but the command always shows the longest of each, and how many entries the log
+has after the last one that the file names.
+
+**A difference stays** once it was found: `vilicus audit verify` cannot see it, and does not end it. What ends it is a
+comparison with a file that has that entry again and in which nothing needs an explanation, or `vilicus audit acknowledge`
+at a terminal, once you know the reason.
+
+- **After a break-in, do not trust the answer of that host**: whoever is root there can have the command say anything.
+  Compare on a system that was not broken into. Which one can open the keys depends on how they were sealed ("The two keys"
+  above):
+  - *With a TPM*, this very machine and no other, started from a clean medium in the state of Secure Boot in which the keys
+    were made, such as a live image of the same distribution. This way was not tried with this version yet.
+  - *Without one*, any clean host of the same distribution, with the steps below.
+  - *If neither is possible*, there is no comparison that proves the log whole: another host in the place of one with a TPM
+    needs a backup, which this version does not make. Keep the copies and the file of the sink.
+- **Without a TPM, on a clean host.** It is for this alone: it takes the machine id of the suspect host, so the two are never on
+  one network, and it is erased afterwards. The steps were tried once with this version, between two virtual machines of Debian 13, from
+  the copy to a comparison that found every place. Best is to take the copy from the disk while another system runs. On the suspect host itself:
+
+  ```
+  systemctl stop vilicus.target
+  tar -C / -cpf /path/to/away.tar var/lib/vilicus etc/credstore.encrypted etc/machine-id var/lib/systemd/credential.secret
+  ```
+
+  Whoever has that file can open the household as root of that host can: keep it as you would keep the keys. On the clean host, as
+  root, with the package, that file and the copy of the file of the sink:
+
+  ```
+  DEBIAN_FRONTEND=noninteractive apt install ./vilicus_<version>.deb
+  systemctl stop vilicus.target
+  ```
+
+  Take it off the network now, before Vilicus runs with the copies: it would send records of its own to the sink. Then:
+
+  ```
+  mv /var/lib/vilicus /var/lib/vilicus.empty
+  tar -C / --same-owner -xpf /path/to/away.tar
+  systemctl start vilicus.target
+  vilicus audit compare-sink
+  ```
+
+  The package has to be there first: its users have other numbers on each host, and `tar` gives the files to the users of those
+  **names**, which it can only if there are any. Unpack the whole file before the first start, with the machine id in it: without it
+  that start deletes the secret that opens the keys ("The machine id" above). Unpack the file again if that happened. That
+  the file ends some time before the log is to be expected here: the time since the copy of it was made is the explanation.
+- **A comparison on the suspect host itself** can only accuse. A difference, or a hole that nobody can explain, is a reason to
+  act on, since nobody who hides a change shows one. That it finds nothing proves nothing.
+- **What a result does not say.** Nothing of the entries after the last record, nor of those in a hole: up to a quarter of
+  an hour, or as long as the sink was away. Nothing of what was written falsely while it happened: somebody who is root can have false
+  entries recorded, and false records sent, from then on. They hold the key of the records, so they can also make some
+  that look old. They cannot change what the sink has, nor the times and the order in which it took them, and the
+  command goes by those alone, not by the time that a record says of itself.
+- **Records missing from the file** are counted: each record names the last one that the sink said it took. A sink that
+  lost some, or says that it took what it did not, shows this way, as soon as a later record is there. Only the record that Vilicus sends at its stop is named by none.
+- **When the sink takes nothing**, Vilicus goes on and tries again, for as long as it lasts. Nothing waits for it, and
+  nothing is kept for it: the next record says where the log is by then, which covers all that is before. Every adult
+  is told once it lasted a day.
 
 ## Removing
 
@@ -531,13 +670,15 @@ suspended, and the clock of the host: set that clock right first. If the clock m
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 `vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
-comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed:
+comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed. That the log
+is not what the remote audit sink was sent has a question of its own, after that:
 when the log loses entries again while the question waits, the command says so, and that loss waits for an
 acknowledgement of its own. If the Core restarts meanwhile as well, nothing is acknowledged. Either way, run the
 command again.
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
-found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the
+found the chain of the audit log broken, or the log not as it was noted or as the remote audit sink was sent, with 3, a comparison with the
+sink whose file needs an explanation with 5, and one whose caller may not open the
 administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
 could not be made, and one that found the log whole when the Core did not confirm that it has the result.
 

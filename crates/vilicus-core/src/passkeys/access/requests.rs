@@ -64,7 +64,10 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
         | SessionRequest::NameDestination(_)
-        | SessionRequest::RemoveDestination(_) => (Need::Proof, true),
+        | SessionRequest::RemoveDestination(_)
+        | SessionRequest::AuditSink
+        | SessionRequest::SetAuditSink(_)
+        | SessionRequest::RemoveAuditSink(_) => (Need::Proof, true),
     }
 }
 

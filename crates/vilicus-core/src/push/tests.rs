@@ -796,8 +796,7 @@ fn what_is_named_is_let_through() {
     let core = Core::start(&files(&[]), &servers);
     let named = private_destination("push.home.arpa");
     let core_db = core.core_db.get().expect("open");
-    let store =
-        core_db.private_destinations(move |tables, _| tables.set_private_destination(&named));
+    let store = core_db.transaction(move |tables, _| tables.set_private_destination(&named));
     core.runtime.block_on(store).expect("stored");
     until(|| servers.state().named == ["push.home.arpa"]);
 }

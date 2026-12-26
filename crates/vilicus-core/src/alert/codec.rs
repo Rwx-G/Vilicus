@@ -121,6 +121,16 @@ impl Parameter for Acknowledger {
     }
 }
 
+impl Parameter for bool {
+    fn write(&self) -> String {
+        self.to_string()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
+}
+
 impl Parameter for SocketName {
     fn write(&self) -> String {
         self.label()
@@ -225,7 +235,10 @@ stored! {
         CoreDbBehind = "core_db_behind" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
-        PrivateDestinationRemoved = "private_destination_removed" { host, port, at },
+        PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
+        AuditSinkSet = "audit_sink_set" { host, port, at },
+        AuditSinkRemoved = "audit_sink_removed" { host, port, at },
+        AuditSinkUnreached = "audit_sink_unreached" { host, port },
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
     }

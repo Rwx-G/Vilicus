@@ -11,8 +11,8 @@ use crate::client::{
     DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
     NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName,
     RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    to_json,
+    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -836,6 +836,36 @@ client_routes! {
         scope: in_session,
         changes: DestinationToRemove => SessionRequest::RemoveDestination,
         sample: crate::client::sample::destination_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The remote audit sink, for the instance admin.
+    auditSink {
+        method: Get,
+        path: "audit-sink",
+        scope: in_session,
+        reads: SessionRequest::AuditSink,
+        answer: AuditSink(SinkStatus),
+    }
+
+    /// Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+    /// admin confirmed it.
+    setAuditSink {
+        method: Post,
+        path: "audit-sink/set",
+        scope: in_session,
+        changes: SinkToSet => SessionRequest::SetAuditSink,
+        sample: crate::client::sample::sink_to_set(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it.
+    removeAuditSink {
+        method: Post,
+        path: "audit-sink/remove",
+        scope: in_session,
+        changes: SinkToRemove => SessionRequest::RemoveAuditSink,
+        sample: crate::client::sample::sink_to_remove(),
         answer: ToConfirm(StepUpPrompt),
     }
 

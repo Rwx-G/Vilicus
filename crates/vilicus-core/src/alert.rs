@@ -9,8 +9,8 @@
 //!
 //! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
 //! number, a member of a closed set, or a name written in the code of a registered module, which
-//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination,
-//! which the instance admin confirmed with a passkey. Such a name can read like a sentence, so a text has it between
+//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination
+//! or of the remote audit sink, which the instance admin confirmed with a passkey. Such a name can read like a sentence, so a text has it between
 //! quotation marks, which no name holds, and a page shows it as text of somebody else. The queue stores those ([`Alert`] writes and
 //! reads them), and whoever delivers an alert writes its text from them.
 //!
@@ -221,8 +221,35 @@ pub enum AdultsAlert {
         host: InstanceName,
         /// The port.
         port: u16,
+        /// Whether the remote audit sink is on that server.
+        has_sink: bool,
         /// When, as for one that is named.
         at: UtcMillis,
+    },
+    /// The instance admin set where the remote audit sink is (Story 11.6).
+    AuditSinkSet {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+        /// When, as for a private destination.
+        at: UtcMillis,
+    },
+    /// The instance admin removed it.
+    AuditSinkRemoved {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+        /// When.
+        at: UtcMillis,
+    },
+    /// It has taken nothing for long.
+    AuditSinkUnreached {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
     },
     /// The administrator has another passkey, made with their recovery code (Story 8.5). None of those they had is good
     /// any more.
@@ -300,10 +327,40 @@ impl fmt::Display for AdultsAlert {
                     None => Ok(()),
                 }
             }
-            Self::PrivateDestinationRemoved { host, port, at } => write!(
+            Self::PrivateDestinationRemoved {
+                host,
+                port,
+                has_sink,
+                at,
+            } => {
+                write!(
+                    formatter,
+                    "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at \
+                     {at}: a push server there gets nothing any more"
+                )?;
+                if *has_sink {
+                    formatter.write_str(
+                        ", and neither does the remote audit sink, which is there: no other machine is told where the \
+                         audit log ends",
+                    )?;
+                }
+                Ok(())
+            }
+            Self::AuditSinkSet { host, port, at } => write!(
                 formatter,
-                "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at {at}: \
-                 a push server there gets nothing any more"
+                "the instance admin has the remote audit sink on the server named \"{host}\", port {port}, sent \
+                 where the audit log ends, since {at}; one that was set before gets nothing any more"
+            ),
+            Self::AuditSinkRemoved { host, port, at } => write!(
+                formatter,
+                "the instance admin removed the remote audit sink on the server named \"{host}\", port {port}, at \
+                 {at}: no other machine is \
+                 told where the audit log ends"
+            ),
+            Self::AuditSinkUnreached { host, port } => write!(
+                formatter,
+                "the remote audit sink on the server named \"{host}\", port {port}, takes nothing: a change of the audit log since it \
+                 last did cannot be seen from it"
             ),
             Self::AdministratorRecovered { at } => write!(
                 formatter,

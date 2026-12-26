@@ -91,7 +91,32 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
+            has_sink: false,
             at: noon(),
+        }
+        .into(),
+        AdultsAlert::PrivateDestinationRemoved {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 443,
+            has_sink: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkSet {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkRemoved {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 8443,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkUnreached {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
         }
         .into(),
         InstanceAdminAlert::NewerThanCode {

@@ -53,7 +53,7 @@ pub(super) struct Past {
 }
 
 /// Whether `at` is less than `within` before `now`.
-pub(super) fn is_recent(at: UtcMillis, now: UtcMillis, within: Duration) -> bool {
+pub(crate) fn is_recent(at: UtcMillis, now: UtcMillis, within: Duration) -> bool {
     let ago = now.as_millis().checked_sub(at.as_millis());
     ago.and_then(|ago| u64::try_from(ago).ok())
         .is_some_and(|ago| u128::from(ago) < within.as_millis())

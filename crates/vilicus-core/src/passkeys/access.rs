@@ -72,7 +72,7 @@ use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
 use super::tickets::Tickets;
-use crate::alert::{AdultsAlert, Alerts};
+use crate::alert::{AdultsAlert, Alerts, queue};
 use crate::audit::{Authentication, Event, Standing, Trail};
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
@@ -456,13 +456,8 @@ impl Access {
     pub async fn recipient(&self, by: &Admitted) -> Result<AlertRecipient, ApiError> {
         let member = by.member;
         let core_db = self.0.core_db.get().ok_or(ApiError::StorageUnavailable)?;
-        let is_admin = core_db.passkeys(move |tables| Ok(tables.instance_admin()? == Some(member)));
-        let is_admin = is_admin.await.map_err(|_| ApiError::StorageUnavailable)?;
-        Ok(if is_admin {
-            AlertRecipient::InstanceAdmin
-        } else {
-            AlertRecipient::Member(member)
-        })
+        let recipient = core_db.passkeys(move |tables| queue::recipient_of(tables, member));
+        recipient.await.map_err(|_| ApiError::StorageUnavailable)
     }
 
     /// `core.db`, for an action that a member confirms here.

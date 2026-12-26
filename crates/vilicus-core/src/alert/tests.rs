@@ -560,6 +560,12 @@ fn an_alert_is_addressed_once_to_its_audience() {
         AlertRecipient::Member(ella()),
         AlertRecipient::Member(noe()),
     );
+    // The instance admin stands in for the adults only while there is none.
+    let stands_in = within(&mut store, |tables| {
+        tables.insert_passkey(&crate::push::tests::passkey(ella()))?;
+        queue::address(tables, adults, &[ADMIN], noon())
+    });
+    assert_eq!(stands_in, Err(DeliveryRefused::WrongRecipients));
     let mut address = |id, recipients: &[AlertRecipient]| {
         within(&mut store, |tables| {
             queue::address(tables, id, recipients, noon())

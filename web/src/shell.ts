@@ -14,12 +14,16 @@ import {
   readAgain,
 } from "./api/request.ts";
 import { followChanges, whenChanged } from "./changes.ts";
+import "./clock-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt, type pages } from "./pages.ts";
+import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices } from "./device.ts";
+import "./enroll.ts";
+import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
+import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
@@ -32,10 +36,24 @@ import "./setup-code.ts";
 import "./setup-destination.ts";
 import "./setup-name.ts";
 import "./setup-secret.ts";
+import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
-const OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" } as const;
+const OFFERS = { sign_out: "action.sign_out", prove: "action.prove" } as const;
+
+/** The accounts a browser may have, the one it signs in with first. */
+const OWNERS = ["member", "administrator"] as const satisfies ReadonlyArray<Owner>;
+
+const SIGN_IN = { member: "action.sign_in", administrator: "action.administer" } as const satisfies Record<Owner, TextKey>;
+
+/** Those this browser has a key for. As long as nobody said that its member is enrolled, the administration is first. */
+function ownersOf({ administrator, member }: OwnDevices): ReadonlyArray<Owner> {
+  if (administrator !== undefined && member?.isUnsettled) {
+    return ["administrator", "member"];
+  }
+  return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== undefined);
+}
 
 /** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
 const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
@@ -48,6 +66,7 @@ class Shell extends Component {
     isTrying: { state: true },
     isSigning: { state: true },
     isSilent: { state: true },
+    owners: { state: true },
   };
 
   static override styles = [
@@ -57,6 +76,9 @@ class Shell extends Component {
         display: flex;
         flex-direction: column;
         min-height: 100dvh;
+      }
+      .leaving {
+        margin-top: 2.5rem;
       }
       header {
         border-top: 0.25rem solid var(--accent);
@@ -115,14 +137,20 @@ class Shell extends Component {
    * there, and is not silent after it.
    */
   declare private isSilent: boolean;
+  /** The accounts this browser has a key for. */
+  declare private owners: ReadonlyArray<Owner>;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
+  /** Counts the views that were to be shown: one that comes late is not. */
+  private views = 0;
   /** Root did not confirm yet that the administrator is the operator. */
   private isUnconfirmed = false;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
   private gone = new AbortController();
+  /** Ends what the page reads by itself once it is one that has nothing of the instance. */
+  private elsewhere = new AbortController();
 
   constructor() {
     super();
@@ -130,6 +158,7 @@ class Shell extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
+    this.owners = [];
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
@@ -198,7 +227,7 @@ class Shell extends Component {
     const view = await this.viewNow(isByItself);
     // What the member did meanwhile says more than an answer from before it.
     if (signings === this.signings) {
-      this.instance = view;
+      await this.present(view);
     }
     this.endSilence();
     this.isAsking = false;
@@ -242,9 +271,10 @@ class Shell extends Component {
       return;
     }
     const { signings } = this;
-    const view = sessionView(await this.readSessionAgain());
+    const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
+    const view = sessionView(await readAgain(signal, routes.session, isSessionState));
     if (signings === this.signings && view.again === "when_seen") {
-      this.instance = view;
+      await this.present(view);
     }
   };
 
@@ -265,7 +295,7 @@ class Shell extends Component {
     clearTimeout(this.next);
     this.signings += 1;
     this.isSigning = true;
-    this.instance = await act();
+    await this.present(await act());
     this.isSigning = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
@@ -274,10 +304,44 @@ class Shell extends Component {
     await this.focusTitle();
   }
 
-  private readonly signIn = (): Promise<void> => {
+  /** Shows `view`, in the language it is told in, and nothing of it before that. */
+  private async present(view: InstanceView): Promise<void> {
+    this.views += 1;
+    const { views } = this;
+    if (view.offer === "sign_in") {
+      const own = await ownDevices();
+      this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
+    }
+    if (view.member !== undefined && view.offer === "sign_out") {
+      await memberIsEnrolled();
+    }
+    if (view.offer === "finished") {
+      // There is no member yet, so a key for one is of somebody who was not enrolled in the end.
+      await forgetMember();
+    }
+    // The browser took its time, and the member went on to something else.
+    if (views !== this.views) {
+      return;
+    }
+    if (view.language !== undefined) {
+      setLanguage(view.language === "of_browser" ? undefined : view.language);
+    }
+    this.instance = view;
+  }
+
+  private signInAs(owner: Owner): Promise<void> {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
-    return this.runSigning(async () => viewOfIt(await signIn()));
-  };
+    return this.runSigning(async () => {
+      const view = viewOfIt(await signIn(owner));
+      // The other account may be known all the same.
+      const isOneOfTwo = view.offer === undefined && this.owners.length === OWNERS.length;
+      return isOneOfTwo ? { ...view, offer: "sign_in" } : view;
+    });
+  }
+
+  private readonly signInFirst = (): Promise<void> => this.signInAs(this.owners[0] ?? "member");
+
+  private readonly signInOther = (): Promise<void> => this.signInAs(this.owners[1] ?? "administrator");
 
   private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
 
@@ -312,9 +376,11 @@ class Shell extends Component {
 
   private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
 
+  private readonly enroll = (): Promise<void> => this.showSetup(async () => newMember);
+
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
     this.signings += 1;
-    this.instance = await next();
+    await this.present(await next());
     await this.updateComplete;
     await this.focusTitle();
   }
@@ -326,13 +392,18 @@ class Shell extends Component {
       case "prove":
         return this.prove();
       default:
-        return this.signIn();
+        return this.signInFirst();
     }
   };
 
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   private readonly arrive = async (): Promise<void> => {
     this.page = pageAt(location.pathname);
+    if (!this.isOfInstance) {
+      // What waits for its turn behind other requests would be asked from here.
+      this.elsewhere.abort();
+      this.elsewhere = new AbortController();
+    }
     this.endSilence();
     this.wake();
     await this.updateComplete;
@@ -350,12 +421,31 @@ class Shell extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
-    const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
-    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    return offer === "sign_out" ? "not_found" : "home";
+    return this.instance.offer === "sign_out" ? "not_found" : "home";
+  }
+
+  /** Whether it is the instance admin who is there, with the setup done. */
+  private get isAdmin(): boolean {
+    const { offer } = this.instance;
+    return (
+      offer === "finished" ||
+      offer === "administers" ||
+      offer === "destination_again" ||
+      offer === "change_destination" ||
+      offer === "replace_code"
+    );
+  }
+
+  /**
+   * Whether the pages of a member are there, of whom an adult has to see that the clock of the server is in doubt. Those
+   * of an enrollment are not: nobody is a member there who could confirm anything, and its session asks for nothing else.
+   * Whoever finished it sees the notice on the next page.
+   */
+  private get isSignedIn(): boolean {
+    return this.isOfInstance && (this.isAdmin || this.instance.offer === "sign_out");
   }
 
   private get titleKey(): TextKey {
@@ -389,7 +479,10 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
-    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
+    const { offer } = this.instance;
+    const isToBeTold =
+      offer === "sign_out" || offer === "finished" || offer === "administers" || offer === "destination_again";
+    followChanges(this.isConnected && this.isOfInstance && isToBeTold);
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 
@@ -404,7 +497,10 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.pageShown()}</main>
+      <main>
+        ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
+        ${this.pageShown()}
+      </main>
     `;
   }
 
@@ -458,12 +554,13 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
         ${number === undefined ? nothing : html`<p class="number">${text("setup.number.words", { number })}</p>`}
+        ${unlockedUntil === undefined ? nothing : html`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === undefined ? nothing : html`<p>${text(advice)}</p>`}
         ${proofMinutes === undefined
           ? nothing
@@ -513,6 +610,29 @@ class Shell extends Component {
         return this.atServer();
       case "setup_secret":
         return html`<vilicus-setup-secret @kept=${this.tryAgain}></vilicus-setup-secret>`;
+      case "enroll":
+        return html`
+          <vilicus-enroll @made=${this.tryAgain}></vilicus-enroll>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("enroll.not_now")}</button>
+        `;
+      case "enroll_passphrase":
+        return html`<vilicus-enroll-passphrase @kept=${this.tryAgain}></vilicus-enroll-passphrase>${this.leave()}`;
+      case "enroll_secret":
+        return html`
+          <vilicus-setup-secret .member=${this.instance.member?.name} @kept=${this.tryAgain}></vilicus-setup-secret>
+          ${this.leave()}
+        `;
+      case "enroll_destination":
+        return html`
+          <vilicus-setup-destination
+            .isEnrolling=${true}
+            .offered=${this.instance.server}
+            @kept=${this.tryAgain}
+          ></vilicus-setup-destination>
+          ${this.leave()}
+        `;
+      case "sign_in":
+        return this.signingIn();
       case "setup_destination":
         return html`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
@@ -538,15 +658,48 @@ class Shell extends Component {
         `;
       case "finished":
         return html`
-          ${this.linksOfAdmin()}
-          <p>${text("alerts.lost_phone")}</p>
-          <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
-          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
-          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+          <button type="button" @click=${this.enroll}>${text("enroll.start")}</button>
+          ${this.administering()}
         `;
+      case "administers":
+        return this.administering();
       default:
         return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
+  }
+
+  /** The page is that of a member. Whoever set the instance up in this browser finds its administration beside it. */
+  private signingIn(): TemplateResult {
+    const [first, other] = this.owners;
+    if (first === undefined || other === undefined) {
+      return html`<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
+    }
+    return html`
+      ${first === "administrator"
+        ? html`<p>${text("sign_in.unsettled")}</p>`
+        : html`<p class="quiet">${text("sign_in.two")}</p>`}
+      <button type="button" @click=${this.signInFirst}>${text(SIGN_IN[first])}</button>
+      <button type="button" class="other" @click=${this.signInOther}>${text(SIGN_IN[other])}</button>
+    `;
+  }
+
+  /** What the administrator can do besides. */
+  private administering(): TemplateResult {
+    return html`
+      ${this.linksOfAdmin()}
+      <p>${text("alerts.lost_phone")}</p>
+      <button type="button" class="other" @click=${this.changeDestination}>${text("alerts.change")}</button>
+      <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+    `;
+  }
+
+  /** The end of an enrollment that is not finished. */
+  private leave(): TemplateResult {
+    return html`
+      <p class="quiet leaving">${text("enroll.leave.explanation")}</p>
+      <button type="button" class="other" @click=${this.signOut}>${text("enroll.leave")}</button>
+    `;
   }
 
   /** Where the setup goes on, and what is needed there. */

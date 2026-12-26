@@ -214,6 +214,15 @@ fn uptime(stored: &str) -> u64 {
     value.parse().expect("a number")
 }
 
+/// Returns once an audit entry waits in the spool of the Core that runs on `directory`.
+fn wait_spooled(directory: &Path) {
+    let begun = Instant::now();
+    while testbed("--read-core-db", directory).contains("spooled: 0\n") {
+        assert!(begun.elapsed() < LONG, "no entry in the spool");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 impl Core {
     /// Returns once the call runs, whose entry goes to the audit writer that listens on `audit`.
     fn start(option: &str, directory: PathBuf, audit: Option<&Path>) -> Self {
@@ -395,7 +404,8 @@ fn a_core_killed_before_the_acknowledgement_has_the_entry_recorded_once() {
 
 /// Story 6.3, AC1: the entry waits in the spool as the Core is killed or stopped, and the next Core has it
 /// recorded once. After a stop it waits there alone, and is sent once. A killed Core may not have removed it from the
-/// file yet, from where it is sent too.
+/// file yet, from where it is sent too, and so it is after a call that was answered before the spool had it: on a
+/// disk that is slow for longer than a call waits.
 #[test]
 fn an_entry_in_the_spool_outlives_the_core() {
     for (label, is_killed) in [("-spool-killed", true), ("-spool-stopped", false)] {
@@ -406,7 +416,9 @@ fn an_entry_in_the_spool_outlives_the_core() {
         let start = || Core::spawn("--unlock", directory.clone(), Some(&socket));
         let mut first = start();
         assert_eq!(first.line(), "unlocked");
-        assert_eq!(first.line(), "answered");
+        writer.wait_sent(1);
+        wait_spooled(&directory);
+        let is_in_the_file_too = first.line() != "answered";
         if is_killed {
             first.process.kill().expect("killed");
             first.process.wait().expect("ended");
@@ -431,7 +443,11 @@ fn an_entry_in_the_spool_outlives_the_core() {
             assert_eq!(status.code(), Some(0), "{}", core.messages());
             std::mem::forget(core);
             let sent = writer.0.0.lock().expect("held").sent;
-            assert!(is_killed || sent == before + 1, "{label}: {sent}");
+            let is_sent_once = sent == before + 1;
+            assert!(
+                is_sent_once || is_killed || is_in_the_file_too,
+                "{label}: {sent}"
+            );
         }
         assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
         std::fs::remove_dir_all(&directory).expect("removed");

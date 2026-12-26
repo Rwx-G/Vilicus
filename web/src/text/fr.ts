@@ -171,7 +171,7 @@ export const fr = {
     "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien\u202f: recommence avec un nouveau.",
   "setup.finished": "Vilicus est prêt",
   "setup.finished.explanation":
-    "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
+    "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
   "setup.second_passkey":
     "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
   "recovery.title": "Revenir comme administrateur",
@@ -211,8 +211,6 @@ export const fr = {
     "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux\u202f: prends la plus récente, et supprime l’ancienne.",
   "recovery.passkey.browser":
     "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
-  "recovery.passkey.member":
-    "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre\u202f: celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation":
     "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
   "recovery.server.explanation":
@@ -351,6 +349,85 @@ export const fr = {
       other: "Nouvel essai automatique après {seconds:number}\u00a0secondes.",
     },
   },
+  "passkey.name.administration": "Administration ({host:text})",
+  "passkey.name.member": "Membre - {name:text} ({host:text})",
+  "passkey.of_administration": "La clé d’accès que tu as choisie est celle de l’administration. La tienne, comme membre, commence par «\u202fMembre\u202f». Réessaie avec elle.",
+  "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par «\u202fAdministration\u202f». Réessaie avec elle.",
+  "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par «\u202fMembre\u202f» et ton nom est la tienne dans le foyer. Celle qui commence par «\u202fAdministration\u202f» ne sert qu’à administrer Vilicus.",
+  "action.administer": "Administrer Vilicus",
+  "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
+  "member.locked": "Tes données sont verrouillées. Rien n’est perdu, mais cette version de Vilicus ne sait pas encore les déverrouiller à nouveau\u202f: une prochaine te demandera ta phrase secrète ici.",
+  "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
+  "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
+  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration\u202f: elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien. Si elle ne le propose pas, le membre existe\u202f: connecte-toi avec l’autre bouton.",
+  "enroll.start": "Ajouter le premier membre",
+  "enroll.not_now": "Pas maintenant",
+  "enroll.begin": "Ajoute le premier membre",
+  "enroll.begin.explanation": "Pour l’instant, un compte administre Vilicus, et personne du foyer n’en a un. Si tu es les deux, crée maintenant ton propre compte, dans ce navigateur.",
+  "enroll.name": "Le nom sous lequel les autres te connaîtront",
+  "enroll.name.hint": "Pas besoin que ce soit ton vrai nom. Qui a le serveur peut le lire.",
+  "enroll.language": "Ta langue",
+  "enroll.language.french": "Français",
+  "enroll.language.english": "English",
+  "enroll.before": "Avant de continuer",
+  "enroll.before.time": "Il faut une dizaine de minutes. Prépare un stylo, du papier, ton téléphone et un dictionnaire.",
+  "enroll.before.ends": {
+    by: "idle",
+    cases: {
+      one: "L’ajout s’arrête de lui-même après {idle:number}\u00a0minute sans étape, et après {whole:number}\u00a0minutes en tout. Rien n’est alors gardé, et tu recommences.",
+      many: "L’ajout s’arrête de lui-même après {idle:number}\u00a0de minutes sans étape, et après {whole:number}\u00a0minutes en tout. Rien n’est alors gardé, et tu recommences.",
+      other: "L’ajout s’arrête de lui-même après {idle:number}\u00a0minutes sans étape, et après {whole:number}\u00a0minutes en tout. Rien n’est alors gardé, et tu recommences.",
+    },
+  },
+  "enroll.before.two": "Tu crées une deuxième clé d’accès. Elle commence par «\u202fMembre\u202f» et ce nom, celle que tu as déjà commence par «\u202fAdministration\u202f».",
+  "enroll.before.administration": "La session de l’administration se ferme. Tu peux la rouvrir depuis la page de connexion.",
+  "enroll.ask": "Continuer",
+  "enroll.confirm.name": "Voici le premier membre du foyer\u202f:",
+  "enroll.confirm.language": "Vilicus lui parle dans cette langue\u202f: {language:text}.",
+  "enroll.confirm.for_good": "Une fois que c’est terminé, il y a un foyer, et on ne peut pas revenir en arrière.",
+  "enroll.confirm.which": "C’est pourquoi Vilicus te redemande ta clé d’accès\u202f: prends celle qui commence par «\u202fAdministration\u202f». Celle du nouveau membre vient juste après.",
+  "enroll.confirm.back": "Changer le nom ou la langue",
+  "enroll.confirmed": "Maintenant, la clé d’accès du nouveau membre",
+  "enroll.confirmed.explanation": "Tu as confirmé pour l’administration. La clé d’accès que ton navigateur crée ensuite est nouvelle\u202f: elle commence par «\u202fMembre\u202f» et son nom, et sert à le connecter.",
+  "enroll.make": "Créer la clé d’accès de ce membre",
+  "enroll.leave": "Ne plus ajouter ce membre",
+  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence depuis l’administration, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
+  "enroll.passphrase": "Choisis ta phrase secrète",
+  "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",
+  "enroll.passphrase.method": "Laisse le hasard choisir\u202f: ouvre un dictionnaire cinq fois sans regarder et prends un mot à chaque fois. Ce qu’on invente soi-même est plus facile à deviner qu’il n’y paraît.",
+  "enroll.passphrase.own": "Prends-en une que tu n’utilises nulle part ailleurs.",
+  "enroll.passphrase.browser": "Si le navigateur propose de la retenir, refuse\u202f: elle serait rangée à côté de ta clé d’accès.",
+  "enroll.passphrase.nobody": "Personne ne peut te la redonner, pas même qui administre Vilicus.",
+  "enroll.passphrase.field": "Phrase secrète",
+  "enroll.passphrase.again": "La même, encore une fois",
+  "enroll.passphrase.differ": "Les deux ne sont pas identiques. Relis ce que tu as tapé.",
+  "enroll.passphrase.see": "Montrer ce que je tape",
+  "enroll.passphrase.hide": "Cacher ce que je tape",
+  "enroll.passphrase.give": "Prendre cette phrase secrète",
+  "enroll.secret": "Note ton secret de secours",
+  "enroll.secret.explanation": "Il ouvre tes données si tu oublies ta phrase secrète. Sans l’un ni l’autre, tes données sont perdues pour de bon.",
+  "enroll.papers.new": "Ce papier",
+  "enroll.papers.new.head": "En haut, écris\u202f:",
+  "enroll.papers.new.title": "Vilicus - secours - {name:text}",
+  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et celles du foyer\u202f: ne le montre à personne, pas même à qui administre Vilicus.",
+  "enroll.papers.new.place": "Garde-le à la maison, avec tes papiers à toi, et jamais avec le secret de sauvegarde.",
+  "enroll.papers.before": "Les papiers de la configuration",
+  "enroll.papers.before.explanation": "Si c’est toi qui as configuré Vilicus, tu en as deux autres. Regarde la première lettre du code, et écris en haut ce qui manque\u202f:",
+  "enroll.papers.backup.title": "Vilicus - sauvegardes",
+  "enroll.papers.backup": "commence par K. Il ouvre les sauvegardes si le serveur est perdu. Sa place est hors de chez toi.",
+  "enroll.papers.admin.title": "Vilicus - administration",
+  "enroll.papers.admin": "commence par A. Il rend l’administration, et n’ouvre les données de personne. Garde-le chez toi, mais pas à côté du serveur.",
+  "enroll.secret.show": "Montrer mon secret de secours",
+  "enroll.secret.once": "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, Vilicus fait un autre secret, et celui-ci ne sert plus à rien.",
+  "enroll.secret.type": "Tape ces groupes depuis le papier qui commence par R",
+  "enroll.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose à nouveau de montrer un secret de secours, celui de ton papier ne sert plus à rien\u202f: recommence avec un nouveau.",
+  "enroll.destination": "Choisis où Vilicus t’alerte",
+  "enroll.destination.explanation": "C’est la dernière étape. Vilicus t’y alerte comme membre, par exemple quand quelqu’un ajoute une clé d’accès à ton compte. Ces alertes sont à part de celles de l’administration.",
+  "alerts.server.offered": "Le serveur de l’administration",
+  "alerts.server.offered.explanation": "C’est {host:text}. Tu t’y abonnes à un sujet à toi.",
+  "alerts.home.by_administrator": "Vilicus ne joint que les serveurs nommés par l’administration. Si le tien n’en est pas, prends-en un autre.",
   "session.signed_out": "Aucune session ouverte",
   "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
   "session.signed_in": "Ta session est ouverte",
@@ -384,6 +461,8 @@ export const fr = {
   "device.busy": "Vilicus attend un autre onglet",
   "device.busy.explanation":
     "Un autre onglet de Vilicus attend encore une réponse dans ce navigateur. Ferme les onglets dont tu n’as pas besoin, puis réessaie.",
+  "device.other_session": "Un autre onglet a continué",
+  "device.other_session.explanation": "Entre-temps, Vilicus a servi dans un autre onglet de ce navigateur. Rien n’a été changé d’ici. Continue dans cet onglet, ou recharge cette page.",
   "device.too_old": "Ce navigateur est trop ancien pour Vilicus",
   "device.too_old.explanation": "Mets ce navigateur à jour, ou utilises-en un autre qui est associé à Vilicus.",
   "sign_in.failed": "La connexion n’a pas abouti",
@@ -432,6 +511,68 @@ export const fr = {
     "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui\u202f:",
   "private.confirm.told":
     "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
+  "clock.title": "L’horloge du serveur est à vérifier",
+  "clock.cause.clock_jump": "L’horloge du serveur a fait un saut. Elle a pu être réglée, toute seule ou à la main.",
+  "clock.cause.clock_jump.ahead":
+    "L’horloge du serveur a fait un saut en avant. Le serveur a pu être en veille entre-temps, ou son horloge a pu être réglée, toute seule ou à la main.",
+  "clock.cause.clock_behind":
+    "Au démarrage de Vilicus, l’horloge du serveur était en retard sur la dernière heure qu’il avait vue.",
+  "clock.cause.delay_disagreement": "L’horloge du serveur et le temps compté par Vilicus ne concordent pas.",
+  "clock.before": "Avant, elle indiquait le {when:instant}.",
+  "clock.before.last": "Avant, Vilicus l’avait vue indiquer le {when:instant} pour la dernière fois.",
+  "clock.after": "Ensuite, elle indiquait le {when:instant}.",
+  "clock.restored": "Elle a été remise depuis, à une minute près.",
+  "clock.not_measured": "On ne sait pas de combien elle a bougé\u202f: Vilicus n’a pas tourné pendant tout ce temps.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "Cela fait environ {minutes:number}\u00a0minute.",
+      many: "Cela fait environ {minutes:number}\u00a0de minutes.",
+      other: "Cela fait environ {minutes:number}\u00a0minutes.",
+    },
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "Cela fait environ {hours:number}\u00a0heure.",
+      many: "Cela fait environ {hours:number}\u00a0d’heures.",
+      other: "Cela fait environ {hours:number}\u00a0heures.",
+    },
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "Cela fait environ {days:number}\u00a0jour.",
+      many: "Cela fait environ {days:number}\u00a0de jours.",
+      other: "Cela fait environ {days:number}\u00a0jours.",
+    },
+  },
+  "clock.held": "Tant qu’un adulte n’a pas regardé, ceci est en pause\u202f:",
+  "clock.held.none":
+    "Aucun délai n’attend pour l’instant. Un délai qui commencerait ne se terminerait pas avant qu’un adulte ait regardé l’horloge.",
+  "clock.held.adult_veto": "Le délai pendant lequel les adultes peuvent refuser un autre adulte",
+  "clock.held.recovery_wait": "L’attente avant la récupération d’un compte",
+  "clock.held.other": "Un autre délai qui protège le foyer",
+  "clock.own":
+    "L’un d’eux concerne une chose que tu as demandée. Chaque adulte saura que c’est toi qui as vérifié l’horloge.",
+  "clock.now": "Le serveur indique maintenant le {when:instant}.",
+  "clock.here": "Cet appareil indique le {when:instant}.",
+  "clock.differ":
+    "Il y a plus d’une minute d’écart\u202f: l’une des deux heures est fausse. Ne confirme pas avant de savoir laquelle.",
+  "clock.compare":
+    "Compare l’heure du serveur avec une montre ou un téléphone à l’heure. Si elle est fausse, fais-la d’abord régler par la personne qui s’occupe du serveur.",
+  "clock.check": "L’heure du serveur est juste",
+  "clock.not_yours":
+    "Tu ne peux pas le confirmer toi-même. Montre-le à un autre adulte, ou à la personne qui s’occupe du serveur.",
+  "clock.not_yours.admin":
+    "Tu ne peux pas le confirmer ici. Demande à un adulte du foyer de le faire sur son propre appareil. Ou fais-le sur le serveur, une fois son horloge à l’heure, avec cette commande\u202f:",
+  "clock.command": "sudo vilicus clock acknowledge",
+  "clock.confirm":
+    "Au moment de la demande, l’horloge du serveur indiquait le {when:instant}. Tu confirmes que c’était juste.",
+  "clock.confirm.goes_on":
+    "Les délais reprennent alors. Aucun ne raccourcit\u202f: chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
+  "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
+  "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation":
     "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
@@ -570,6 +711,7 @@ export const fr = {
   "error.request.replayed":
     "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
+  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40\u00a0caractères.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member":
     "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
@@ -610,6 +752,11 @@ export const fr = {
     "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
+  "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
+  "error.clock.moved_again":
+    "L’horloge a encore bougé, ou Vilicus a redémarré. Regarde l’heure à nouveau, puis confirme.",
+  "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url":
     "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
@@ -617,7 +764,7 @@ export const fr = {
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
   "error.passphrase.too_short":
-    "Ta phrase secrète est trop courte. Laisse le hasard choisir\u202f: cinq mots tirés d’une liste, ou 16\u00a0caractères.",
+    "Ta phrase secrète est trop courte. Laisse le hasard choisir\u202f: cinq mots d’un dictionnaire ouvert sans regarder, ou 16\u00a0caractères.",
   "error.passphrase.too_guessable":
-    "Ta phrase secrète est trop facile à deviner. Laisse le hasard choisir\u202f: cinq mots tirés d’une liste, ou 16\u00a0caractères.",
+    "Ta phrase secrète est trop facile à deviner. Laisse le hasard choisir\u202f: cinq mots d’un dictionnaire ouvert sans regarder, ou 16\u00a0caractères.",
 } as const satisfies Translation<"fr", typeof en>;

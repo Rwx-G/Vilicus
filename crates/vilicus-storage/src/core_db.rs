@@ -3,10 +3,10 @@
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
-//! acknowledged, the id of the log that has the others, what the last check of its chain found and since when the next
-//! one waits, which entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
-//! it, whether its bootstrap ended, who administers it, the passkeys and the device keys of its members, and where the
-//! notifications of each recipient are pushed.
+//! acknowledged, the id of the log that has the others, what the last check of its chain found and since when the next one waits, which
+//! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
+//! it, whether its bootstrap ended, who administers it, its members by the name they chose, their passkeys and device
+//! keys, the account that is being stored, and where the notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -71,7 +71,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// was removed since (D184). An older destination would have the alerts pushed where nobody reads them any more (D188).
 /// With an older private destination the Core would reach a host of the household that was taken back since (D189). An
 /// older remote audit sink would have the places of the log sent to somebody who was given up, and the one that is meant
-/// left without them (D192).
+/// left without them (D192). An older intent of an enrollment would be finished again, with the passkey and the device it
+/// was made with (D193).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -93,6 +94,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("setup_choice", "SELECT * FROM setup_choice"),
     ("bootstrap", "SELECT * FROM bootstrap"),
     ("administrator", "SELECT * FROM administrator"),
+    ("members", "SELECT * FROM members"),
+    ("enrollment_intent", "SELECT * FROM enrollment_intent"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
@@ -132,15 +135,20 @@ const SCHEMA: &str = "
         duration INTEGER NOT NULL CHECK (duration > 0),
         wall_deadline INTEGER NOT NULL,
         uptime_start INTEGER NOT NULL CHECK (uptime_start >= 0),
+        gained_by BLOB CHECK (length(gained_by) = 16),
         is_over INTEGER NOT NULL DEFAULT 0 CHECK (is_over IN (0, 1))
     ) STRICT;
     CREATE TABLE suspensions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cause TEXT NOT NULL,
         suspended_at INTEGER NOT NULL,
+        clock_before INTEGER,
+        clock_after INTEGER NOT NULL,
+        is_measured INTEGER NOT NULL CHECK (is_measured IN (0, 1)),
         acknowledged_at INTEGER,
         acknowledged_by BLOB CHECK (length(acknowledged_by) IN (0, 16)),
-        CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL))
+        CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
+        CHECK (is_measured = 0 OR clock_before IS NOT NULL)
     ) STRICT;
     CREATE TABLE alerts (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -237,6 +245,7 @@ const SCHEMA: &str = "
         first_seen_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL,
         told_at INTEGER NOT NULL,
+        told_uptime INTEGER NOT NULL CHECK (told_uptime >= 0),
         told_times INTEGER NOT NULL CHECK (told_times BETWEEN 0 AND times),
         CHECK (is_replaced = 1 OR entries_before IS NOT NULL)
     ) STRICT;
@@ -269,6 +278,33 @@ const SCHEMA: &str = "
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
         recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
         replacing_at INTEGER CHECK (replacing_at IS NULL OR recovery_code IS NOT NULL)
+    ) STRICT;
+    CREATE TABLE members (
+        seq INTEGER PRIMARY KEY,
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        enrolled_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE enrollment_intent (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        enrolled_at INTEGER NOT NULL,
+        enrolled_uptime INTEGER NOT NULL CHECK (enrolled_uptime >= 0),
+        user_handle BLOB NOT NULL CHECK (length(user_handle) = 32),
+        credential_id BLOB NOT NULL,
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL CHECK (sign_count BETWEEN 0 AND 4294967295),
+        backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
+        backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+        device BLOB NOT NULL CHECK (length(device) = 16),
+        device_key BLOB NOT NULL CHECK (length(device_key) = 65),
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        topic TEXT NOT NULL,
+        token TEXT
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -320,8 +356,10 @@ const SCHEMA: &str = "
         taken BLOB CHECK (length(taken) = 16),
         taken_at INTEGER,
         failing_since INTEGER,
+        failing_uptime INTEGER CHECK (failing_uptime >= 0),
         is_told INTEGER NOT NULL CHECK (is_told IN (0, 1)),
         CHECK ((taken IS NULL) = (taken_at IS NULL)),
+        CHECK ((failing_since IS NULL) = (failing_uptime IS NULL)),
         CHECK (is_told = 0 OR failing_since IS NOT NULL)
     ) STRICT;
     CREATE TABLE alert_pushes (
@@ -408,6 +446,8 @@ pub struct NewDeadline {
     pub wall_deadline: UtcMillis,
     /// The uptime of [`ClockRow`] it started at: what has accumulated since is its own.
     pub uptime_start: u64,
+    /// The member who gets what the delay holds back, where there is one.
+    pub gained_by: Option<Id>,
 }
 
 /// A stored deadline.
@@ -421,6 +461,17 @@ pub struct DeadlineRow {
     pub is_over: bool,
 }
 
+/// How the wall clock moved as it came in doubt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockMove {
+    /// What it showed before, or would show now if it had not moved. Unknown when the Core saw no such time.
+    pub before: Option<UtcMillis>,
+    /// What it showed then.
+    pub after: UtcMillis,
+    /// Whether the Core ran as it moved: only then the difference of the two is how far.
+    pub is_measured: bool,
+}
+
 /// A suspension of the security delays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuspensionRow {
@@ -430,6 +481,8 @@ pub struct SuspensionRow {
     pub cause: SuspensionCause,
     /// When, on the wall clock that was in doubt.
     pub suspended_at: UtcMillis,
+    /// How the clock moved, in all since then.
+    pub moved: ClockMove,
     /// When it was acknowledged and by whom; `None` while it lasts.
     pub acknowledged: Option<(UtcMillis, Acknowledger)>,
 }
@@ -609,7 +662,7 @@ pub struct AuditLossRow {
     /// When the last one was.
     pub last_seen_at: UtcMillis,
     /// When the instance admin was last told of them.
-    pub told_at: UtcMillis,
+    pub told: Moment,
     /// How many of them there were then; 0 when that is still to come.
     pub told_times: u32,
 }
@@ -678,6 +731,90 @@ pub struct DeviceRow {
     pub public_key: [u8; 65],
     /// When it was paired, on the wall clock.
     pub registered_at: UtcMillis,
+}
+
+/// A member of the household (Story 9.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberRow {
+    /// Their id, which no other row has.
+    pub id: Id,
+    /// The name the others know them by.
+    pub name: String,
+    /// The language they chose.
+    pub language: Language,
+    /// When they were enrolled, on the wall clock.
+    pub enrolled_at: UtcMillis,
+}
+
+/// A whole account that is to be stored once `wrappers.db` has its keys (D193). It holds nothing that opens a key.
+///
+/// Its rows are of one member and of one moment, so only what tells them apart is stored:
+/// [`EnrollmentIntentRow::new`] makes the others the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollmentIntentRow {
+    member: MemberRow,
+    passkey: PasskeyRow,
+    device: DeviceRow,
+    destination: PushDestinationRow,
+}
+
+impl EnrollmentIntentRow {
+    /// The account of `member`, with their first passkey, the device they are paired with, and where their
+    /// notifications go. Whose these are, since when and in which language is taken from `member`; the uptime of that
+    /// moment is the one `passkey` has.
+    pub fn new(
+        member: MemberRow,
+        passkey: PasskeyRow,
+        device: DeviceRow,
+        destination: PushDestinationRow,
+    ) -> Self {
+        let (id, at, language) = (member.id, member.enrolled_at, member.language);
+        Self {
+            member,
+            passkey: PasskeyRow {
+                member: id,
+                registered_at: Moment {
+                    wall: at,
+                    uptime: passkey.registered_at.uptime,
+                },
+                signed_in_at: None,
+                ..passkey
+            },
+            device: DeviceRow {
+                member: id,
+                registered_at: at,
+                ..device
+            },
+            destination: PushDestinationRow {
+                recipient: AlertRecipient::Member(id),
+                is_second: false,
+                language,
+                confirmed_at: at,
+                failing_since: None,
+                ..destination
+            },
+        }
+    }
+
+    /// The member.
+    pub fn member(&self) -> &MemberRow {
+        &self.member
+    }
+
+    /// Their passkey.
+    pub fn passkey(&self) -> &PasskeyRow {
+        &self.passkey
+    }
+
+    /// Their device.
+    pub fn device(&self) -> &DeviceRow {
+        &self.device
+    }
+
+    /// Where their notifications go.
+    pub fn destination(&self) -> &PushDestinationRow {
+        &self.destination
+    }
 }
 
 /// What the operator chose for the instance in its setup (Story 8.3).
@@ -789,7 +926,7 @@ pub struct AuditSinkRow {
     /// The last record it said it took, and when.
     pub taken: Option<(Id, UtcMillis)>,
     /// Since when it takes none.
-    pub failing_since: Option<UtcMillis>,
+    pub failing_since: Option<Moment>,
     /// Whether the adults were told of that.
     pub is_told: bool,
 }
@@ -1123,6 +1260,8 @@ fn recipient_of(bytes: Vec<u8>, otherwise: impl Fn() -> Error) -> Result<AlertRe
 
 fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
     let column = |column| malformed("deadlines", column);
+    let gained_by: Option<Vec<u8>> = row.get(6)?;
+    let gained_by = gained_by.map(|member| id_of(member, || column("gained_by")));
     Ok(DeadlineRow {
         id: DeadlineId(row.get(0)?),
         deadline: NewDeadline {
@@ -1136,14 +1275,22 @@ fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
             duration: unsigned(row.get(3)?, column("duration"))?,
             wall_deadline: instant(row.get(4)?, column("wall_deadline"))?,
             uptime_start: unsigned(row.get(5)?, column("uptime_start"))?,
+            gained_by: gained_by.transpose()?,
         },
-        is_over: row.get(6)?,
+        is_over: row.get(7)?,
     })
 }
 
 fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
     let column = |column| malformed("suspensions", column);
-    let acknowledged = match (row.get(3)?, row.get(4)?) {
+    let before: Option<i64> = row.get(3)?;
+    let before = before.map(|before| instant(before, column("clock_before")));
+    let moved = ClockMove {
+        before: before.transpose()?,
+        after: instant(row.get(4)?, column("clock_after"))?,
+        is_measured: row.get(5)?,
+    };
+    let acknowledged = match (row.get(6)?, row.get(7)?) {
         (Some(at), Some(by)) => Some((
             instant(at, column("acknowledged_at"))?,
             match by {
@@ -1162,6 +1309,7 @@ fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
             column("cause"),
         )?,
         suspended_at: instant(row.get(2)?, column("suspended_at"))?,
+        moved,
         acknowledged,
     })
 }
@@ -1276,6 +1424,68 @@ fn device_of(row: &Row<'_>) -> Result<DeviceRow> {
     })
 }
 
+/// The member in the first columns of a row of `table`: id, name, language and when they were enrolled.
+fn household_member_of(row: &Row<'_>, table: &'static str) -> Result<MemberRow> {
+    let column = |column| malformed(table, column);
+    Ok(MemberRow {
+        id: id_of(row.get(0)?, || column("id"))?,
+        name: row.get(1)?,
+        language: member_of(
+            Language::ALL,
+            Language::as_str,
+            &row.get::<_, String>(2)?,
+            column("language"),
+        )?,
+        enrolled_at: instant(row.get(3)?, column("enrolled_at"))?,
+    })
+}
+
+fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
+    let column = |column| malformed("enrollment_intent", column);
+    let member = household_member_of(row, "enrollment_intent")?;
+    let (id, at, language) = (member.id, member.enrolled_at, member.language);
+    let passkey = PasskeyRow {
+        member: id,
+        user_handle: row
+            .get::<_, Vec<u8>>(4)?
+            .try_into()
+            .map_err(|_| column("user_handle"))?,
+        credential_id: row.get(5)?,
+        public_key: row.get(6)?,
+        sign_count: row.get(7)?,
+        backup_eligible: row.get(8)?,
+        backed_up: row.get(9)?,
+        registered_at: moment(at.as_millis(), row.get(16)?, column("enrolled_uptime"))?,
+        signed_in_at: None,
+    };
+    let device = DeviceRow {
+        id: id_of(row.get(10)?, || column("device"))?,
+        member: id,
+        public_key: row
+            .get::<_, Vec<u8>>(11)?
+            .try_into()
+            .map_err(|_| column("device_key"))?,
+        registered_at: at,
+    };
+    let destination = PushDestinationRow {
+        recipient: AlertRecipient::Member(id),
+        is_second: false,
+        host: row.get(12)?,
+        port: row.get(13)?,
+        topic: row.get(14)?,
+        token: row.get::<_, Option<String>>(15)?.map(WipedText::new),
+        language,
+        confirmed_at: at,
+        failing_since: None,
+    };
+    Ok(EnrollmentIntentRow::new(
+        member,
+        passkey,
+        device,
+        destination,
+    ))
+}
+
 fn setup_choice_of(row: &Row<'_>) -> Result<SetupChoiceRow> {
     let column = |column| malformed("setup_choice", column);
     let confirmed_at: Option<i64> = row.get(2)?;
@@ -1329,20 +1539,22 @@ fn private_destination_of(row: &Row<'_>) -> Result<PrivateDestinationRow> {
 
 fn audit_sink_of(row: &Row<'_>) -> Result<AuditSinkRow> {
     let column = |column| malformed("audit_sink", column);
-    let at = |index, name| -> Result<Option<UtcMillis>> {
-        let at: Option<i64> = row.get(index)?;
-        at.map(|at| instant(at, column(name))).transpose()
-    };
     let taken: Option<Vec<u8>> = row.get(4)?;
+    let taken_at: Option<i64> = row.get(5)?;
+    let taken_at = taken_at.map(|at| instant(at, column("taken_at")));
+    let (failing_since, failing_uptime): (Option<i64>, Option<i64>) = (row.get(6)?, row.get(7)?);
     let taken = taken.map(|id| id_of(id, || column("taken"))).transpose()?;
     Ok(AuditSinkRow {
         host: row.get(0)?,
         port: row.get(1)?,
         path: row.get(2)?,
         set_at: instant(row.get(3)?, column("set_at"))?,
-        taken: taken.zip(at(5, "taken_at")?),
-        failing_since: at(6, "failing_since")?,
-        is_told: row.get(7)?,
+        taken: taken.zip(taken_at.transpose()?),
+        failing_since: failing_since
+            .zip(failing_uptime)
+            .map(|(wall, uptime)| moment(wall, uptime, column("failing_since")))
+            .transpose()?,
+        is_told: row.get(8)?,
     })
 }
 
@@ -1515,8 +1727,7 @@ impl CoreTables<'_> {
         }
         self.change_one(
             "INSERT INTO passkeys (member, user_handle, credential_id, public_key, sign_count, backup_eligible, \
-             backed_up, registered_at, registered_uptime, signed_in_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-             ?10)",
+             backed_up, registered_at, registered_uptime, signed_in_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 passkey.member.to_bytes(),
                 passkey.user_handle,
@@ -1669,6 +1880,91 @@ impl CoreTables<'_> {
         Ok(true)
     }
 
+    /// Every member of the household, in the order they were enrolled.
+    pub fn members(&self) -> Result<Vec<MemberRow>> {
+        self.rows(
+            "SELECT id, name, language, enrolled_at FROM members ORDER BY seq",
+            [],
+            |row| household_member_of(row, "members"),
+        )
+    }
+
+    /// Stores a member; false when one has that id.
+    pub fn insert_member(&self, member: &MemberRow) -> Result<bool> {
+        if self.members()?.iter().any(|row| row.id == member.id) {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO members (id, name, language, enrolled_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                member.id.to_bytes(),
+                member.name,
+                member.language.as_str(),
+                member.enrolled_at.as_millis(),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// The account that is to be stored once `wrappers.db` has its keys, if one is.
+    pub fn enrollment_intent(&self) -> Result<Option<EnrollmentIntentRow>> {
+        let rows = self.rows(
+            "SELECT id, name, language, enrolled_at, user_handle, credential_id, public_key, sign_count, \
+             backup_eligible, backed_up, device, device_key, host, port, topic, token, enrolled_uptime \
+             FROM enrollment_intent",
+            [],
+            enrollment_intent_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores the account that is to be stored; false when there is one already.
+    pub fn insert_enrollment_intent(&self, intent: &EnrollmentIntentRow) -> Result<bool> {
+        if self.enrollment_intent()?.is_some() {
+            return Ok(false);
+        }
+        let EnrollmentIntentRow {
+            member,
+            passkey,
+            device,
+            destination,
+        } = intent;
+        self.change_one(
+            "INSERT INTO enrollment_intent (one, id, name, language, enrolled_at, user_handle, credential_id, \
+             public_key, sign_count, backup_eligible, backed_up, device, device_key, host, port, topic, token, \
+             enrolled_uptime) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            rusqlite::params![
+                member.id.to_bytes(),
+                member.name,
+                member.language.as_str(),
+                member.enrolled_at.as_millis(),
+                passkey.user_handle,
+                passkey.credential_id,
+                passkey.public_key,
+                passkey.sign_count,
+                passkey.backup_eligible,
+                passkey.backed_up,
+                device.id.to_bytes(),
+                device.public_key,
+                destination.host,
+                destination.port,
+                destination.topic,
+                destination.token.as_deref(),
+                signed(
+                    passkey.registered_at.uptime,
+                    malformed("enrollment_intent", "enrolled_uptime"),
+                )?,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Forgets the account that was to be stored; fails when there is none.
+    pub fn remove_enrollment_intent(&self) -> Result<()> {
+        self.change_one("DELETE FROM enrollment_intent WHERE one = 1", [])
+    }
+
     /// Stores what an assertion says of the passkey of that credential id; fails when none has it.
     pub fn passkey_used(
         &self,
@@ -1817,7 +2113,7 @@ impl CoreTables<'_> {
     /// The remote audit sink, once there is one.
     pub fn audit_sink(&self) -> Result<Option<AuditSinkRow>> {
         let rows = self.rows(
-            "SELECT host, port, path, set_at, taken, taken_at, failing_since, is_told FROM audit_sink",
+            "SELECT host, port, path, set_at, taken, taken_at, failing_since, failing_uptime, is_told FROM audit_sink",
             [],
             audit_sink_of,
         )?;
@@ -1828,8 +2124,8 @@ impl CoreTables<'_> {
     pub fn set_audit_sink(&self, sink: &AuditSinkRow) -> Result<()> {
         self.change_one(
             "INSERT OR REPLACE INTO audit_sink
-             (id, host, port, path, set_at, taken, taken_at, failing_since, is_told)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (id, host, port, path, set_at, taken, taken_at, failing_since, failing_uptime, is_told)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 sink.host,
                 sink.port,
@@ -1837,7 +2133,10 @@ impl CoreTables<'_> {
                 sink.set_at.as_millis(),
                 sink.taken.map(|(id, _)| id.to_bytes()),
                 sink.taken.map(|(_, at)| at.as_millis()),
-                sink.failing_since.map(UtcMillis::as_millis),
+                sink.failing_since.map(|since| since.wall.as_millis()),
+                sink.failing_since
+                    .map(|since| signed(since.uptime, malformed("audit_sink", "failing_uptime")))
+                    .transpose()?,
                 sink.is_told,
             ],
         )
@@ -1998,7 +2297,7 @@ impl CoreTables<'_> {
     /// Every deadline, by id.
     pub fn deadlines(&self) -> Result<Vec<DeadlineRow>> {
         self.rows(
-            "SELECT id, kind, subject, duration, wall_deadline, uptime_start, is_over \
+            "SELECT id, kind, subject, duration, wall_deadline, uptime_start, gained_by, is_over \
              FROM deadlines ORDER BY id",
             [],
             deadline_of,
@@ -2014,8 +2313,8 @@ impl CoreTables<'_> {
             return Ok(None);
         }
         self.change_one(
-            "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO deadlines (kind, subject, duration, wall_deadline, uptime_start, gained_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 deadline.kind.as_str(),
                 deadline.subject.to_bytes(),
@@ -2025,6 +2324,7 @@ impl CoreTables<'_> {
                     deadline.uptime_start,
                     malformed("deadlines", "uptime_start")
                 )?,
+                deadline.gained_by.map(|member| member.to_bytes()),
             ],
         )?;
         Ok(Some(DeadlineId(self.0.last_insert_rowid())))
@@ -2051,8 +2351,8 @@ impl CoreTables<'_> {
     /// Every suspension, by id: at most one of them is not acknowledged.
     pub fn suspensions(&self) -> Result<Vec<SuspensionRow>> {
         self.rows(
-            "SELECT id, cause, suspended_at, acknowledged_at, acknowledged_by \
-             FROM suspensions ORDER BY id",
+            "SELECT id, cause, suspended_at, clock_before, clock_after, is_measured, acknowledged_at, \
+             acknowledged_by FROM suspensions ORDER BY id",
             [],
             suspension_of,
         )
@@ -2064,16 +2364,35 @@ impl CoreTables<'_> {
         Ok(every.into_iter().find(|one| one.acknowledged.is_none()))
     }
 
-    /// Records a suspension; fails while one lasts.
-    pub fn suspend(&self, cause: SuspensionCause, at: UtcMillis) -> Result<SuspensionId> {
+    /// Records a suspension, from when the clock had `moved`; fails while one lasts.
+    pub fn suspend(&self, cause: SuspensionCause, moved: ClockMove) -> Result<SuspensionId> {
         if self.open_suspension()?.is_some() {
             return Err(Error::AlreadySuspended);
         }
         self.change_one(
-            "INSERT INTO suspensions (cause, suspended_at) VALUES (?1, ?2)",
-            rusqlite::params![cause.as_str(), at.as_millis()],
+            "INSERT INTO suspensions (cause, suspended_at, clock_before, clock_after, is_measured) \
+             VALUES (?1, ?3, ?2, ?3, ?4)",
+            rusqlite::params![
+                cause.as_str(),
+                moved.before.map(UtcMillis::as_millis),
+                moved.after.as_millis(),
+                moved.is_measured,
+            ],
         )?;
         Ok(SuspensionId(self.0.last_insert_rowid()))
+    }
+
+    /// Stores how the clock moved in all, once it did again during the suspension `id`; fails when there is none.
+    pub fn clock_moved(&self, id: SuspensionId, moved: ClockMove) -> Result<()> {
+        self.change_one(
+            "UPDATE suspensions SET clock_before = ?2, clock_after = ?3, is_measured = ?4 WHERE id = ?1",
+            rusqlite::params![
+                id.0,
+                moved.before.map(UtcMillis::as_millis),
+                moved.after.as_millis(),
+                moved.is_measured,
+            ],
+        )
     }
 
     /// Ends a suspension, acknowledged by `by`; false when it does not last.
@@ -2364,6 +2683,14 @@ impl CoreTables<'_> {
         .map(drop)
     }
 
+    /// Forgets the household key version of `member`, who was never given that key; fails when none is stored.
+    pub fn remove_household_key_version(&self, member: Id) -> Result<()> {
+        self.change_one(
+            "DELETE FROM household_key_versions WHERE member = ?1",
+            [member.to_bytes()],
+        )
+    }
+
     /// Stores that `member` confirmed the household key version `version`, unless a later one is
     /// stored: it is never lowered.
     pub fn raise_household_key_version(&self, member: Id, version: u32) -> Result<()> {
@@ -2497,7 +2824,7 @@ impl CoreTables<'_> {
         let column = |column| malformed("audit_loss", column);
         self.rows(
             "SELECT mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
-                    told_at, told_times
+                    told_at, told_uptime, told_times
              FROM audit_loss ORDER BY is_replaced",
             [],
             |row| {
@@ -2512,8 +2839,8 @@ impl CoreTables<'_> {
                     times: row.get(4)?,
                     first_seen_at: instant(row.get(5)?, column("first_seen_at"))?,
                     last_seen_at: instant(row.get(6)?, column("last_seen_at"))?,
-                    told_at: instant(row.get(7)?, column("told_at"))?,
-                    told_times: row.get(8)?,
+                    told: moment(row.get(7)?, row.get(8)?, column("told_at"))?,
+                    told_times: row.get(9)?,
                 })
             },
         )
@@ -2525,8 +2852,8 @@ impl CoreTables<'_> {
         self.change_one(
             "INSERT OR REPLACE INTO audit_loss
              (mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at,
-              told_times)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+              told_uptime, told_times)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 signed(loss.mark, column("mark"))?,
                 loss.is_replaced,
@@ -2537,7 +2864,8 @@ impl CoreTables<'_> {
                 loss.times,
                 loss.first_seen_at.as_millis(),
                 loss.last_seen_at.as_millis(),
-                loss.told_at.as_millis(),
+                loss.told.wall.as_millis(),
+                signed(loss.told.uptime, column("told_uptime"))?,
                 loss.told_times,
             ],
         )

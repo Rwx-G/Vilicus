@@ -98,6 +98,10 @@ closed_set! {
 /// How long a session of the web client lasts without a request of its member (D90).
 pub const SESSION_IDLE: Duration = Duration::from_secs(15 * MINUTE);
 
+/// The longest that the session of an enrollment lasts (Story 9.1). `[ASSUMPTION]`: it is done in a few minutes, by
+/// somebody who has paper and a phone at hand, and finds an application for it at worst.
+pub const ENROLLMENT_LIFETIME: Duration = Duration::from_secs(HOUR);
+
 /// How long a session of the web client lasts at most (D90).
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
 

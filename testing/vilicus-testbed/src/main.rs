@@ -85,9 +85,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         ["core", "--read-core-db", directory] => {
-            let (alerts, uptime) = read_core_db(Path::new(directory));
-            println!("uptime: {} ms", uptime.as_millis());
-            for one in alerts {
+            let read = read_core_db(Path::new(directory));
+            println!("uptime: {} ms", read.uptime.as_millis());
+            println!("spooled: {}", read.spooled);
+            for one in read.alerts {
                 println!("alert: {:?}", one.alert);
             }
             return ExitCode::SUCCESS;

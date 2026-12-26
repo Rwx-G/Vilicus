@@ -55,7 +55,7 @@ use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Admitted;
 use crate::sockets::{Connection, Service};
-use crate::{audit_sink, private_destinations};
+use crate::{audit_sink, private_destinations, suspension};
 
 mod external;
 
@@ -517,16 +517,26 @@ impl GatewayService {
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
             | SessionRequest::ReplaceRecoveryCode
+            | SessionRequest::BeginMemberPasskey
             | SessionRequest::ConfirmBackupSecret(_)
             | SessionRequest::TestDestination(_)
             | SessionRequest::TestDestinationAgain
             | SessionRequest::ConfirmDestination(_)
+            | SessionRequest::BeginEnrollment(_)
+            | SessionRequest::OpenEnrollment(_)
+            | SessionRequest::SetPassphrase(_)
+            | SessionRequest::BeginRecoverySecret
+            | SessionRequest::ConfirmRecoverySecret(_)
+            | SessionRequest::TestMemberDestination(_)
+            | SessionRequest::FinishEnrollment(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
             | SessionRequest::RemoveAuditSink(_)
+            | SessionRequest::Clock
+            | SessionRequest::AcknowledgeClock(_)
             | SessionRequest::ExternalContent(_) => false,
         };
         if !is_of_the_session {
@@ -616,6 +626,14 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::Clock => suspension::status(&access, &by)
+                .await
+                .map(GatewayReply::Clock)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::AcknowledgeClock(asked) => suspension::begin(&access, &by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::TestDestination(given) => self
                 .to_its_end(async move { access.test_destination(&by, given).await })
                 .await
@@ -628,6 +646,41 @@ impl GatewayService {
                 .to_its_end(async move { access.keep_destination(&by, &typed).await })
                 .await
                 .map(GatewayReply::DestinationKept),
+            SessionRequest::BeginEnrollment(new) => access
+                .begin_enrollment(&by, new)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::BeginMemberPasskey => access
+                .begin_member_passkey(&by)
+                .await
+                .map(GatewayReply::EnrollmentBegun)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::OpenEnrollment(made) => self
+                .to_its_end(async move { access.open_enrollment(&by, made).await })
+                .await
+                .map(GatewayReply::LoggedIn),
+            SessionRequest::SetPassphrase(chosen) => self
+                .to_its_end(async move { access.set_passphrase(&by, chosen).await })
+                .await
+                .map(GatewayReply::Enrolling),
+            SessionRequest::BeginRecoverySecret => access
+                .begin_recovery_secret(&by)
+                .await
+                .map(GatewayReply::SecretShown)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ConfirmRecoverySecret(typed) => self
+                .to_its_end(async move { access.keep_recovery_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::Enrolling),
+            SessionRequest::TestMemberDestination(given) => self
+                .to_its_end(async move { access.test_member_destination(&by, &given).await })
+                .await
+                .map(GatewayReply::DestinationTaken),
+            SessionRequest::FinishEnrollment(typed) => self
+                .to_its_end(async move { access.finish_enrollment(&by, &typed).await })
+                .await
+                .map(GatewayReply::Enrolling),
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;
                 content

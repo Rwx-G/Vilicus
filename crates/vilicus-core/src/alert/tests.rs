@@ -66,10 +66,12 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrappersRefused.into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::Adult(ella()),
+            is_own: true,
         }
         .into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         }
         .into(),
         AdultsAlert::WrappersMissing.into(),
@@ -91,6 +93,12 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
         AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
         InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
+        AdultsAlert::MemberEnrolled {
+            member: ella(),
+            passkeys: 1,
+            devices: 1,
+        }
+        .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
@@ -184,6 +192,8 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditChainBroken.into(),
         InstanceAdminAlert::AuditChainUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
+        InstanceAdminAlert::MemberEnrolled { member: ella() }.into(),
+        InstanceAdminAlert::HouseholdUnknown.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NotificationsHeld { member: None }.into(),
         InstanceAdminAlert::NotificationsHeld {
@@ -337,7 +347,14 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
             alert,
             Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { .. })
         );
+        let of_the_household = matches!(
+            alert,
+            Alert::InstanceAdmin(
+                InstanceAdminAlert::MemberEnrolled { .. } | InstanceAdminAlert::HouseholdUnknown
+            )
+        );
         let is_security = told_to_adults
+            || of_the_household
             || counts_losses
             || of_a_socket
             || of_the_audit_log

@@ -5,10 +5,11 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
-    Call, CertificateFinding, ChosenName, DestinationToName, DestinationToRemove, DeviceProof,
-    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
-    PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
-    ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedReference,
+    Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
+    DestinationToRemove, DeviceProof, Login, MadePasskey, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ReachedName,
+    ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet,
+    StepUp, TypedReference,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -136,6 +137,21 @@ pub fn typed_reference() -> TypedReference {
     }
 }
 
+/// A member to be enrolled.
+pub fn new_member() -> NewMember {
+    NewMember {
+        name: "Ella".to_owned(),
+        language: Language::French,
+    }
+}
+
+/// A passphrase that nobody has.
+pub fn new_passphrase() -> NewPassphrase {
+    NewPassphrase {
+        passphrase: "not a passphrase of anybody".to_owned(),
+    }
+}
+
 /// A secret to be written down, by its form alone.
 pub fn shown_secret() -> ShownSecret {
     ShownSecret {
@@ -147,19 +163,20 @@ pub fn shown_secret() -> ShownSecret {
 /// What the first passkey is made for, by its form alone.
 pub fn new_passkey() -> NewPasskey {
     NewPasskey {
-        registration: new_administrator().registration,
+        registration: made_passkey().registration,
         challenge: ByteString(vec![3; 32]),
         rp_id: new_name().name,
         user_handle: ByteString(vec![4; 32]),
         algorithms: vec![PasskeyAlgorithm::Es256, PasskeyAlgorithm::Rs256],
         device: id(),
+        name: Some(new_member().name),
         timeout_seconds: 300,
     }
 }
 
 /// The first passkey and the key of its browser, by their form alone.
-pub fn new_administrator() -> NewAdministrator {
-    NewAdministrator {
+pub fn made_passkey() -> MadePasskey {
+    MadePasskey {
         registration: ByteString(vec![1; 16]),
         client_data: ByteString(b"{}".to_vec()),
         attestation_object: ByteString(vec![2; 200]),
@@ -313,6 +330,14 @@ pub fn sink_to_remove() -> SinkToRemove {
     SinkToRemove {
         host: "sink.example.org".to_owned(),
         port: 443,
+    }
+}
+
+/// The acknowledgement of a clock jump, by its form alone. Both numbers are past what JavaScript holds exactly.
+pub fn clock_to_acknowledge() -> ClockToAcknowledge {
+    ClockToAcknowledge {
+        suspension: (1 << 53) + 1,
+        last_doubt: (1 << 62) + 1,
     }
 }
 

@@ -21,9 +21,10 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, CheckNumber, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
-    LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId,
-    SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
+    Account, ApiError, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
+    InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm,
+    RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus,
+    StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -378,14 +379,39 @@ pub(crate) fn in_session(
 pub(crate) fn state() -> SessionState {
     SessionState {
         member: member(),
+        account: Account::Administrator,
         proof_minutes: 15,
         setup: None,
+        enrollment: None,
     }
 }
 
 /// Who that is.
 pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
+}
+
+pub(crate) fn new_passkey() -> NewPasskey {
+    NewPasskey {
+        registration: ByteString(vec![1; 16]),
+        challenge: ByteString(vec![2; 32]),
+        rp_id: "home.example.org".to_owned(),
+        user_handle: ByteString(vec![3; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256],
+        device: member(),
+        name: None,
+        timeout_seconds: 300,
+    }
+}
+
+fn new_session() -> NewSession {
+    NewSession {
+        secret: secret(),
+        told: LoggedIn {
+            session: ByteString(vec![4; SESSION_ID_LEN]),
+            state: state(),
+        },
+    }
 }
 
 pub(crate) fn login_challenge() -> LoginChallenge {
@@ -405,18 +431,6 @@ pub(crate) struct FakeCore {
     /// What came with each word that the Gateway is alive, which is in no list of what was asked.
     pub(crate) alive: Arc<Mutex<Vec<Option<CertificateReport>>>>,
     pub(crate) hellos: Arc<Mutex<Vec<Hello>>>,
-}
-
-pub(crate) fn new_passkey() -> NewPasskey {
-    NewPasskey {
-        registration: ByteString(vec![1; 16]),
-        challenge: ByteString(vec![2; 32]),
-        rp_id: "home.example.org".to_owned(),
-        user_handle: ByteString(vec![3; 32]),
-        algorithms: vec![PasskeyAlgorithm::Es256],
-        device: state().member,
-        timeout_seconds: 300,
-    }
 }
 
 impl FakeCore {
@@ -459,26 +473,29 @@ impl FakeCore {
                 GatewayRequest::CheckPasskey(_) => GatewayReply::PasskeyChecked(CheckNumber {
                     number: "004217".to_owned(),
                 }),
-                GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
-                    secret: secret(),
-                    told: LoggedIn {
-                        session: ByteString(vec![4; SESSION_ID_LEN]),
-                        state: self::state(),
-                    },
-                }),
+                GatewayRequest::Login(_) => GatewayReply::LoggedIn(new_session()),
                 GatewayRequest::DeviceNonce(_) => GatewayReply::DeviceNonce(DeviceNonce {
                     token: ByteString(vec![1; 24]),
                     nonce: ByteString(vec![2; 32]),
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
                     SessionRequest::State => GatewayReply::Session(self::state()),
-                    SessionRequest::BeginBackupSecret => {
+                    SessionRequest::BeginMemberPasskey => {
+                        GatewayReply::EnrollmentBegun(new_passkey())
+                    }
+                    SessionRequest::OpenEnrollment(_) => GatewayReply::LoggedIn(new_session()),
+                    SessionRequest::SetPassphrase(_)
+                    | SessionRequest::ConfirmRecoverySecret(_)
+                    | SessionRequest::FinishEnrollment(_) => GatewayReply::Enrolling(self::state()),
+                    SessionRequest::BeginBackupSecret | SessionRequest::BeginRecoverySecret => {
                         GatewayReply::SecretShown(vilicus_proto::client::ShownSecret {
                             secret: "K0000".to_owned(),
                             groups: vec![1],
                         })
                     }
-                    SessionRequest::TestDestination(_) | SessionRequest::TestDestinationAgain => {
+                    SessionRequest::TestDestination(_)
+                    | SessionRequest::TestDestinationAgain
+                    | SessionRequest::TestMemberDestination(_) => {
                         GatewayReply::DestinationTaken(DestinationNext::Typed)
                     }
                     SessionRequest::ConfirmDestination(_) => {
@@ -501,6 +518,10 @@ impl FakeCore {
                         })
                     }
                     SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
+                    SessionRequest::Clock => GatewayReply::Clock(ClockStatus {
+                        now: UtcMillis::UNIX_EPOCH,
+                        suspended: None,
+                    }),
                     SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
                     SessionRequest::Changes => GatewayReply::StreamOpened(OpenedStream {
                         stream: StreamId::from_bytes([1; STREAM_ID_LEN]),
@@ -511,10 +532,12 @@ impl FakeCore {
                     }),
                     SessionRequest::ExternalContent(_)
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::BeginEnrollment(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
-                    | SessionRequest::RemoveAuditSink(_) => {
+                    | SessionRequest::RemoveAuditSink(_)
+                    | SessionRequest::AcknowledgeClock(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }
                 },

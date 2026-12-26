@@ -244,7 +244,7 @@ impl Access {
     pub(crate) async fn finish_recovery(
         &self,
         secret: &SessionSecret,
-        made: NewAdministrator,
+        made: MadePasskey,
     ) -> Result<RecoveryStep, ApiError> {
         let session = SetupSession::of(secret);
         let registration = registration_of(&made)?;
@@ -262,12 +262,15 @@ impl Access {
         }
     }
 
-    /// Ends all that the administrator `member` had open, with what waits in it, and what was shown to finish their
-    /// setup. For the job that stores what they come back with, so that nothing is left between the two.
+    /// Ends all that the administrator `member` had open, with what waits in it, what was shown to finish their setup, and
+    /// the enrollment that was begun in one of their sessions and is not stored: it may be of whoever took the role. For
+    /// the job that stores what they come back with, so that nothing is left between the two.
     fn end_the_former(&self, member: Id) {
         self.end_sessions_of(member);
         let mut state = self.state();
         state.finishing = Finishing::default();
+        state.sessions.end_all(|session| session.is_enrolling);
+        state.enrolling = Enrolling::default();
     }
 
     /// Stores what the administrator comes back with, in the job of `core.db` that `tables` is of. Their sessions end

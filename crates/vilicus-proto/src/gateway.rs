@@ -11,12 +11,13 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, CheckNumber, DestinationNext, DestinationToName, DestinationToRemove,
-    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
-    NewAdministrator, NewName, NewPasskey, PasskeyCheck, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, base64url, from_base64url,
+    CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
+    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -81,7 +82,7 @@ pub enum GatewayRequest {
         /// The session of the setup.
         session: SessionSecret,
         /// What the browser made.
-        made: NewAdministrator,
+        made: MadePasskey,
     },
     /// An admin token, which lets this browser alone make the administrator another passkey (Story 8.5).
     OpenRecovery(SetupCode),
@@ -92,7 +93,7 @@ pub enum GatewayRequest {
         /// What the browser holds.
         session: SessionSecret,
         /// What it made.
-        made: NewAdministrator,
+        made: MadePasskey,
     },
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
@@ -154,12 +155,28 @@ pub enum SessionRequest {
     ConfirmBackupSecret(RetypedGroups),
     /// Another admin recovery code in the place of the one there is, which waits for its confirmation then.
     ReplaceRecoveryCode,
+    /// The passkey of the member whose enrollment the administrator confirmed.
+    BeginMemberPasskey,
     /// A test notification to where the administrator wants to be alerted.
     TestDestination(PushDestination),
     /// One to where they are alerted already, after they came back.
     TestDestinationAgain,
     /// That it arrived.
     ConfirmDestination(TypedReference),
+    /// The beginning of an enrollment, by the administrator.
+    BeginEnrollment(NewMember),
+    /// The passkey of the new member and the key of the browser, in the session that began.
+    OpenEnrollment(MadePasskey),
+    /// The passphrase of the new member. This and what follows is asked in the session of the enrollment.
+    SetPassphrase(NewPassphrase),
+    /// A new recovery secret for them. Nothing is stored of it.
+    BeginRecoverySecret,
+    /// That it was written down.
+    ConfirmRecoverySecret(RetypedGroups),
+    /// A test notification to where the new member wants to be alerted.
+    TestMemberDestination(PushDestination),
+    /// That it arrived, with which the member is stored.
+    FinishEnrollment(TypedReference),
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
     /// the client may read it: that is for the Core to find out, by the session.
     ExternalContent(Id),
@@ -175,6 +192,10 @@ pub enum SessionRequest {
     SetAuditSink(SinkToSet),
     /// The removal of it, which waits in the same way.
     RemoveAuditSink(SinkToRemove),
+    /// Whether the clock is trusted, for an adult.
+    Clock,
+    /// Asks to confirm that a clock jump is acknowledged.
+    AcknowledgeClock(ClockToAcknowledge),
 }
 
 impl RequestBody for SessionRequest {
@@ -186,9 +207,12 @@ impl RequestBody for SessionRequest {
             | Self::ProofChallenge
             | Self::BeginBackupSecret
             | Self::ReplaceRecoveryCode
+            | Self::BeginMemberPasskey
+            | Self::BeginRecoverySecret
             | Self::TestDestinationAgain
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
+            | Self::Clock
             | Self::AuditSink => false,
             Self::Prove(_)
             | Self::Logout(_)
@@ -196,10 +220,17 @@ impl RequestBody for SessionRequest {
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
             | Self::SetAuditSink(_)
+            | Self::AcknowledgeClock(_)
             | Self::RemoveAuditSink(_)
             | Self::ConfirmBackupSecret(_)
             | Self::TestDestination(_)
-            | Self::ConfirmDestination(_) => true,
+            | Self::ConfirmDestination(_)
+            | Self::BeginEnrollment(_)
+            | Self::OpenEnrollment(_)
+            | Self::SetPassphrase(_)
+            | Self::ConfirmRecoverySecret(_)
+            | Self::TestMemberDestination(_)
+            | Self::FinishEnrollment(_) => true,
         }
     }
 }
@@ -216,12 +247,24 @@ impl Wire for SessionRequest {
             Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
             Self::BeginBackupSecret => Cbor::from("begin_backup_secret"),
             Self::ReplaceRecoveryCode => Cbor::from("replace_recovery_code"),
+            Self::BeginMemberPasskey => Cbor::from("begin_member_passkey"),
             Self::ConfirmBackupSecret(typed) => {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
             Self::TestDestination(given) => wire::tagged("test_destination", given.to_cbor()),
             Self::TestDestinationAgain => Cbor::from("test_destination_again"),
             Self::ConfirmDestination(typed) => wire::tagged("confirm_destination", typed.to_cbor()),
+            Self::BeginEnrollment(member) => wire::tagged("begin_enrollment", member.to_cbor()),
+            Self::OpenEnrollment(made) => wire::tagged("open_enrollment", made.to_cbor()),
+            Self::SetPassphrase(chosen) => wire::tagged("set_passphrase", chosen.to_cbor()),
+            Self::BeginRecoverySecret => Cbor::from("begin_recovery_secret"),
+            Self::ConfirmRecoverySecret(typed) => {
+                wire::tagged("confirm_recovery_secret", typed.to_cbor())
+            }
+            Self::TestMemberDestination(given) => {
+                wire::tagged("test_member_destination", given.to_cbor())
+            }
+            Self::FinishEnrollment(typed) => wire::tagged("finish_enrollment", typed.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
@@ -229,6 +272,8 @@ impl Wire for SessionRequest {
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
+            Self::Clock => Cbor::from("clock"),
+            Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
         }
     }
 
@@ -245,6 +290,7 @@ impl Wire for SessionRequest {
             "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
             "begin_backup_secret" => read.no_payload(TYPE).map(|()| Self::BeginBackupSecret),
             "replace_recovery_code" => read.no_payload(TYPE).map(|()| Self::ReplaceRecoveryCode),
+            "begin_member_passkey" => read.no_payload(TYPE).map(|()| Self::BeginMemberPasskey),
             "confirm_backup_secret" => {
                 RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmBackupSecret)
             }
@@ -254,6 +300,25 @@ impl Wire for SessionRequest {
             "test_destination_again" => read.no_payload(TYPE).map(|()| Self::TestDestinationAgain),
             "confirm_destination" => {
                 TypedReference::from_cbor(read.payload(TYPE)?).map(Self::ConfirmDestination)
+            }
+            "begin_enrollment" => {
+                NewMember::from_cbor(read.payload(TYPE)?).map(Self::BeginEnrollment)
+            }
+            "open_enrollment" => {
+                MadePasskey::from_cbor(read.payload(TYPE)?).map(Self::OpenEnrollment)
+            }
+            "set_passphrase" => {
+                NewPassphrase::from_cbor(read.payload(TYPE)?).map(Self::SetPassphrase)
+            }
+            "begin_recovery_secret" => read.no_payload(TYPE).map(|()| Self::BeginRecoverySecret),
+            "confirm_recovery_secret" => {
+                RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmRecoverySecret)
+            }
+            "test_member_destination" => {
+                PushDestination::from_cbor(read.payload(TYPE)?).map(Self::TestMemberDestination)
+            }
+            "finish_enrollment" => {
+                TypedReference::from_cbor(read.payload(TYPE)?).map(Self::FinishEnrollment)
             }
             "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
             "private_destinations" => read.no_payload(TYPE).map(|()| Self::PrivateDestinations),
@@ -265,6 +330,10 @@ impl Wire for SessionRequest {
             }
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
+            "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
+            "acknowledge_clock" => {
+                ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
+            }
             "remove_audit_sink" => {
                 SinkToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveAuditSink)
             }
@@ -652,7 +721,8 @@ pub enum GatewayReply {
     PasskeyChecked(CheckNumber),
     /// To [`GatewayRequest::DeviceNonce`].
     DeviceNonce(DeviceNonce),
-    /// To [`GatewayRequest::Login`]: the session is open.
+    /// To [`GatewayRequest::Login`]: the session is open. To [`SessionRequest::OpenEnrollment`] too, in the place of the
+    /// session it was asked in.
     LoggedIn(NewSession),
     /// To [`SessionRequest::State`].
     Session(SessionState),
@@ -674,7 +744,11 @@ pub enum GatewayReply {
     SecretShown(ShownSecret),
     /// To [`SessionRequest::ConfirmBackupSecret`]: the key is kept, and this is how far the setup is.
     BackupSecretKept(SessionState),
-    /// To [`SessionRequest::TestDestination`].
+    /// To [`SessionRequest::BeginMemberPasskey`].
+    EnrollmentBegun(NewPasskey),
+    /// To what is asked in the session of an enrollment: how far it is, or who the member is once it is finished.
+    Enrolling(SessionState),
+    /// To [`SessionRequest::TestDestination`] and [`SessionRequest::TestMemberDestination`].
     DestinationTaken(DestinationNext),
     /// To [`SessionRequest::ConfirmDestination`]: it is kept, and this is how far the setup is.
     DestinationKept(SessionState),
@@ -686,6 +760,8 @@ pub enum GatewayReply {
     PrivateDestinations(NamedDestinations),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
+    /// To [`SessionRequest::Clock`].
+    Clock(ClockStatus),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -793,10 +869,13 @@ impl GatewayReply {
             | Self::StepUp(_)
             | Self::SecretShown(_)
             | Self::BackupSecretKept(_)
+            | Self::EnrollmentBegun(_)
+            | Self::Enrolling(_)
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
             | Self::AuditSink(_)
+            | Self::Clock(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -836,6 +915,8 @@ impl Wire for GatewayReply {
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
             Self::SecretShown(shown) => wire::tagged("secret_shown", shown.to_cbor()),
             Self::BackupSecretKept(state) => wire::tagged("backup_secret_kept", state.to_cbor()),
+            Self::EnrollmentBegun(prompt) => wire::tagged("enrollment_begun", prompt.to_cbor()),
+            Self::Enrolling(state) => wire::tagged("enrolling", state.to_cbor()),
             Self::DestinationTaken(next) => wire::tagged("destination_taken", next.to_cbor()),
             Self::DestinationKept(state) => wire::tagged("destination_kept", state.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
@@ -843,6 +924,7 @@ impl Wire for GatewayReply {
                 wire::tagged("private_destinations", named.to_cbor())
             }
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
+            Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -881,6 +963,8 @@ impl Wire for GatewayReply {
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
             "secret_shown" => ShownSecret::from_cbor(payload).map(Self::SecretShown),
             "backup_secret_kept" => SessionState::from_cbor(payload).map(Self::BackupSecretKept),
+            "enrollment_begun" => NewPasskey::from_cbor(payload).map(Self::EnrollmentBegun),
+            "enrolling" => SessionState::from_cbor(payload).map(Self::Enrolling),
             "destination_taken" => DestinationNext::from_cbor(payload).map(Self::DestinationTaken),
             "destination_kept" => SessionState::from_cbor(payload).map(Self::DestinationKept),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
@@ -888,6 +972,7 @@ impl Wire for GatewayReply {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
+            "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -1081,11 +1166,15 @@ impl Wire for TemporaryCertificate {
 mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
+    use vilicus_types::{DeadlineKind, SuspensionCause};
+
     use crate::client::{
-        Changed, ChangedRecord, NamedDestination, ServerStep, SetupName, SetupStep, SinkInForce,
+        Account, Changed, ChangedRecord, DelaysSuspended, DestinationStep, EnrollmentStep,
+        MemberAccount, NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce,
         sample,
     };
     use crate::wire::{ByteString, decode, encode};
+    use vilicus_types::Language;
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
         (0..count)
@@ -1151,13 +1240,13 @@ mod tests {
             GatewayRequest::BeginAdministrator(secret()),
             GatewayRequest::MakeAdministrator {
                 session: secret(),
-                made: sample::new_administrator(),
+                made: sample::made_passkey(),
             },
             GatewayRequest::OpenRecovery(sample::setup_code()),
             GatewayRequest::BeginRecovery(secret()),
             GatewayRequest::Recover {
                 session: secret(),
-                made: sample::new_administrator(),
+                made: sample::made_passkey(),
             },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
@@ -1184,15 +1273,25 @@ mod tests {
             SessionRequest::StepUp(sample::step_up()),
             SessionRequest::BeginBackupSecret,
             SessionRequest::ReplaceRecoveryCode,
+            SessionRequest::BeginMemberPasskey,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::TestDestination(sample::push_destination()),
             SessionRequest::TestDestinationAgain,
             SessionRequest::ConfirmDestination(sample::typed_reference()),
+            SessionRequest::BeginEnrollment(sample::new_member()),
+            SessionRequest::OpenEnrollment(sample::made_passkey()),
+            SessionRequest::SetPassphrase(sample::new_passphrase()),
+            SessionRequest::BeginRecoverySecret,
+            SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
+            SessionRequest::TestMemberDestination(sample::push_destination()),
+            SessionRequest::FinishEnrollment(sample::typed_reference()),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::AuditSink,
+            SessionRequest::Clock,
+            SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
             SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
@@ -1233,19 +1332,29 @@ mod tests {
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::BeginMemberPasskey
+                    | SessionRequest::BeginRecoverySecret
                     | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
+                    | SessionRequest::Clock
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
                     | SessionRequest::ConfirmBackupSecret(_)
                     | SessionRequest::TestDestination(_)
                     | SessionRequest::ConfirmDestination(_)
+                    | SessionRequest::BeginEnrollment(_)
+                    | SessionRequest::OpenEnrollment(_)
+                    | SessionRequest::SetPassphrase(_)
+                    | SessionRequest::ConfirmRecoverySecret(_)
+                    | SessionRequest::TestMemberDestination(_)
+                    | SessionRequest::FinishEnrollment(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
+                    | SessionRequest::AcknowledgeClock(_)
                     | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
@@ -1367,9 +1476,24 @@ mod tests {
             .collect();
         let state = SessionState {
             member: sample::member(),
+            account: Account::Administrator,
             proof_minutes: 15,
             setup: None,
+            enrollment: None,
         };
+        let enrolling = |step| SessionState {
+            account: Account::Member(MemberAccount {
+                name: "Ella".to_owned(),
+                language: Language::French,
+                unlocked_minutes: Some(720),
+            }),
+            enrollment: Some(step),
+            ..state.clone()
+        };
+        let server = Some(PushServer {
+            host: "push.example.org".to_owned(),
+            port: 443,
+        });
         let in_setup = |setup| SessionState {
             setup: Some(setup),
             ..state.clone()
@@ -1391,6 +1515,12 @@ mod tests {
             GatewayReply::BackupSecretKept(in_setup(SetupStep::FirstMember)),
             GatewayReply::SecretShown(sample::shown_secret()),
             GatewayReply::DestinationKept(in_setup(SetupStep::BackupSecret)),
+            GatewayReply::EnrollmentBegun(sample::new_passkey()),
+            GatewayReply::Enrolling(enrolling(EnrollmentStep::Passphrase)),
+            GatewayReply::Enrolling(enrolling(EnrollmentStep::RecoverySecret)),
+            GatewayReply::Enrolling(enrolling(EnrollmentStep::Destination(DestinationStep {
+                server,
+            }))),
             GatewayReply::DestinationTaken(DestinationNext::Typed),
             GatewayReply::DestinationTaken(DestinationNext::Confirmed(StepUpPrompt {
                 request_id: ByteString(vec![1; 16]),
@@ -1487,6 +1617,25 @@ mod tests {
                 }],
             }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::Clock(ClockStatus {
+                now: UtcMillis::UNIX_EPOCH,
+                suspended: None,
+            }),
+            GatewayReply::Clock(ClockStatus {
+                now: UtcMillis::UNIX_EPOCH,
+                suspended: Some(DelaysSuspended {
+                    suspension: 1,
+                    last_doubt: 1 << 62,
+                    cause: SuspensionCause::ClockJump,
+                    since: UtcMillis::UNIX_EPOCH,
+                    before: Some(UtcMillis::UNIX_EPOCH),
+                    after: UtcMillis::UNIX_EPOCH,
+                    is_measured: true,
+                    delays: DeadlineKind::ALL.to_vec(),
+                    is_own: true,
+                    may_acknowledge: false,
+                }),
+            }),
             GatewayReply::AuditSink(SinkStatus {
                 sink: Some(SinkInForce {
                     host: "sink.example.org".to_owned(),

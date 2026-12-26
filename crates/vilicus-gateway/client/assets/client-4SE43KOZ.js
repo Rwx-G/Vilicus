@@ -673,6 +673,31 @@ var routes = {
    * the administrator confirmed it, and the code there is works until the server has made the next one.
    */
   replaceRecoveryCode: { method: "POST", path: "/api/v1/admin/recovery-code/replace", takesId: false, changesState: false, inSession: true },
+  /**
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
+   */
+  beginEnrollment: { method: "POST", path: "/api/v1/enrollment", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+   * can be asked again when none was made.
+   */
+  beginMemberPasskey: { method: "POST", path: "/api/v1/enrollment/passkey/begin", takesId: false, changesState: false, inSession: true },
+  /**
+   * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+   * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+   */
+  openEnrollment: { method: "POST", path: "/api/v1/enrollment/passkey", takesId: false, changesState: true, inSession: true },
+  /** Chooses the passphrase of the new member. */
+  setPassphrase: { method: "POST", path: "/api/v1/enrollment/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Makes the recovery secret of the new member. One that was shown before and not confirmed is over. */
+  beginRecoverySecret: { method: "POST", path: "/api/v1/enrollment/recovery-secret", takesId: false, changesState: false, inSession: true },
+  /** Shows that it was written down. */
+  confirmRecoverySecret: { method: "POST", path: "/api/v1/enrollment/recovery-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /** Has a test notification sent to where the new member wants to be alerted. */
+  testMemberDestination: { method: "POST", path: "/api/v1/enrollment/destination", takesId: false, changesState: true, inSession: true },
+  /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
+  finishEnrollment: { method: "POST", path: "/api/v1/enrollment/finish", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -695,6 +720,10 @@ var routes = {
   setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** Whether the server trusts its clock, or an adult has to look at it. */
+  clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -710,6 +739,7 @@ var signing = {
 };
 var byItself = "by-itself";
 var oneTimeTokenLength = 28;
+var enrollmentMinutes = { idle: 15, whole: 60 };
 
 // src/api/values.ts
 var UINT64_END = 2n ** 64n;
@@ -839,10 +869,12 @@ var unkept = (error) => ({
   kind: "unsigned",
   why: error instanceof DOMException && error.name === LATE ? "busy" : "no_storage"
 });
+var DEVICES = { administrator: "device_administrator", member: "device_member" };
 var kept = {
-  device: () => inStore("readonly", (store) => store.get("device")),
+  device: (owner) => inStore("readonly", (store) => store.get(DEVICES[owner])),
   session: () => inStore("readonly", (store) => store.get("session")),
-  keepDevice: (device) => inStore("readwrite", (store) => store.put(device, "device")),
+  keepDevice: (owner, device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
+  forgetDevice: (owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
   keepSession: (session) => inStore("readwrite", (store) => store.put(session, "session"))
 };
 var digestOf = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -868,9 +900,14 @@ async function alone(act) {
 }
 async function sign(method, path, body) {
   try {
-    const [device, session] = [await kept.device(), await kept.session()];
-    if (device === void 0 || session === void 0) {
-      return { kind: "unsigned", why: device === void 0 ? "not_paired" : "no_session" };
+    const session = await kept.session();
+    if (session === void 0) {
+      const devices = [await kept.device("member"), await kept.device("administrator")];
+      return { kind: "unsigned", why: devices.some((device2) => device2 !== void 0) ? "no_session" : "not_paired" };
+    }
+    const device = await kept.device(session.owner);
+    if (device === void 0) {
+      return { kind: "unsigned", why: "not_paired" };
     }
     const counter = session.counter + 1n;
     await kept.keepSession({ ...session, counter });
@@ -888,17 +925,50 @@ async function sign(method, path, body) {
   }
 }
 function inTurn(act) {
-  const renew = async (id) => {
-    await kept.keepSession({ id, counter: 0n });
+  const openAs = async (id, owner) => {
+    await kept.keepSession({ id, counter: 0n, owner });
   };
-  return alone(() => act({ sign, renew }));
+  const renew = async (id) => {
+    const { owner } = await kept.session();
+    await openAs(id, owner);
+  };
+  return alone(() => act({ sign, renew, open: openAs }));
 }
-async function ownDevice() {
+async function ownDevices() {
   try {
-    const device = await kept.device();
-    return device === void 0 ? { kind: "unsigned", why: "not_paired" } : { kind: "paired", id: device.id };
+    const [administrator, member] = [await kept.device("administrator"), await kept.device("member")];
+    return { kind: "read", devices: { ...administrator && { administrator }, ...member && { member } } };
   } catch (error) {
     return unkept(error);
+  }
+}
+async function ownSession() {
+  try {
+    return await kept.session() ?? null;
+  } catch {
+    return null;
+  }
+}
+async function memberIsEnrolled() {
+  try {
+    await alone(async () => {
+      const device = await kept.device("member");
+      if (device?.isUnsettled) {
+        await kept.keepDevice("member", { ...device, isUnsettled: false });
+      }
+    });
+  } catch {
+  }
+}
+async function forgetMember() {
+  try {
+    await alone(async () => {
+      const [session, member] = [await kept.session(), await kept.device("member")];
+      if (session?.owner === "administrator" && member?.isUnsettled) {
+        await kept.forgetDevice("member");
+      }
+    });
+  } catch {
   }
 }
 async function keepsAnything() {
@@ -909,16 +979,16 @@ async function keepsAnything() {
     return unkept(error);
   }
 }
-async function proofFor({ token, nonce }) {
-  const { id, key } = await kept.device();
+async function proofFor(owner, { token, nonce }) {
+  const { id, key } = await kept.device(owner);
   return { device: id, token, signature: await signatureOf(key, openingBytes(id, bytesFromBase64Url(nonce))) };
 }
-function openSession(login, idOf) {
+function openSession(login, idOf, owner) {
   return alone(async () => {
     const result = await login();
     const id = idOf(result);
     if (id !== null) {
-      await kept.keepSession({ id, counter: 0n });
+      await kept.keepSession({ id, counter: 0n, owner });
     }
     return result;
   });
@@ -929,8 +999,8 @@ async function newDevice(context) {
   return {
     key: base64UrlFromBytes(key),
     proof: await signatureOf(privateKey, possessionBytes(context, key)),
-    keep: async (id) => {
-      await kept.keepDevice({ id, key: privateKey });
+    keep: async (owner, device) => {
+      await kept.keepDevice(owner, { ...device, key: privateKey });
       void navigator.storage.persist();
     }
   };
@@ -1014,6 +1084,29 @@ async function change(route, body, isAnswer, callId = newCallId()) {
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
+async function changeSession({ method, path }, body, isAnswer, owner, keep) {
+  const call = { call_id: newCallId(), body };
+  const limit = () => within(never, ANSWER_MS);
+  try {
+    return await inTurn(async (turn) => {
+      const unkept2 = await keep();
+      if (unkept2 !== null) {
+        return unkept2;
+      }
+      const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind === "answered") {
+        await turn.open(outcome.answer.session, owner);
+      }
+      return outcome;
+    });
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
 async function sendInTurn(turn, method, path, json, limit) {
   const send = (signature) => sendOnce(method, path, json, signature, limit());
   let mayRepeat = json === null;
@@ -1094,15 +1187,37 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && (value["setup"] === void 0 || isSetupStep(value["setup"]));
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"]));
 }
+function isAccount(value) {
+  if (!hasFields(value)) {
+    return false;
+  }
+  return value["kind"] === "administrator" || value["kind"] === "member" && isMemberAccount(value["value"]);
+}
+function isMemberAccount(value) {
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && (value["unlocked_minutes"] === void 0 || typeof value["unlocked_minutes"] === "number");
+}
+var ENROLLMENT_KINDS = {
+  passphrase: null,
+  recovery_secret: null,
+  destination: null
+};
+function isEnrollmentStep(value) {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(ENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  return value["kind"] !== "destination" || hasFields(value["value"]) && isOptionalServer(value["value"]["server"]);
+}
+var isOptionalServer = (value) => value === void 0 || hasFields(value) && typeof value["host"] === "string" && typeof value["port"] === "number";
 var STEP_KINDS = {
   server: null,
   signed_in: null,
   destination: null,
   backup_secret: null,
   destination_again: null,
-  first_member: null
+  first_member: null,
+  other_household: null
 };
 function isSetupStep(value) {
   if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(STEP_KINDS, value["kind"])) {
@@ -1143,7 +1258,7 @@ function isRecoveryStep(value) {
   return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 function isNewPasskey(value) {
-  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
+  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && ["string", "undefined"].includes(typeof value["name"]) && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
   );
 }
@@ -1171,6 +1286,10 @@ function isNamedDestinations(value) {
 function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
+}
+function isClockStatus(value) {
+  const isOne = (suspended) => hasFields(suspended) && typeof suspended["suspension"] === "string" && typeof suspended["last_doubt"] === "string" && typeof suspended["cause"] === "string" && ["undefined", "string"].includes(typeof suspended["before"]) && typeof suspended["after"] === "string" && typeof suspended["is_measured"] === "boolean" && typeof suspended["is_own"] === "boolean" && typeof suspended["may_acknowledge"] === "boolean" && Array.isArray(suspended["delays"]);
+  return hasFields(value) && typeof value["now"] === "string" && (value["suspended"] === void 0 || isOne(value["suspended"]));
 }
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
@@ -1383,6 +1502,139 @@ function pause(time, signal) {
   });
 }
 
+// src/api/cbor.ts
+var MAX_DEPTH = 32;
+function decodeCbor(bytes) {
+  let next = 0;
+  const taken = (count) => {
+    const from = next;
+    if (count > bytes.length - from) {
+      throw new RangeError("the bytes end too early");
+    }
+    next = from + count;
+    return bytes.slice(from, next);
+  };
+  const numberOf = (short) => {
+    if (short < 24) {
+      return BigInt(short);
+    }
+    if (short > 27) {
+      throw new RangeError("a length that is not said");
+    }
+    const width = 2 ** (short - 24);
+    let whole = 0n;
+    for (const byte of taken(width)) {
+      whole = whole * 256n + BigInt(byte);
+    }
+    if (whole < (width === 1 ? 24n : 2n ** BigInt(4 * width))) {
+      throw new RangeError("a number in more bytes than it needs");
+    }
+    return whole;
+  };
+  const valueWithin = (depth) => {
+    const [first = 0] = taken(1);
+    const kind = first >> 5;
+    if (kind === 7) {
+      return simpleOf(first);
+    }
+    const whole = numberOf(first & 31);
+    switch (kind) {
+      case 0:
+        return whole;
+      case 1:
+        if (whole >= 2n ** 63n) {
+          throw new RangeError("an integer below the least one");
+        }
+        return -1n - whole;
+      case 2:
+        return taken(Number(whole));
+      case 3:
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(taken(Number(whole)));
+      case 4:
+        return itemsWithin(depth, Number(whole));
+      case 5:
+        return fieldsWithin(depth, Number(whole));
+      default:
+        throw new RangeError("a tag");
+    }
+  };
+  const itemsWithin = (depth, count) => {
+    if (depth === 0) {
+      throw new RangeError("too deep");
+    }
+    const items = [];
+    for (let index = 0; index < count; index += 1) {
+      items.push(valueWithin(depth - 1));
+    }
+    return items;
+  };
+  const fieldsWithin = (depth, count) => {
+    if (depth === 0) {
+      throw new RangeError("too deep");
+    }
+    const fields = [];
+    let before = new Uint8Array();
+    for (let index = 0; index < count; index += 1) {
+      const from = next;
+      const key = valueWithin(depth - 1);
+      if (typeof key !== "string") {
+        throw new RangeError("a key that is no text");
+      }
+      const encoded = bytes.slice(from, next);
+      if (!isBefore(before, encoded)) {
+        throw new RangeError("keys out of their order");
+      }
+      before = encoded;
+      fields.push([key, valueWithin(depth - 1)]);
+    }
+    return new Map(fields);
+  };
+  const value = valueWithin(MAX_DEPTH);
+  if (next !== bytes.length) {
+    throw new RangeError("bytes after the value");
+  }
+  return value;
+}
+function simpleOf(first) {
+  switch (first) {
+    case 244:
+      return false;
+    case 245:
+      return true;
+    case 246:
+      return null;
+    default:
+      throw new RangeError("a value that no record has");
+  }
+}
+function isBefore(one, other) {
+  for (const [index, byte] of one.entries()) {
+    const beside = other.at(index);
+    if (byte !== beside) {
+      return beside !== void 0 && byte < beside;
+    }
+  }
+  return one.length < other.length;
+}
+function fieldsOf(record, keys) {
+  if (!(record instanceof Map) || record.size !== keys.length || keys.some((key) => !record.has(key))) {
+    throw new RangeError("not the fields of this record");
+  }
+  return (key) => record.get(key);
+}
+function textOf(value) {
+  if (typeof value !== "string") {
+    throw new RangeError("not a text");
+  }
+  return { foreign: value };
+}
+function bytesOf(value) {
+  if (!(value instanceof Uint8Array)) {
+    throw new RangeError("not bytes");
+  }
+  return value;
+}
+
 // src/component.ts
 var Component = class extends i4 {
   relabel = new MutationObserver(() => {
@@ -1399,61 +1651,19 @@ var Component = class extends i4 {
   }
 };
 
-// src/controls.ts
-var controls = i`
-  /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
-     begins with a capital, so titles and buttons are sized to hold theirs. */
-  h1,
-  p,
-  button {
-    overflow-wrap: anywhere;
+// src/asked.ts
+function readingOf(asked, actionName, understand) {
+  const given = { ...asked };
+  try {
+    const field = fieldsOf(decodeCbor(bytesFromBase64Url(given.request)), ["id", "member", "action", "parameters"]);
+    if (textOf(field("action")).foreign !== actionName) {
+      return null;
+    }
+    return { given, what: understand(decodeCbor(bytesOf(field("parameters")))) };
+  } catch {
+    return null;
   }
-  h1 {
-    margin: 0 0 0.75rem;
-    font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
-    line-height: 1.2;
-    text-wrap: balance;
-  }
-  p {
-    margin: 0 0 0.75rem;
-    hyphens: auto;
-  }
-  /* It is as short as a title, and read as one. */
-  label {
-    hyphens: manual;
-  }
-  .quiet {
-    color: var(--quiet);
-  }
-  button {
-    min-height: 2.75rem;
-    margin-top: 0.75rem;
-    padding: 0.5rem min(1.25rem, 6vw);
-    border: 1px solid transparent;
-    border-radius: 0.375rem;
-    background: var(--accent);
-    color: var(--on-accent);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button:hover {
-    background: var(--accent-hover);
-  }
-  /* What a member can do instead of what the page is there for. */
-  button.other {
-    border-color: var(--quiet);
-    background: transparent;
-    color: var(--ink);
-  }
-  h1:focus {
-    outline: none;
-  }
-  button:focus-visible {
-    outline: 0.1875rem solid var(--focus);
-    outline-offset: 0.1875rem;
-  }
-`;
+}
 
 // src/language.ts
 var languages = ["en", "fr"];
@@ -1591,7 +1801,7 @@ var en = {
   "setup.secret.trying": "One moment. This can take a few seconds.",
   "setup.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a backup secret again, the one on your paper is good for nothing: start again with a new one.",
   "setup.finished": "Vilicus is set up",
-  "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next come the members of the household. This version cannot add them yet.",
+  "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next comes the first member of the household.",
   "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
   "recovery.title": "Come back as the administrator",
   "recovery.explanation": "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
@@ -1616,7 +1826,6 @@ var en = {
   "recovery.passkey": "Create your new passkey",
   "recovery.passkey.former": "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told. A device that still has a former one may offer you both: take the newer, and delete the older.",
   "recovery.passkey.browser": "Use the browser you will administer Vilicus with, and no private window.",
-  "recovery.passkey.member": "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation": "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
   "recovery.server.explanation": "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
   "check.title": "Check your passkey",
@@ -1716,6 +1925,84 @@ var en = {
       other: "This page tries again by itself after {seconds:number} seconds."
     }
   },
+  "passkey.name.administration": "Administration ({host:text})",
+  "passkey.name.member": "Member - {name:text} ({host:text})",
+  "passkey.of_administration": "The passkey you chose is the one for the administration. Yours as a member begins with “Member”. Try again with that one.",
+  "passkey.of_member": "The passkey you chose is yours as a member. The one for the administration begins with “Administration”. Try again with that one.",
+  "sign_in.two": "You have two passkeys here. The one that begins with “Member” and your name is yours in the household. The one that begins with “Administration” only administers Vilicus.",
+  "action.administer": "Administer Vilicus",
+  "member.unlocked": "This version of Vilicus has nothing more to show yet.",
+  "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
+  "member.locked": "Your data is locked. It is all there, but this version of Vilicus cannot unlock it again yet: a later one asks for your passphrase here.",
+  "setup.other_household": "The files on the server do not belong together",
+  "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
+  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "enroll.start": "Add the first member",
+  "enroll.not_now": "Not now",
+  "enroll.begin": "Add the first member",
+  "enroll.begin.explanation": "So far there is an account that administers Vilicus, and nobody who lives with it. If you are both, make an account for yourself now, in this browser.",
+  "enroll.name": "The name the others will know you by",
+  "enroll.name.hint": "It need not be your real name. Whoever has the server can read it.",
+  "enroll.language": "Your language",
+  "enroll.language.french": "Français",
+  "enroll.language.english": "English",
+  "enroll.before": "Before you go on",
+  "enroll.before.time": "It takes about ten minutes. Have pen, paper, your phone and a dictionary ready.",
+  "enroll.before.ends": {
+    by: "idle",
+    cases: {
+      one: "It ends by itself after {idle:number} minute without a step, and after {whole:number} minutes in all. Then nothing is kept, and you start again.",
+      other: "It ends by itself after {idle:number} minutes without a step, and after {whole:number} minutes in all. Then nothing is kept, and you start again."
+    }
+  },
+  "enroll.before.two": "You make a second passkey. It begins with “Member” and this name, the one you have begins with “Administration”.",
+  "enroll.before.administration": "The session of the administration ends. You can open it again from the sign-in page.",
+  "enroll.ask": "Go on",
+  "enroll.confirm.name": "This is the first member of the household:",
+  "enroll.confirm.language": "They read Vilicus in this language: {language:text}.",
+  "enroll.confirm.for_good": "Once this is finished, there is a household, and that cannot be undone.",
+  "enroll.confirm.which": "That is why Vilicus asks for your passkey again: take the one that begins with “Administration”. The new member’s comes right after it.",
+  "enroll.confirm.back": "Change the name or the language",
+  "enroll.confirmed": "Now the passkey of the new member",
+  "enroll.confirmed.explanation": "You confirmed as the administrator. The passkey your browser makes next is a new one: it begins with “Member” and their name, and signs them in.",
+  "enroll.make": "Create this member’s passkey",
+  "enroll.leave": "Stop adding this member",
+  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again from the administration, and delete the new passkey from your device.",
+  "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
+  "enroll.passphrase": "Choose your passphrase",
+  "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
+  "enroll.passphrase.method": "Let chance choose: open a dictionary five times without looking and take a word each time. What you think up yourself is easier to guess than it seems.",
+  "enroll.passphrase.own": "Take one that you use nowhere else.",
+  "enroll.passphrase.browser": "If the browser offers to remember it, say no: it would lie beside your passkey.",
+  "enroll.passphrase.nobody": "Nobody can give it back to you, not even whoever administers Vilicus.",
+  "enroll.passphrase.field": "Passphrase",
+  "enroll.passphrase.again": "The same again",
+  "enroll.passphrase.differ": "The two are not the same. Look at what you typed.",
+  "enroll.passphrase.see": "Show what I type",
+  "enroll.passphrase.hide": "Hide what I type",
+  "enroll.passphrase.give": "Use this passphrase",
+  "enroll.secret": "Write down your recovery secret",
+  "enroll.secret.explanation": "It opens your data if you forget your passphrase. If you lose both, your data is lost for good.",
+  "enroll.papers.new": "This paper",
+  "enroll.papers.new.head": "At the top, write:",
+  "enroll.papers.new.title": "Vilicus - recovery - {name:text}",
+  "enroll.papers.new.opens": "It is yours alone. Whoever has it can open your data and that of the household: show it to nobody, not even to whoever administers Vilicus.",
+  "enroll.papers.new.place": "Keep it at home, where you keep your own papers, and never with the backup secret.",
+  "enroll.papers.before": "The papers from the setup",
+  "enroll.papers.before.explanation": "If you set Vilicus up, you have two others. Look at the first letter of the code, and write at the top what is missing:",
+  "enroll.papers.backup.title": "Vilicus - backups",
+  "enroll.papers.backup": "begins with K. It opens the backups if the server is lost. It belongs outside your home.",
+  "enroll.papers.admin.title": "Vilicus - administration",
+  "enroll.papers.admin": "begins with A. It gives the administration back, and opens nobody’s data. Keep it at home, but not beside the server.",
+  "enroll.secret.show": "Show my recovery secret",
+  "enroll.secret.once": "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, Vilicus makes another secret, and this one is good for nothing.",
+  "enroll.secret.type": "Type these groups from the paper that begins with R",
+  "enroll.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a recovery secret again, the one on your paper is good for nothing: start again with a new one.",
+  "enroll.destination": "Choose where Vilicus alerts you",
+  "enroll.destination.explanation": "This is the last step. Vilicus alerts you there as a member, for example when somebody adds a passkey to your account. It stays apart from the alerts of the administration.",
+  "alerts.server.offered": "The server that the administration uses",
+  "alerts.server.offered.explanation": "It is {host:text}. You subscribe to a topic of your own there.",
+  "alerts.home.by_administrator": "Vilicus reaches only servers that the administration has named. If yours is not among them, take another one.",
   "session.signed_out": "You are not signed in",
   "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
   "session.signed_in": "You are signed in",
@@ -1743,6 +2030,8 @@ var en = {
   "device.no_storage.explanation": "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
   "device.busy": "Vilicus is waiting for another tab",
   "device.busy.explanation": "Another tab of Vilicus in this browser is still waiting for an answer. Close the tabs you do not need, then try again.",
+  "device.other_session": "Another tab went on",
+  "device.other_session.explanation": "Vilicus was used in another tab of this browser meanwhile. Nothing was changed from here. Go on in that tab, or reload this page.",
   "device.too_old": "This browser is too old for Vilicus",
   "device.too_old.explanation": "Update this browser, or use another one that is paired with Vilicus.",
   "sign_in.failed": "Signing in did not work",
@@ -1782,6 +2071,55 @@ var en = {
   "private.confirm.remove": "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
   "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "clock.title": "The clock of the server has to be checked",
+  "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
+  "clock.cause.clock_jump.ahead": "The clock of the server jumped ahead. The server may have slept in between, or its clock may have been set, by itself or by hand.",
+  "clock.cause.clock_behind": "When Vilicus started, the clock of the server was behind the time it had last seen.",
+  "clock.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "clock.before": "Before, it showed {when:instant}.",
+  "clock.before.last": "Before, Vilicus last saw it show {when:instant}.",
+  "clock.after": "Then it showed {when:instant}.",
+  "clock.restored": "It has been put back since, within a minute.",
+  "clock.not_measured": "How far it moved is not known: Vilicus did not run all of that time.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "That is about {minutes:number} minute.",
+      other: "That is about {minutes:number} minutes."
+    }
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "That is about {hours:number} hour.",
+      other: "That is about {hours:number} hours."
+    }
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "That is about {days:number} day.",
+      other: "That is about {days:number} days."
+    }
+  },
+  "clock.held": "Until an adult has looked at it, these do not go on:",
+  "clock.held.none": "No delay waits for it now. One that begins would not end until an adult has looked at the clock.",
+  "clock.held.adult_veto": "The time in which the adults can refuse another adult",
+  "clock.held.recovery_wait": "The wait before an account is recovered",
+  "clock.held.other": "Another delay that protects the household",
+  "clock.own": "One of them is for something that you asked for. Every adult will be told that it was you who checked the clock.",
+  "clock.now": "The server now has {when:instant}.",
+  "clock.here": "This device has {when:instant}.",
+  "clock.differ": "The two are more than a minute apart, so one of them is wrong. Do not confirm before you know which.",
+  "clock.compare": "Compare the time of the server with a watch or a phone that is right. If it is wrong, have the person who looks after the server set it first.",
+  "clock.check": "The time of the server is right",
+  "clock.not_yours": "You cannot confirm this yourself. Show it to another adult, or to the person who looks after the server.",
+  "clock.not_yours.admin": "You cannot confirm this here. Ask an adult of the household to do it on their own device. Or do it at the server, once its clock is right, with this command:",
+  "clock.command": "sudo vilicus clock acknowledge",
+  "clock.confirm": "When you were asked, the clock of the server showed {when:instant}. You confirm that this was right.",
+  "clock.confirm.goes_on": "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
+  "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
+  "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
   "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
@@ -1881,6 +2219,7 @@ var en = {
   "error.request.refused": "Vilicus did not recognise this browser. Sign in again: that also ends the session it had, if somebody copied it.",
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
+  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
   "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
@@ -1906,13 +2245,17 @@ var en = {
   "error.private_destination.range": "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
+  "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
+  "error.clock.moved_again": "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",
+  "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url": "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
-  "error.passphrase.too_short": "This passphrase is too short. Let chance choose: five words drawn from a list, or 16 characters.",
-  "error.passphrase.too_guessable": "This passphrase is too easy to guess. Let chance choose: five words drawn from a list, or 16 characters."
+  "error.passphrase.too_short": "This passphrase is too short. Let chance choose: five words from a dictionary that you open without looking, or 16 characters.",
+  "error.passphrase.too_guessable": "This passphrase is too easy to guess. Let chance choose: five words from a dictionary that you open without looking, or 16 characters."
 };
 
 // src/text/fr.ts
@@ -2041,7 +2384,7 @@ var fr = {
   "setup.secret.trying": "Un instant. Cela peut prendre quelques secondes.",
   "setup.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
   "setup.finished": "Vilicus est prêt",
-  "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
+  "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
   "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
   "recovery.title": "Revenir comme administrateur",
   "recovery.explanation": "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
@@ -2066,7 +2409,6 @@ var fr = {
   "recovery.passkey": "Crée ta nouvelle clé d’accès",
   "recovery.passkey.former": "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux : prends la plus récente, et supprime l’ancienne.",
   "recovery.passkey.browser": "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
-  "recovery.passkey.member": "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre : celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation": "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
   "recovery.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
   "check.title": "Vérifie ta clé d’accès",
@@ -2167,6 +2509,85 @@ var fr = {
       other: "Nouvel essai automatique après {seconds:number} secondes."
     }
   },
+  "passkey.name.administration": "Administration ({host:text})",
+  "passkey.name.member": "Membre - {name:text} ({host:text})",
+  "passkey.of_administration": "La clé d’accès que tu as choisie est celle de l’administration. La tienne, comme membre, commence par « Membre ». Réessaie avec elle.",
+  "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par « Administration ». Réessaie avec elle.",
+  "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par « Membre » et ton nom est la tienne dans le foyer. Celle qui commence par « Administration » ne sert qu’à administrer Vilicus.",
+  "action.administer": "Administrer Vilicus",
+  "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
+  "member.locked": "Tes données sont verrouillées. Rien n’est perdu, mais cette version de Vilicus ne sait pas encore les déverrouiller à nouveau : une prochaine te demandera ta phrase secrète ici.",
+  "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
+  "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
+  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, le membre existe : connecte-toi avec l’autre bouton.",
+  "enroll.start": "Ajouter le premier membre",
+  "enroll.not_now": "Pas maintenant",
+  "enroll.begin": "Ajoute le premier membre",
+  "enroll.begin.explanation": "Pour l’instant, un compte administre Vilicus, et personne du foyer n’en a un. Si tu es les deux, crée maintenant ton propre compte, dans ce navigateur.",
+  "enroll.name": "Le nom sous lequel les autres te connaîtront",
+  "enroll.name.hint": "Pas besoin que ce soit ton vrai nom. Qui a le serveur peut le lire.",
+  "enroll.language": "Ta langue",
+  "enroll.language.french": "Français",
+  "enroll.language.english": "English",
+  "enroll.before": "Avant de continuer",
+  "enroll.before.time": "Il faut une dizaine de minutes. Prépare un stylo, du papier, ton téléphone et un dictionnaire.",
+  "enroll.before.ends": {
+    by: "idle",
+    cases: {
+      one: "L’ajout s’arrête de lui-même après {idle:number} minute sans étape, et après {whole:number} minutes en tout. Rien n’est alors gardé, et tu recommences.",
+      many: "L’ajout s’arrête de lui-même après {idle:number} de minutes sans étape, et après {whole:number} minutes en tout. Rien n’est alors gardé, et tu recommences.",
+      other: "L’ajout s’arrête de lui-même après {idle:number} minutes sans étape, et après {whole:number} minutes en tout. Rien n’est alors gardé, et tu recommences."
+    }
+  },
+  "enroll.before.two": "Tu crées une deuxième clé d’accès. Elle commence par « Membre » et ce nom, celle que tu as déjà commence par « Administration ».",
+  "enroll.before.administration": "La session de l’administration se ferme. Tu peux la rouvrir depuis la page de connexion.",
+  "enroll.ask": "Continuer",
+  "enroll.confirm.name": "Voici le premier membre du foyer :",
+  "enroll.confirm.language": "Vilicus lui parle dans cette langue : {language:text}.",
+  "enroll.confirm.for_good": "Une fois que c’est terminé, il y a un foyer, et on ne peut pas revenir en arrière.",
+  "enroll.confirm.which": "C’est pourquoi Vilicus te redemande ta clé d’accès : prends celle qui commence par « Administration ». Celle du nouveau membre vient juste après.",
+  "enroll.confirm.back": "Changer le nom ou la langue",
+  "enroll.confirmed": "Maintenant, la clé d’accès du nouveau membre",
+  "enroll.confirmed.explanation": "Tu as confirmé pour l’administration. La clé d’accès que ton navigateur crée ensuite est nouvelle : elle commence par « Membre » et son nom, et sert à le connecter.",
+  "enroll.make": "Créer la clé d’accès de ce membre",
+  "enroll.leave": "Ne plus ajouter ce membre",
+  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence depuis l’administration, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
+  "enroll.passphrase": "Choisis ta phrase secrète",
+  "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
+  "enroll.passphrase.method": "Laisse le hasard choisir : ouvre un dictionnaire cinq fois sans regarder et prends un mot à chaque fois. Ce qu’on invente soi-même est plus facile à deviner qu’il n’y paraît.",
+  "enroll.passphrase.own": "Prends-en une que tu n’utilises nulle part ailleurs.",
+  "enroll.passphrase.browser": "Si le navigateur propose de la retenir, refuse : elle serait rangée à côté de ta clé d’accès.",
+  "enroll.passphrase.nobody": "Personne ne peut te la redonner, pas même qui administre Vilicus.",
+  "enroll.passphrase.field": "Phrase secrète",
+  "enroll.passphrase.again": "La même, encore une fois",
+  "enroll.passphrase.differ": "Les deux ne sont pas identiques. Relis ce que tu as tapé.",
+  "enroll.passphrase.see": "Montrer ce que je tape",
+  "enroll.passphrase.hide": "Cacher ce que je tape",
+  "enroll.passphrase.give": "Prendre cette phrase secrète",
+  "enroll.secret": "Note ton secret de secours",
+  "enroll.secret.explanation": "Il ouvre tes données si tu oublies ta phrase secrète. Sans l’un ni l’autre, tes données sont perdues pour de bon.",
+  "enroll.papers.new": "Ce papier",
+  "enroll.papers.new.head": "En haut, écris :",
+  "enroll.papers.new.title": "Vilicus - secours - {name:text}",
+  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et celles du foyer : ne le montre à personne, pas même à qui administre Vilicus.",
+  "enroll.papers.new.place": "Garde-le à la maison, avec tes papiers à toi, et jamais avec le secret de sauvegarde.",
+  "enroll.papers.before": "Les papiers de la configuration",
+  "enroll.papers.before.explanation": "Si c’est toi qui as configuré Vilicus, tu en as deux autres. Regarde la première lettre du code, et écris en haut ce qui manque :",
+  "enroll.papers.backup.title": "Vilicus - sauvegardes",
+  "enroll.papers.backup": "commence par K. Il ouvre les sauvegardes si le serveur est perdu. Sa place est hors de chez toi.",
+  "enroll.papers.admin.title": "Vilicus - administration",
+  "enroll.papers.admin": "commence par A. Il rend l’administration, et n’ouvre les données de personne. Garde-le chez toi, mais pas à côté du serveur.",
+  "enroll.secret.show": "Montrer mon secret de secours",
+  "enroll.secret.once": "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, Vilicus fait un autre secret, et celui-ci ne sert plus à rien.",
+  "enroll.secret.type": "Tape ces groupes depuis le papier qui commence par R",
+  "enroll.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose à nouveau de montrer un secret de secours, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
+  "enroll.destination": "Choisis où Vilicus t’alerte",
+  "enroll.destination.explanation": "C’est la dernière étape. Vilicus t’y alerte comme membre, par exemple quand quelqu’un ajoute une clé d’accès à ton compte. Ces alertes sont à part de celles de l’administration.",
+  "alerts.server.offered": "Le serveur de l’administration",
+  "alerts.server.offered.explanation": "C’est {host:text}. Tu t’y abonnes à un sujet à toi.",
+  "alerts.home.by_administrator": "Vilicus ne joint que les serveurs nommés par l’administration. Si le tien n’en est pas, prends-en un autre.",
   "session.signed_out": "Aucune session ouverte",
   "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
   "session.signed_in": "Ta session est ouverte",
@@ -2196,6 +2617,8 @@ var fr = {
   "device.no_storage.explanation": "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
   "device.busy": "Vilicus attend un autre onglet",
   "device.busy.explanation": "Un autre onglet de Vilicus attend encore une réponse dans ce navigateur. Ferme les onglets dont tu n’as pas besoin, puis réessaie.",
+  "device.other_session": "Un autre onglet a continué",
+  "device.other_session.explanation": "Entre-temps, Vilicus a servi dans un autre onglet de ce navigateur. Rien n’a été changé d’ici. Continue dans cet onglet, ou recharge cette page.",
   "device.too_old": "Ce navigateur est trop ancien pour Vilicus",
   "device.too_old.explanation": "Mets ce navigateur à jour, ou utilises-en un autre qui est associé à Vilicus.",
   "sign_in.failed": "La connexion n’a pas abouti",
@@ -2235,6 +2658,58 @@ var fr = {
   "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
   "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
   "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
+  "clock.title": "L’horloge du serveur est à vérifier",
+  "clock.cause.clock_jump": "L’horloge du serveur a fait un saut. Elle a pu être réglée, toute seule ou à la main.",
+  "clock.cause.clock_jump.ahead": "L’horloge du serveur a fait un saut en avant. Le serveur a pu être en veille entre-temps, ou son horloge a pu être réglée, toute seule ou à la main.",
+  "clock.cause.clock_behind": "Au démarrage de Vilicus, l’horloge du serveur était en retard sur la dernière heure qu’il avait vue.",
+  "clock.cause.delay_disagreement": "L’horloge du serveur et le temps compté par Vilicus ne concordent pas.",
+  "clock.before": "Avant, elle indiquait le {when:instant}.",
+  "clock.before.last": "Avant, Vilicus l’avait vue indiquer le {when:instant} pour la dernière fois.",
+  "clock.after": "Ensuite, elle indiquait le {when:instant}.",
+  "clock.restored": "Elle a été remise depuis, à une minute près.",
+  "clock.not_measured": "On ne sait pas de combien elle a bougé : Vilicus n’a pas tourné pendant tout ce temps.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "Cela fait environ {minutes:number} minute.",
+      many: "Cela fait environ {minutes:number} de minutes.",
+      other: "Cela fait environ {minutes:number} minutes."
+    }
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "Cela fait environ {hours:number} heure.",
+      many: "Cela fait environ {hours:number} d’heures.",
+      other: "Cela fait environ {hours:number} heures."
+    }
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "Cela fait environ {days:number} jour.",
+      many: "Cela fait environ {days:number} de jours.",
+      other: "Cela fait environ {days:number} jours."
+    }
+  },
+  "clock.held": "Tant qu’un adulte n’a pas regardé, ceci est en pause :",
+  "clock.held.none": "Aucun délai n’attend pour l’instant. Un délai qui commencerait ne se terminerait pas avant qu’un adulte ait regardé l’horloge.",
+  "clock.held.adult_veto": "Le délai pendant lequel les adultes peuvent refuser un autre adulte",
+  "clock.held.recovery_wait": "L’attente avant la récupération d’un compte",
+  "clock.held.other": "Un autre délai qui protège le foyer",
+  "clock.own": "L’un d’eux concerne une chose que tu as demandée. Chaque adulte saura que c’est toi qui as vérifié l’horloge.",
+  "clock.now": "Le serveur indique maintenant le {when:instant}.",
+  "clock.here": "Cet appareil indique le {when:instant}.",
+  "clock.differ": "Il y a plus d’une minute d’écart : l’une des deux heures est fausse. Ne confirme pas avant de savoir laquelle.",
+  "clock.compare": "Compare l’heure du serveur avec une montre ou un téléphone à l’heure. Si elle est fausse, fais-la d’abord régler par la personne qui s’occupe du serveur.",
+  "clock.check": "L’heure du serveur est juste",
+  "clock.not_yours": "Tu ne peux pas le confirmer toi-même. Montre-le à un autre adulte, ou à la personne qui s’occupe du serveur.",
+  "clock.not_yours.admin": "Tu ne peux pas le confirmer ici. Demande à un adulte du foyer de le faire sur son propre appareil. Ou fais-le sur le serveur, une fois son horloge à l’heure, avec cette commande :",
+  "clock.command": "sudo vilicus clock acknowledge",
+  "clock.confirm": "Au moment de la demande, l’horloge du serveur indiquait le {when:instant}. Tu confirmes que c’était juste.",
+  "clock.confirm.goes_on": "Les délais reprennent alors. Aucun ne raccourcit : chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
+  "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
+  "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
   "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
@@ -2334,6 +2809,7 @@ var fr = {
   "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi : cela met aussi fin à la session qu’il avait, si quelqu’un l’a copiée.",
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
+  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40 caractères.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
   "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
@@ -2359,13 +2835,17 @@ var fr = {
   "error.private_destination.range": "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
+  "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
+  "error.clock.moved_again": "L’horloge a encore bougé, ou Vilicus a redémarré. Regarde l’heure à nouveau, puis confirme.",
+  "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url": "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
-  "error.passphrase.too_short": "Ta phrase secrète est trop courte. Laisse le hasard choisir : cinq mots tirés d’une liste, ou 16 caractères.",
-  "error.passphrase.too_guessable": "Ta phrase secrète est trop facile à deviner. Laisse le hasard choisir : cinq mots tirés d’une liste, ou 16 caractères."
+  "error.passphrase.too_short": "Ta phrase secrète est trop courte. Laisse le hasard choisir : cinq mots d’un dictionnaire ouvert sans regarder, ou 16 caractères.",
+  "error.passphrase.too_guessable": "Ta phrase secrète est trop facile à deviner. Laisse le hasard choisir : cinq mots d’un dictionnaire ouvert sans regarder, ou 16 caractères."
 };
 
 // src/text.ts
@@ -2422,15 +2902,759 @@ function unsignedTextKey({ why }) {
       return "device.no_storage.explanation";
     case "no_session":
       return "error.session.ended";
+    case "other_session":
+      return "device.other_session.explanation";
     case "busy":
       return "device.busy.explanation";
     case "too_old":
       return "device.too_old.explanation";
   }
 }
+var otherAccountKey = ({ given }) => given === "member" ? "passkey.of_member" : "passkey.of_administration";
 function isErrorKey(key) {
   return key.startsWith("error.") && Object.hasOwn(en, key);
 }
+
+// src/confirmation.ts
+var waiting = {
+  title: "confirm.waiting",
+  explanation: "confirm.waiting.explanation",
+  isOpen: true
+};
+var unreadable = {
+  title: "confirm.unreadable",
+  explanation: "confirm.unreadable.explanation",
+  isOpen: false
+};
+function confirmationView(outcome) {
+  switch (outcome.kind) {
+    case "answered":
+      return { title: "confirm.done", explanation: "confirm.done.explanation", isOpen: false };
+    case "refused": {
+      const explanation = errorTextKey(outcome.error);
+      switch (outcome.error.retry_class) {
+        case "retryable":
+          return { title: "confirm.not_done", explanation, isOpen: true };
+        case "not_retryable":
+          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
+        default:
+          return { title: "confirm.in_doubt", explanation, isOpen: false };
+      }
+    }
+    case "no_answer":
+      return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
+    case "unsigned":
+      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
+    case "other_account":
+      return { title: "confirm.not_done", explanation: otherAccountKey(outcome), isOpen: true };
+    case "not_given":
+      return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
+    case "other_address":
+      return { title: "confirm.not_done", explanation: "passkey.other_address", isOpen: false };
+    case "no_passkeys":
+      return { title: "confirm.not_done", explanation: "passkey.none", isOpen: false };
+  }
+}
+
+// src/controls.ts
+var controls = i`
+  /* A word may be longer than a small screen with large letters is wide. Not every browser hyphenates one that
+     begins with a capital, so titles and buttons are sized to hold theirs. */
+  h1,
+  p,
+  button {
+    overflow-wrap: anywhere;
+  }
+  h1 {
+    margin: 0 0 0.75rem;
+    font-size: min(14vw, clamp(1.625rem, 1.3rem + 1.6vw, 2.25rem));
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+  p {
+    margin: 0 0 0.75rem;
+    hyphens: auto;
+  }
+  /* It is as short as a title, and read as one. */
+  label {
+    hyphens: manual;
+  }
+  .quiet {
+    color: var(--quiet);
+  }
+  button {
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+    padding: 0.5rem min(1.25rem, 6vw);
+    border: 1px solid transparent;
+    border-radius: 0.375rem;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--accent-hover);
+  }
+  /* What a member can do instead of what the page is there for. */
+  button.other {
+    border-color: var(--quiet);
+    background: transparent;
+    color: var(--ink);
+  }
+  h1:focus {
+    outline: none;
+  }
+  button:focus-visible {
+    outline: 0.1875rem solid var(--focus);
+    outline-offset: 0.1875rem;
+  }
+`;
+
+// src/foreign.ts
+var APART = /(\p{RGI_Emoji})|[[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]--[\n]]/gv;
+function piecesOf(value) {
+  const pieces = [];
+  let plain = "";
+  let end = 0;
+  for (const found of value.matchAll(APART)) {
+    plain += value.slice(end, found.index);
+    end = found.index + found[0].length;
+    if (found[1] !== void 0) {
+      plain += found[1];
+      continue;
+    }
+    if (plain !== "") {
+      pieces.push({ shown: plain, isMark: false });
+      plain = "";
+    }
+    const code = found[0].codePointAt(0);
+    pieces.push({ shown: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`, isMark: true });
+  }
+  plain += value.slice(end);
+  return plain === "" ? pieces : [...pieces, { shown: plain, isMark: false }];
+}
+var ForeignText = class extends Component {
+  static properties = {
+    foreign: { attribute: false }
+  };
+  static styles = i`
+    /* What piles up on a letter ends with the block. */
+    :host {
+      display: block;
+      overflow: hidden;
+      margin: 0 0 0.75rem;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 0.375rem;
+      background: var(--surface);
+      /* A hyphen here would read as one of the text. */
+      hyphens: none;
+      overflow-wrap: anywhere;
+    }
+    bdi {
+      white-space: pre-wrap;
+    }
+    .mark {
+      margin-inline: 0.125rem;
+      padding-inline: 0.25rem;
+      border: 1px solid currentColor;
+      border-radius: 0.25rem;
+      color: var(--accent-text);
+      font-size: 0.8125em;
+      unicode-bidi: isolate;
+    }
+    .quiet {
+      color: var(--quiet);
+    }
+  `;
+  render() {
+    if (this.foreign === void 0) {
+      return A;
+    }
+    const { foreign } = this.foreign;
+    if (foreign === "") {
+      return b2`<span class="quiet">${text("text.empty")}</span>`;
+    }
+    return b2`<bdi>${piecesOf(foreign).map(
+      ({ shown, isMark }) => isMark ? b2`<span class="mark">${text("text.foreign", { words: shown })}</span>` : text("text.foreign", { words: shown })
+    )}</bdi>`;
+  }
+};
+customElements.define("vilicus-foreign-text", ForeignText);
+
+// src/passkey.ts
+async function assertionFor(asked, options = {}) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  try {
+    const credential = await navigator.credentials.get({
+      ...options,
+      publicKey: {
+        challenge: bytesFromBase64Url(asked.challenge),
+        rpId: asked.rp_id,
+        timeout: asked.timeout_seconds * 1e3,
+        userVerification: "required"
+      }
+    });
+    if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAssertionResponse) || credential.response.userHandle === null) {
+      return { kind: "not_given" };
+    }
+    const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
+    const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+    return {
+      kind: "given",
+      assertion: {
+        credential_id: encoded(credential.rawId),
+        client_data: encoded(clientDataJSON),
+        authenticator_data: encoded(authenticatorData),
+        signature: encoded(signature),
+        user_handle: encoded(userHandle)
+      }
+    };
+  } catch (error) {
+    const isOfAddress = error instanceof DOMException && error.name === "SecurityError";
+    return { kind: isOfAddress ? "other_address" : "not_given" };
+  }
+}
+var otherOf = (assertion, owner, devices) => {
+  const given = owner === "member" ? "administrator" : "member";
+  return assertion.user_handle === deviceOf(devices, given)?.userHandle ? { kind: "other_account", given } : null;
+};
+async function otherThanSession(assertion) {
+  const [session, own] = [await ownSession(), await ownDevices()];
+  return session !== null && own.kind === "read" ? otherOf(assertion, session.owner, own.devices) : null;
+}
+var deviceOf = ({ administrator, member }, owner) => owner === "member" ? member : administrator;
+async function signIn(owner) {
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  const device = deviceOf(own.devices, owner);
+  if (device === void 0) {
+    return { kind: "unsigned", why: "not_paired" };
+  }
+  const begun = await read(routes.loginChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  const other = otherOf(given.assertion, owner, own.devices);
+  if (other !== null) {
+    return other;
+  }
+  const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
+  if (nonce.kind !== "answered") {
+    return nonce;
+  }
+  const { token } = begun.answer;
+  try {
+    const login = { token, assertion: given.assertion, device: await proofFor(owner, nonce.answer) };
+    const opened2 = await openSession(
+      () => change(routes.login, login, isLoggedIn),
+      (outcome) => outcome.kind === "answered" ? outcome.answer.session : null,
+      owner
+    );
+    return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
+  } catch {
+    return { kind: "unsigned", why: "no_storage" };
+  }
+}
+async function checkPasskey() {
+  const own = await ownDevices();
+  if (own.kind === "read" && (own.devices.administrator ?? own.devices.member) !== void 0) {
+    return { kind: "known_browser" };
+  }
+  const begun = await read(routes.checkChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
+}
+var algorithms = { es256: -7, rs256: -257 };
+async function created(asked, label) {
+  try {
+    const credential = await navigator.credentials.create({
+      publicKey: {
+        challenge: bytesFromBase64Url(asked.challenge),
+        rp: { id: asked.rp_id, name: "Vilicus" },
+        user: {
+          id: bytesFromBase64Url(asked.user_handle),
+          name: label,
+          displayName: label
+        },
+        pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
+        timeout: asked.timeout_seconds * 1e3,
+        attestation: "none",
+        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
+      }
+    });
+    const isPasskey = credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
+    return isPasskey ? credential.response : { kind: "not_given" };
+  } catch (error) {
+    return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
+  }
+}
+async function makePasskey(owner, begin, nameIn) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  const refused = await keepsAnything();
+  if (refused !== null) {
+    return refused;
+  }
+  const begun = await begin();
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const { registration, device: id, user_handle: userHandle } = begun.answer;
+  const passkey = await created(begun.answer, nameIn(begun.answer));
+  if ("kind" in passkey) {
+    return passkey;
+  }
+  const device = await newDevice(bytesFromBase64Url(registration));
+  const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+  return {
+    kind: "made",
+    passkey: {
+      registration,
+      client_data: encoded(passkey.clientDataJSON),
+      attestation_object: encoded(passkey.attestationObject),
+      device_key: device.key,
+      device_proof: device.proof
+    },
+    keep: async () => {
+      try {
+        await device.keep(owner, { id, userHandle, isUnsettled: owner === "member" });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+var makeOfAdministration = (route) => makePasskey("administrator", () => read(route, isNewPasskey), ({ rp_id }) => text("passkey.name.administration", { host: rp_id }));
+async function makeAdministrator() {
+  const first = await makeOfAdministration(routes.beginAdministrator);
+  if (first.kind !== "made") {
+    return first;
+  }
+  return await first.keep() ? change(routes.makeAdministrator, first.passkey, isSetupEnd) : { kind: "unsigned", why: "no_storage" };
+}
+var isSettled = (outcome) => outcome.kind === "answered" || outcome.kind === "refused" && !/^(gateway|core)\./.test(outcome.error.code);
+async function comeBack(before) {
+  const next = before ?? await makeOfAdministration(routes.beginRecovery);
+  if (next.kind !== "made") {
+    return next;
+  }
+  const send = () => change(routes.recover, next.passkey, isRecoveryStep);
+  let stored = await send();
+  const isInDoubt2 = stored.kind === "no_answer" || stored.kind === "refused" && stored.error.retry_class === "unknown_outcome";
+  if (isInDoubt2) {
+    stored = await send();
+  }
+  if (isInDoubt2 || before !== null) {
+    if (stored.kind === "refused" && stored.error.code === "setup.session_ended") {
+      return { kind: "unsettled", made: next, why: "over" };
+    }
+    if (!isSettled(stored)) {
+      return { kind: "unsettled", made: next, why: "no_answer" };
+    }
+  }
+  return stored.kind === "answered" && !await next.keep() ? { kind: "unsigned", why: "no_storage" } : stored;
+}
+async function beginMember() {
+  let session = null;
+  const given = await makePasskey(
+    "member",
+    async () => {
+      const begun = await read(routes.beginMemberPasskey, isNewPasskey);
+      session = await ownSession();
+      return begun;
+    },
+    (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id })
+  );
+  if (given.kind !== "made") {
+    return given;
+  }
+  const keep = async () => {
+    const now = await ownSession();
+    if (now?.owner !== "administrator" || now.id !== session?.id) {
+      return { kind: "unsigned", why: "other_session" };
+    }
+    return await given.keep() ? null : { kind: "unsigned", why: "no_storage" };
+  };
+  const opened2 = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
+  return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
+}
+async function proveSession() {
+  const begun = await read(routes.proofChallenge, isLoginChallenge);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const given = await assertionFor(begun.answer);
+  if (given.kind !== "given") {
+    return given;
+  }
+  const other = await otherThanSession(given.assertion);
+  if (other !== null) {
+    return other;
+  }
+  const proof = { token: begun.answer.token, assertion: given.assertion };
+  const proven = await change(routes.prove, proof, isSessionState);
+  return proven.kind === "no_answer" ? read(routes.session, isSessionState) : proven;
+}
+async function confirmWithPasskey(asked, signal) {
+  const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
+  const given = await assertionFor(asked, { signal });
+  if (signal.aborted) {
+    return null;
+  }
+  if (given.kind !== "given") {
+    return given;
+  }
+  const other = await otherThanSession(given.assertion);
+  if (other !== null) {
+    return other;
+  }
+  const stepUp = {
+    request_id: asked.request_id,
+    request_hash: base64UrlFromBytes(new Uint8Array(hash)),
+    assertion: given.assertion
+  };
+  const callId = newCallId();
+  const first = await change(routes.stepUp, stepUp, isStepUpResult, callId);
+  if (first.kind !== "no_answer") {
+    return first;
+  }
+  const again = await change(routes.stepUp, stepUp, isStepUpResult, callId);
+  return again.kind === "answered" || again.kind === "refused" && saysWhatBecame(again.error.code) ? again : first;
+}
+var saysWhatBecame = (code) => code === "passkey.changed" || code.startsWith("step_up.") && code !== "step_up.unknown";
+
+// src/confirm.ts
+var Confirm = class extends Component {
+  static properties = {
+    asked: { attribute: false },
+    reading: { state: true },
+    shown: { state: true },
+    trying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+    `
+  ];
+  /** The prompt that `reading` is of. */
+  taken;
+  constructor() {
+    super();
+    this.reading = null;
+    this.shown = waiting;
+    this.trying = null;
+  }
+  willUpdate(changed) {
+    if (!changed.has("asked")) {
+      return;
+    }
+    if (this.trying === null) {
+      this.showAsked();
+    } else {
+      this.trying.abort();
+    }
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.trying?.abort();
+  }
+  /** Has what is asked now on the screen. */
+  showAsked = () => {
+    const { asked } = this;
+    this.taken = asked;
+    const isAsked = asked !== void 0;
+    this.reading = isAsked ? readingOf(asked, this.actionName, (parameters) => this.understand(parameters)) : null;
+    this.shown = isAsked && this.reading === null ? unreadable : waiting;
+  };
+  goOn = async () => {
+    this.showAsked();
+    await this.focusTitle();
+  };
+  /** Has a reader begin at the title. */
+  async focusTitle() {
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1")?.focus();
+  }
+  ask = async () => {
+    const { reading } = this;
+    if (reading === null || this.trying !== null) {
+      return;
+    }
+    const trying = new AbortController();
+    this.trying = trying;
+    const outcome = await confirmWithPasskey(reading.given, trying.signal);
+    this.trying = null;
+    if (outcome === null) {
+      this.showAsked();
+      return;
+    }
+    this.shown = confirmationView(outcome);
+    await this.focusTitle();
+    if (outcome.kind === "answered") {
+      this.dispatchEvent(new Event("confirmed"));
+    } else if (!this.shown.isOpen) {
+      this.dispatchEvent(new Event("over"));
+    }
+  };
+  render() {
+    const { title, explanation, isOpen } = this.shown;
+    return b2`
+      <div role="status">
+        <h1 tabindex="-1">${text(title)}</h1>
+        <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
+      </div>
+      ${this.reading === null ? A : this.describe(this.reading.what)}
+      ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
+      ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
+    `;
+  }
+};
+
+// src/clock-notice.ts
+var MINUTE_MS = 6e4;
+var HOUR_MS = 60 * MINUTE_MS;
+var DAY_MS = 24 * HOUR_MS;
+var ConfirmClock = class extends Confirm {
+  actionName = "clock.acknowledge_jump";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["suspension", "last_doubt", "now", "own_delay"]);
+    const [now, isOwn] = [field("now"), field("own_delay")];
+    if (typeof now !== "bigint" || typeof isOwn !== "boolean") {
+      throw new RangeError("no time");
+    }
+    return { now: new Date(Number(now)), isOwn };
+  }
+  describe({ now, isOwn }) {
+    return b2`<p>${text("clock.confirm", { when: now })}</p>
+      <p>${text("clock.confirm.goes_on")}</p>
+      ${isOwn ? b2`<p>${text("clock.confirm.own")}</p>` : A}
+      <p>${text("clock.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-clock", ConfirmClock);
+var TICK_MS = 5e3;
+function causeOf({ cause, before, after }) {
+  switch (cause) {
+    case "clock_jump":
+      return before !== void 0 && new Date(after) > new Date(before) ? "clock.cause.clock_jump.ahead" : "clock.cause.clock_jump";
+    case "clock_behind":
+      return "clock.cause.clock_behind";
+    case "delay_disagreement":
+      return "clock.cause.delay_disagreement";
+  }
+}
+function heldOf(kind) {
+  switch (kind) {
+    case "adult_veto":
+      return "clock.held.adult_veto";
+    case "recovery_wait":
+    case "recovery_cap":
+      return "clock.held.recovery_wait";
+    default:
+      return "clock.held.other";
+  }
+}
+var ClockNotice = class extends Component {
+  static properties = {
+    isAdmin: { attribute: false },
+    told: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      ul {
+        margin: 0 0 0.75rem;
+        padding-inline-start: 1.25rem;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  next;
+  constructor() {
+    super();
+    this.isAdmin = false;
+    this.told = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readIt();
+      }
+    });
+    void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    clearTimeout(this.next);
+    this.gone.abort();
+  }
+  /** A confirmation goes, finished or not, once another suspension came after the one that it is of. */
+  willUpdate() {
+    const suspended = this.told?.answer.suspended;
+    if (this.asked !== null && suspended !== void 0 && suspended.suspension !== this.asked.suspension) {
+      this.asked = null;
+      this.error = null;
+    }
+  }
+  /** Where no answer comes, what is on the screen stays: the next notice has it read again. */
+  async readIt() {
+    const outcome = await readAgain(this.gone.signal, routes.clock, isClockStatus);
+    if (outcome.kind === "answered") {
+      this.told = { answer: outcome.answer, at: performance.now() };
+      this.tick();
+    }
+  }
+  /** Has the times go on for as long as they are shown. */
+  tick = () => {
+    clearTimeout(this.next);
+    if (this.told?.answer.suspended !== void 0 && this.isConnected) {
+      this.requestUpdate();
+      this.next = setTimeout(this.tick, TICK_MS);
+    }
+  };
+  begin = async ({ suspension, last_doubt }) => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(routes.acknowledgeClock, { suspension, last_doubt }, isStepUpPrompt);
+    this.error = null;
+    switch (outcome.kind) {
+      case "answered":
+        this.asked = { stepUp: outcome.answer, suspension };
+        break;
+      case "refused":
+        this.error = errorTextKey(outcome.error);
+        await this.readIt();
+        break;
+      case "unsigned":
+        this.error = unsignedTextKey(outcome);
+        break;
+      case "no_answer":
+        this.error = "error.retryable";
+    }
+    this.isTrying = false;
+  };
+  goBack = async () => {
+    this.asked = null;
+    this.error = null;
+    await this.readIt();
+  };
+  render() {
+    const { asked } = this;
+    const suspended = this.told?.answer.suspended;
+    return b2`
+      <div role="status">
+        ${suspended === void 0 || asked !== null ? A : b2`<h2>${text("clock.title")}</h2>
+              <p>${text(causeOf(suspended))}</p>`}
+      </div>
+      ${asked === null ? A : b2`<section>
+            <vilicus-confirm-clock .asked=${asked.stepUp}></vilicus-confirm-clock>
+            <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+          </section>`}
+      ${this.told === null || suspended === void 0 || asked !== null ? A : this.shown(this.told, suspended)}
+    `;
+  }
+  shown({ answer, at }, suspended) {
+    const now = new Date(new Date(answer.now).getTime() + performance.now() - at);
+    const here = /* @__PURE__ */ new Date();
+    const isApart = Math.abs(now.getTime() - here.getTime()) > MINUTE_MS;
+    return b2`<section>
+      ${suspended.before === void 0 ? A : this.moved(suspended, new Date(suspended.before))}
+      ${suspended.delays.length === 0 ? b2`<p>${text("clock.held.none")}</p>` : b2`<p>${text("clock.held")}</p>
+            <ul>
+              ${[...new Set(suspended.delays.map(heldOf))].map((held) => b2`<li>${text(held)}</li>`)}
+            </ul>`}
+      ${suspended.is_own && suspended.may_acknowledge ? b2`<p>${text("clock.own")}</p>` : A}
+      <p><strong>${text("clock.now", { when: now })}</strong></p>
+      <p>${text("clock.here", { when: here })}</p>
+      ${isApart ? b2`<p class="wrong">${text("clock.differ")}</p>` : A}
+      <p>${text("clock.compare")}</p>
+      ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+      ${suspended.may_acknowledge ? b2`<button type="button" ?disabled=${this.isTrying} @click=${() => this.begin(suspended)}>
+            ${text("clock.check")}
+          </button>` : b2`<p>${text(this.isAdmin ? "clock.not_yours.admin" : "clock.not_yours")}</p>
+            ${this.isAdmin ? b2`<p><code>${text("clock.command")}</code></p>` : A}`}
+    </section>`;
+  }
+  /** How long `time` is, in the largest unit of which there are two. */
+  lengthOf(time) {
+    if (time >= 2 * DAY_MS) {
+      return b2`${text("clock.days", { days: Math.round(time / DAY_MS) })}`;
+    }
+    if (time >= 2 * HOUR_MS) {
+      return b2`${text("clock.hours", { hours: Math.round(time / HOUR_MS) })}`;
+    }
+    return b2`${text("clock.minutes", { minutes: Math.round(time / MINUTE_MS) })}`;
+  }
+  /** How the clock moved. How far is said only of what the server measured. */
+  moved({ after, is_measured: isMeasured }, from) {
+    const to = new Date(after);
+    if (!isMeasured) {
+      return b2`<p>${text("clock.before.last", { when: from })} ${text("clock.after", { when: to })}</p>
+        <p>${text("clock.not_measured")}</p>`;
+    }
+    const by = Math.abs(to.getTime() - from.getTime());
+    if (by < MINUTE_MS) {
+      return b2`<p>${text("clock.restored")}</p>`;
+    }
+    return b2`<p>
+      ${text("clock.before", { when: from })} ${text("clock.after", { when: to })} ${this.lengthOf(by)}
+    </p>`;
+  }
+};
+customElements.define("vilicus-clock-notice", ClockNotice);
 
 // src/instance.ts
 var asking = {
@@ -2486,227 +3710,51 @@ function isPath(path) {
   return Object.hasOwn(pages, path);
 }
 
-// src/passkey.ts
-async function assertionFor(asked, options = {}) {
-  if (typeof PublicKeyCredential === "undefined") {
-    return { kind: "no_passkeys" };
-  }
-  try {
-    const credential = await navigator.credentials.get({
-      ...options,
-      publicKey: {
-        challenge: bytesFromBase64Url(asked.challenge),
-        rpId: asked.rp_id,
-        timeout: asked.timeout_seconds * 1e3,
-        userVerification: "required"
-      }
-    });
-    if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAssertionResponse) || credential.response.userHandle === null) {
-      return { kind: "not_given" };
-    }
-    const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
-    const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
-    return {
-      kind: "given",
-      assertion: {
-        credential_id: text2(credential.rawId),
-        client_data: text2(clientDataJSON),
-        authenticator_data: text2(authenticatorData),
-        signature: text2(signature),
-        user_handle: text2(userHandle)
-      }
-    };
-  } catch (error) {
-    const isOfAddress = error instanceof DOMException && error.name === "SecurityError";
-    return { kind: isOfAddress ? "other_address" : "not_given" };
-  }
-}
-async function signIn() {
-  const device = await ownDevice();
-  if (device.kind === "unsigned") {
-    return device;
-  }
-  const begun = await read(routes.loginChallenge, isLoginChallenge);
-  if (begun.kind !== "answered") {
-    return begun;
-  }
-  const given = await assertionFor(begun.answer);
-  if (given.kind !== "given") {
-    return given;
-  }
-  const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
-  if (nonce.kind !== "answered") {
-    return nonce;
-  }
-  const { token } = begun.answer;
-  try {
-    const login = { token, assertion: given.assertion, device: await proofFor(nonce.answer) };
-    const opened2 = await openSession(
-      () => change(routes.login, login, isLoggedIn),
-      (outcome) => outcome.kind === "answered" ? outcome.answer.session : null
-    );
-    return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
-}
-async function checkPasskey() {
-  if ((await ownDevice()).kind === "paired") {
-    return { kind: "known_browser" };
-  }
-  const begun = await read(routes.checkChallenge, isLoginChallenge);
-  if (begun.kind !== "answered") {
-    return begun;
-  }
-  const given = await assertionFor(begun.answer);
-  if (given.kind !== "given") {
-    return given;
-  }
-  return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
-}
-var algorithms = { es256: -7, rs256: -257 };
-async function created(asked) {
-  try {
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        challenge: bytesFromBase64Url(asked.challenge),
-        rp: { id: asked.rp_id, name: "Vilicus" },
-        user: {
-          id: bytesFromBase64Url(asked.user_handle),
-          name: `Vilicus (${asked.rp_id})`,
-          displayName: `Vilicus (${asked.rp_id})`
-        },
-        pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
-        timeout: asked.timeout_seconds * 1e3,
-        attestation: "none",
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
-      }
-    });
-    const isPasskey = credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
-    return isPasskey ? credential.response : { kind: "not_given" };
-  } catch (error) {
-    return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
-  }
-}
-async function made(route) {
-  if (typeof PublicKeyCredential === "undefined") {
-    return { kind: "no_passkeys" };
-  }
-  const refused = await keepsAnything();
-  if (refused !== null) {
-    return refused;
-  }
-  const begun = await read(route, isNewPasskey);
-  if (begun.kind !== "answered") {
-    return begun;
-  }
-  const { registration, device: id } = begun.answer;
-  const passkey = await created(begun.answer);
-  if ("kind" in passkey) {
-    return passkey;
-  }
-  const device = await newDevice(bytesFromBase64Url(registration));
-  const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
-  const administrator = {
-    registration,
-    client_data: text2(passkey.clientDataJSON),
-    attestation_object: text2(passkey.attestationObject),
-    device_key: device.key,
-    device_proof: device.proof
-  };
-  return { kind: "made", administrator, device, id };
-}
-async function makeAdministrator() {
-  const first = await made(routes.beginAdministrator);
-  if (first.kind !== "made") {
-    return first;
-  }
-  try {
-    await first.device.keep(first.id);
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
-  return change(routes.makeAdministrator, first.administrator, isSetupEnd);
-}
-var isSettled = (outcome) => outcome.kind === "answered" || outcome.kind === "refused" && !/^(gateway|core)\./.test(outcome.error.code);
-async function comeBack(before) {
-  const next = before ?? await made(routes.beginRecovery);
-  if (next.kind !== "made") {
-    return next;
-  }
-  const send = () => change(routes.recover, next.administrator, isRecoveryStep);
-  let stored = await send();
-  const isInDoubt2 = stored.kind === "no_answer" || stored.kind === "refused" && stored.error.retry_class === "unknown_outcome";
-  if (isInDoubt2) {
-    stored = await send();
-  }
-  if (isInDoubt2 || before !== null) {
-    if (stored.kind === "refused" && stored.error.code === "setup.session_ended") {
-      return { kind: "unsettled", made: next, why: "over" };
-    }
-    if (!isSettled(stored)) {
-      return { kind: "unsettled", made: next, why: "no_answer" };
-    }
-  }
-  if (stored.kind === "answered") {
-    try {
-      await next.device.keep(next.id);
-    } catch {
-      return { kind: "unsigned", why: "no_storage" };
-    }
-  }
-  return stored;
-}
-async function proveSession() {
-  const begun = await read(routes.proofChallenge, isLoginChallenge);
-  if (begun.kind !== "answered") {
-    return begun;
-  }
-  const given = await assertionFor(begun.answer);
-  if (given.kind !== "given") {
-    return given;
-  }
-  const proof = { token: begun.answer.token, assertion: given.assertion };
-  const proven = await change(routes.prove, proof, isSessionState);
-  return proven.kind === "no_answer" ? read(routes.session, isSessionState) : proven;
-}
-async function confirmWithPasskey(asked, signal) {
-  const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
-  const given = await assertionFor(asked, { signal });
-  if (signal.aborted) {
-    return null;
-  }
-  if (given.kind !== "given") {
-    return given;
-  }
-  const stepUp = {
-    request_id: asked.request_id,
-    request_hash: base64UrlFromBytes(new Uint8Array(hash)),
-    assertion: given.assertion
-  };
-  const callId = newCallId();
-  const first = await change(routes.stepUp, stepUp, isStepUpResult, callId);
-  if (first.kind !== "no_answer") {
-    return first;
-  }
-  const again = await change(routes.stepUp, stepUp, isStepUpResult, callId);
-  return again.kind === "answered" || again.kind === "refused" && saysWhatBecame(again.error.code) ? again : first;
-}
-var saysWhatBecame = (code) => code === "passkey.changed" || code.startsWith("step_up.") && code !== "step_up.unknown";
-
 // src/session.ts
 var signedOut = {
   title: "session.signed_out",
   explanation: "session.signed_out.explanation",
   again: "when_seen",
-  offer: "sign_in"
+  offer: "sign_in",
+  language: "of_browser"
 };
-var signedIn = ({ proof_minutes, setup }) => setup ? stepView(setup, proof_minutes) : {
-  title: "session.signed_in",
-  explanation: "session.signed_in.explanation",
-  again: "when_seen",
-  offer: "sign_out",
-  proofMinutes: proof_minutes
+function signedIn({ account, proof_minutes, setup, enrollment }) {
+  if (account.kind === "member") {
+    const member = account.value;
+    const spoken = isLanguage(member.language) ? member.language : "of_browser";
+    const view2 = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
+    return { ...view2, member, language: spoken };
+  }
+  const view = setup ? stepView(setup, proof_minutes) : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
+  return { ...view, language: "of_browser" };
+}
+function memberView({ unlocked_minutes }, proofMinutes) {
+  const view = { title: "session.signed_in", again: "when_seen", offer: "sign_out", proofMinutes };
+  return unlocked_minutes === void 0 ? { ...view, explanation: "member.locked" } : { ...view, explanation: "member.unlocked", unlockedUntil: new Date(Date.now() + unlocked_minutes * 6e4) };
+}
+function enrollmentView(step) {
+  switch (step.kind) {
+    case "passphrase":
+      return { title: "enroll.passphrase", explanation: "enroll.passphrase.explanation", again: "never", offer: "enroll_passphrase" };
+    case "recovery_secret":
+      return { title: "enroll.secret", explanation: "enroll.secret.explanation", again: "never", offer: "enroll_secret" };
+    case "destination": {
+      const { server } = step.value;
+      return {
+        title: "enroll.destination",
+        explanation: "enroll.destination.explanation",
+        again: "never",
+        offer: "enroll_destination",
+        ...server && { server }
+      };
+    }
+  }
+}
+var newMember = {
+  title: "enroll.begin",
+  explanation: "enroll.begin.explanation",
+  again: "never",
+  offer: "enroll"
 };
 function stepView(step, proofMinutes) {
   switch (step.kind) {
@@ -2742,6 +3790,14 @@ function stepView(step, proofMinutes) {
         proofMinutes,
         advice: "setup.second_passkey"
       };
+    case "other_household":
+      return {
+        title: "setup.other_household",
+        explanation: "setup.other_household.explanation",
+        again: "when_seen",
+        offer: "administers",
+        proofMinutes
+      };
   }
 }
 var otherDestination = {
@@ -2770,6 +3826,8 @@ function unsignedView({ why }) {
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
       return signedOut;
+    case "other_session":
+      return { title: "device.other_session", explanation: "device.other_session.explanation", again: "on_demand" };
     case "busy":
       return { title: "device.busy", explanation: "device.busy.explanation", again: "on_demand" };
     case "too_old":
@@ -2812,6 +3870,12 @@ function signInView(outcome) {
         default:
           return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
       }
+    case "other_account":
+      return {
+        ...failed,
+        explanation: otherAccountKey(outcome),
+        offer: "sign_in"
+      };
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":
@@ -2826,6 +3890,8 @@ function signInView(outcome) {
 }
 function proofView(outcome) {
   switch (outcome.kind) {
+    case "other_account":
+      return { ...unproven, explanation: otherAccountKey(outcome) };
     case "not_given":
       return { ...unproven, explanation: "passkey.not_given" };
     case "other_address":
@@ -2938,6 +4004,21 @@ function mayHaveOpened(outcome) {
   return isUsed || isInDoubt(outcome);
 }
 var secretErrorKey = (outcome) => refusedKey(outcome);
+var passphraseErrorKey = (outcome) => refusedKey(outcome);
+function enrollErrorKey(failure) {
+  switch (failure.kind) {
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    case "unsigned":
+      return unsignedTextKey(failure);
+    default:
+      return isInDoubt(failure) ? "enroll.in_doubt" : refusedKey(failure);
+  }
+}
 var SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
 var GROUPS = 5;
 var GROUP = 5;
@@ -2982,51 +4063,6 @@ function refusedKey(outcome) {
       return "error.unknown_outcome";
   }
 }
-
-// src/recovery.ts
-var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
-var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
-var READ_AS = { I: "1", L: "1", O: "0" };
-var CHECK = 4093n;
-var CHECK_BITS = 12n;
-function isToken(typed) {
-  const digits = counted(typed).toUpperCase();
-  if (digits.length !== oneTimeTokenLength) {
-    return false;
-  }
-  let number = 0n;
-  for (const digit of digits) {
-    const value = DIGITS.get(READ_AS[digit] ?? digit);
-    if (value === void 0) {
-      return false;
-    }
-    number = number * BigInt(DIGITS.size) + value;
-  }
-  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
-}
-var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
-var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
-function recoveryErrorKey(failure) {
-  if (failure.kind === "refused") {
-    switch (failure.error.code) {
-      case "setup.code_mistyped":
-        return "recovery.token.mistyped";
-      case "setup.code_refused":
-        return "recovery.token.refused";
-      case "setup.code_expired":
-        return "recovery.token.expired";
-      case "setup.code_used":
-        return "recovery.token.used";
-      case "setup.session_ended":
-        return "recovery.ended";
-      case "setup.too_many_tries":
-        return "recovery.too_many_tries";
-    }
-  }
-  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
-  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
-}
-var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
 
 // src/setup-style.ts
 var steps = i`
@@ -3121,6 +4157,328 @@ var steps = i`
   }
 `;
 
+// src/enroll.ts
+var LANGUAGES = { fr: "enroll.language.french", en: "enroll.language.english" };
+var ConfirmEnrolling = class extends Confirm {
+  actionName = "administrator.enroll_member";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["name", "language"]);
+    const spoken = textOf(field("language")).foreign;
+    if (!isLanguage(spoken)) {
+      throw new RangeError("no language");
+    }
+    return { called: textOf(field("name")), spoken };
+  }
+  describe({ called, spoken }) {
+    return b2`
+      <p>${text("enroll.confirm.name")}</p>
+      <vilicus-foreign-text .foreign=${called}></vilicus-foreign-text>
+      <p>${text("enroll.confirm.language", { language: text(LANGUAGES[spoken]) })}</p>
+      <p><strong>${text("enroll.confirm.for_good")}</strong></p>
+      <p>${text("enroll.confirm.which")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-confirm-enrolling", ConfirmEnrolling);
+var Enroll = class extends Component {
+  static properties = {
+    chosen: { state: true },
+    stage: { state: true },
+    error: { state: true },
+    isMaking: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=text] {
+        font-family: inherit;
+      }
+      h2:focus {
+        outline: none;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.chosen = language();
+    this.stage = { kind: "typing" };
+    this.error = null;
+    this.isMaking = false;
+  }
+  takeFrench = () => {
+    this.chosen = "fr";
+  };
+  takeEnglish = () => {
+    this.chosen = "en";
+  };
+  ask = async (submit) => {
+    submit.preventDefault();
+    await this.askFor({ name: this.renderRoot.querySelector("input")?.value ?? "", language: this.chosen });
+  };
+  async askFor(member) {
+    if (this.isMaking) {
+      return;
+    }
+    this.isMaking = true;
+    this.error = null;
+    const outcome = await change(routes.beginEnrollment, member, isStepUpPrompt);
+    this.isMaking = false;
+    if (outcome.kind === "answered") {
+      this.stage = { kind: "confirming", member, asked: outcome.answer, isOver: false };
+      return;
+    }
+    this.error = enrollErrorKey(outcome);
+    if (this.stage.kind !== "typing") {
+      await this.goBack();
+    }
+  }
+  isOver = () => {
+    if (this.stage.kind === "confirming") {
+      this.stage = { ...this.stage, isOver: true };
+    }
+  };
+  /** Another passkey can confirm it. */
+  askAgain = async () => {
+    if (this.stage.kind === "confirming") {
+      await this.askFor(this.stage.member);
+      await this.updateComplete;
+      await this.renderRoot.querySelector("vilicus-confirm-enrolling")?.focusTitle();
+    }
+  };
+  /** What was typed is there still. */
+  goBack = async () => {
+    this.stage = { kind: "typing" };
+    await this.updateComplete;
+    this.renderRoot.querySelector("input")?.focus();
+  };
+  isConfirmed = async () => {
+    if (this.stage.kind === "confirming") {
+      this.stage = { kind: "confirmed" };
+      await this.updateComplete;
+      this.renderRoot.querySelector("h2")?.focus();
+    }
+  };
+  make = async () => {
+    if (this.isMaking || this.stage.kind !== "confirmed") {
+      return;
+    }
+    this.isMaking = true;
+    this.error = null;
+    const made = await beginMember();
+    this.isMaking = false;
+    if (made.kind === "answered") {
+      this.dispatchEvent(new Event("made"));
+      return;
+    }
+    this.error = enrollErrorKey(made);
+    if (made.kind === "refused" && made.error.code === "registration.expired") {
+      await this.goBack();
+    }
+  };
+  render() {
+    return b2`${this.typing(this.stage.kind !== "typing")}${this.next()}`;
+  }
+  /** What comes after the form. */
+  next() {
+    switch (this.stage.kind) {
+      case "typing":
+        return b2``;
+      case "confirming":
+        return b2`
+          <vilicus-confirm-enrolling .asked=${this.stage.asked} @confirmed=${this.isConfirmed} @over=${this.isOver}></vilicus-confirm-enrolling>
+          ${this.stage.isOver ? b2`<button type="button" ?disabled=${this.isMaking} @click=${this.askAgain}>${text("action.again")}</button>` : A}
+          <button type="button" class="other" @click=${this.goBack}>${text("enroll.confirm.back")}</button>
+        `;
+      case "confirmed":
+        return b2`
+          <h2 tabindex="-1">${text("enroll.confirmed")}</h2>
+          <p>${text("enroll.confirmed.explanation")}</p>
+          <div class="said" role="status">${this.said("passkey.asking")}</div>
+          <button type="button" ?disabled=${this.isMaking} @click=${this.make}>${text("enroll.make")}</button>
+        `;
+    }
+  }
+  typing(isHidden) {
+    return b2`
+      <form ?hidden=${isHidden} @submit=${this.ask}>
+        <p>
+          <label for="name">${text("enroll.name")}</label>
+          <input id="name" type="text" required autocomplete="off" spellcheck="false" aria-describedby="name-hint" />
+        </p>
+        <p id="name-hint" class="quiet">${text("enroll.name.hint")}</p>
+        <fieldset>
+          <legend>${text("enroll.language")}</legend>
+          <label class="choice" for="fr">
+            <input id="fr" type="radio" name="language" ?checked=${this.chosen === "fr"} @change=${this.takeFrench} />
+            <span>${text("enroll.language.french")}</span>
+          </label>
+          <label class="choice" for="en">
+            <input id="en" type="radio" name="language" ?checked=${this.chosen === "en"} @change=${this.takeEnglish} />
+            <span>${text("enroll.language.english")}</span>
+          </label>
+        </fieldset>
+        <h2>${text("enroll.before")}</h2>
+        <ul>
+          <li>${text("enroll.before.time")}</li>
+          <li>${text("enroll.before.ends", enrollmentMinutes)}</li>
+          <li>${text("enroll.before.two")}</li>
+          <li>${text("enroll.before.administration")}</li>
+        </ul>
+        <div class="said" role="status">${this.said("setup.secret.trying")}</div>
+        <button ?disabled=${this.isMaking}>${text("enroll.ask")}</button>
+      </form>
+    `;
+  }
+  said(meanwhile) {
+    if (this.isMaking) {
+      return b2`<p class="quiet">${text(meanwhile)}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-enroll", Enroll);
+
+// src/enroll-passphrase.ts
+var EnrollPassphrase = class extends Component {
+  static properties = {
+    isSeen: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=password] {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.isSeen = false;
+    this.error = null;
+    this.isTrying = false;
+  }
+  turn = () => {
+    this.isSeen = !this.isSeen;
+  };
+  give = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    const fields = Array.from(this.renderRoot.querySelectorAll("input"));
+    const [passphrase = "", again = ""] = fields.map((field) => field.value);
+    if (passphrase !== again) {
+      this.error = "enroll.passphrase.differ";
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const outcome = await change(routes.setPassphrase, { passphrase }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      for (const field of fields) {
+        field.value = "";
+      }
+      this.dispatchEvent(new Event("kept"));
+      return;
+    }
+    this.error = isInDoubt(outcome) ? "enroll.in_doubt" : passphraseErrorKey(outcome);
+    await this.updateComplete;
+    fields[0]?.focus();
+  };
+  render() {
+    const type = this.isSeen ? "text" : "password";
+    return b2`
+      <form @submit=${this.give}>
+        <ul>
+          <li>${text("enroll.passphrase.method")}</li>
+          <li>${text("enroll.passphrase.own")}</li>
+          <li>${text("enroll.passphrase.browser")}</li>
+          <li>${text("enroll.passphrase.nobody")}</li>
+        </ul>
+        <p>
+          <label for="passphrase">${text("enroll.passphrase.field")}</label>
+          <input id="passphrase" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <p>
+          <label for="again">${text("enroll.passphrase.again")}</label>
+          <input id="again" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <div class="said" role="status">${this.said()}</div>
+        <button ?disabled=${this.isTrying}>${text("enroll.passphrase.give")}</button>
+        <button type="button" class="other" @click=${this.turn}>
+          ${this.isSeen ? text("enroll.passphrase.hide") : text("enroll.passphrase.see")}
+        </button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-enroll-passphrase", EnrollPassphrase);
+
+// src/recovery.ts
+var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
+var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
+var READ_AS = { I: "1", L: "1", O: "0" };
+var CHECK = 4093n;
+var CHECK_BITS = 12n;
+function isToken(typed) {
+  const digits = counted(typed).toUpperCase();
+  if (digits.length !== oneTimeTokenLength) {
+    return false;
+  }
+  let number = 0n;
+  for (const digit of digits) {
+    const value = DIGITS.get(READ_AS[digit] ?? digit);
+    if (value === void 0) {
+      return false;
+    }
+    number = number * BigInt(DIGITS.size) + value;
+  }
+  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
+}
+var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
+var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
+function recoveryErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "recovery.token.mistyped";
+      case "setup.code_refused":
+        return "recovery.token.refused";
+      case "setup.code_expired":
+        return "recovery.token.expired";
+      case "setup.code_used":
+        return "recovery.token.used";
+      case "setup.session_ended":
+        return "recovery.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
+}
+var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
+
 // src/admin-recovery.ts
 var AdminRecovery = class extends Component {
   static properties = {
@@ -3179,21 +4537,21 @@ var AdminRecovery = class extends Component {
     }
     this.isBusy = true;
     this.error = null;
-    const made2 = await comeBack(this.unsettled);
+    const made = await comeBack(this.unsettled);
     this.isBusy = false;
     this.unsettled = null;
-    if (made2.kind === "unsettled") {
-      this.error = unsettledKey(made2);
-      this.isOpen = made2.why === "no_answer";
-      this.unsettled = this.isOpen ? made2.made : null;
+    if (made.kind === "unsettled") {
+      this.error = unsettledKey(made);
+      this.isOpen = made.why === "no_answer";
+      this.unsettled = this.isOpen ? made.made : null;
       return;
     }
-    if (made2.kind === "answered") {
+    if (made.kind === "answered") {
       this.dispatchEvent(new Event("made"));
       return;
     }
-    this.error = recoveryErrorKey(made2);
-    this.isOpen = !(made2.kind === "refused" && made2.error.code === "setup.session_ended");
+    this.error = recoveryErrorKey(made);
+    this.isOpen = !(made.kind === "refused" && made.error.code === "setup.session_ended");
   };
   render() {
     return this.isOpen ? this.passkey() : this.token();
@@ -3228,7 +4586,6 @@ var AdminRecovery = class extends Component {
       <ul>
         <li>${text("recovery.passkey.former")}</li>
         <li>${text("recovery.passkey.browser")}</li>
-        <li>${text("recovery.passkey.member")}</li>
         <li>${text("setup.admin.device")}</li>
       </ul>
       <div class="said" role="status">${this.said(null, "passkey.asking")}</div>
@@ -3247,351 +4604,6 @@ var AdminRecovery = class extends Component {
   }
 };
 customElements.define("vilicus-admin-recovery", AdminRecovery);
-
-// src/api/cbor.ts
-var MAX_DEPTH = 32;
-function decodeCbor(bytes) {
-  let next = 0;
-  const taken = (count) => {
-    const from = next;
-    if (count > bytes.length - from) {
-      throw new RangeError("the bytes end too early");
-    }
-    next = from + count;
-    return bytes.slice(from, next);
-  };
-  const numberOf = (short) => {
-    if (short < 24) {
-      return BigInt(short);
-    }
-    if (short > 27) {
-      throw new RangeError("a length that is not said");
-    }
-    const width = 2 ** (short - 24);
-    let whole = 0n;
-    for (const byte of taken(width)) {
-      whole = whole * 256n + BigInt(byte);
-    }
-    if (whole < (width === 1 ? 24n : 2n ** BigInt(4 * width))) {
-      throw new RangeError("a number in more bytes than it needs");
-    }
-    return whole;
-  };
-  const valueWithin = (depth) => {
-    const [first = 0] = taken(1);
-    const kind = first >> 5;
-    if (kind === 7) {
-      return simpleOf(first);
-    }
-    const whole = numberOf(first & 31);
-    switch (kind) {
-      case 0:
-        return whole;
-      case 1:
-        if (whole >= 2n ** 63n) {
-          throw new RangeError("an integer below the least one");
-        }
-        return -1n - whole;
-      case 2:
-        return taken(Number(whole));
-      case 3:
-        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(taken(Number(whole)));
-      case 4:
-        return itemsWithin(depth, Number(whole));
-      case 5:
-        return fieldsWithin(depth, Number(whole));
-      default:
-        throw new RangeError("a tag");
-    }
-  };
-  const itemsWithin = (depth, count) => {
-    if (depth === 0) {
-      throw new RangeError("too deep");
-    }
-    const items = [];
-    for (let index = 0; index < count; index += 1) {
-      items.push(valueWithin(depth - 1));
-    }
-    return items;
-  };
-  const fieldsWithin = (depth, count) => {
-    if (depth === 0) {
-      throw new RangeError("too deep");
-    }
-    const fields = [];
-    let before = new Uint8Array();
-    for (let index = 0; index < count; index += 1) {
-      const from = next;
-      const key = valueWithin(depth - 1);
-      if (typeof key !== "string") {
-        throw new RangeError("a key that is no text");
-      }
-      const encoded = bytes.slice(from, next);
-      if (!isBefore(before, encoded)) {
-        throw new RangeError("keys out of their order");
-      }
-      before = encoded;
-      fields.push([key, valueWithin(depth - 1)]);
-    }
-    return new Map(fields);
-  };
-  const value = valueWithin(MAX_DEPTH);
-  if (next !== bytes.length) {
-    throw new RangeError("bytes after the value");
-  }
-  return value;
-}
-function simpleOf(first) {
-  switch (first) {
-    case 244:
-      return false;
-    case 245:
-      return true;
-    case 246:
-      return null;
-    default:
-      throw new RangeError("a value that no record has");
-  }
-}
-function isBefore(one, other) {
-  for (const [index, byte] of one.entries()) {
-    const beside = other.at(index);
-    if (byte !== beside) {
-      return beside !== void 0 && byte < beside;
-    }
-  }
-  return one.length < other.length;
-}
-function fieldsOf(record, keys) {
-  if (!(record instanceof Map) || record.size !== keys.length || keys.some((key) => !record.has(key))) {
-    throw new RangeError("not the fields of this record");
-  }
-  return (key) => record.get(key);
-}
-function textOf(value) {
-  if (typeof value !== "string") {
-    throw new RangeError("not a text");
-  }
-  return { foreign: value };
-}
-function bytesOf(value) {
-  if (!(value instanceof Uint8Array)) {
-    throw new RangeError("not bytes");
-  }
-  return value;
-}
-
-// src/asked.ts
-function readingOf(asked, actionName, understand) {
-  const given = { ...asked };
-  try {
-    const field = fieldsOf(decodeCbor(bytesFromBase64Url(given.request)), ["id", "member", "action", "parameters"]);
-    if (textOf(field("action")).foreign !== actionName) {
-      return null;
-    }
-    return { given, what: understand(decodeCbor(bytesOf(field("parameters")))) };
-  } catch {
-    return null;
-  }
-}
-
-// src/confirmation.ts
-var waiting = {
-  title: "confirm.waiting",
-  explanation: "confirm.waiting.explanation",
-  isOpen: true
-};
-var unreadable = {
-  title: "confirm.unreadable",
-  explanation: "confirm.unreadable.explanation",
-  isOpen: false
-};
-function confirmationView(outcome) {
-  switch (outcome.kind) {
-    case "answered":
-      return { title: "confirm.done", explanation: "confirm.done.explanation", isOpen: false };
-    case "refused": {
-      const explanation = errorTextKey(outcome.error);
-      switch (outcome.error.retry_class) {
-        case "retryable":
-          return { title: "confirm.not_done", explanation, isOpen: true };
-        case "not_retryable":
-          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
-        default:
-          return { title: "confirm.in_doubt", explanation, isOpen: false };
-      }
-    }
-    case "no_answer":
-      return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
-    case "unsigned":
-      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
-    case "not_given":
-      return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
-    case "other_address":
-      return { title: "confirm.not_done", explanation: "passkey.other_address", isOpen: false };
-    case "no_passkeys":
-      return { title: "confirm.not_done", explanation: "passkey.none", isOpen: false };
-  }
-}
-
-// src/foreign.ts
-var APART = /(\p{RGI_Emoji})|[[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]--[\n]]/gv;
-function piecesOf(value) {
-  const pieces = [];
-  let plain = "";
-  let end = 0;
-  for (const found of value.matchAll(APART)) {
-    plain += value.slice(end, found.index);
-    end = found.index + found[0].length;
-    if (found[1] !== void 0) {
-      plain += found[1];
-      continue;
-    }
-    if (plain !== "") {
-      pieces.push({ shown: plain, isMark: false });
-      plain = "";
-    }
-    const code = found[0].codePointAt(0);
-    pieces.push({ shown: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`, isMark: true });
-  }
-  plain += value.slice(end);
-  return plain === "" ? pieces : [...pieces, { shown: plain, isMark: false }];
-}
-var ForeignText = class extends Component {
-  static properties = {
-    foreign: { attribute: false }
-  };
-  static styles = i`
-    /* What piles up on a letter ends with the block. */
-    :host {
-      display: block;
-      overflow: hidden;
-      margin: 0 0 0.75rem;
-      padding: 0.5rem 0.75rem;
-      border: 1px solid var(--line);
-      border-radius: 0.375rem;
-      background: var(--surface);
-      /* A hyphen here would read as one of the text. */
-      hyphens: none;
-      overflow-wrap: anywhere;
-    }
-    bdi {
-      white-space: pre-wrap;
-    }
-    .mark {
-      margin-inline: 0.125rem;
-      padding-inline: 0.25rem;
-      border: 1px solid currentColor;
-      border-radius: 0.25rem;
-      color: var(--accent-text);
-      font-size: 0.8125em;
-      unicode-bidi: isolate;
-    }
-    .quiet {
-      color: var(--quiet);
-    }
-  `;
-  render() {
-    if (this.foreign === void 0) {
-      return A;
-    }
-    const { foreign } = this.foreign;
-    if (foreign === "") {
-      return b2`<span class="quiet">${text("text.empty")}</span>`;
-    }
-    return b2`<bdi>${piecesOf(foreign).map(
-      ({ shown, isMark }) => isMark ? b2`<span class="mark">${text("text.foreign", { words: shown })}</span>` : text("text.foreign", { words: shown })
-    )}</bdi>`;
-  }
-};
-customElements.define("vilicus-foreign-text", ForeignText);
-
-// src/confirm.ts
-var Confirm = class extends Component {
-  static properties = {
-    asked: { attribute: false },
-    reading: { state: true },
-    shown: { state: true },
-    trying: { state: true }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-    `
-  ];
-  /** The prompt that `reading` is of. */
-  taken;
-  constructor() {
-    super();
-    this.reading = null;
-    this.shown = waiting;
-    this.trying = null;
-  }
-  willUpdate(changed) {
-    if (!changed.has("asked")) {
-      return;
-    }
-    if (this.trying === null) {
-      this.showAsked();
-    } else {
-      this.trying.abort();
-    }
-  }
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    this.trying?.abort();
-  }
-  /** Has what is asked now on the screen. */
-  showAsked = () => {
-    const { asked } = this;
-    this.taken = asked;
-    const isAsked = asked !== void 0;
-    this.reading = isAsked ? readingOf(asked, this.actionName, (parameters) => this.understand(parameters)) : null;
-    this.shown = isAsked && this.reading === null ? unreadable : waiting;
-  };
-  goOn = async () => {
-    this.showAsked();
-    await this.focusTitle();
-  };
-  async focusTitle() {
-    await this.updateComplete;
-    this.renderRoot.querySelector("h1")?.focus();
-  }
-  ask = async () => {
-    const { reading } = this;
-    if (reading === null || this.trying !== null) {
-      return;
-    }
-    const trying = new AbortController();
-    this.trying = trying;
-    const outcome = await confirmWithPasskey(reading.given, trying.signal);
-    this.trying = null;
-    if (outcome === null) {
-      this.showAsked();
-      return;
-    }
-    this.shown = confirmationView(outcome);
-    await this.focusTitle();
-    if (outcome.kind === "answered") {
-      this.dispatchEvent(new Event("confirmed"));
-    }
-  };
-  render() {
-    const { title, explanation, isOpen } = this.shown;
-    return b2`
-      <div role="status">
-        <h1 tabindex="-1">${text(title)}</h1>
-        <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
-      </div>
-      ${this.reading === null ? A : this.describe(this.reading.what)}
-      ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
-      ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
-    `;
-  }
-};
 
 // src/audit-sink.ts
 var ConfirmSetting = class extends Confirm {
@@ -4189,11 +5201,11 @@ var SetupAdmin = class extends Component {
   };
   /** Makes it. What went wrong, or `null`. */
   async whatFailed() {
-    const made2 = await makeAdministrator();
-    if (made2.kind === "answered") {
+    const made = await makeAdministrator();
+    if (made.kind === "answered") {
       return null;
     }
-    return await this.isStored(made2) ? null : administratorErrorKey(made2);
+    return await this.isStored(made) ? null : administratorErrorKey(made);
   }
   /** Whether the instance has its administrator although this browser was not told so. The sign-in then says whose. */
   async isStored(failure) {
@@ -4504,17 +5516,17 @@ customElements.define("vilicus-setup-code", SetupCode);
 // src/setup-destination.ts
 var HOST = "ntfy.sh";
 var PORT = 443;
-var TOPIC = "vilicus-topic";
-var SENT = "vilicus-test-sent";
+var TOPICS = { administrator: "vilicus-topic", member: "vilicus-topic-member" };
+var SENT = { administrator: "vilicus-test-sent", member: "vilicus-test-sent-member" };
 var ELSEWHERE = "";
 var THERE = "there";
-function keptTopic() {
-  const kept2 = sessionStorage.getItem(TOPIC);
+function keptTopic(owner) {
+  const kept2 = sessionStorage.getItem(TOPICS[owner]);
   if (kept2 !== null) {
     return kept2;
   }
   const topic = newTopic();
-  sessionStorage.setItem(TOPIC, topic);
+  sessionStorage.setItem(TOPICS[owner], topic);
   return topic;
 }
 var ConfirmDestination = class extends Confirm {
@@ -4544,6 +5556,8 @@ var ConfirmDestination = class extends Confirm {
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 var SetupDestination = class extends Component {
   static properties = {
+    isEnrolling: {},
+    offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
     isSent: { state: true },
@@ -4554,18 +5568,28 @@ var SetupDestination = class extends Component {
     isTrying: { state: true }
   };
   static styles = [controls, steps];
-  topic;
+  topic = "";
   constructor() {
     super();
+    this.isEnrolling = false;
     this.isAgain = false;
-    this.isElsewhere = sessionStorage.getItem(SENT) === ELSEWHERE;
-    this.topic = keptTopic();
-    this.isSent = sessionStorage.getItem(SENT) !== null;
+    this.isElsewhere = false;
+    this.isSent = false;
     this.asked = null;
     this.isNaming = false;
     this.server = null;
     this.error = null;
     this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.topic = keptTopic(this.owner());
+    const sent = sessionStorage.getItem(SENT[this.owner()]);
+    this.isSent = sent !== null;
+    this.isElsewhere = sent === ELSEWHERE;
+  }
+  owner() {
+    return this.isEnrolling ? "member" : "administrator";
   }
   typed(id) {
     return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
@@ -4576,20 +5600,27 @@ var SetupDestination = class extends Component {
     if (this.server === "app") {
       return { host: HOST, port: PORT, ...common };
     }
+    if (this.server === "offered" && this.offered !== void 0) {
+      return { host: this.offered.host, port: this.offered.port, ...common, ...this.token() };
+    }
     const host = understood(this.typed("host"));
     const port = Number(this.typed("port") || PORT);
-    const token = this.typed("token");
     return {
       // What is no name goes as it is typed, and the Core says so.
       host: host.kind === "name" ? host.host : this.typed("host"),
       port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0,
       ...common,
-      ...token === "" ? {} : { token }
+      ...this.token()
     };
+  }
+  token() {
+    const token = this.typed("token");
+    return token === "" ? {} : { token };
   }
   sendTest = async (submit) => {
     submit.preventDefault();
-    await this.test(() => change(routes.testDestination, this.place(), isDestinationNext));
+    const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
+    await this.test(() => change(route, this.place(), isDestinationNext));
   };
   sendThere = async () => {
     await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
@@ -4618,13 +5649,13 @@ var SetupDestination = class extends Component {
     this.error = alertsErrorKey(outcome);
   }
   testWent = async () => {
-    sessionStorage.setItem(SENT, this.asksWhere() ? THERE : ELSEWHERE);
+    sessionStorage.setItem(SENT[this.owner()], this.asksWhere() ? THERE : ELSEWHERE);
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
   };
   startAgain = async () => {
-    sessionStorage.removeItem(SENT);
+    sessionStorage.removeItem(SENT[this.owner()]);
     this.asked = null;
     this.isNaming = false;
     this.isSent = false;
@@ -4639,6 +5670,9 @@ var SetupDestination = class extends Component {
   };
   nameServers = () => {
     this.isNaming = true;
+  };
+  takeOffered = () => {
+    this.server = "offered";
   };
   takeHome = () => {
     this.server = "home";
@@ -4660,11 +5694,12 @@ var SetupDestination = class extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.confirmDestination, { reference: this.typed("reference") }, isSessionState);
+    const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
+    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
-      sessionStorage.removeItem(TOPIC);
-      sessionStorage.removeItem(SENT);
+      sessionStorage.removeItem(TOPICS[this.owner()]);
+      sessionStorage.removeItem(SENT[this.owner()]);
       this.dispatchEvent(new Event("kept"));
       return;
     }
@@ -4713,6 +5748,7 @@ var SetupDestination = class extends Component {
         <h2 tabindex="-1">${text("alerts.server")}</h2>
         <fieldset>
           <legend>${text("alerts.server.explanation")}</legend>
+          ${this.offered === void 0 || this.offered.host === HOST ? A : this.asAdministrator(this.offered)}
           <label class="choice" for="home">
             <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
             <span>${text("alerts.server.home")}</span>
@@ -4728,7 +5764,7 @@ var SetupDestination = class extends Component {
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.server === "home" ? this.home() : A}
+        ${this.server === "home" ? this.isEnrolling ? this.namedByAdministrator() : this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
       ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
@@ -4736,7 +5772,7 @@ var SetupDestination = class extends Component {
   }
   onPhone(isOwn) {
     return b2`
-      ${isOwn ? this.own() : A}
+      ${isOwn ? this.own(this.server === "offered") : A}
       <h2>${text("alerts.app")}</h2>
       <ol>
         <li>${text("alerts.app.install")}</li>
@@ -4750,7 +5786,20 @@ var SetupDestination = class extends Component {
       <button ?disabled=${this.isTrying}>${text("alerts.send")}</button>
     `;
   }
-  own() {
+  /** The server that the administrator uses, which a new member need not type. */
+  asAdministrator({ host }) {
+    return b2`
+      <label class="choice" for="offered">
+        <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
+        <span>${text("alerts.server.offered")}</span>
+      </label>
+      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
+    `;
+  }
+  namedByAdministrator() {
+    return b2`<p>${text("alerts.home.by_administrator")}</p>`;
+  }
+  address() {
     return b2`
       <p>
         <label for="host">${text("alerts.host")}</label>
@@ -4761,6 +5810,11 @@ var SetupDestination = class extends Component {
         <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
       </p>
       <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
+    `;
+  }
+  own(isKnown) {
+    return b2`
+      ${isKnown ? A : this.address()}
       <p>
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
@@ -4918,8 +5972,23 @@ var SetupName = class extends Component {
 customElements.define("vilicus-setup-name", SetupName);
 
 // src/setup-secret.ts
+var TEXTS = {
+  backup: {
+    showing: "setup.secret.show",
+    warning: "setup.secret.once",
+    typing: "setup.secret.type",
+    in_doubt: "setup.secret.in_doubt"
+  },
+  member: {
+    showing: "enroll.secret.show",
+    warning: "enroll.secret.once",
+    typing: "enroll.secret.type",
+    in_doubt: "enroll.secret.in_doubt"
+  }
+};
 var SetupSecret = class extends Component {
   static properties = {
+    member: {},
     shown: { state: true },
     isWritten: { state: true },
     error: { state: true },
@@ -4957,7 +6026,8 @@ var SetupSecret = class extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await read(routes.beginBackupSecret, isShownSecret);
+    const route = this.member === void 0 ? routes.beginBackupSecret : routes.beginRecoverySecret;
+    const outcome = await read(route, isShownSecret);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       this.shown = outcome.answer;
@@ -4986,7 +6056,8 @@ var SetupSecret = class extends Component {
     this.isTrying = true;
     this.error = null;
     const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
-    const outcome = await change(routes.confirmBackupSecret, { groups }, isSessionState);
+    const route = this.member === void 0 ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
+    const outcome = await change(route, { groups }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       this.shown = null;
@@ -4996,9 +6067,12 @@ var SetupSecret = class extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
       this.shown = null;
     }
-    this.error = isInDoubt(outcome) ? "setup.secret.in_doubt" : secretErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
     await this.showFrom("input");
   };
+  texts() {
+    return this.member === void 0 ? TEXTS.backup : TEXTS.member;
+  }
   render() {
     return b2`
       ${this.shownStep()}
@@ -5008,28 +6082,59 @@ var SetupSecret = class extends Component {
   shownStep() {
     if (this.shown === null) {
       return b2`
-        <ul>
-          <li>${text("setup.secret.paper")}</li>
-          <li>${text("setup.secret.what_for")}</li>
-          <li>${text("setup.secret.not_admin_code")}</li>
-        </ul>
-        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text("setup.secret.show")}</button>
+        ${this.member === void 0 ? this.beforeBackup() : this.beforeMember(this.member)}
+        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
       `;
     }
     return this.isWritten ? this.asked(this.shown) : this.secret(this.shown);
   }
+  beforeBackup() {
+    return b2`
+      <ul>
+        <li>${text("setup.secret.paper")}</li>
+        <li>${text("setup.secret.what_for")}</li>
+        <li>${text("setup.secret.not_admin_code")}</li>
+      </ul>
+    `;
+  }
+  /**
+   * Whoever set the instance up has two papers by now. Which one is which, what each opens and where it goes is said
+   * before the third is written, since nobody finds that out from the papers later.
+   */
+  beforeMember(ofWhom) {
+    return b2`
+      <h2>${text("enroll.papers.new")}</h2>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+      </ul>
+      <h2>${text("enroll.papers.before")}</h2>
+      <p>${text("enroll.papers.before.explanation")}</p>
+      <ul>
+        <li>
+          <strong>${text("enroll.papers.backup.title")}</strong>
+          ${text("enroll.papers.backup")}
+        </li>
+        <li>
+          <strong>${text("enroll.papers.admin.title")}</strong>
+          ${text("enroll.papers.admin")}
+        </li>
+      </ul>
+    `;
+  }
   secret({ secret }) {
     return b2`
-      <h2 tabindex="-1">${text("setup.secret.write")}</h2>
+      <h2 tabindex="-1">${this.member === void 0 ? text("setup.secret.write") : text("enroll.papers.new.title", { name: this.member })}</h2>
       <p class="secret" translate="no">${text("setup.secret.words", { secret })}</p>
-      <p>${text("setup.secret.once")}</p>
+      <p>${text(this.texts().warning)}</p>
       <button type="button" @click=${this.putOnPaper}>${text("setup.secret.written")}</button>
     `;
   }
   asked({ groups }) {
     return b2`
       <form @submit=${this.giveGroups}>
-        <h2>${text("setup.secret.type")}</h2>
+        <h2>${text(this.texts().typing)}</h2>
         ${groups.map(
       (group) => b2`<p>
             <label>
@@ -5052,8 +6157,23 @@ var SetupSecret = class extends Component {
 };
 customElements.define("vilicus-setup-secret", SetupSecret);
 
+// src/set-language.ts
+var served;
+function setLanguage(chosen) {
+  served ??= language();
+  document.documentElement.lang = chosen ?? served;
+}
+
 // src/shell.ts
-var OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" };
+var OFFERS = { sign_out: "action.sign_out", prove: "action.prove" };
+var OWNERS = ["member", "administrator"];
+var SIGN_IN = { member: "action.sign_in", administrator: "action.administer" };
+function ownersOf({ administrator, member }) {
+  if (administrator !== void 0 && member?.isUnsettled) {
+    return ["administrator", "member"];
+  }
+  return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== void 0);
+}
 var ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" };
 var Shell = class extends Component {
   static properties = {
@@ -5061,7 +6181,8 @@ var Shell = class extends Component {
     instance: { state: true },
     isTrying: { state: true },
     isSigning: { state: true },
-    isSilent: { state: true }
+    isSilent: { state: true },
+    owners: { state: true }
   };
   static styles = [
     controls,
@@ -5070,6 +6191,9 @@ var Shell = class extends Component {
         display: flex;
         flex-direction: column;
         min-height: 100dvh;
+      }
+      .leaving {
+        margin-top: 2.5rem;
       }
       header {
         border-top: 0.25rem solid var(--accent);
@@ -5117,18 +6241,23 @@ var Shell = class extends Component {
   ];
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   signings = 0;
+  /** Counts the views that were to be shown: one that comes late is not. */
+  views = 0;
   /** Root did not confirm yet that the administrator is the operator. */
   isUnconfirmed = false;
   isAsking = false;
   next;
   stopListening;
   gone = new AbortController();
+  /** Ends what the page reads by itself once it is one that has nothing of the instance. */
+  elsewhere = new AbortController();
   constructor() {
     super();
     this.page = pageAt(location.pathname);
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
+    this.owners = [];
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS2;
   }
   connectedCallback() {
@@ -5188,7 +6317,7 @@ var Shell = class extends Component {
     const { signings } = this;
     const view = await this.viewNow(isByItself);
     if (signings === this.signings) {
-      this.instance = view;
+      await this.present(view);
     }
     this.endSilence();
     this.isAsking = false;
@@ -5229,9 +6358,10 @@ var Shell = class extends Component {
       return;
     }
     const { signings } = this;
-    const view = sessionView(await this.readSessionAgain());
+    const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
+    const view = sessionView(await readAgain(signal, routes.session, isSessionState));
     if (signings === this.signings && view.again === "when_seen") {
-      this.instance = view;
+      await this.present(view);
     }
   };
   readSessionAgain() {
@@ -5249,7 +6379,7 @@ var Shell = class extends Component {
     clearTimeout(this.next);
     this.signings += 1;
     this.isSigning = true;
-    this.instance = await act();
+    await this.present(await act());
     this.isSigning = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
@@ -5257,10 +6387,38 @@ var Shell = class extends Component {
     await this.updateComplete;
     await this.focusTitle();
   }
-  signIn = () => {
+  /** Shows `view`, in the language it is told in, and nothing of it before that. */
+  async present(view) {
+    this.views += 1;
+    const { views } = this;
+    if (view.offer === "sign_in") {
+      const own = await ownDevices();
+      this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
+    }
+    if (view.member !== void 0 && view.offer === "sign_out") {
+      await memberIsEnrolled();
+    }
+    if (view.offer === "finished") {
+      await forgetMember();
+    }
+    if (views !== this.views) {
+      return;
+    }
+    if (view.language !== void 0) {
+      setLanguage(view.language === "of_browser" ? void 0 : view.language);
+    }
+    this.instance = view;
+  }
+  signInAs(owner) {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
-    return this.runSigning(async () => viewOfIt(await signIn()));
-  };
+    return this.runSigning(async () => {
+      const view = viewOfIt(await signIn(owner));
+      const isOneOfTwo = view.offer === void 0 && this.owners.length === OWNERS.length;
+      return isOneOfTwo ? { ...view, offer: "sign_in" } : view;
+    });
+  }
+  signInFirst = () => this.signInAs(this.owners[0] ?? "member");
+  signInOther = () => this.signInAs(this.owners[1] ?? "administrator");
   prove = () => this.runSigning(async () => proofView(await proveSession()));
   signOut = () => this.runSigning(async () => {
     const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
@@ -5283,9 +6441,10 @@ var Shell = class extends Component {
   };
   replaceCode = () => this.showSetup(async () => replaceCode);
   changeDestination = () => this.showSetup(async () => otherDestination);
+  enroll = () => this.showSetup(async () => newMember);
   async showSetup(next) {
     this.signings += 1;
-    this.instance = await next();
+    await this.present(await next());
     await this.updateComplete;
     await this.focusTitle();
   }
@@ -5296,12 +6455,16 @@ var Shell = class extends Component {
       case "prove":
         return this.prove();
       default:
-        return this.signIn();
+        return this.signInFirst();
     }
   };
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
+    if (!this.isOfInstance) {
+      this.elsewhere.abort();
+      this.elsewhere = new AbortController();
+    }
     this.endSilence();
     this.wake();
     await this.updateComplete;
@@ -5317,12 +6480,23 @@ var Shell = class extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
-    const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
-    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    return offer === "sign_out" ? "not_found" : "home";
+    return this.instance.offer === "sign_out" ? "not_found" : "home";
+  }
+  /** Whether it is the instance admin who is there, with the setup done. */
+  get isAdmin() {
+    const { offer } = this.instance;
+    return offer === "finished" || offer === "administers" || offer === "destination_again" || offer === "change_destination" || offer === "replace_code";
+  }
+  /**
+   * Whether the pages of a member are there, of whom an adult has to see that the clock of the server is in doubt. Those
+   * of an enrollment are not: nobody is a member there who could confirm anything, and its session asks for nothing else.
+   * Whoever finished it sees the notice on the next page.
+   */
+  get isSignedIn() {
+    return this.isOfInstance && (this.isAdmin || this.instance.offer === "sign_out");
   }
   get titleKey() {
     switch (this.shown) {
@@ -5352,7 +6526,9 @@ var Shell = class extends Component {
     void this.arrive();
   };
   updated() {
-    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
+    const { offer } = this.instance;
+    const isToBeTold = offer === "sign_out" || offer === "finished" || offer === "administers" || offer === "destination_again";
+    followChanges(this.isConnected && this.isOfInstance && isToBeTold);
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
   render() {
@@ -5366,7 +6542,10 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.pageShown()}</main>
+      <main>
+        ${this.isSignedIn ? b2`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
+        ${this.pageShown()}
+      </main>
     `;
   }
   /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
@@ -5414,12 +6593,13 @@ var Shell = class extends Component {
     if (this.isSilent) {
       return b2`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
         ${number === void 0 ? A : b2`<p class="number">${text("setup.number.words", { number })}</p>`}
+        ${unlockedUntil === void 0 ? A : b2`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === void 0 ? A : b2`<p>${text(advice)}</p>`}
         ${proofMinutes === void 0 ? A : b2`<p class="quiet">${proofMinutes % 60 === 0 ? text("session.proof_every.hours", { hours: proofMinutes / 60 }) : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
@@ -5461,6 +6641,29 @@ var Shell = class extends Component {
         return this.atServer();
       case "setup_secret":
         return b2`<vilicus-setup-secret @kept=${this.tryAgain}></vilicus-setup-secret>`;
+      case "enroll":
+        return b2`
+          <vilicus-enroll @made=${this.tryAgain}></vilicus-enroll>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("enroll.not_now")}</button>
+        `;
+      case "enroll_passphrase":
+        return b2`<vilicus-enroll-passphrase @kept=${this.tryAgain}></vilicus-enroll-passphrase>${this.leave()}`;
+      case "enroll_secret":
+        return b2`
+          <vilicus-setup-secret .member=${this.instance.member?.name} @kept=${this.tryAgain}></vilicus-setup-secret>
+          ${this.leave()}
+        `;
+      case "enroll_destination":
+        return b2`
+          <vilicus-setup-destination
+            .isEnrolling=${true}
+            .offered=${this.instance.server}
+            @kept=${this.tryAgain}
+          ></vilicus-setup-destination>
+          ${this.leave()}
+        `;
+      case "sign_in":
+        return this.signingIn();
       case "setup_destination":
         return b2`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
@@ -5486,15 +6689,43 @@ var Shell = class extends Component {
         `;
       case "finished":
         return b2`
-          ${this.linksOfAdmin()}
-          <p>${text("alerts.lost_phone")}</p>
-          <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
-          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
-          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+          <button type="button" @click=${this.enroll}>${text("enroll.start")}</button>
+          ${this.administering()}
         `;
+      case "administers":
+        return this.administering();
       default:
         return b2`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
+  }
+  /** The page is that of a member. Whoever set the instance up in this browser finds its administration beside it. */
+  signingIn() {
+    const [first, other] = this.owners;
+    if (first === void 0 || other === void 0) {
+      return b2`<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
+    }
+    return b2`
+      ${first === "administrator" ? b2`<p>${text("sign_in.unsettled")}</p>` : b2`<p class="quiet">${text("sign_in.two")}</p>`}
+      <button type="button" @click=${this.signInFirst}>${text(SIGN_IN[first])}</button>
+      <button type="button" class="other" @click=${this.signInOther}>${text(SIGN_IN[other])}</button>
+    `;
+  }
+  /** What the administrator can do besides. */
+  administering() {
+    return b2`
+      ${this.linksOfAdmin()}
+      <p>${text("alerts.lost_phone")}</p>
+      <button type="button" class="other" @click=${this.changeDestination}>${text("alerts.change")}</button>
+      <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+    `;
+  }
+  /** The end of an enrollment that is not finished. */
+  leave() {
+    return b2`
+      <p class="quiet leaving">${text("enroll.leave.explanation")}</p>
+      <button type="button" class="other" @click=${this.signOut}>${text("enroll.leave")}</button>
+    `;
   }
   /** Where the setup goes on, and what is needed there. */
   moved(host) {

@@ -1,7 +1,7 @@
 import type { StepUpResult } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
-import type { NoAssertion } from "./passkey.ts";
-import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
+import type { NoAssertion, OtherAccount } from "./passkey.ts";
+import { errorTextKey, otherAccountKey, type TextKey, unsignedTextKey } from "./text.ts";
 
 /** What a member is told of a confirmation. */
 export interface ConfirmationView {
@@ -24,7 +24,7 @@ export const unreadable: ConfirmationView = {
   isOpen: false,
 };
 
-export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion): ConfirmationView {
+export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion | OtherAccount): ConfirmationView {
   switch (outcome.kind) {
     case "answered":
       return { title: "confirm.done", explanation: "confirm.done.explanation", isOpen: false };
@@ -46,6 +46,8 @@ export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion): 
       return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
     case "unsigned":
       return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
+    case "other_account":
+      return { title: "confirm.not_done", explanation: otherAccountKey(outcome), isOpen: true };
     case "not_given":
       return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
     case "other_address":

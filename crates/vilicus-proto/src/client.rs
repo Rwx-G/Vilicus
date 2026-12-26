@@ -35,7 +35,7 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, Id, Language, UtcMillis};
+use vilicus_types::{CertificateSource, DeadlineKind, Id, Language, SuspensionCause, UtcMillis};
 
 use crate::wire::ByteString;
 
@@ -359,7 +359,8 @@ client_type! {
 }
 
 client_type! {
-    /// What a browser gives `navigator.credentials.create` to make the first passkey of the instance.
+    /// What a browser gives `navigator.credentials.create` to make the first passkey of the instance, or that of a new
+    /// member.
     NewPasskey {
         /// Comes back with the passkey. The key of the browser is signed for it.
         registration: ByteString,
@@ -371,8 +372,10 @@ client_type! {
         user_handle: ByteString,
         /// The algorithms its key may have, the preferred one first.
         algorithms: Vec<PasskeyAlgorithm>,
-        /// The id this browser has as a device of the administrator, once the passkey is stored.
+        /// The id this browser has as a device of whoever the passkey is of, once that is stored.
         device: Id,
+        /// What the new member is called, as it was confirmed. The administrator has no name.
+        name: Option<String>,
         /// How long the browser may ask the person, in seconds.
         timeout_seconds: u16,
     }
@@ -389,8 +392,8 @@ client_type! {
 }
 
 client_type! {
-    /// The first passkey of the instance and the key of the browser that made it. Both are stored, or neither is.
-    NewAdministrator {
+    /// A new passkey and the key of the browser that made it, for the account that both are of.
+    MadePasskey {
         /// The id of the registration.
         registration: ByteString,
         /// `clientDataJSON`.
@@ -508,12 +511,86 @@ client_type! {
 client_type! {
     /// Who is logged in.
     SessionState {
-        /// The member.
+        /// Their id. The administrator has one of their own, whoever they are as a member.
         member: Id,
+        /// Which account it is.
+        account: Account,
         /// How often the member is asked to show, with a passkey, that it is still them, in minutes.
         proof_minutes: u16,
         /// What the setup of the instance waits for, told to its administrator alone. Absent once it is finished.
         setup: Option<SetupStep>,
+        /// What the enrollment waits for that this session is of. Absent in any other.
+        enrollment: Option<EnrollmentStep>,
+    }
+}
+
+client_type! {
+    /// Which account a session is of.
+    Account [
+        /// That of the administration of the instance. It has no data of the household.
+        Administrator => "administrator",
+        /// That of a member of the household.
+        Member(MemberAccount) => "member",
+    ]
+}
+
+client_type! {
+    /// A member, to themselves.
+    MemberAccount {
+        /// The name the others know them by.
+        name: String,
+        /// The language they chose, which the client uses from now on.
+        language: Language,
+        /// For how many minutes their data stays unlocked, rounded up. Absent when it is locked.
+        unlocked_minutes: Option<u16>,
+    }
+}
+
+client_type! {
+    /// What an enrollment waits for once the new member has a passkey. The order is fixed, and none is left out.
+    EnrollmentStep [
+        /// The passphrase that unlocks their data.
+        Passphrase => "passphrase",
+        /// The secret that stands in for the passphrase when it is lost.
+        RecoverySecret => "recovery_secret",
+        /// Where Vilicus alerts them when no page is open.
+        Destination(DestinationStep) => "destination",
+    ]
+}
+
+client_type! {
+    /// What a new member is offered as they say where they are to be alerted.
+    DestinationStep {
+        /// The push server that the administrator uses.
+        server: Option<PushServer>,
+    }
+}
+
+client_type! {
+    /// A push server.
+    PushServer {
+        /// Its host name.
+        host: String,
+        /// Its port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// Who is to be enrolled as a member.
+    NewMember {
+        /// The name the others are to know them by. It need not be the one they were given at birth.
+        name: String,
+        /// The language of their pages and of their alerts.
+        language: Language,
+    }
+}
+
+client_type! {
+    /// The passphrase of a new member. It is in this request alone, and nothing stores it.
+    NewPassphrase {
+        /// It.
+        passphrase: String,
     }
 }
 
@@ -533,6 +610,8 @@ client_type! {
         DestinationAgain => "destination_again",
         /// The first member of the household.
         FirstMember => "first_member",
+        /// Nothing that can be done here: the files on the server have a household that this instance does not know.
+        OtherHousehold => "other_household",
     ]
 }
 
@@ -565,7 +644,7 @@ client_type! {
 }
 
 client_type! {
-    /// Where the administrator wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+    /// Where somebody wants to be alerted when no page is open: a topic of a push server that takes what ntfy
     /// takes. Whoever knows the topic and the token reads what comes there.
     PushDestination {
         /// The host name of the server.
@@ -584,15 +663,15 @@ client_type! {
 client_type! {
     /// What comes next for a destination that was given.
     DestinationNext [
-        /// A test notification went there. The administrator types the reference it shows.
+        /// A test notification went there. Whoever it is for types the reference it shows.
         Typed => "typed",
-        /// It would take the place of another one, so the administrator confirms that first. The test goes there then.
+        /// It would take the place of another one, so its owner confirms that first. The test goes there then.
         Confirmed(StepUpPrompt) => "confirmed",
     ]
 }
 
 client_type! {
-    /// What the administrator read in the test notification.
+    /// What was read in the test notification.
     TypedReference {
         /// The characters between its brackets.
         reference: String,
@@ -778,6 +857,53 @@ client_type! {
     SinkStatus {
         /// The one it has.
         sink: Option<SinkInForce>,
+    }
+}
+
+client_type! {
+    /// A suspension of the security delays, as an adult is shown it: none of them ends before it is acknowledged.
+    DelaysSuspended {
+        /// What names it, for its acknowledgement.
+        suspension: u64,
+        /// Names the last time the clocks came in doubt, for the same.
+        last_doubt: u64,
+        /// Why.
+        cause: SuspensionCause,
+        /// When it began, on the clock that was in doubt.
+        since: UtcMillis,
+        /// What the clock of the server showed before it moved, or would show without that. Absent when the server saw
+        /// no such time.
+        before: Option<UtcMillis>,
+        /// What it showed after.
+        after: UtcMillis,
+        /// Whether the difference of the two was measured. When it was not, how far the clock moved is not known.
+        is_measured: bool,
+        /// The delays that are held up, by what each is for.
+        delays: Vec<DeadlineKind>,
+        /// Whether one of them is for a change that the member themselves asked for.
+        is_own: bool,
+        /// Whether the member may acknowledge it. Somebody whose account is being recovered may not.
+        may_acknowledge: bool,
+    }
+}
+
+client_type! {
+    /// Whether the server trusts its clock.
+    ClockStatus {
+        /// What the clock of the server shows.
+        now: UtcMillis,
+        /// The suspension that lasts.
+        suspended: Option<DelaysSuspended>,
+    }
+}
+
+client_type! {
+    /// The suspension that an adult acknowledges, as they were shown it.
+    ClockToAcknowledge {
+        /// What names it.
+        suspension: u64,
+        /// The last time the clocks came in doubt, which came with it.
+        last_doubt: u64,
     }
 }
 

@@ -243,7 +243,7 @@ fn what_waits_in_core_db_is_told() {
         times: 1,
         first_seen_at: noon(),
         last_seen_at: noon(),
-        told_at: noon(),
+        told: crate::push::tests::at_once(noon()),
         told_times: 0,
     };
     let losses = |told: KeptHealth| (told.is_log_cut, told.is_log_replaced);
@@ -303,13 +303,13 @@ fn what_waits_in_core_db_is_told() {
     assert_eq!(found(long_ago), []);
 
     // Of the sink no address and no path, which the type has no place for.
-    let sink = |taken, failing_since| AuditSinkRow {
+    let sink = |taken, failing_since: Option<UtcMillis>| AuditSinkRow {
         host: "sink.example.org".to_owned(),
         port: 443,
         path: "/a".to_owned(),
         set_at: noon(),
         taken,
-        failing_since,
+        failing_since: failing_since.map(crate::push::tests::at_once),
         is_told: failing_since.is_some(),
     };
     let sent = told(&|on| {

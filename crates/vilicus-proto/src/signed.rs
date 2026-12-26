@@ -170,7 +170,7 @@ pub fn request_bytes(
 }
 
 /// What a new device signs to show that it holds the private key of `public_key`, in the pairing that `context`
-/// names: the enrolment token, or the message that binds a pairing.
+/// names: the enrollment token, or the message that binds a pairing.
 pub fn possession_bytes(context: &[u8], public_key: &[u8]) -> Vec<u8> {
     [
         POSSESSION_DOMAIN.as_bytes(),

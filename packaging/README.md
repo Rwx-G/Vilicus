@@ -90,6 +90,9 @@ sudo vilicus bootstrap finish
 
 9. Go on in the browser, which says what is next: where Vilicus alerts you ("Alerts" below), and the backup secret, for
    which you need paper again.
+10. Add the first member of the household, yourself most likely, in the same browser. The administrator reaches no data of
+    anybody, so you get a second account, with a passkey of its own. You need a passphrase, a third sheet of paper for the
+    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again.
 
 ### The administrator
 
@@ -104,7 +107,8 @@ browser, the one you made it with, to sign in. `vilicus bootstrap finish`:
   else. It is no session, and nobody signs in there. Type what you see in that window, and nothing that a message or a person
   gave you. A guest window does not do: some browsers use no passkey of the device there;
 - **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
-  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
+  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper. Keep that
+  paper at home, but not beside this host;
 - **has you sign in once with the browser you made the passkey with,** after you closed every tab of Vilicus there, opened a new
   one and reloaded it with the browser's own button, with the Shift key held if there is one. The Core then says at the
   terminal whether you did. If you cannot, the browser that is stored beside your passkey may be somebody else's:
@@ -740,7 +744,9 @@ check that counts is `vilicus audit verify`, which asks the audit writer itself.
 and brings the administrator back.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
-suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
+suspended, how the clock moved, and the clock of the host: set that clock right first. How far it moved is not known
+where the Core did not run all of that time, and a host that slept looks like one whose clock jumped. An adult can do
+the same in Vilicus, where each page says it. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 `vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
@@ -979,7 +985,7 @@ chrony once the limits are installed or changed, then run the check. Nothing rep
 hour takes 83 days. Debian's configuration sets the clock at once only for an offset above a second in the first
 three updates after chrony starts. For one found later, run `chronyc makestep` as root. This shortens no
 security delay. But when the step is above 60 seconds and a security delay is pending, the Core doubts its
-clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it or root runs `vilicus clock acknowledge` (D165).
+clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it in Vilicus or root runs `vilicus clock acknowledge` (D165).
 
 **The start.** `vilicus-clock-wait.service` has the Core wait at the first start after a boot until chrony
 has set the clock, for 60 seconds at most, so that a host without a battery-backed clock does not start in the

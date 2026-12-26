@@ -4,9 +4,8 @@
  */
 import {
   type CheckNumber,
-  type Id,
   type LoginChallenge,
-  type NewAdministrator,
+  type MadePasskey,
   type NewPasskey,
   type PasskeyAssertion,
   type RecoveryStep,
@@ -18,6 +17,7 @@ import {
 } from "./api/client-api.generated.ts";
 import {
   change,
+  changeSession,
   isCheckNumber,
   isDeviceNonce,
   isLoggedIn,
@@ -32,7 +32,8 @@ import {
   type ReadingRoute,
 } from "./api/request.ts";
 import { base64UrlFromBytes, bytesFromBase64Url, newCallId } from "./api/values.ts";
-import { keepsAnything, type NewDevice, newDevice, openSession, ownDevice, proofFor } from "./device.ts";
+import { keepsAnything, type NewDevice, newDevice, openSession, type OwnDevice, type OwnDevices, ownDevices, type Owner, ownSession, proofFor, type Unsigned } from "./device.ts";
+import { text } from "./text.ts";
 
 /** Why there is nothing to send. */
 export type NoAssertion =
@@ -42,6 +43,12 @@ export type NoAssertion =
   | { readonly kind: "other_address" }
   /** The browser knows no passkeys. */
   | { readonly kind: "no_passkeys" };
+
+/** The passkey that was given is of the other account this browser has a key for. Nothing was sent. */
+export interface OtherAccount {
+  readonly kind: "other_account";
+  readonly given: Owner;
+}
 
 type Asked = Pick<LoginChallenge, "challenge" | "rp_id" | "timeout_seconds">;
 
@@ -71,15 +78,15 @@ async function assertionFor(
       return { kind: "not_given" };
     }
     const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
-    const text = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
+    const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
     return {
       kind: "given",
       assertion: {
-        credential_id: text(credential.rawId),
-        client_data: text(clientDataJSON),
-        authenticator_data: text(authenticatorData),
-        signature: text(signature),
-        user_handle: text(userHandle),
+        credential_id: encoded(credential.rawId),
+        client_data: encoded(clientDataJSON),
+        authenticator_data: encoded(authenticatorData),
+        signature: encoded(signature),
+        user_handle: encoded(userHandle),
       },
     };
   } catch (error) {
@@ -88,14 +95,34 @@ async function assertionFor(
   }
 }
 
+/** Whose passkey `assertion` is, when it is that of the account of this browser that `owner` is not. */
+const otherOf = (assertion: PasskeyAssertion, owner: Owner, devices: OwnDevices): OtherAccount | null => {
+  const given = owner === "member" ? "administrator" : "member";
+  return assertion.user_handle === deviceOf(devices, given)?.userHandle ? { kind: "other_account", given } : null;
+};
+
+/** The same for the account whose session this is. */
+async function otherThanSession(assertion: PasskeyAssertion): Promise<OtherAccount | null> {
+  const [session, own] = [await ownSession(), await ownDevices()];
+  return session !== null && own.kind === "read" ? otherOf(assertion, session.owner, own.devices) : null;
+}
+
+const deviceOf = ({ administrator, member }: OwnDevices, owner: Owner): OwnDevice | undefined =>
+  owner === "member" ? member : administrator;
+
 /**
- * Logs a member in with the passkey they choose, on this device, which the session belongs to from then on. The
- * session is in a cookie that no script sees.
+ * Signs `owner` in with the passkey they choose, on this device, which the session belongs to from then on. The session
+ * is in a cookie that no script sees. An authenticator offers every passkey it has for the instance, whichever button
+ * was pressed: one of the other account opens nothing, which the Core sees to as well.
  */
-export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
-  const device = await ownDevice();
-  if (device.kind === "unsigned") {
-    return device;
+export async function signIn(owner: Owner): Promise<Outcome<SessionState> | NoAssertion | OtherAccount> {
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  const device = deviceOf(own.devices, owner);
+  if (device === undefined) {
+    return { kind: "unsigned", why: "not_paired" };
   }
   const begun = await read(routes.loginChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
@@ -105,6 +132,10 @@ export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
   if (given.kind !== "given") {
     return given;
   }
+  const other = otherOf(given.assertion, owner, own.devices);
+  if (other !== null) {
+    return other;
+  }
   // After the passkey: what the device signs is good for a minute, and a member may take longer.
   const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
   if (nonce.kind !== "answered") {
@@ -112,10 +143,11 @@ export async function signIn(): Promise<Outcome<SessionState> | NoAssertion> {
   }
   const { token } = begun.answer;
   try {
-    const login = { token, assertion: given.assertion, device: await proofFor(nonce.answer) };
+    const login = { token, assertion: given.assertion, device: await proofFor(owner, nonce.answer) };
     const opened = await openSession(
       () => change(routes.login, login, isLoggedIn),
       (outcome) => (outcome.kind === "answered" ? outcome.answer.session : null),
+      owner,
     );
     return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
   } catch {
@@ -136,7 +168,8 @@ export type Checked =
  * looked for to catch a mistake: a page that somebody else left there would not look.
  */
 export async function checkPasskey(): Promise<Checked> {
-  if ((await ownDevice()).kind === "paired") {
+  const own = await ownDevices();
+  if (own.kind === "read" && (own.devices.administrator ?? own.devices.member) !== undefined) {
     return { kind: "known_browser" };
   }
   const begun = await read(routes.checkChallenge, isLoginChallenge);
@@ -152,8 +185,11 @@ export async function checkPasskey(): Promise<Checked> {
 
 const algorithms = { es256: -7, rs256: -257 } as const satisfies Record<NewPasskey["algorithms"][number]["kind"], number>;
 
-/** What the browser made for `asked`: a passkey that says whose it is, whose owner is verified each time. */
-async function created(asked: NewPasskey): Promise<AuthenticatorAttestationResponse | NoAssertion> {
+/**
+ * What the browser made for `asked`: a passkey whose owner is verified each time. `label` is what its owner reads in the
+ * list of their device, long after. An authenticator may cut it after 64 bytes, so what tells it apart comes first.
+ */
+async function created(asked: NewPasskey, label: string): Promise<AuthenticatorAttestationResponse | NoAssertion> {
   try {
     const credential = await navigator.credentials.create({
       publicKey: {
@@ -161,8 +197,8 @@ async function created(asked: NewPasskey): Promise<AuthenticatorAttestationRespo
         rp: { id: asked.rp_id, name: "Vilicus" },
         user: {
           id: bytesFromBase64Url(asked.user_handle),
-          name: `Vilicus (${asked.rp_id})`,
-          displayName: `Vilicus (${asked.rp_id})`,
+          name: label,
+          displayName: label,
         },
         pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
         timeout: asked.timeout_seconds * 1000,
@@ -181,14 +217,17 @@ async function created(asked: NewPasskey): Promise<AuthenticatorAttestationRespo
 /** A passkey and the key of this browser, which the Core has not stored yet. */
 export interface Made {
   readonly kind: "made";
-  readonly administrator: NewAdministrator;
-  readonly device: NewDevice;
-  /** The id the Core gives this browser. */
-  readonly id: Id;
+  readonly passkey: MadePasskey;
+  /** Keeps the key of this browser, in the place of the one there was for that account. Whether the browser did. */
+  readonly keep: () => Promise<boolean>;
 }
 
-/** Makes what `route` asks an administrator for. */
-async function made(route: ReadingRoute): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
+/** Makes the passkey that `begin` asks for and the key of this browser for `owner`. */
+async function makePasskey(
+  owner: Owner,
+  begin: () => Promise<Outcome<NewPasskey>>,
+  nameIn: (asked: NewPasskey) => string,
+): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
@@ -197,42 +236,53 @@ async function made(route: ReadingRoute): Promise<Exclude<Outcome<never>, { kind
   if (refused !== null) {
     return refused;
   }
-  const begun = await read(route, isNewPasskey);
+  const begun = await begin();
   if (begun.kind !== "answered") {
     return begun;
   }
-  const { registration, device: id } = begun.answer;
-  const passkey = await created(begun.answer);
+  const { registration, device: id, user_handle: userHandle } = begun.answer;
+  const passkey = await created(begun.answer, nameIn(begun.answer));
   if ("kind" in passkey) {
     return passkey;
   }
-  const device = await newDevice(bytesFromBase64Url(registration));
-  const text = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
-  const administrator = {
-    registration,
-    client_data: text(passkey.clientDataJSON),
-    attestation_object: text(passkey.attestationObject),
-    device_key: device.key,
-    device_proof: device.proof,
+  const device: NewDevice = await newDevice(bytesFromBase64Url(registration));
+  const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
+  return {
+    kind: "made",
+    passkey: {
+      registration,
+      client_data: encoded(passkey.clientDataJSON),
+      attestation_object: encoded(passkey.attestationObject),
+      device_key: device.key,
+      device_proof: device.proof,
+    },
+    keep: async () => {
+      try {
+        await device.keep(owner, { id, userHandle, isUnsettled: owner === "member" });
+        return true;
+      } catch {
+        return false;
+      }
+    },
   };
-  return { kind: "made", administrator, device, id };
 }
+
+/** The same for the administrator, whom `route` asks for one. */
+const makeOfAdministration = (route: ReadingRoute) =>
+  makePasskey("administrator", () => read(route, isNewPasskey), ({ rp_id }) => text("passkey.name.administration", { host: rp_id }));
 
 /**
  * Makes the passkey of the first administrator and the key of this browser, which the Core stores together. The browser
  * keeps its key before it sends anything: when the answer is lost it can sign in, if both were stored.
  */
 export async function makeAdministrator(): Promise<Outcome<SetupEnd> | NoAssertion> {
-  const first = await made(routes.beginAdministrator);
+  const first = await makeOfAdministration(routes.beginAdministrator);
   if (first.kind !== "made") {
     return first;
   }
-  try {
-    await first.device.keep(first.id);
-  } catch {
-    return { kind: "unsigned", why: "no_storage" };
-  }
-  return change(routes.makeAdministrator, first.administrator, isSetupEnd);
+  return (await first.keep())
+    ? change(routes.makeAdministrator, first.passkey, isSetupEnd)
+    : { kind: "unsigned", why: "no_storage" };
 }
 
 /** It is not known whether `made` is stored. */
@@ -248,17 +298,17 @@ const isSettled = (outcome: Outcome<RecoveryStep>): boolean =>
   outcome.kind === "answered" || (outcome.kind === "refused" && !/^(gateway|core)\./.test(outcome.error.code));
 
 /**
- * The same for an administrator who comes back (Story 8.5). This browser may have a key already, of the administrator
- * they were or of a member, and it is good until the new one is stored: so the new one takes its place only when the Core
- * said that it is. When the answer is lost the same passkey is sent again, which stores nothing twice: the Core says
- * that it is stored, or stores it now. `before` is the passkey of a try that did not learn it.
+ * The same for an administrator who comes back (Story 8.5). This browser may have a key of the administrator they were,
+ * and it is good until the new one is stored: so the new one takes its place only when the Core said that it is. When the
+ * answer is lost the same passkey is sent again, which stores nothing twice: the Core says that it is stored, or stores
+ * it now. `before` is the passkey of a try that did not learn it. The key of a member stays as it is.
  */
 export async function comeBack(before: Made | null): Promise<Outcome<RecoveryStep> | NoAssertion | Unsettled> {
-  const next = before ?? (await made(routes.beginRecovery));
+  const next = before ?? (await makeOfAdministration(routes.beginRecovery));
   if (next.kind !== "made") {
     return next;
   }
-  const send = () => change(routes.recover, next.administrator, isRecoveryStep);
+  const send = () => change(routes.recover, next.passkey, isRecoveryStep);
   let stored = await send();
   const isInDoubt =
     stored.kind === "no_answer" || (stored.kind === "refused" && stored.error.retry_class === "unknown_outcome");
@@ -273,18 +323,45 @@ export async function comeBack(before: Made | null): Promise<Outcome<RecoverySte
       return { kind: "unsettled", made: next, why: "no_answer" };
     }
   }
-  if (stored.kind === "answered") {
-    try {
-      await next.device.keep(next.id);
-    } catch {
-      return { kind: "unsigned", why: "no_storage" };
-    }
+  return stored.kind === "answered" && !(await next.keep()) ? { kind: "unsigned", why: "no_storage" } : stored;
+}
+
+/**
+ * Makes the passkey of the new member, whose enrollment the administrator confirmed in this session, and the key this
+ * browser has for them. What they are called is what the Core says: another tab may have confirmed another name since. The session of the administrator ends with it, and that of the enrollment takes its place.
+ *
+ * The new key takes the place of the one that was here for a member, as long as this browser has the session in which it
+ * was begun: the Core begins this only while there is no member, and the dialog of the browser may stay open while
+ * another tab enrolls one, whose key is then the one here. It would not do for a member who joins a household.
+ */
+export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion> {
+  let session: Awaited<ReturnType<typeof ownSession>> = null;
+  const given = await makePasskey(
+    "member",
+    async () => {
+      const begun = await read(routes.beginMemberPasskey, isNewPasskey);
+      // After it: the session may have learned its new id in it.
+      session = await ownSession();
+      return begun;
+    },
+    (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id }),
+  );
+  if (given.kind !== "made") {
+    return given;
   }
-  return stored;
+  const keep = async (): Promise<Unsigned | null> => {
+    const now = await ownSession();
+    if (now?.owner !== "administrator" || now.id !== session?.id) {
+      return { kind: "unsigned", why: "other_session" };
+    }
+    return (await given.keep()) ? null : { kind: "unsigned", why: "no_storage" };
+  };
+  const opened = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
+  return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
 }
 
 /** Has the member of the session show with their passkey that it is still them: the session goes on. */
-export async function proveSession(): Promise<Outcome<SessionState> | NoAssertion> {
+export async function proveSession(): Promise<Outcome<SessionState> | NoAssertion | OtherAccount> {
   const begun = await read(routes.proofChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
     return begun;
@@ -292,6 +369,10 @@ export async function proveSession(): Promise<Outcome<SessionState> | NoAssertio
   const given = await assertionFor(begun.answer);
   if (given.kind !== "given") {
     return given;
+  }
+  const other = await otherThanSession(given.assertion);
+  if (other !== null) {
+    return other;
   }
   const proof = { token: begun.answer.token, assertion: given.assertion };
   const proven = await change(routes.prove, proof, isSessionState);
@@ -308,7 +389,7 @@ export async function proveSession(): Promise<Outcome<SessionState> | NoAssertio
 export async function confirmWithPasskey(
   asked: StepUpPrompt,
   signal: AbortSignal,
-): Promise<Outcome<StepUpResult> | NoAssertion | null> {
+): Promise<Outcome<StepUpResult> | NoAssertion | OtherAccount | null> {
   const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
   const given = await assertionFor(asked, { signal });
   if (signal.aborted) {
@@ -316,6 +397,10 @@ export async function confirmWithPasskey(
   }
   if (given.kind !== "given") {
     return given;
+  }
+  const other = await otherThanSession(given.assertion);
+  if (other !== null) {
+    return other;
   }
   const stepUp = {
     request_id: asked.request_id,

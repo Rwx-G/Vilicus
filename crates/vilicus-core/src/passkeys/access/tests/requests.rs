@@ -2,7 +2,7 @@
 //! what the frame of external content is asked for with.
 
 use vilicus_proto::client::{
-    Call, Method, ROUTES, RetypedGroups, SessionProof, read_signed, sample, to_json,
+    Call, Method, ROUTES, Route, SessionProof, read_signed, sample, to_json,
 };
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
@@ -36,13 +36,7 @@ impl Core {
     pub(super) fn page_on(&self, device: SoftDevice, soft: &SoftPasskey) -> Page {
         let login = login_for(&self.begin_login(), soft, self.proof_of(&device));
         let opened = self.wait(self.access.login(&login));
-        let NewSession { secret, told } = opened.expect("logged in");
-        Page {
-            device,
-            secret,
-            id: told.session.0.try_into().expect("an id"),
-            counter: 0,
-        }
+        Page::of(device, opened.expect("logged in"))
     }
 
     /// Whether `signed` is let in, as the Gateway reads it.
@@ -117,6 +111,7 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
 }
 
 pub(super) const STATE: &str = "/api/v1/session";
+pub(super) const CLOCK: &str = "/api/v1/clock";
 const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 /// This one too.
@@ -134,6 +129,65 @@ fn record() -> Id {
 }
 
 impl Page {
+    /// That of the browser of `device`, which was answered `opened`.
+    pub(super) fn of(device: SoftDevice, opened: NewSession) -> Self {
+        let NewSession { secret, told } = opened;
+        Self {
+            device,
+            secret,
+            id: told.session.0.try_into().expect("an id"),
+            counter: 0,
+        }
+    }
+
+    /// Its next request for `route`, whatever a session may ask. A new route panics here until it has one.
+    pub(super) fn asks(
+        &mut self,
+        route: &Route,
+        proof: &SessionProof,
+        step_up: &StepUp,
+    ) -> SignedRequest {
+        let path = route.path;
+        match (route.method, route.name) {
+            (Method::Get, _) if route.takes_id => self.get(RECORD),
+            (Method::Get, _) => self.get(path),
+            (
+                Method::Post,
+                "proofChallenge"
+                | "beginBackupSecret"
+                | "replaceRecoveryCode"
+                | "beginMemberPasskey"
+                | "testDestinationAgain"
+                | "beginRecoverySecret",
+            ) => self.next("POST", path, b""),
+            (Method::Post, "logout") => self.logout(),
+            (Method::Post, "stepUp") => self.post(path, step_up),
+            (Method::Post, "prove") => self.post(path, proof),
+            (Method::Post, "namePrivateDestination") => {
+                self.post(path, &sample::destination_to_name())
+            }
+            (Method::Post, "removePrivateDestination") => {
+                self.post(path, &sample::destination_to_remove())
+            }
+            (Method::Post, "setAuditSink") => self.post(path, &sample::sink_to_set()),
+            (Method::Post, "removeAuditSink") => self.post(path, &sample::sink_to_remove()),
+            (Method::Post, "acknowledgeClock") => self.post(path, &sample::clock_to_acknowledge()),
+            (Method::Post, "testDestination" | "testMemberDestination") => {
+                self.post(path, &sample::push_destination())
+            }
+            (Method::Post, "confirmDestination" | "finishEnrollment") => {
+                self.post(path, &sample::typed_reference())
+            }
+            (Method::Post, "confirmBackupSecret" | "confirmRecoverySecret") => {
+                self.post(path, &sample::retyped_groups())
+            }
+            (Method::Post, "beginEnrollment") => self.post(path, &sample::new_member()),
+            (Method::Post, "openEnrollment") => self.post(path, &sample::made_passkey()),
+            (Method::Post, "setPassphrase") => self.post(path, &sample::new_passphrase()),
+            (Method::Post, name) => panic!("a request of this test for {name}"),
+        }
+    }
+
     /// `request` with the signature that goes with what it says.
     fn sign(&self, mut request: SignedRequest) -> SignedRequest {
         let hash = sha256(&request.body);
@@ -852,47 +906,7 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
     };
     let mut taken = Vec::new();
     for route in ROUTES.iter().filter(|route| route.needs_session) {
-        let request = match route.method {
-            Method::Get => {
-                let path = if route.takes_id { RECORD } else { route.path };
-                Some(page.get(path))
-            }
-            Method::Post if route.path == CHALLENGE => Some(page.get(CHALLENGE)),
-            Method::Post if route.path == BACKUP_SECRET => Some(page.get(BACKUP_SECRET)),
-            Method::Post if route.path == REPLACE_CODE => Some(page.get(REPLACE_CODE)),
-            Method::Post if route.path == "/api/v1/logout" => Some(page.logout()),
-            Method::Post if route.path == "/api/v1/step-up" => {
-                Some(page.post(route.path, &step_up))
-            }
-            Method::Post if route.name == "namePrivateDestination" => {
-                Some(page.post(route.path, &sample::destination_to_name()))
-            }
-            Method::Post if route.name == "removePrivateDestination" => {
-                Some(page.post(route.path, &sample::destination_to_remove()))
-            }
-            Method::Post if route.name == "setAuditSink" => {
-                Some(page.post(route.path, &sample::sink_to_set()))
-            }
-            Method::Post if route.name == "removeAuditSink" => {
-                Some(page.post(route.path, &sample::sink_to_remove()))
-            }
-            Method::Post if route.name == "testDestination" => {
-                Some(page.post(route.path, &sample::push_destination()))
-            }
-            Method::Post if route.path == TEST_AGAIN => Some(page.get(TEST_AGAIN)),
-            Method::Post if route.name == "confirmDestination" => {
-                Some(page.post(route.path, &sample::typed_reference()))
-            }
-            Method::Post if route.path == "/api/v1/session/proof" => {
-                Some(page.post(route.path, &proof))
-            }
-            Method::Post if route.path == "/api/v1/admin/setup/backup-secret/confirm" => {
-                let groups = RetypedGroups { groups: Vec::new() };
-                Some(page.post(route.path, &groups))
-            }
-            Method::Post => None,
-        };
-        let request = request.expect("a request of this test for each route");
+        let request = page.asks(route, &proof, &step_up);
         if core.admit(&request).is_ok() {
             taken.push(route.name);
         }

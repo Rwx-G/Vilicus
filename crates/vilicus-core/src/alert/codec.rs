@@ -227,7 +227,7 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
-        SuspensionAcknowledged = "suspension_acknowledged" { by },
+        SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
         WrappersUnchecked = "wrappers_unchecked" {},
@@ -236,6 +236,7 @@ stored! {
         CertificateExpiring = "certificate_expiring" { not_after },
         AuditChainBroken = "audit_chain_broken" {},
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
+        MemberEnrolled = "member_enrolled" { member, passkeys, devices },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },
@@ -275,6 +276,8 @@ stored! {
         AuditEndUnchecked = "audit_end_unchecked" {},
         AuditChainBroken = "audit_chain_broken" {},
         AuditChainUnchecked = "audit_chain_unchecked" {},
+        MemberEnrolled = "member_enrolled" { member },
+        HouseholdUnknown = "household_unknown" {},
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
@@ -352,6 +355,8 @@ impl Alert {
                     | InstanceAdminAlert::AuditChainBroken
                     | InstanceAdminAlert::AuditChainUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
+                    | InstanceAdminAlert::MemberEnrolled { .. }
+                    | InstanceAdminAlert::HouseholdUnknown
                     | InstanceAdminAlert::AdministratorUnchecked { .. }
             ),
         }

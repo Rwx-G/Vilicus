@@ -80,8 +80,12 @@ impl Tests {
         reference: Reference,
         now: Instant,
     ) -> Result<(), NotConfirmed> {
+        // Whoever began none lately takes no memory: somebody who is not enrolled in the end is one more recipient.
+        self.begun.retain(|_, begun| {
+            begun.retain(|one| now.duration_since(one.at) < TESTS_WINDOW);
+            !begun.is_empty()
+        });
         let begun = self.begun.entry(destination.recipient).or_default();
-        begun.retain(|one| now.duration_since(one.at) < TESTS_WINDOW);
         let sent = begun.iter().filter(|one| !one.is_unsent).count();
         if sent >= TESTS || begun.len() >= TRIES {
             return Err(NotConfirmed::TooMany);

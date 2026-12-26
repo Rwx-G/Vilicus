@@ -298,6 +298,7 @@ fn veto(last: u8) -> NewDeadline {
         duration: 500,
         wall_deadline: at(1_500),
         uptime_start: 10,
+        gained_by: Some(subject(last + 1)),
     }
 }
 
@@ -370,22 +371,37 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     let (_, mut store) = created("core-suspensions");
     let by = Acknowledger::Adult(subject(3));
     let first = within(&mut store, |tables| {
-        let first = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        let first = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
         assert_eq!(tables.open_suspension()?.map(|open| open.id), Some(first));
         Ok(first)
     });
     let twice: Result<SuspensionId> =
-        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, at(6)));
+        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, moved(6)));
     assert!(matches!(twice, Err(Error::AlreadySuspended)));
     within(&mut store, |tables| {
         assert!(tables.acknowledge(first, at(7), by)?);
         assert!(!tables.acknowledge(first, at(8), Acknowledger::InstanceAdmin)?);
         assert_eq!(tables.open_suspension()?, None);
-        tables.suspend(SuspensionCause::DelayDisagreement, at(9))?;
+        tables.suspend(SuspensionCause::DelayDisagreement, moved(9))?;
         let all = tables.suspensions()?;
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].acknowledged, Some((at(7), by)));
         assert_eq!(all[1].acknowledged, None);
+        let told: Vec<_> = all
+            .iter()
+            .map(|one| (one.suspended_at, one.moved))
+            .collect();
+        assert_eq!(told, [(at(5), moved(5)), (at(9), moved(9))]);
+        // It moves again, by nobody knows how much, and nothing else of the row changes.
+        let again = ClockMove {
+            before: None,
+            after: at(11),
+            is_measured: false,
+        };
+        tables.clock_moved(all[1].id, again)?;
+        let last = tables.open_suspension()?.expect("it lasts");
+        assert_eq!((last.suspended_at, last.moved), (at(9), again));
+        assert_eq!(tables.suspensions()?[0], all[0]);
         Ok(())
     });
 }
@@ -531,7 +547,7 @@ fn a_value_outside_its_closed_set_is_refused() {
     let (dir, mut store) = created("core-malformed");
     within(&mut store, |tables| {
         tables.insert_deadline(&veto(1))?;
-        tables.suspend(SuspensionCause::ClockJump, at(5))
+        tables.suspend(SuspensionCause::ClockJump, moved(5))
     });
     store.close().expect("closed");
     let connection = raw_connection(&dir.join(CORE_FILE_NAME));
@@ -598,7 +614,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
     let (dir, mut store) = created("core-splice");
     let path = dir.join(CORE_FILE_NAME);
     let kept = within(&mut store, |tables| {
-        let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        let id = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
         tables.set_wrapper_counter(WrapperCounterRow {
             confirmed: Some(1),
             intended: None,
@@ -653,6 +669,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_setup_choice(&instance_name("two.example.org"), CertificateSource::Files)?;
         tables.end_bootstrap(at(9))?;
         assert!(tables.insert_administrator(&administrator(1))?);
+        assert!(tables.insert_member(&member(1))?);
+        assert!(tables.insert_enrollment_intent(&enrollment_intent(2))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         tables.set_push_destination(&push_destination(2))?;
@@ -899,7 +917,7 @@ fn audit_loss(mark: u64) -> AuditLossRow {
         times: 3,
         first_seen_at: at(5),
         last_seen_at: at(6),
-        told_at: at(7),
+        told: moment(7),
         told_times: 2,
     }
 }
@@ -937,6 +955,15 @@ fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
 
 fn instance_name(text: &str) -> InstanceName {
     InstanceName::new(text).expect("a name")
+}
+
+/// A clock that went on by an hour to `number`, as was measured.
+fn moved(number: i64) -> ClockMove {
+    ClockMove {
+        before: Some(at(number - 3_600_000)),
+        after: at(number),
+        is_measured: true,
+    }
 }
 
 fn moment(number: u8) -> Moment {
@@ -1093,6 +1120,109 @@ fn a_recovery_code_is_replaced_once_another_is_stored() {
         assert_eq!(row.replacing_at, None);
         Ok(())
     });
+}
+
+fn member(number: u8) -> MemberRow {
+    MemberRow {
+        id: subject(number),
+        name: format!("Member {number}"),
+        language: Language::French,
+        enrolled_at: at(i64::from(number)),
+    }
+}
+
+/// An account whose passkey, device and destination say another member, another moment and another language.
+fn enrollment_intent(number: u8) -> EnrollmentIntentRow {
+    EnrollmentIntentRow::new(
+        member(number),
+        passkey(number + 1),
+        device(number + 1),
+        PushDestinationRow {
+            language: Language::English,
+            ..push_destination(number + 1)
+        },
+    )
+}
+
+/// Story 9.1: a member is kept as they were stored, under an id that no other has.
+#[test]
+fn the_members_are_kept() {
+    let (dir, mut store) = created("core-members");
+    within(&mut store, |tables| {
+        assert_eq!(tables.members()?, []);
+        assert!(tables.insert_member(&member(1))?);
+        assert!(tables.insert_member(&member(2))?);
+        let same_id = MemberRow {
+            id: member(1).id,
+            ..member(3)
+        };
+        assert!(!tables.insert_member(&same_id)?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let kept = within(&mut store, |tables| tables.members());
+    assert_eq!(kept, [member(1), member(2)]);
+}
+
+/// Story 9.1: one account waits to be stored at a time, everything of it is of its member, and it is read back as it
+/// was stored.
+#[test]
+fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {
+    let (dir, mut store) = created("core-intent");
+    let intent = enrollment_intent(1);
+    let destination = intent.destination();
+    assert_eq!(intent.passkey().member, subject(1));
+    assert_eq!(intent.device().member, subject(1));
+    assert_eq!(
+        destination.recipient,
+        AlertRecipient::Member(intent.member().id)
+    );
+    assert_eq!(destination.language, intent.member().language);
+    let times = [
+        intent.passkey().registered_at.wall,
+        intent.device().registered_at,
+        destination.confirmed_at,
+    ];
+    assert_eq!(times, [at(1); 3]);
+    assert_eq!(
+        intent.passkey().registered_at.uptime,
+        passkey(2).registered_at.uptime
+    );
+    within(&mut store, |tables| {
+        assert_eq!(tables.enrollment_intent()?, None);
+        assert!(tables.insert_enrollment_intent(&intent)?);
+        assert!(!tables.insert_enrollment_intent(&enrollment_intent(4))?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let kept = within(&mut store, |tables| tables.enrollment_intent());
+    assert_eq!(kept, Some(intent));
+    within(&mut store, |tables| {
+        tables.remove_enrollment_intent()?;
+        assert_eq!(tables.enrollment_intent()?, None);
+        Ok(())
+    });
+    let twice: Result<()> = store.transaction(|tables| tables.remove_enrollment_intent());
+    assert!(matches!(twice, Err(Error::CoreDbMixed)), "{twice:?}");
+}
+
+/// Story 9.1: the version of a member who never had the household key is forgotten, and no other.
+#[test]
+fn the_household_key_version_of_one_member_is_forgotten() {
+    let (_dir, mut store) = created("core-version-forgotten");
+    within(&mut store, |tables| {
+        tables.replace_household_key_version(subject(1), 1)?;
+        tables.replace_household_key_version(subject(2), 1)?;
+        tables.remove_household_key_version(subject(1))?;
+        assert_eq!(tables.household_key_version(subject(1))?, None);
+        assert_eq!(tables.household_key_version(subject(2))?, Some(1));
+        Ok(())
+    });
+    let none: Result<()> =
+        store.transaction(|tables| tables.remove_household_key_version(subject(1)));
+    assert!(matches!(none, Err(Error::CoreDbMixed)), "{none:?}");
 }
 
 /// Story 7.6: the one name of the instance is kept, and another takes its place.
@@ -1313,7 +1443,7 @@ fn there_is_one_audit_sink() {
         ..audit_sink("two.example.org")
     };
     let fails = AuditSinkRow {
-        failing_since: Some(at(3)),
+        failing_since: Some(moment(3)),
         is_told: true,
         ..works.clone()
     };
@@ -1477,7 +1607,7 @@ fn who_acknowledged_a_suspension_is_kept() {
     let (_, mut store) = created("core-acknowledger");
     for by in [Acknowledger::InstanceAdmin, Acknowledger::Adult(subject(1))] {
         let kept = within(&mut store, |tables| {
-            let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+            let id = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
             assert!(tables.acknowledge(id, at(9), by)?);
             tables.suspensions()
         });

@@ -81,6 +81,7 @@ kinds!(
     SessionProof,
     DeviceAdded,
     DeviceRemoved,
+    Enrolled,
     Confirmed,
     Intrusion,
     NotificationHeld,
@@ -136,6 +137,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::SessionProof => Kind::SessionProof,
             Authentication::DeviceAdded => Kind::DeviceAdded,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
+            Authentication::Enrolled => Kind::Enrolled,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
@@ -230,7 +232,10 @@ impl Core {
             }
             Kind::ClockAcknowledge => {
                 let core_db = self.instance.execution.core_db_opening();
-                let veto = StartDeadline::AdultVeto { change: ella() };
+                let veto = StartDeadline::AdultVeto {
+                    change: ella(),
+                    by: ella(),
+                };
                 let started = core_db.get().expect("open").start_deadline(veto);
                 self.wait(started).expect("started");
                 self.clocks.move_wall(48 * 60 * 60 * 1000);
@@ -437,6 +442,7 @@ impl Core {
             Kind::DeviceRemoved => {
                 self.authenticate(Authentication::DeviceRemoved, "member.remove_device")
             }
+            Kind::Enrolled => self.authenticate(Authentication::Enrolled, "member.enroll"),
             Kind::Confirmed => {
                 let audited = audited();
                 let recorded = trail.record(Recorded::Confirmed {
@@ -505,6 +511,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::SessionProof
             | Kind::DeviceAdded
             | Kind::DeviceRemoved
+            | Kind::Enrolled
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
             Kind::EgressRefusal => Principal::Plugin,
@@ -655,6 +662,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
         parameters: hash_of(entry.id, &parameters),
         destination: None,
+        own_delay: None,
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };

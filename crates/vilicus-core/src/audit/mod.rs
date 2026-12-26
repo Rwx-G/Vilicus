@@ -77,7 +77,7 @@ pub(crate) mod tests;
 pub(crate) mod watch;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};
-pub(crate) use entry::{Authentication, Event, Share, Standing};
+pub(crate) use entry::{Authentication, Event, Said, Share, Standing};
 use held::{Held, Losses, Ticket};
 use link::{Ask, Asked, Fate, Link, Need, NotKept, Room};
 
@@ -149,7 +149,8 @@ pub(crate) enum Kept {
 pub enum Unrecorded {
     /// The writer did not answer in time. It may have the entry.
     Away,
-    /// Too many entries were before it. The writer may have it.
+    /// The time of whoever asked was over: many entries were before it, or `core.db` was slow to take it. The log or
+    /// the spool may have it.
     Busy,
     /// The writer answered with this.
     Refused(AuditError),
@@ -168,7 +169,9 @@ impl fmt::Display for Unrecorded {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Away => formatter.write_str("the audit writer does not answer"),
-            Self::Busy => formatter.write_str("too many entries wait for the audit writer"),
+            Self::Busy => formatter.write_str(
+                "there was no answer in time: other entries were before it, or the disk is slow",
+            ),
             Self::Refused(error) => write!(formatter, "the audit writer refused: {}", error.code()),
             Self::CatchingUp => {
                 formatter.write_str("the audit writer records the entries that waited for it first")
@@ -570,6 +573,9 @@ impl Trail {
             let entry = owed.entry();
             let waits = match fate {
                 Fate::Held => ". It waits in memory",
+                _ if matches!(why, Unrecorded::Away | Unrecorded::Busy) => {
+                    ". It may be recorded all the same"
+                }
                 Fate::Gone | Fate::GoneAndTold => "",
             };
             log::line(format_args!(

@@ -460,7 +460,7 @@ fn no_get_of_the_client_api_changes_anything() {
 fn session_requests() -> Vec<SessionRequest> {
     use vilicus_proto::client::{
         DestinationToName, DestinationToRemove, PasskeyAssertion, RetypedGroups, SessionProof,
-        StepUp, TypedReference,
+        StepUp, TypedReference, sample,
     };
     use vilicus_proto::wire::ByteString;
     let bytes = |len| ByteString(vec![1; len]);
@@ -488,12 +488,20 @@ fn session_requests() -> Vec<SessionRequest> {
         }),
         SessionRequest::BeginBackupSecret,
         SessionRequest::ReplaceRecoveryCode,
+        SessionRequest::BeginMemberPasskey,
         SessionRequest::ConfirmBackupSecret(RetypedGroups { groups: Vec::new() }),
-        SessionRequest::TestDestination(vilicus_proto::client::sample::push_destination()),
+        SessionRequest::TestDestination(sample::push_destination()),
         SessionRequest::TestDestinationAgain,
         SessionRequest::ConfirmDestination(TypedReference {
             reference: "AAAA".to_owned(),
         }),
+        SessionRequest::BeginEnrollment(sample::new_member()),
+        SessionRequest::OpenEnrollment(sample::made_passkey()),
+        SessionRequest::SetPassphrase(sample::new_passphrase()),
+        SessionRequest::BeginRecoverySecret,
+        SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
+        SessionRequest::TestMemberDestination(sample::push_destination()),
+        SessionRequest::FinishEnrollment(sample::typed_reference()),
         SessionRequest::PrivateDestinations,
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),

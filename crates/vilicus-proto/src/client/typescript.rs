@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use super::shape::{Shape, Shaped, Variant};
 use super::{ApiError, BY_ITSELF, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
+use crate::one_time_token;
 use crate::signed::{
     COUNTER_HEADER, POSSESSION_DOMAIN, REQUEST_DOMAIN, SESSION_DOMAIN, SIGNATURE_HEADER,
 };
@@ -174,7 +175,7 @@ pub(super) fn module(routes: &[Route]) -> String {
         "{HEADER}\n{}\n{FORMS}{}{tables}{}",
         comment("", &rule),
         declarations.into_text(),
-        signing() + &by_itself()
+        signing() + &by_itself() + &one_time_token()
     )
 }
 
@@ -193,6 +194,15 @@ fn by_itself() -> String {
     format!(
         "\n/** The query of a request that the page makes by itself, and not because its member did something: it does not make the session last. It is signed with the path. */\n\
          export const byItself = {BY_ITSELF:?};\n"
+    )
+}
+
+/// What a client needs to leave a text that is no one-time token unsent.
+fn one_time_token() -> String {
+    let len = one_time_token::TEXT_LEN;
+    format!(
+        "\n/** How many characters a one-time token has, without its hyphens. */\n\
+         export const oneTimeTokenLength = {len};\n"
     )
 }
 

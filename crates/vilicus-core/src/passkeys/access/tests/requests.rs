@@ -115,6 +115,7 @@ const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 /// This one too.
 const BACKUP_SECRET: &str = "/api/v1/admin/setup/backup-secret";
+const REPLACE_CODE: &str = "/api/v1/admin/recovery-code/replace";
 pub(super) const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 const NO_TICKET: ContentTicket = ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]);
@@ -148,9 +149,13 @@ impl Page {
         match (route.method, route.name) {
             (Method::Get, _) if route.takes_id => self.get(RECORD),
             (Method::Get, _) => self.get(path),
-            (Method::Post, "proofChallenge" | "beginBackupSecret" | "beginRecoverySecret") => {
-                self.next("POST", path, b"")
-            }
+            (
+                Method::Post,
+                "proofChallenge"
+                | "beginBackupSecret"
+                | "replaceRecoveryCode"
+                | "beginRecoverySecret",
+            ) => self.next("POST", path, b""),
             (Method::Post, "logout") => self.logout(),
             (Method::Post, "stepUp") => self.post(path, step_up),
             (Method::Post, "prove") => self.post(path, proof),
@@ -200,7 +205,7 @@ impl Page {
 
     /// Its next request for `path`, which has no body.
     pub(crate) fn get(&mut self, path: &str) -> SignedRequest {
-        let method = if [CHALLENGE, BACKUP_SECRET].contains(&path) {
+        let method = if [CHALLENGE, BACKUP_SECRET, REPLACE_CODE].contains(&path) {
             "POST"
         } else {
             "GET"

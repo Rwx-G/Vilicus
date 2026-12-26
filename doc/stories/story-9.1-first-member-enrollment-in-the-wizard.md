@@ -97,7 +97,6 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 | Story | What it needs |
 |---|---|
 | 9.2 | `begin_with_passkey` is all of the enrollment but who may begin it. The token takes the place of the session of the administrator, in `begin_enrollment` and `open_enrollment` |
-| 8.5 | A recovery ends the sessions of the administrator and not that of an enrollment under way. The transaction that stores the intent looks at the administrator again and stores nobody while they have a step to do, so the marker of a recovery has to be such a step (`open_step`) |
 | 9.5 and on | `beginMember` of the page keeps the new key in the place of the member's key there was, which is good for nothing here, since the Core begins only while there is no member. Where one joins a household, the browser has to know that the new one is stored before the old one goes |
 | 9.3 | `Household::unlock` takes the member's DEK and the confirmed household key. What a member is told of it is `MemberAccount::unlocked_minutes`. The end of the window is in memory: a restart locks everybody |
 | 9.9 | The name and the language are in the row of the member, and nothing changes them yet |
@@ -109,6 +108,10 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 - **AC5:** a second key for the same browser, since the first one belongs to the administrator (D184, D193).
 - **Until Story 9.3** a member cannot unlock again (R176).
 - **Not tried:** a real authenticator or phone. That authenticators and browsers cut a long name at its end is taken from the WebAuthn specification, which lets an authenticator keep 64 bytes; so what tells two passkeys apart comes first in their names.
+
+## With the way back of the administrator (Story 8.5)
+
+A recovery ends an enrollment that is under way, with its session: whoever had taken the role may have begun it, and it would make them the first member. The transaction that stores the intent looks at the administrator again, so that nobody is stored either when the recovery came while the keys were derived. The browser of a member can be the one the administrator comes back in: their keys are apart, and R166 is closed.
 
 ## Choices made without the owner
 

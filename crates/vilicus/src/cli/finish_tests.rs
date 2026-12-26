@@ -3,8 +3,8 @@
 use std::io::ErrorKind;
 
 use vilicus_core::host_cli::{
-    AuditAdminReply, AuditAdminRequest, ClientError, ErrorCode, MessageKey, PasskeyStatus,
-    PromptError, RetryClass, SecretText,
+    AdminTokenStatus, AuditAdminReply, AuditAdminRequest, ClientError, ErrorCode, MessageKey,
+    PasskeyStatus, PromptError, RetryClass, SecretText,
 };
 
 use super::*;
@@ -13,9 +13,13 @@ const CODE: &str = "A0000-11111-22222-33333-44444-55555";
 
 /// What happens on the host, in order.
 #[derive(Debug, PartialEq)]
-enum Seen {
+pub(in crate::cli) enum Seen {
     Asked(AdminRequest),
+    /// What went with the request before it, and nowhere else.
+    Secret(String),
     Held,
+    /// It was tried, and failed.
+    NotRestarted,
     Restarted,
     /// On the terminal.
     Question(String),
@@ -23,17 +27,19 @@ enum Seen {
     Said(String),
 }
 
-struct Scripted {
-    replies: Vec<Result<AdminReply, Failure>>,
+pub(in crate::cli) struct Scripted {
+    pub(in crate::cli) replies: Vec<Result<AdminReply, Failure>>,
     /// What is typed; `None` for the end of the input.
-    typed: Vec<Option<&'static str>>,
-    seen: Vec<Seen>,
-    is_held: bool,
-    is_full: bool,
+    pub(in crate::cli) typed: Vec<Option<&'static str>>,
+    pub(in crate::cli) seen: Vec<Seen>,
+    pub(in crate::cli) is_held: bool,
+    pub(in crate::cli) is_full: bool,
+    /// The Gateway does not start.
+    pub(in crate::cli) is_gateway_gone: bool,
 }
 
 impl Scripted {
-    fn new<const N: usize>(
+    pub(in crate::cli) fn new<const N: usize>(
         typed: &[Option<&'static str>],
         replies: [Result<AdminReply, Failure>; N],
     ) -> Self {
@@ -43,10 +49,11 @@ impl Scripted {
             seen: Vec::new(),
             is_held: false,
             is_full: false,
+            is_gateway_gone: false,
         }
     }
 
-    fn asked(&self) -> Vec<&AdminRequest> {
+    pub(in crate::cli) fn asked(&self) -> Vec<&AdminRequest> {
         let mut asked = Vec::new();
         for seen in &self.seen {
             if let Seen::Asked(request) = seen {
@@ -56,11 +63,11 @@ impl Scripted {
         asked
     }
 
-    fn has_restarted(&self) -> bool {
+    pub(in crate::cli) fn has_restarted(&self) -> bool {
         self.seen.contains(&Seen::Restarted)
     }
 
-    fn questions(&self) -> String {
+    pub(in crate::cli) fn questions(&self) -> String {
         let question = |seen: &Seen| match seen {
             Seen::Question(text) => Some(text.clone()),
             _ => None,
@@ -68,7 +75,7 @@ impl Scripted {
         self.seen.iter().filter_map(question).collect()
     }
 
-    fn said(&self) -> String {
+    pub(in crate::cli) fn said(&self) -> String {
         let said = |seen: &Seen| match seen {
             Seen::Said(text) => Some(text.clone()),
             _ => None,
@@ -100,8 +107,12 @@ impl Host for Scripted {
             .ok_or(Failure::Prompt(PromptError::Closed))
     }
 
-    fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
-        panic!("this command shows a secret, and asks for none")
+    fn secret(&mut self, prompt: &str) -> Result<SecretText, Failure> {
+        let typed = self.answer(prompt)?;
+        let mut incoming = SecretText::incoming(typed.len()).expect("a buffer");
+        incoming.space().copy_from_slice(typed.as_bytes());
+        incoming.advance(typed.len());
+        Ok(incoming.finish().expect("text"))
     }
 
     fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
@@ -113,8 +124,14 @@ impl Host for Scripted {
         panic!("this command does without the audit writer")
     }
 
-    fn ask_with_secret(&mut self, _: AdminRequest, _: &SecretText) -> Result<AdminReply, Failure> {
-        panic!("this command has no secret to send")
+    fn ask_with_secret(
+        &mut self,
+        request: AdminRequest,
+        secret: &SecretText,
+    ) -> Result<AdminReply, Failure> {
+        let answer = self.ask(request);
+        self.seen.push(Seen::Secret(secret.as_ref().to_owned()));
+        answer
     }
 
     fn hold_finish(&mut self) -> Result<(), Failure> {
@@ -126,6 +143,10 @@ impl Host for Scripted {
     }
 
     fn restart_gateway(&mut self) -> Result<(), Failure> {
+        if self.is_gateway_gone {
+            self.seen.push(Seen::NotRestarted);
+            return Err(Failure::Gateway);
+        }
         self.seen.push(Seen::Restarted);
         Ok(())
     }
@@ -135,11 +156,11 @@ impl Host for Scripted {
     }
 }
 
-fn at(millis: i64) -> UtcMillis {
+pub(in crate::cli) fn at(millis: i64) -> UtcMillis {
     UtcMillis::from_millis(millis).expect("in range")
 }
 
-fn administrator(open: Option<OpenStep>) -> AdministratorStatus {
+pub(in crate::cli) fn administrator(open: Option<OpenStep>) -> AdministratorStatus {
     AdministratorStatus {
         made_at: at(1_000),
         now: at(1_000 + 3 * 60 * 60 * 1000),
@@ -149,6 +170,9 @@ fn administrator(open: Option<OpenStep>) -> AdministratorStatus {
             registered_at: at(1_000),
             signed_in_at: None,
         }],
+        recovered_at: None,
+        replacing_at: None,
+        token: None,
     }
 }
 
@@ -156,7 +180,7 @@ fn is_open() -> Result<AdminReply, Failure> {
     status_of(administrator(Some(OpenStep::RecoveryCode)))
 }
 
-fn status_of(administrator: AdministratorStatus) -> Result<AdminReply, Failure> {
+pub(in crate::cli) fn status_of(administrator: AdministratorStatus) -> Result<AdminReply, Failure> {
     Ok(AdminReply::Status(SetupStatus::Done(administrator)))
 }
 
@@ -167,7 +191,7 @@ fn code() -> Result<AdminReply, Failure> {
     }))
 }
 
-fn refused(code: &'static str) -> Result<AdminReply, Failure> {
+pub(in crate::cli) fn refused(code: &'static str) -> Result<AdminReply, Failure> {
     let refused = ClientError {
         code: ErrorCode::from_static(code),
         message_key: MessageKey::from_static("error.test"),
@@ -398,6 +422,24 @@ fn the_last_answer_says_whether_the_paper_is_good() {
     }
 }
 
+/// Story 8.5: the operator is asked for a new tab and a reload, for what the old Gateway may have left in the browser.
+#[test]
+fn the_number_is_asked_for_from_a_page_that_was_reloaded() {
+    let mut host = Scripted::new(
+        &[Some("yes"), Some("")],
+        [
+            status_of(administrator(Some(OpenStep::RecoveryCode))),
+            Ok(AdminReply::FinishBegun),
+            status_of(administrator(Some(OpenStep::RecoveryCode))),
+        ],
+    );
+    finish(&mut host).expect_err("no number");
+    for words in ["close every tab", "in a new tab", "reload it"] {
+        let asked = host.questions();
+        assert!(asked.contains(words), "no {words} in {asked}");
+    }
+}
+
 /// AC10: an instance that lost its administrator is not called set up, and root is told what that means.
 #[test]
 fn an_instance_without_its_administrator_says_what_to_do() {
@@ -453,5 +495,115 @@ fn a_time_is_told_in_its_largest_unit() {
         (72 * 60 * minute, "3 days"),
     ] {
         assert_eq!(time_since(at(minute), at(minute + millis)), told);
+    }
+}
+
+/// Story 8.5: who came back is not told that their instance is new, or that it is not set up, and what to do if the
+/// passkey is not theirs.
+#[test]
+fn an_administrator_who_came_back_is_told_of_that() {
+    let came_back = || AdministratorStatus {
+        recovered_at: Some(at(5_000)),
+        ..administrator(Some(OpenStep::RecoveryCode))
+    };
+    let said = status(&mut Scripted::new(&[], []), &came_back());
+    assert!(said.starts_with("THE ADMINISTRATOR CAME BACK"), "{said}");
+    for words in [
+        "stored <5000>",
+        "sudo vilicus bootstrap finish",
+        "sudo vilicus admin recover",
+    ] {
+        assert!(said.contains(words), "no {words} in {said}");
+    }
+    let mut without = Scripted::new(
+        &[Some("yes"), Some("")],
+        [
+            status_of(came_back()),
+            Ok(AdminReply::FinishBegun),
+            status_of(came_back()),
+        ],
+    );
+    let told = finish(&mut without).expect_err("no number").to_string();
+    assert!(told.contains("sudo vilicus admin recover"), "{told}");
+    // There is a household now.
+    assert!(!said.contains("purge") && !told.contains("purge"));
+
+    let typed = ["yes", "004217", "", "11111", "33333", "44444"].map(Some);
+    let begun = Ok(AdminReply::FinishBegun);
+    let kept = Ok(AdminReply::AdminCodeKept);
+    let mut host = Scripted::new(&typed, [status_of(came_back()), begun, code(), kept]);
+    finish(&mut host).expect("finished");
+    assert!(host.said().contains("destroy its paper"), "{}", host.said());
+    // A recovery leaves the alerts where they went, which may be what was lost. The page names the button like that.
+    let button = "Change where Vilicus alerts you";
+    assert!(host.said().contains(button), "{}", host.said());
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/text/en.ts");
+    let page = std::fs::read_to_string(page).expect("the texts of the page");
+    assert!(page.contains(&format!("\"alerts.change\": \"{button}\"")));
+}
+
+/// Story 8.5, AC6: a code that is to be replaced works still, which is said wherever it is not replaced yet.
+#[test]
+fn a_code_that_is_replaced_works_until_the_next_one_is_made() {
+    let replacing = || AdministratorStatus {
+        replacing_at: Some(at(5_000)),
+        ..administrator(Some(OpenStep::RecoveryCode))
+    };
+    let said = status(&mut Scripted::new(&[], []), &replacing());
+    assert!(
+        said.starts_with("THE ADMIN RECOVERY CODE IS TO BE REPLACED"),
+        "{said}"
+    );
+    for words in [
+        "asked for it <5000>",
+        "finish this now",
+        "sudo vilicus bootstrap finish",
+    ] {
+        assert!(said.contains(words), "no {words} in {said}");
+    }
+    let mut without = Scripted::new(
+        &[Some("yes"), Some("")],
+        [
+            status_of(replacing()),
+            Ok(AdminReply::FinishBegun),
+            status_of(replacing()),
+        ],
+    );
+    let told = finish(&mut without).expect_err("no number").to_string();
+    assert!(told.contains("the one before still works"), "{told}");
+    assert!(!said.contains("purge") && !told.contains("purge"));
+
+    let typed = ["yes", "004217", "", "11111", "33333", "44444"].map(Some);
+    let begun = Ok(AdminReply::FinishBegun);
+    let kept = Ok(AdminReply::AdminCodeKept);
+    let mut host = Scripted::new(&typed, [status_of(replacing()), begun, code(), kept]);
+    finish(&mut host).expect("finished");
+    assert!(host.said().contains("destroy its paper"), "{}", host.said());
+}
+
+/// Story 8.5: a token that nobody used is shown, whatever else is open.
+#[test]
+fn a_token_that_made_no_passkey_is_shown() {
+    for open in [None, Some(OpenStep::Destination)] {
+        for (state, words) in [
+            (AdminTokenState::Waiting, "waits for a browser"),
+            (AdminTokenState::InUse, "may store a passkey still"),
+            (AdminTokenState::Over, "It is over"),
+        ] {
+            let token = AdminTokenStatus {
+                made_at: at(7_000),
+                state,
+            };
+            let with_a_token = AdministratorStatus {
+                token: Some(token),
+                ..administrator(open)
+            };
+            let said = status(&mut Scripted::new(&[], []), &with_a_token);
+            for words in [words, "on this host, <7000>"] {
+                assert!(said.contains(words), "no {words} in {said}");
+            }
+        }
+        let said = status(&mut Scripted::new(&[], []), &administrator(open));
+        assert!(!said.contains("typed the admin recovery code"), "{said}");
     }
 }

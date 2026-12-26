@@ -86,6 +86,8 @@ fn samples() -> Vec<Alert> {
             at: noon(),
         }
         .into(),
+        AdultsAlert::AdministratorRecovered { at: noon() }.into(),
+        AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
         AdultsAlert::MemberEnrolled {
             member: ella(),
             passkeys: 1,

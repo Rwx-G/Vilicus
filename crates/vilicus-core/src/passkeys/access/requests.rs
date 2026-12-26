@@ -59,6 +59,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::Logout(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::BeginBackupSecret
+        | SessionRequest::ReplaceRecoveryCode
         | SessionRequest::TestDestination(_)
         | SessionRequest::ConfirmDestination(_)
         | SessionRequest::BeginEnrollment(_)
@@ -103,6 +104,7 @@ impl Of {
             | SessionRequest::Prove(_)
             | SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
+            | SessionRequest::ReplaceRecoveryCode
             | SessionRequest::ConfirmBackupSecret(_)
             | SessionRequest::TestDestination(_)
             | SessionRequest::ConfirmDestination(_)

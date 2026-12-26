@@ -21,8 +21,9 @@ use std::process::ExitCode;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AdministratorStatus, AuditLoss, ClockState, Fingerprint, OpenStep,
-    PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus, Suspension, TokenStatus,
+    AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
+    AuditLoss, ClockState, Fingerprint, OpenStep, PasskeyStatus, PendingDelay, PendingSetup,
+    SetupPage, SetupStatus, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -38,9 +39,9 @@ use vilicus_proto::client::{
     LoginChallenge, LogoutScope, MadePasskey, MemberAccount, Method, NamedDestination,
     NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm,
     PasskeyAssertion, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate,
-    RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupName, SetupState, SetupStep, ShownSecret, StepUp, StepUpPrompt, StepUpResult,
-    TypedReference, from_json, read_signed, to_json,
+    RecoveryStep, RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode,
+    SetupEnd, SetupMark, SetupName, SetupState, SetupStep, ShownSecret, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1284,6 +1285,10 @@ closed_types!(
     AdminRequest,
     AdminReply,
     AdministratorStatus,
+    AdminToken,
+    AdminTokenState,
+    AdminTokenStatus,
+    WrongCodes,
     OpenStep,
     PasskeyStatus,
     ClockState,
@@ -1358,6 +1363,7 @@ closed_types!(
     PasskeyAlgorithm,
     MadePasskey,
     SetupEnd,
+    RecoveryStep,
     SetupStep,
     ServerStep,
     Account,

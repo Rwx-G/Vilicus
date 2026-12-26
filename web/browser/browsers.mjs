@@ -35,6 +35,8 @@ export function launchForPasskeys(browser) {
     env: { ...process.env, FIREFOX: pathOf(browser.name) },
     // An authenticator is one that Firefox itself plays, and not one on a USB port.
     firefoxUserPrefs: {
+      // Without a lookup: the resolver of a container that has no network does not always answer.
+      "network.dns.localDomains": process.env.NAME,
       "security.webauth.webauthn_enable_softtoken": true,
       "security.webauth.webauthn_enable_usbtoken": false,
     },

@@ -227,6 +227,8 @@ stored! {
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
         MemberEnrolled = "member_enrolled" { member, passkeys, devices },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, at },
+        AdministratorRecovered = "administrator_recovered" { at },
+        AdminCodeReplacing = "admin_code_replacing" { at },
     }
 }
 

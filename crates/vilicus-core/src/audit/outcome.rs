@@ -54,6 +54,9 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::NoToken
         | AdminRefused::NoAdministrator
         | AdminRefused::HasAdminCode
+        | AdminRefused::NeverHadCode
+        | AdminRefused::CodeMistyped
+        | AdminRefused::NoSecret
         | AdminRefused::FinishNotBegun
         | AdminRefused::OtherNumber
         | AdminRefused::CodeNotCopied

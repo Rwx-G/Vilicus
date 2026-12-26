@@ -304,9 +304,20 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.has_code" => {
             "the admin recovery code was made meanwhile. Nothing was changed. `sudo vilicus status` says what is left."
         }
+        "admin.never_had_code" => {
+            "this instance made no admin recovery code yet, so none is good. If the passkey of the administrator is \
+             there, `sudo vilicus bootstrap finish` makes the code. If it is lost, this instance cannot be saved, and has \
+             nobody's data yet: set up another one, as the README of the package says."
+        }
+        "admin.code_mistyped" => {
+            "that is not how an admin recovery code is written: a character is missing, wrong or too many. It counts as \
+             no try. Read the paper again, and run the command again."
+        }
+        "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
         "admin.finish_not_begun" => {
-            "the Core was started again meanwhile, or the command was. No code was made, and one that was shown is good \
-             for nothing. Run the command again."
+            "the Core was started again meanwhile, or the command was, or the administrator came back with the recovery \
+             code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \
+             passkeys there are: if they are yours, run the command again."
         }
         "admin.other_number" => "no browser that is signed in shows that number.",
         "admin.code_not_copied" => "that is not what the code has there.",

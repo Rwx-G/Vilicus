@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use vilicus_crypto::{InstanceKey, MemberDek, PartitionRoot};
+use vilicus_crypto::{InstanceKey, MemberDek, PartitionRoot, SecretText};
 use vilicus_storage::{KeyEpoch, ModuleFile, Read, Write};
 use vilicus_types::{Id, ModuleName, Partition};
 
@@ -23,6 +23,15 @@ pub(crate) fn key_memory() {
             Err(error) => panic!("the key pool of the tests: {error}"),
         }
     });
+}
+
+/// `text` as a secret that came to the Core.
+pub(crate) fn secret_text(text: &str) -> SecretText {
+    key_memory();
+    let mut incoming = SecretText::incoming(text.len()).expect("a buffer");
+    incoming.space().copy_from_slice(text.as_bytes());
+    incoming.advance(text.len());
+    incoming.finish().expect("text")
 }
 
 static NEXT_DIR: AtomicU32 = AtomicU32::new(0);

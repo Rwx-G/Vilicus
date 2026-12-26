@@ -8,6 +8,7 @@
 mod cli;
 mod registry;
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -20,7 +21,8 @@ const _: () =
 /// Runs what the command line names. The Core sets its key memory up before anything else
 /// ([`vilicus_core::process::run`]), so nothing here starts a thread or reads anything.
 fn main() -> ExitCode {
-    match cli::parse(std::env::args_os().skip(1), cli::COMMANDS) {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match cli::parse(arguments.iter().cloned(), cli::COMMANDS) {
         Some(Command::Core) => match vilicus_core::process::run(registry::HANDLERS) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -43,7 +45,8 @@ fn main() -> ExitCode {
         Some(Command::Help) => print(&cli::usage(cli::COMMANDS)),
         Some(Command::Version) => print(concat!("vilicus ", env!("CARGO_PKG_VERSION"), "\n")),
         None => {
-            let _ = std::io::stderr().write_all(cli::usage(cli::COMMANDS).as_bytes());
+            let refused = cli::refused(&arguments, cli::COMMANDS);
+            let _ = std::io::stderr().write_all(refused.as_bytes());
             ExitCode::from(cli::USAGE_ERROR)
         }
     }

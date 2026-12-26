@@ -450,7 +450,7 @@ impl Access {
                 device,
             },
         }));
-        Ok(administrator::told(prompt, device))
+        Ok(administrator::new_passkey(prompt, device))
     }
 
     /// Takes the passkey of the new member and the key of their browser, and opens the session in which they are
@@ -843,17 +843,16 @@ impl Access {
         stored.await.map_err(|_| ApiError::StorageUnavailable)?
     }
 
-    /// Settles the account that was about to be stored, if one was (the module documentation). False when it cannot be
-    /// said now whether its keys are written: it stays, and is looked at again as the Core starts or somebody is to be
-    /// enrolled.
-    pub(super) async fn settle_enrollment(&self, core_db: &CoreDb) -> Result<bool, ApiError> {
+    /// Settles the account that was about to be stored, if one was (the module documentation). When it cannot be said now
+    /// whether its keys are written it stays, and is looked at again as the Core starts or somebody is to be enrolled.
+    pub(super) async fn settle_enrollment(&self, core_db: &CoreDb) -> Result<(), ApiError> {
         let read = core_db.passkeys(|tables| tables.enrollment_intent()).await;
         let Some(intent) = read.map_err(|_| ApiError::StorageUnavailable)? else {
-            return Ok(true);
+            return Ok(());
         };
         let member = intent.member().id;
         let Some(data) = self.household().data().map(std::path::Path::to_owned) else {
-            return Ok(false);
+            return Ok(());
         };
         let has_keys = self.0.pool.run(move || has_keys(&data, member)).await;
         let has_keys = match has_keys {
@@ -862,9 +861,9 @@ impl Access {
                 log::line(format_args!(
                     "whether member {member} is enrolled cannot be said, since wrappers.db cannot be read: {error}"
                 ));
-                return Ok(false);
+                return Ok(());
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(()),
         };
         let mut owed = Vec::new();
         if has_keys {
@@ -890,7 +889,7 @@ impl Access {
         for entry in &owed {
             record_owed(&self.0.trail, core_db, entry).await;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Forgets the enrollment that was left, and locks the members whose time is over. The main loop of the Core calls it

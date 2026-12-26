@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The browser of the operator, and a push server at home, for the gate on the first administrator (Story 8.4) and on the
+"""The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5) and on the
 first member (Story 9.1), whose browser has a DIRECTORY of its own.
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
@@ -10,6 +10,8 @@ first member (Story 9.1), whose browser has a DIRECTORY of its own.
 
   ask PATH [JSON]            a request of no session; with JSON, a call with that body
   passkey                    makes the passkey and the key of the browser
+  recover                    reads what a terminal showed, brings the token on it and makes another passkey; prints an
+                             empty line, for the Enter that the terminal waits for
   enroll FROM JSON           begins the enrollment of the member JSON in the session of the administrator, whose browser is
                              that of the directory FROM, and makes the passkey and the key of the member in this one
   sign-in                    signs in with both
@@ -88,6 +90,10 @@ def raw(value: str) -> bytes:
 
 def sized(part: bytes) -> bytes:
     return struct.pack(">I", len(part)) + part
+
+
+def sized_short(part: bytes) -> bytes:
+    return struct.pack(">H", len(part)) + part
 
 
 class Key:
@@ -185,11 +191,16 @@ class Browser:
     def authenticator_data(self, flags: int) -> bytes:
         return hashlib.sha256(self.host.encode()).digest() + bytes([USER_PRESENT | USER_VERIFIED | flags]) + bytes(4)
 
-    def make_passkey(self) -> tuple[int, dict]:
-        status, asked = self.ask("/api/v1/setup/administrator/challenge", method="POST")
+    def recover(self, shown: str) -> tuple[int, dict]:
+        token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
+        status, answer = self.ask("/api/v1/admin/recovery/open", json.dumps({"code": token}))
+        return self.make_passkey("/api/v1/admin/recovery") if status == 200 else (status, answer)
+
+    def make_passkey(self, path: str = "/api/v1/setup/administrator") -> tuple[int, dict]:
+        status, asked = self.ask(f"{path}/challenge", method="POST")
         if status != 200:
             return status, asked
-        return self.ask("/api/v1/setup/administrator", json.dumps(self.made(asked)))
+        return self.ask(path, json.dumps(self.made(asked)))
 
     def enroll(self, administration: str, member: str) -> tuple[int, dict]:
         administrator = Browser(administration, self.base, self.authority)
@@ -204,9 +215,9 @@ class Browser:
     def made(self, asked: dict) -> dict[str, str]:
         """The passkey and the key of this browser, made for what was asked."""
         self.keep(device=asked["device"], user_handle=asked["user_handle"])
-        point, passkey_id = self.passkey.public(), self.credential_id()
+        point = self.passkey.public()
         cose = b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + point[1:33] + b"\x22\x58\x20" + point[33:]
-        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + struct.pack(">H", len(passkey_id)) + passkey_id + cose
+        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + sized_short(self.credential_id()) + cose
         attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58" + bytes([len(data)]) + data
         key = self.device.public()
         return {
@@ -272,6 +283,11 @@ def main() -> None:
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print(answer["state"]["setup"]["value"]["number"])
+        case [directory, base, authority, "recover"]:
+            status, answer = Browser(directory, base, authority).recover(sys.stdin.read())
+            if status != 200:
+                sys.exit(f"{status} {answer}")
+            print()
         case [directory, base, authority, step, *arguments]:
             browser = Browser(directory, base, authority)
             steps = {

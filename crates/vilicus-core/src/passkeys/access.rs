@@ -77,12 +77,13 @@ use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
 use super::tickets::Tickets;
-use crate::alert::{AdultsAlert, Alerts, queue};
+use crate::alert::{AdultsAlert, Alert, Alerts, queue};
 use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
-use crate::bootstrap::administrator::new_id;
+use crate::bootstrap::administrator::{FINISH_COMMAND, new_id};
+use crate::bootstrap::redemption::Redemption;
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
-use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry};
+use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry, record_owed};
 use crate::execution::BlockingPool;
 use crate::household::Household;
 use crate::log;
@@ -90,10 +91,12 @@ use crate::push::destinations::Destinations;
 
 use enrolling::Enrolling;
 use finishing::Finishing;
+use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
 mod devices;
 pub(crate) mod enrolling;
 pub(crate) mod finishing;
+pub(crate) mod recovery;
 mod requests;
 mod streams;
 
@@ -154,17 +157,32 @@ struct Known {
     is_unsettled: bool,
 }
 
+impl Known {
+    fn read(tables: &CoreTables<'_>) -> Result<Self, vilicus_storage::Error> {
+        let rows = tables.passkeys()?;
+        Ok(Self {
+            name: tables.instance_name()?,
+            credentials: rows.into_iter().map(|row| row.credential_id).collect(),
+            // One that is not read back can sign nothing.
+            devices: tables.devices()?.iter().filter_map(Device::of).collect(),
+            administrator: tables.administrator()?,
+            members: tables.members()?,
+            is_unsettled: tables.enrollment_intent()?.is_some(),
+        })
+    }
+}
+
 struct Begun {
     id: RegistrationId,
     member: Id,
     user_handle: UserHandle,
     challenge: Challenge<Registering>,
     begun: Duration,
-    /// For the first passkey alone.
+    /// For the passkey of the administrator alone, the first one or the one they come back with.
     first: Option<OfSetup>,
 }
 
-/// The setup whose browser began a registration.
+/// The setup whose browser began a registration, or the recovery.
 #[derive(Clone, Copy)]
 struct OfSetup {
     session: SetupSession,
@@ -172,24 +190,59 @@ struct OfSetup {
     device: Id,
 }
 
-/// What comes with the first passkey.
+/// Which registration `made` answers.
+fn registration_of(made: &MadePasskey) -> Result<RegistrationId, ApiError> {
+    let id = made.registration.0.as_slice().try_into();
+    id.map_err(|_| ApiError::RegistrationExpired)
+}
+
+/// Who may make the administrator a passkey.
+enum By {
+    /// The browser that has the setup: it is the first one.
+    Setup(Hold),
+    /// The browser that brought an admin token: it takes the place of those there are ([`recovery`]).
+    Recovery(SetupSession),
+}
+
+impl By {
+    fn session(&self) -> SetupSession {
+        match self {
+            Self::Setup(hold) => hold.session(),
+            Self::Recovery(session) => *session,
+        }
+    }
+}
+
+/// What comes with the passkey of the administrator.
 struct First {
-    hold: Hold,
+    by: By,
     device_key: Vec<u8>,
     device_proof: Vec<u8>,
 }
 
-/// What is stored with the first passkey.
+/// What is stored with the passkey of the administrator.
 struct WithFirst {
     administrator: AdministratorRow,
     device: DeviceRow,
     owed: OwedEntry,
 }
 
+/// What became of a passkey that was to be stored.
+enum Kept {
+    /// It is stored, and what there was is there still.
+    Added,
+    /// It is stored in the place of what the administrator had. This is what there is now.
+    Recovered(Box<Known>),
+    /// Another one has its credential id.
+    KnownBefore,
+}
+
 /// Whose failures are counted together. A stranger takes no room from a member, and whoever has a stolen cookie takes
 /// none from what its member confirms or registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Counted {
+    /// The admin tokens, which anybody may send.
+    Recoveries,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
     /// The requests in the sessions of a member that were not signed as they must be.
@@ -268,6 +321,8 @@ struct State {
     streams: Streams,
     registering: VecDeque<Begun>,
     finishing: Finishing,
+    redemption: Redemption,
+    wrong_codes: WrongInARow,
     enrolling: Enrolling,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
@@ -313,8 +368,10 @@ struct Shared {
     /// `None` until it was read. Held while the file is written, so that it never says less than it.
     known: tokio::sync::Mutex<Option<Known>>,
     state: Mutex<State>,
-    /// Held while the first passkey is stored, and while its registration begins.
+    /// Held while the passkey of the administrator is stored, and while its registration begins.
     first: tokio::sync::Mutex<()>,
+    /// Held while an admin recovery code is looked at.
+    redeeming: tokio::sync::Mutex<()>,
     destinations: Destinations,
     household: Household,
     /// Held while a step of an enrollment is done: there is one enrollment, and its steps come one after the other.
@@ -470,6 +527,7 @@ impl Access {
             step: tokio::sync::Mutex::default(),
             known: tokio::sync::Mutex::default(),
             first: tokio::sync::Mutex::default(),
+            redeeming: tokio::sync::Mutex::default(),
             destinations: Destinations::default(),
             state: Mutex::new(State {
                 key: None,
@@ -482,6 +540,8 @@ impl Access {
                 streams: Streams::default(),
                 registering: VecDeque::new(),
                 finishing: Finishing::default(),
+                redemption: Redemption::default(),
+                wrong_codes: WrongInARow::default(),
                 enrolling: Enrolling::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
@@ -530,19 +590,8 @@ impl Access {
         let mut known = self.0.known.lock().await;
         if known.is_none() {
             // Before anything is read: an account that was about to be stored is, or is not.
-            let is_unsettled = !self.settle_enrollment(core_db).await?;
-            let read = core_db.passkeys(move |tables| {
-                let rows = tables.passkeys()?;
-                Ok(Known {
-                    name: tables.instance_name()?,
-                    credentials: rows.into_iter().map(|row| row.credential_id).collect(),
-                    // One that is not read back can sign nothing.
-                    devices: tables.devices()?.iter().filter_map(Device::of).collect(),
-                    administrator: tables.administrator()?,
-                    members: tables.members()?,
-                    is_unsettled,
-                })
-            });
+            self.settle_enrollment(core_db).await?;
+            let read = core_db.passkeys(Known::read);
             *known = Some(read.await.map_err(|_| ApiError::StorageUnavailable)?);
         }
         tokio::sync::MutexGuard::try_map(known, Option::as_mut)
@@ -783,6 +832,7 @@ impl Access {
         let now = self.now();
         let of = match (how, failed.member) {
             (Authentication::Login, _) => Counted::Logins,
+            (Authentication::AdminRecovery, _) => Counted::Recoveries,
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,
@@ -1038,7 +1088,11 @@ impl Access {
         let (mut id, mut user_handle) = ([0; 16], [0; USER_HANDLE_LEN]);
         os_random(&mut id).map_err(unavailable)?;
         os_random(&mut user_handle).map_err(unavailable)?;
-        if let Some(row) = of_member.first() {
+        // An administrator who comes back has another handle: an authenticator that has their passkey would else put the
+        // new one in its place before the Core stored it, and leave them neither when it does not.
+        if first.is_none()
+            && let Some(row) = of_member.first()
+        {
             user_handle = row.user_handle;
         }
         let begun = self.now();
@@ -1096,13 +1150,18 @@ impl Access {
         made: MadePasskey,
     ) -> Result<(), ApiError> {
         let hold = bootstrap.hold(secret).await?;
+        let hold = hold.ok_or(ApiError::SetupSessionEnded)?;
+        self.finish_with(By::Setup(hold), made).await
+    }
+
+    /// Ends the registration of a passkey of the administrator, for whoever is `by`.
+    async fn finish_with(&self, by: By, made: MadePasskey) -> Result<(), ApiError> {
+        let id = registration_of(&made)?;
         let first = First {
-            hold: hold.ok_or(ApiError::SetupSessionEnded)?,
+            by,
             device_key: made.device_key.0,
             device_proof: made.device_proof.0,
         };
-        let id = made.registration.0.as_slice().try_into();
-        let id: RegistrationId = id.map_err(|_| ApiError::RegistrationExpired)?;
         let access = self.clone();
         let (client_data, object) = (made.client_data.0, made.attestation_object.0);
         let finished = tokio::spawn(async move {
@@ -1119,7 +1178,7 @@ impl Access {
         client_data: &[u8],
         attestation_object: &[u8],
     ) -> Result<(), ApiError> {
-        let setup = first.as_ref().map(|first| first.hold.session());
+        let setup = first.as_ref().map(|first| first.by.session());
         let party = self.relying_party().await?;
         let (begun, endings) = {
             let mut state = self.state();
@@ -1162,8 +1221,8 @@ impl Access {
         Ok(())
     }
 
-    /// The administrator, the device and the entry that are stored with the first passkey, whose registration `begun`
-    /// was, at `at`.
+    /// The administrator, the device and the entry that are stored with their passkey, whose registration `begun` was,
+    /// at `at`.
     async fn with_first(
         &self,
         begun: &Begun,
@@ -1173,7 +1232,13 @@ impl Access {
     ) -> Result<WithFirst, Failed> {
         let key = device::new_key(&begun.id, &first.device_key, &first.device_proof);
         let key = key.ok_or_else(|| Failed::new(ApiError::DeviceRefused))?;
-        let owed = first.hold.entry(MAKE_ADMINISTRATOR, &begun.member).await;
+        let owed = match &first.by {
+            By::Setup(hold) => hold.entry(MAKE_ADMINISTRATOR, &begun.member).await,
+            By::Recovery(_) => {
+                self.entry_of_step(begun.member, RECOVER_ADMINISTRATOR, &begun.member)
+                    .await
+            }
+        };
         Ok(WithFirst {
             administrator: AdministratorRow::new(begun.member, at),
             device: DeviceRow {
@@ -1204,6 +1269,7 @@ impl Access {
         if is_over(millis(begun.begun), millis(self.now())) {
             return Err(Failed::new(ApiError::RegistrationExpired));
         }
+        let registration = begun.id;
         let refused =
             |refusal| Failed::by(refusal, Some(begun.member), ApiError::RegistrationRefused);
         let passkey = party
@@ -1221,7 +1287,7 @@ impl Access {
         let first = match (begun.first, first) {
             (Some(of_setup), Some(first)) => {
                 let with = self.with_first(&begun, of_setup.device, &first, at).await?;
-                Some(Arc::new((first.hold, with)))
+                Some(Arc::new((first.by, with)))
             }
             _ => None,
         };
@@ -1249,11 +1315,14 @@ impl Access {
                     return Ok(Err(ApiError::RegistrationExpired));
                 }
                 let has_ended = tables.has_bootstrap_ended()?;
-                match &of_setup {
-                    Some(_) if has_ended => return Ok(Err(ApiError::NotFound)),
+                match of_setup.as_deref() {
+                    Some((By::Setup(_), _)) if has_ended => return Ok(Err(ApiError::NotFound)),
                     // Root took the setup back meanwhile, or its time ended.
-                    Some(first) if !first.0.stands() => {
+                    Some((By::Setup(hold), _)) if !hold.stands() => {
                         return Ok(Err(ApiError::SetupSessionEnded));
+                    }
+                    Some((By::Recovery(session), with)) => {
+                        return access.recovered(tables, *session, &row, with, at);
                     }
                     None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
                     _ => {}
@@ -1263,10 +1332,15 @@ impl Access {
                     (held.member == row.member) != (held.user_handle == row.user_handle)
                 };
                 if tables.passkeys()?.iter().any(is_apart) {
-                    return Ok(Ok(false));
+                    return Ok(Ok(Kept::KnownBefore));
                 }
                 let Some(first) = &of_setup else {
-                    return Ok(Ok(tables.insert_passkey(&row)?));
+                    let is_stored = tables.insert_passkey(&row)?;
+                    return Ok(Ok(if is_stored {
+                        Kept::Added
+                    } else {
+                        Kept::KnownBefore
+                    }));
                 };
                 let (_, with) = &**first;
                 // All of it or nothing: what is there already is of nobody who could sign in, and says that this file
@@ -1282,17 +1356,31 @@ impl Access {
                 tables.insert_administrator(&with.administrator)?;
                 tables.end_bootstrap(at)?;
                 keep_entry(tables, &with.owed)?;
-                Ok(Ok(true))
+                Ok(Ok(Kept::Added))
             })
             .await?;
         match is_stored {
-            Ok(true) => {}
-            Ok(false) => return Err(refused(Refusal::KnownCredential)),
+            Ok(Kept::Added) => {}
+            Ok(Kept::Recovered(now)) => {
+                *known = *now;
+                if let Some((By::Recovery(session), _)) = first.as_deref() {
+                    let mut state = self.state();
+                    state.redemption.recovered(*session, registration);
+                }
+            }
+            Ok(Kept::KnownBefore) => return Err(refused(Refusal::KnownCredential)),
             Err(over) => return Err(Failed::new(over)),
         }
         known.credentials.insert(credential);
-        if let Some(first) = first {
-            let (hold, with) = &*first;
+        if let Some((By::Recovery(_), with)) = first.as_deref() {
+            drop(known);
+            log::line(format_args!(
+                "the administrator of this instance has another passkey, made with the admin recovery code. Run \
+                 `{FINISH_COMMAND}` as root: it checks that the passkey is yours, and makes the next code"
+            ));
+            let core_db = self.core_db().map_err(Failed::new)?;
+            record_owed(&self.0.trail, core_db, &with.owed).await;
+        } else if let Some((By::Setup(hold), with)) = first.as_deref() {
             // The key was read before it was stored.
             known.devices.extend(Device::of(&with.device));
             known.administrator = Some(with.administrator.clone());

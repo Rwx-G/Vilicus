@@ -26,6 +26,8 @@ const PASSPHRASE: &str = "quartz umbrella ninety lantern";
 struct Wizard {
     made: Made,
     rooms: Rooms,
+    /// The admin recovery code.
+    code: String,
 }
 
 /// Who is enrolled, with what their browser made.
@@ -47,7 +49,7 @@ fn ella_by_name() -> NewMember {
 impl Wizard {
     fn new(label: &str) -> Self {
         let made = Made::new(label);
-        let (secret, _) = made.finish();
+        let (secret, code) = made.finish();
         made.confirm_destination(&secret);
         let shown = made.backup_secret(&secret).expect("shown");
         made.keep_backup_secret(&secret, &copied(&shown))
@@ -55,6 +57,7 @@ impl Wizard {
         let wizard = Self {
             made,
             rooms: Rooms::new(),
+            code,
         };
         wizard.is_wired();
         wizard
@@ -713,6 +716,31 @@ fn nobody_is_enrolled_for_an_administrator_who_is_not_confirmed() {
     assert_eq!(stored, Err(ApiError::NotFound));
     let stored = wizard.core().wait(wizard.core().access.intend(intent));
     assert_eq!(stored, Ok(Some(0)));
+}
+
+/// An enrollment that somebody began as the administrator ends as the one with the recovery code comes back. It does not go
+/// on once root checked them, and they enroll the member themselves.
+#[test]
+fn a_recovery_ends_the_enrollment_that_was_begun_before() {
+    let _alone = alone();
+    let mut wizard = Wizard::new("enroll-recovered");
+    let theirs = wizard.nearly(2);
+    let reference = wizard.made.reference();
+    let (soft, device) = wizard.made.come_back(&wizard.code, 3);
+    assert_eq!(wizard.held(), None);
+    let refused = wizard.finish(&theirs, &reference).map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    wizard.has_nothing_of(&theirs);
+
+    (wizard.made.soft, wizard.made.device) = (soft, device);
+    let admin = wizard.made.login();
+    let refused = wizard.begin(&admin, ella_by_name()).map(drop);
+    assert_eq!(refused, Err(ApiError::NotFound));
+    wizard.made.finish();
+    let ella = wizard.nearly(4);
+    let reference = wizard.made.reference();
+    wizard.finish(&ella, &reference).expect("enrolled");
+    wizard.has_all_of(&ella);
 }
 
 /// AC5: the administrator and the member have an account each in the same browser, and neither passkey opens the

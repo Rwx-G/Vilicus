@@ -77,7 +77,7 @@ impl First {
     fn finish_held(&self, hold: Hold, made: MadePasskey) -> Result<(), ApiError> {
         let id = made.registration.0.as_slice().try_into().expect("an id");
         let first = super::First {
-            hold,
+            by: super::By::Setup(hold),
             device_key: made.device_key.0,
             device_proof: made.device_proof.0,
         };

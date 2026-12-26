@@ -28,8 +28,8 @@ pub(crate) fn new_id(at: UtcMillis) -> Result<Id, ApiError> {
     Id::new_v7(at, random).map_err(|_| ApiError::StorageUnavailable)
 }
 
-/// What a browser is told to make a passkey, and its own key as the device `device`.
-pub(crate) fn told(prompt: RegistrationPrompt, device: Id) -> NewPasskey {
+/// What the browser is asked for with `prompt`, which has the id `device` as a device once its passkey is stored.
+pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey {
     let named = |algorithm: &Algorithm| match algorithm {
         Algorithm::Es256 => PasskeyAlgorithm::Es256,
         Algorithm::Rs256 => PasskeyAlgorithm::Rs256,
@@ -56,7 +56,7 @@ impl NameSetup {
             .access
             .begin_first_registration(&self.bootstrap, secret, member);
         let (prompt, device) = begun.await?;
-        Ok(told(prompt, device))
+        Ok(new_passkey(prompt, device))
     }
 
     /// Stores what the browser that shows `secret` made, and ends the setup.

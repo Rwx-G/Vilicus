@@ -1,5 +1,5 @@
 //! Story 11.6, AC3: what the operator is told of a file, beside a log that holds and one that was changed. The Core and
-//! the audit writer here are doubles: a record is its number, and the log has the places the test says.
+//! the audit writer here are doubles: what a record seals is its number, and the log has the places the test says.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use vilicus_core::host_cli::{
     AUDIT_HASH_LEN, AskError, AuditFlaw, AuditHash, AuditPosition, OpenedSinkRecord, SecretText,
+    SinkRecord, decode, encode,
 };
 
 use super::*;
@@ -52,9 +53,11 @@ struct Scripted {
     left_out: usize,
     /// Answers to other questions.
     is_confused: bool,
-    /// How many records each request had.
-    batches: Vec<usize>,
+    /// How many records each request had, and whether it went on with a comparison.
+    batches: Vec<(usize, bool)>,
     told: Vec<Option<AuditFinding>>,
+    /// The entry of the first record that differs, as the Core was told.
+    told_to_differ: Vec<u64>,
     said: String,
 }
 
@@ -76,7 +79,22 @@ fn time(number: u32) -> String {
 
 /// The line of the record `number`.
 fn line(number: u32) -> String {
-    format!("{} {number:08x}\n", time(number))
+    line_at(number, number)
+}
+
+/// The same, taken at [`time`] `at`.
+fn line_at(at: u32, number: u32) -> String {
+    let sealed = number.to_be_bytes().to_vec();
+    let record = encode(&SinkRecord {
+        backup: None,
+        sealed,
+    });
+    let digits: String = record
+        .expect("a record")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{} {digits}\n", time(at))
 }
 
 impl Scripted {
@@ -94,6 +112,7 @@ impl Scripted {
             is_confused: false,
             batches: Vec::new(),
             told: Vec::new(),
+            told_to_differ: Vec::new(),
             said: String::new(),
         }
     }
@@ -104,20 +123,35 @@ impl Scripted {
         Self::new(lines.as_bytes(), notes, last)
     }
 
-    fn differs(&mut self) -> String {
+    /// What is told of a log whose first difference is at entry `sequence`.
+    fn differs(&mut self, sequence: u64) -> String {
         let failure = compare_sink(self).expect_err("it differs");
         assert_eq!(failure.status(), 3);
-        let AuditFinding::Whole { log, head } = self.finding else {
-            panic!("a whole chain")
-        };
-        assert_eq!(self.told, [Some(AuditFinding::NotAsNoted { log, head })]);
+        assert_eq!(self.told_to_differ, [sequence]);
+        assert!(self.told.is_empty(), "nor is it whole: {:?}", self.told);
         assert!(self.said.is_empty(), "{}", self.said);
         failure.to_string()
+    }
+
+    /// What is told of a file that has every place, and more to explain.
+    fn is_unexplained(&mut self) -> String {
+        let failure = compare_sink(self).expect_err("it needs an explanation");
+        assert_eq!(failure.status(), 5);
+        assert_eq!(self.told, [Some(self.finding)]);
+        assert!(self.said.is_empty(), "{}", self.said);
+        let told = failure.to_string();
+        assert!(
+            told.starts_with("THE FILE OF THE SINK NEEDS AN EXPLANATION"),
+            "{told}"
+        );
+        assert!(!told.contains("every place"), "{told}");
+        told
     }
 
     fn holds(&mut self) -> String {
         compare_sink(self).expect("it holds");
         assert_eq!(self.told, [Some(self.finding)]);
+        assert!(!self.said.contains("EXPLANATION"), "{}", self.said);
         self.said.clone()
     }
 }
@@ -146,10 +180,16 @@ impl Host for Scripted {
                 self.told.push(finding);
                 Ok(AdminReply::AuditCheckKept)
             }
-            AdminRequest::OpenSinkRecords { records } => {
-                self.batches.push(records.len());
+            AdminRequest::AuditSinkDiffers { sequence } => {
+                self.told_to_differ.push(sequence);
+                Ok(AdminReply::AuditCheckKept)
+            }
+            AdminRequest::OpenSinkRecords { goes_on, records } => {
+                self.batches.push((records.len(), goes_on));
                 let opened = (0..).zip(&records).filter_map(|(number, record)| {
-                    let content = record.0.as_slice().try_into().ok()?;
+                    let SinkRecord { sealed, .. } =
+                        decode(&record.0).expect("the form of a record");
+                    let content = sealed.try_into().ok()?;
                     let note = *self.notes.get(&u32::from_be_bytes(content))?;
                     Some(OpenedSinkRecord { number, note })
                 });
@@ -196,6 +236,7 @@ fn a_log_that_has_every_place_holds() {
         "Records of this instance:  3\n",
         "nothing of the entries after 9",
         "make the comparison on a clean one",
+        "Longest time without one:  15 min, before line 2\n",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
@@ -217,7 +258,7 @@ fn a_log_that_was_rewritten_is_found() {
         note(5, 13, 7),
     ];
     let mut host = Scripted::of(&notes, 20);
-    let told = host.differs();
+    let told = host.differs(8);
     for shown in [
         "THE AUDIT LOG IS NOT WHAT THE SINK WAS SENT",
         "2 of the records",
@@ -228,6 +269,11 @@ fn a_log_that_was_rewritten_is_found() {
             time(2)
         ),
         &format!("done after {}", time(3)),
+        // Only when the records were honest is it known to be later.
+        &format!(
+            "If nobody but Vilicus made the records up to the last of them, it was done after that one, {}",
+            time(4)
+        ),
     ] {
         assert!(told.contains(shown), "{shown}: {told}");
     }
@@ -239,48 +285,178 @@ fn a_log_that_was_rewritten_is_found() {
 #[test]
 fn a_log_that_was_cut_is_found() {
     let mut host = Scripted::of(&[note(1, 3, 7), note(2, 9, 7)], 5);
-    let told = host.differs();
+    let told = host.differs(9);
     assert!(told.contains("up to 3 are as they were"), "{told}");
     assert!(told.contains("of entry 9\n"), "{told}");
+    assert!(!told.contains("If nobody but Vilicus"), "{told}");
 }
 
 /// Another log in the place of the one that was sent has none of its places, even if a hash were the same.
 #[test]
 fn another_log_is_found() {
-    let mut other = note(1, 3, 7);
+    let mut other = note(1, 30, 7);
     other.end = other.end.map(|end| AuditReceipt { log: id(7), ..end });
     let mut host = Scripted::of(&[other, note(2, 9, 7)], 20);
-    let told = host.differs();
+    let told = host.differs(30);
     assert!(told.contains("No record before it names a place"), "{told}");
     assert!(told.contains("1 of them name another log"), "{told}");
+    // The numbers of two logs do not follow each other.
+    assert!(!told.contains("an earlier entry"), "{told}");
 }
 
-/// What somebody else put in the file, or took out of it, is counted, and changes nothing of the rest.
+fn placeless(number: u32) -> SinkNote {
+    SinkNote {
+        end: None,
+        ..note(number, 0, 0)
+    }
+}
+
+/// Root who held the records back, or had them name an old place, could change the log of that time. A file with such
+/// traces is not said to be well.
+#[test]
+fn what_a_host_that_runs_does_not_leave_needs_an_explanation() {
+    let day = 24 * 4;
+    // At which quarters of an hour the records were taken, which entries they name, and what is told.
+    for (at, sequences, shown) in [
+        // Ten days of nothing.
+        (
+            [1, 2, 2 + 10 * day, 3 + 10 * day],
+            [3, 5, 500, 501],
+            format!(
+                "No record was taken for 10 d 0 h 0 min:\n    from line 2, taken {}, of entry 5\n    to   line 3, \
+                 taken {}, of entry 500\n",
+                time(2),
+                time(2 + 10 * day)
+            ),
+        ),
+        // The shortest hole that is told.
+        (
+            [1, 4, 5, 6],
+            [3, 4, 5, 6],
+            "No record was taken for 45 min:\n    from line 1".to_owned(),
+        ),
+        // A Core never goes back in one log.
+        (
+            [1, 2, 3, 4],
+            [900, 10, 9, 11],
+            format!(
+                "2 records name an earlier entry than the one before them. The first: line 2, taken {}, of entry 10",
+                time(2)
+            ),
+        ),
+        (
+            [1, 3, 2, 4],
+            [3, 4, 5, 6],
+            format!(
+                "1 records were taken, by the sink's clock, before the one that they follow. The first: line 3, taken {}",
+                time(2)
+            ),
+        ),
+    ] {
+        let notes: Vec<_> = (1..)
+            .zip(sequences)
+            .map(|(number, sequence)| note(number, sequence, 7))
+            .collect();
+        let lines: String = (1..)
+            .zip(at)
+            .map(|(number, at)| line_at(at, number))
+            .collect();
+        let told = Scripted::new(lines.as_bytes(), &notes, 1000).is_unexplained();
+        assert!(told.contains(&shown), "{shown}: {told}");
+        // Nothing else is odd in it.
+        let odd = told
+            .lines()
+            .filter(|line| line.contains(". The first: "))
+            .count()
+            + told.matches("    from line").count();
+        assert_eq!(odd, 1, "{told}");
+    }
+    let mut host = Scripted::of(
+        &[placeless(1), note(2, 3, 7), placeless(3), note(4, 4, 7)],
+        20,
+    );
+    let told = host.is_unexplained();
+    let shown = format!(
+        "1 records name no place, after one that did. The first: line 3, taken {}, without",
+        time(3)
+    );
+    assert!(told.contains(&shown), "{told}");
+}
+
+/// The log of a household that is there does not stand still for a day, also when the records keep coming.
+#[test]
+fn a_place_that_stays_the_same_for_long_needs_an_explanation() {
+    let of = |count: u32| {
+        let mut notes: Vec<_> = (1..=count).map(|number| note(number, 5, 7)).collect();
+        notes.insert(0, note(1000, 4, 7));
+        notes.push(note(2000, 6, 7));
+        for (number, note) in (1..).zip(&mut notes) {
+            note.record = id(number);
+            note.taken = None;
+        }
+        Scripted::of(&notes, 20)
+    };
+    of(24 * 4 + 1).holds();
+    let told = of(24 * 4 + 2).is_unexplained();
+    let shown = format!(
+        "The records name the same entry for 1 d 0 h 15 min:\n    from line 2, taken {}, of entry 5\n    to   line 99, ",
+        time(2)
+    );
+    assert!(told.contains(&shown), "{told}");
+}
+
+/// A quarter of an hour that one record missed, and records without a place before the first one, are nothing to explain.
+#[test]
+fn what_a_good_host_leaves_needs_no_explanation() {
+    let notes = [placeless(1), placeless(2), note(3, 3, 7), note(4, 3, 7)];
+    let lines = [line_at(1, 1), line_at(2, 2), line_at(3, 3), line_at(5, 4)].concat();
+    let said = Scripted::new(lines.as_bytes(), &notes, 20).holds();
+    assert!(said.contains("  2 name no place"), "{said}");
+    assert!(
+        said.contains("Longest time without one:  30 min, before line 4"),
+        "{said}"
+    );
+}
+
+/// A log that differs is that first, and what else needs an explanation is told with it.
+#[test]
+fn a_difference_is_told_with_what_else_is_odd() {
+    let notes = [note(1, 3, 7), note(2, 5, 6)];
+    let lines = [line_at(1, 1), line_at(500, 2)].concat();
+    let told = Scripted::new(lines.as_bytes(), &notes, 20).differs(5);
+    assert!(told.starts_with("THE AUDIT LOG IS NOT"), "{told}");
+    assert!(told.contains("No record was taken for 5 d"), "{told}");
+}
+
+/// What somebody else put in the file, or took out of it, is counted.
 #[test]
 fn what_is_wrong_with_the_file_is_said() {
     let notes = [note(1, 3, 7), note(2, 4, 7), note(3, 5, 7), note(4, 6, 7)];
     let long = "a".repeat(3 * LINE_MAX);
     // Without the second and the last one; the third one twice; one of another instance; the rest is no record.
     let mut content = format!(
-        "{}{}{}{}\n{long}\nno time 00\n{} 0\n{} 0g\n{} \n",
+        "{}{}{}{}\n{long}\nno time 00\n{} 0\n{} 0g\n{} \n{} 00000001\n",
         line(1),
         line(3),
         line(3),
         line(99),
         time(4),
         time(4),
+        time(4),
+        // Bytes that have not the form of a record: the Core is not asked.
         time(4)
     )
     .into_bytes();
     content.extend(b"\xff\xfe\x1b[2J\n");
     content.extend(line(1).trim_end().as_bytes());
     let mut host = Scripted::new(&content, &notes, 20);
-    let said = host.holds();
+    let said = host.is_unexplained();
+    assert_eq!(host.batches, [(5, false)]);
     for shown in [
         "up to entry 5, which",
         "Records of this instance:  4\n",
         "  1 records do not open",
-        "  7 lines are no record",
+        "  8 lines are no record",
         "  2 records are in the file more than once",
         "  1 records that the sink said it took are not in the file",
         "The last record that the sink said it took is not in the file",
@@ -294,32 +470,32 @@ fn what_is_wrong_with_the_file_is_said() {
 /// Records from before the Core knew its log name no place, and are not taken for a proof of anything.
 #[test]
 fn a_file_without_a_place_proves_nothing() {
-    let empty = SinkNote {
-        end: None,
-        ..note(1, 0, 0)
-    };
     for mut host in [
-        Scripted::of(&[empty], 20),
+        Scripted::of(&[placeless(1)], 20),
         Scripted::new(b"", &[], 20),
         Scripted::new(line(99).as_bytes(), &[], 20),
     ] {
         let failure = compare_sink(&mut host).expect_err("nothing");
         assert_eq!(failure.status(), 1);
         assert!(failure.to_string().contains("nothing was compared"));
-        assert!(host.told.is_empty() && host.said.is_empty());
+        assert!(host.told.is_empty() && host.told_to_differ.is_empty() && host.said.is_empty());
     }
 }
 
-/// A file of any length goes in requests that are no larger than they may be, and every record is compared.
+/// A file of any length goes in requests that are no larger than they may be, of which the audit log has the first, and
+/// every record is compared.
 #[test]
 fn a_long_file_is_compared_to_its_end() {
     let count = u32::try_from(SINK_BATCH_MAX).expect("few") + 1;
-    let mut notes: Vec<_> = (1..=count).map(|number| note(number, 3, 7)).collect();
-    let mut host = Scripted::of(&notes, 20);
+    let last = 2 * u64::from(count);
+    let mut notes: Vec<_> = (1..=count)
+        .map(|number| note(number, number.into(), 7))
+        .collect();
+    let mut host = Scripted::of(&notes, last);
     host.holds();
-    assert_eq!(host.batches, [SINK_BATCH_MAX, 1]);
-    *notes.last_mut().expect("one") = note(count, 4, 6);
-    let told = Scripted::of(&notes, 20).differs();
+    assert_eq!(host.batches, [(SINK_BATCH_MAX, false), (1, true)]);
+    *notes.last_mut().expect("one") = note(count, last, 6);
+    let told = Scripted::of(&notes, last).differs(last);
     assert!(told.contains(&format!("line {count}, ")), "{told}");
 }
 
@@ -332,6 +508,19 @@ fn a_broken_chain_is_told_first() {
     let failure = compare_sink(&mut host).expect_err("broken");
     assert!(failure.to_string().contains("BROKEN at entry 2"));
     assert_eq!((host.told.len(), host.batches.len()), (1, 0));
+}
+
+#[test]
+fn a_file_that_is_too_large_is_refused() {
+    let mut host = Scripted::of(&[note(1, 3, 7)], 20);
+    let grown = File::options().write(true).open(&host.path);
+    grown
+        .and_then(|file| file.set_len(FILE_MAX + 1))
+        .expect("grown");
+    let failure = compare_sink(&mut host).expect_err("too large");
+    assert!(failure.to_string().contains("larger than any"), "{failure}");
+    assert!(host.told.is_empty() && host.batches.is_empty());
+    std::fs::remove_file(&host.path).expect("removed");
 }
 
 #[test]

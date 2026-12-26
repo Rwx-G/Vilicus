@@ -29,7 +29,7 @@ use vilicus_proto::audit::{
     AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome,
     AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
-use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord};
+use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record};
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
@@ -243,10 +243,12 @@ pub const TARGETS: &[Target] = &[
             "profile::scan_heads",
             "profile::require_round_trip",
             "audit_sink::from_bytes",
+            "audit_sink::is_sink_record",
         ],
         check: |data| {
             profile_bytes(data);
             sink_note(data);
+            sink_record(data);
         },
     },
     Target {
@@ -893,6 +895,14 @@ fn profile_bytes(data: &[u8]) {
 fn sink_note(data: &[u8]) {
     if let Some(note) = SinkNote::from_bytes(data) {
         assert_eq!(note.to_bytes().as_slice(), data);
+    }
+}
+
+/// What the comparison takes for a record has one encoding too.
+fn sink_record(data: &[u8]) {
+    if is_sink_record(data) {
+        let record: SinkRecord = wire::decode(data).expect("a record");
+        assert_eq!(wire::encode(&record).as_deref(), Ok(data));
     }
 }
 

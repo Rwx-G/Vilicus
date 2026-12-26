@@ -184,8 +184,11 @@ impl AdminService {
     /// Answers `request` once its entry is recorded.
     pub(crate) async fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
         let answered = self.run(request, &audited, standing).await;
         let outcome = match answered {
+            // The comparison has its entry.
+            Ok((reply, None)) if goes_on => return Ok(reply),
             Ok((reply, Some(owed))) => {
                 let kept = match self.trail.append(&owed, standing).await {
                     Ok(kept) => kept,
@@ -235,7 +238,11 @@ impl AdminService {
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
         // matters. Its entry stays in `core.db` when the spool has no room for it.
-        if !matches!(request, AdminRequest::AuditChecked { .. }) {
+        let is_result = matches!(
+            request,
+            AdminRequest::AuditChecked { .. } | AdminRequest::AuditSinkDiffers { .. }
+        );
+        if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
         }
         match request {
@@ -369,7 +376,19 @@ impl AdminService {
                 let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
                 Ok((reply, Some(owed)))
             }
-            AdminRequest::OpenSinkRecords { records } => {
+            AdminRequest::AuditSinkDiffers { sequence } => {
+                let differs = ErrorCode::from_static("audit.sink_differs");
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Failed(differs),
+                })?;
+                // Unlike a note, a record is typed by nobody: a difference is how the log stands.
+                let found = AuditCheckResult::NotAsSent { sequence };
+                core_db.note_audit_check(Some(found), owed.clone()).await?;
+                Ok((AdminReply::AuditCheckKept, Some(owed)))
+            }
+            AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
                 let opened = (0..).zip(&records).filter_map(|(number, record)| {
                     let note = seal.open(&record.0)?;
@@ -400,6 +419,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
+        AdminRequest::AuditSinkDiffers { .. } => ("audit.compare_sink", Tier::Read, Ordinary),
     };
     let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
     Some((audited, standing))

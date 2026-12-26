@@ -5,7 +5,7 @@ use core::fmt;
 
 use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
 
-use crate::audit::AuditFinding;
+use crate::audit::{AuditFinding, sequence};
 use crate::audit_sink::{SinkNote, batch};
 use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
@@ -50,8 +50,17 @@ pub enum AdminRequest {
     /// Open these records from the copy of the remote audit sink, at most
     /// [`SINK_BATCH_MAX`](crate::audit_sink::SINK_BATCH_MAX): the Core alone has the key.
     OpenSinkRecords {
+        /// Whether this goes on with a comparison whose first request has its entry in the audit log. Without it a long
+        /// file would fill the log, where nobody can remove anything.
+        goes_on: bool,
         /// Each as it was sent, or anything else.
         records: Vec<ByteString>,
+    },
+    /// The comparison with the remote audit sink found that the log is not what the sink was sent, though its chain
+    /// holds.
+    AuditSinkDiffers {
+        /// The entry that the first record without its place in the log names.
+        sequence: u64,
     },
 }
 
@@ -66,7 +75,8 @@ impl RequestBody for AdminRequest {
             | Self::BootstrapRestart
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
-            | Self::AuditLossAcknowledge { .. } => true,
+            | Self::AuditLossAcknowledge { .. }
+            | Self::AuditSinkDiffers { .. } => true,
         }
     }
 }
@@ -97,9 +107,16 @@ impl Wire for AdminRequest {
                 "audit_loss_acknowledge",
                 wire::record([("marks", marks.to_cbor())]),
             ),
-            Self::OpenSinkRecords { records } => wire::tagged(
+            Self::OpenSinkRecords { goes_on, records } => wire::tagged(
                 "open_sink_records",
-                wire::record([("records", records.to_cbor())]),
+                wire::record([
+                    ("goes_on", goes_on.to_cbor()),
+                    ("records", records.to_cbor()),
+                ]),
+            ),
+            Self::AuditSinkDiffers { sequence } => wire::tagged(
+                "audit_sink_differs",
+                wire::record([("sequence", sequence.to_cbor())]),
             ),
         }
     }
@@ -136,9 +153,16 @@ impl Wire for AdminRequest {
             }
             "open_sink_records" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let goes_on = fields.required("goes_on")?;
                 let records = batch(fields.required("records")?, TYPE)?;
                 fields.finish()?;
-                Ok(Self::OpenSinkRecords { records })
+                Ok(Self::OpenSinkRecords { goes_on, records })
+            }
+            "audit_sink_differs" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let sequence = sequence(&mut fields, TYPE)?;
+                fields.finish()?;
+                Ok(Self::AuditSinkDiffers { sequence })
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -619,6 +643,7 @@ impl Wire for AuditLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::AUDIT_SEQUENCE_MAX;
     use crate::audit_sink::SINK_BATCH_MAX;
     use crate::wire::{decode, encode};
 
@@ -658,10 +683,12 @@ mod tests {
             ),
             (
                 AdminRequest::OpenSinkRecords {
+                    goes_on: true,
                     records: vec![ByteString(vec![1; 500]); SINK_BATCH_MAX],
                 },
                 false,
             ),
+            (AdminRequest::AuditSinkDiffers { sequence: 7 }, true),
         ]
         .into_iter()
         .chain(checked)
@@ -676,8 +703,12 @@ mod tests {
     #[test]
     fn a_request_has_no_more_records_than_it_may() {
         let request = AdminRequest::OpenSinkRecords {
+            goes_on: false,
             records: vec![ByteString(Vec::new()); SINK_BATCH_MAX + 1],
         };
+        assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
+        let sequence = AUDIT_SEQUENCE_MAX + 1;
+        let request = AdminRequest::AuditSinkDiffers { sequence };
         assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
     }
 

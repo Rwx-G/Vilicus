@@ -199,7 +199,11 @@ const SCHEMA: &str = "
         log BLOB CHECK (length(log) = 16),
         hash BLOB,
         flaw TEXT,
-        CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
+        is_not_as_sent INTEGER NOT NULL CHECK (is_not_as_sent IN (0, 1)),
+        CHECK (
+            (log IS NULL) = (hash IS NULL)
+            AND (log IS NOT NULL) + (flaw IS NOT NULL) + is_not_as_sent = 1
+        )
     ) STRICT;
     CREATE TABLE audit_loss (
         is_replaced INTEGER PRIMARY KEY CHECK (is_replaced IN (0, 1)),
@@ -507,6 +511,11 @@ pub enum AuditCheckResult {
         sequence: u64,
         /// Why.
         flaw: AuditFlaw,
+    },
+    /// The chain held, and had not a place that the remote audit sink was sent (Story 11.6).
+    NotAsSent {
+        /// The entry that the first record without its place names.
+        sequence: u64,
     },
 }
 
@@ -2227,12 +2236,21 @@ impl CoreTables<'_> {
             AuditCheckResult::Broken { sequence, flaw } => {
                 (*sequence, None, None, Some(flaw.as_str()))
             }
+            AuditCheckResult::NotAsSent { sequence } => (*sequence, None, None, None),
         };
+        let is_not_as_sent = matches!(check.result, AuditCheckResult::NotAsSent { .. });
         let sequence = signed(sequence, malformed("audit_check", "sequence"))?;
         self.change(
-            "INSERT OR REPLACE INTO audit_check (id, checked_at, sequence, log, hash, flaw)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![check.checked_at.as_millis(), sequence, log, hash, flaw],
+            "INSERT OR REPLACE INTO audit_check (id, checked_at, sequence, log, hash, flaw, is_not_as_sent)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                check.checked_at.as_millis(),
+                sequence,
+                log,
+                hash,
+                flaw,
+                is_not_as_sent
+            ],
         )
         .map(drop)
     }
@@ -2262,6 +2280,8 @@ impl CoreTables<'_> {
                                 column("flaw"),
                             )?,
                         },
+                        // The table has no other row without any of them.
+                        (None, None, None) => AuditCheckResult::NotAsSent { sequence },
                         _ => return Err(column("flaw")),
                     },
                 })

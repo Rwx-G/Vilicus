@@ -15,10 +15,16 @@ pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
     AuditFinding, AuditHash, AuditPosition, AuditReceipt,
 };
-pub use vilicus_proto::audit_sink::{SINK_BATCH_MAX, SINK_RECORD_MAX, SinkNote};
+#[cfg(any(test, feature = "testing"))]
+pub use vilicus_proto::audit_sink::SinkRecord;
+pub use vilicus_proto::audit_sink::{
+    SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
+};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;
+#[cfg(any(test, feature = "testing"))]
+pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{AuditFlaw, DeadlineKind, Id, InstanceName, SuspensionCause, UtcMillis};
 
 pub use crate::bootstrap::TOKEN_COMMAND;

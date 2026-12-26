@@ -7,19 +7,25 @@
 //!
 //! Whoever was root on the host could make records too, with any time in them and any place. So what is shown rests on
 //! the order and the times of the sink, and on nothing that a record says of itself but the place it names.
+//!
+//! They could also hold the records back, or have them name one place for days, and change the log of that time unseen.
+//! The Core sends its records in a fixed rhythm, so that this shows, and [`Trace`] looks for it. A host that was off looks
+//! the same: only the operator knows, and the command ends with a status of its own then.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
+use std::time::Duration;
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AuditAdminReply, AuditAdminRequest, AuditFinding, AuditReceipt,
-    ByteString, Id, SINK_BATCH_MAX, SINK_RECORD_MAX, Server, SinkNote, UtcMillis,
+    ByteString, Id, SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, Server, SinkNote,
+    UtcMillis, is_sink_record,
 };
 
 use super::HostCommand;
-use super::audit::{conclude, found, is_there, keep};
+use super::audit::{conclude, found, is_there, keep, kept};
 use super::host::{Failure, Host};
 
 pub(crate) const COMPARE: HostCommand = HostCommand {
@@ -29,8 +35,16 @@ pub(crate) const COMPARE: HostCommand = HostCommand {
     run: compare_sink,
 };
 
-/// The largest file that is read: at one record each quarter of an hour, more than fifty years. `[ASSUMPTION]`.
-const FILE_MAX: u64 = 1 << 30;
+/// The largest file that is read: at one record each quarter of an hour, more than fifteen years. `[ASSUMPTION]`.
+const FILE_MAX: u64 = 1 << 28;
+
+/// The longest time between two records that needs no explanation: one that did not arrive is tried again before it is
+/// over.
+const HOLE_MAX: Duration = SINK_RECORD_EVERY.saturating_mul(2);
+
+/// The longest time for which the log may stay at one place without an explanation: a household that uses its instance has
+/// entries each day. `[ASSUMPTION]`.
+const STANDING_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The longest time of a line that is read, by far.
 const TIME_MAX: usize = 64;
@@ -57,15 +71,25 @@ fn compare_sink(host: &mut dyn Host) -> Result<(), Failure> {
              whose key is lost do not open either.",
         ));
     }
-    let (shown, first) = (compared.shown(), compared.differing.first);
-    let Some(first) = first else {
-        let shown = host.say(&shown);
-        keep(host, Some(AuditFinding::Whole { log, head }))?;
+    let (shown, unexplained) = (compared.shown(), compared.unexplained());
+    if let Some(first) = compared.differing.first {
+        let sequence = first.place.position.sequence;
+        let kept = kept(host, AdminRequest::AuditSinkDiffers { sequence });
+        return Err(Failure::NotAsSent {
+            found: compared.told(&first) + &unexplained + &shown,
+            unkept: kept.err().map(Box::new),
+        });
+    }
+    // What the Core keeps is how the chain stands. Whether a hole has a reason is for the operator to say.
+    let whole = Some(AuditFinding::Whole { log, head });
+    if unexplained.is_empty() {
+        let shown = host.say(&(compared.whole() + &shown));
+        keep(host, whole)?;
         return shown;
-    };
-    let kept = keep(host, Some(AuditFinding::NotAsNoted { log, head }));
-    Err(Failure::NotAsSent {
-        found: compared.told(&first) + &shown,
+    }
+    let kept = keep(host, whole);
+    Err(Failure::Unexplained {
+        found: compared.unsure() + &unexplained + &shown,
         unkept: kept.err().map(Box::new),
     })
 }
@@ -112,7 +136,7 @@ fn next_line(file: &mut impl BufRead, number: u64) -> io::Result<Option<Option<L
         Some(Line {
             number,
             taken_at: UtcMillis::parse_rfc3339(time).ok()?,
-            record: from_hex(record).filter(|record| !record.is_empty())?,
+            record: from_hex(record).filter(|record| is_sink_record(record))?,
         })
     });
     Ok(Some(line))
@@ -146,6 +170,96 @@ struct Differing {
     last: Option<Taken>,
 }
 
+/// A record that opened, as the sink has it.
+#[derive(Clone, Copy)]
+struct Seen {
+    line: u64,
+    at: UtcMillis,
+    place: Option<AuditReceipt>,
+}
+
+impl Seen {
+    fn until(&self, later: &Self) -> i64 {
+        later.at.as_millis() - self.at.as_millis()
+    }
+}
+
+impl fmt::Display for Seen {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { line, at, place } = self;
+        write!(formatter, "line {line}, taken {at}, ")?;
+        match place {
+            Some(place) => write!(formatter, "of entry {}", place.position.sequence),
+            None => formatter.write_str("without a place"),
+        }
+    }
+}
+
+/// Two records and the time between them.
+type Span = (Seen, Seen);
+
+fn longer(before: Option<Span>, other: Span) -> Option<Span> {
+    let lasts = |(from, to): &Span| from.until(to);
+    before
+        .filter(|before| lasts(before) >= lasts(&other))
+        .or(Some(other))
+}
+
+fn is_beyond((from, to): &Span, most: Duration) -> bool {
+    u64::try_from(from.until(to)).is_ok_and(|lasted| u128::from(lasted) > most.as_millis())
+}
+
+/// Records of one kind: how many, and the first.
+#[derive(Default)]
+struct Odd(u64, Option<Seen>);
+
+impl Odd {
+    fn add(&mut self, one: Seen) {
+        self.0 += 1;
+        self.1 = self.1.or(Some(one));
+    }
+}
+
+/// How the records follow each other.
+#[derive(Default)]
+struct Trace {
+    before: Option<Seen>,
+    /// The last one with a place, and the first one from which on the place is the same.
+    placed: Option<Span>,
+    longest_hole: Option<Span>,
+    longest_standing: Option<Span>,
+    back_in_time: Odd,
+    back_in_log: Odd,
+    place_lost: Odd,
+}
+
+impl Trace {
+    fn add(&mut self, one: Seen) {
+        if let Some(before) = self.before.replace(one) {
+            self.longest_hole = longer(self.longest_hole, (before, one));
+            if before.until(&one) < 0 {
+                self.back_in_time.add(one);
+            }
+        }
+        let Some(place) = one.place else {
+            if self.placed.is_some() {
+                self.place_lost.add(one);
+            }
+            return;
+        };
+        let mut since = one;
+        if let Some((first, Some(last))) = self.placed.map(|(first, last)| (first, last.place)) {
+            if last == place {
+                since = first;
+            } else if last.log == place.log && last.position.sequence > place.position.sequence {
+                self.back_in_log.add(one);
+            }
+        }
+        self.placed = Some((since, one));
+        self.longest_standing = longer(self.longest_standing, (since, one));
+    }
+}
+
 /// What the records of the file say beside the log.
 #[derive(Default)]
 struct Compared {
@@ -170,6 +284,9 @@ struct Compared {
     /// Those that records name as taken.
     named: HashSet<Id>,
     repeated: u64,
+    trace: Trace,
+    /// Whether the audit log has the entry of this comparison.
+    is_recorded: bool,
     /// The last one that the Core knows was taken.
     last_taken: Option<Id>,
 }
@@ -206,6 +323,7 @@ impl Compared {
         let records = lines.iter_mut();
         let records = records.map(|line| ByteString(std::mem::take(&mut line.record)));
         let request = AdminRequest::OpenSinkRecords {
+            goes_on: std::mem::replace(&mut self.is_recorded, true),
             records: records.collect(),
         };
         let AdminReply::SinkRecordsOpened { opened, last_taken } = host.ask(request)? else {
@@ -228,6 +346,11 @@ impl Compared {
             self.until = Some(line.taken_at);
             self.repeated += u64::from(!self.records.insert(note.record));
             self.named.extend(note.taken);
+            self.trace.add(Seen {
+                line: line.number,
+                at: line.taken_at,
+                place: note.end,
+            });
             match note.end {
                 Some(place) => taken.push(Taken {
                     line: line.number,
@@ -316,6 +439,14 @@ impl Compared {
                 first.at
             ),
         };
+        if let Some(last) = self.differing.last.filter(|last| last.line != first.line) {
+            let _ = writeln!(
+                told,
+                "If nobody but Vilicus made the records up to the last of them, it was done after that one, {}. Whoever \
+                 was root by then could make such records too.",
+                last.at
+            );
+        }
         if self.differing.of_other_logs > 0 {
             let _ = writeln!(
                 told,
@@ -328,28 +459,111 @@ impl Compared {
                 audit sink\" in /usr/share/doc/vilicus/README.md.\n"
     }
 
+    fn whole(&self) -> String {
+        self.furthest.map_or_else(String::new, |furthest| {
+            format!(
+                "The audit log has every place that the sink was sent, up to entry {}, which the sink took {}.\n",
+                furthest.place.position.sequence, furthest.at
+            )
+        })
+    }
+
+    /// In the place of [`whole`](Self::whole) when there is something [`unexplained`](Self::unexplained).
+    fn unsure(&self) -> String {
+        let up_to = self.furthest.map_or_else(String::new, |furthest| {
+            let sequence = furthest.place.position.sequence;
+            format!(
+                ", up to entry {sequence}, which the sink took {}",
+                furthest.at
+            )
+        });
+        format!(
+            "THE FILE OF THE SINK NEEDS AN EXPLANATION. The audit log has the places that its records name{up_to}, but \
+             the file is not what a host and a sink that always run leave behind.\n"
+        )
+    }
+
+    /// What only somebody who knows the host can explain; empty when there is nothing.
+    fn unexplained(&self) -> String {
+        let mut lines = String::new();
+        let trace = &self.trace;
+        for (span, most, what) in [
+            (trace.longest_hole, HOLE_MAX, "No record was taken for"),
+            (
+                trace.longest_standing,
+                STANDING_MAX,
+                "The records name the same entry for",
+            ),
+        ] {
+            if let Some(span) = span.filter(|span| is_beyond(span, most)) {
+                let (from, to) = &span;
+                let _ = writeln!(
+                    lines,
+                    "  {what} {}:\n    from {from}\n    to   {to}",
+                    lasted(&span)
+                );
+            }
+        }
+        for (Odd(count, first), what) in [
+            (
+                &trace.back_in_log,
+                "records name an earlier entry than the one before them",
+            ),
+            (
+                &trace.back_in_time,
+                "records were taken, by the sink's clock, before the one that they follow",
+            ),
+            (
+                &trace.place_lost,
+                "records name no place, after one that did",
+            ),
+        ] {
+            if let Some(first) = first {
+                let _ = writeln!(lines, "  {count} {what}. The first: {first}");
+            }
+        }
+        let missing = self.named.difference(&self.records).count() as u64;
+        for (count, what) in [
+            (self.repeated, "records are in the file more than once"),
+            (
+                missing,
+                "records that the sink said it took are not in the file: it lost them, or somebody took them out",
+            ),
+        ] {
+            if count > 0 {
+                let _ = writeln!(lines, "  {count} {what}");
+            }
+        }
+        if lines.is_empty() {
+            return lines;
+        }
+        lines
+            + "A host, a sink or a connection that was off is an explanation, and so is a household that was away, or \
+               data that was put back: compare the times with when that was. Without one, take it that the log of that \
+               time may have been changed: this comparison says no more of it than of what came after the last record.\n"
+    }
+
     /// The counts, and what they do not show.
     fn shown(&self) -> String {
-        let mut shown = String::new();
-        if let (0, Some(furthest)) = (self.differing.count, &self.furthest) {
-            let _ = writeln!(
-                shown,
-                "The audit log has every place that the sink was sent, up to entry {}, which the sink took {}.",
-                furthest.place.position.sequence, furthest.at
-            );
-        }
-        let _ = writeln!(shown, "  Records of this instance:  {}", self.opened);
+        let mut shown = format!("  Records of this instance:  {}\n", self.opened);
         if let (Some(since), Some(until)) = (self.since, self.until) {
             let _ = writeln!(
                 shown,
                 "  Taken, by the sink's clock: {since} for the first, {until} for the last"
             );
         }
-        let missing = self.named.difference(&self.records).count() as u64;
+        if let Some(longest) = &self.trace.longest_hole {
+            let _ = writeln!(
+                shown,
+                "  Longest time without one:  {}, before line {}",
+                lasted(longest),
+                longest.1.line
+            );
+        }
         for (count, what) in [
             (
                 self.placeless,
-                "name no place: the Core did not know the log yet",
+                "name no place: the Core did not know where the log ended",
             ),
             (
                 self.unopened,
@@ -358,11 +572,6 @@ impl Compared {
             (
                 self.unread,
                 "lines are no record: a line that was cut short is one",
-            ),
-            (self.repeated, "records are in the file more than once"),
-            (
-                missing,
-                "records that the sink said it took are not in the file: it lost them, or somebody took them out",
             ),
         ] {
             if count > 0 {
@@ -387,6 +596,18 @@ impl Compared {
             + "Whoever was root on the host could send records of a changed log from then on, so only those that the \
                  sink took before count. A host that somebody else controls shows here what they want: make the \
                  comparison on a clean one.\n"
+    }
+}
+
+/// How long `span` is, by the sink's clock.
+fn lasted((from, to): &Span) -> String {
+    let minutes = from.until(to) / 60_000;
+    let (days, hours) = (minutes / 1440, minutes / 60 % 24);
+    let minutes = minutes % 60;
+    match (days, hours) {
+        (0, 0) => format!("{minutes} min"),
+        (0, _) => format!("{hours} h {minutes} min"),
+        _ => format!("{days} d {hours} h {minutes} min"),
     }
 }
 

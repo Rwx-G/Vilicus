@@ -10,6 +10,8 @@
 //! Whoever is root on the host can make records that open, with any content. Only the order in which the sink took them
 //! says which came first.
 
+use std::time::Duration;
+
 use vilicus_types::{Id, SHA256_LEN, UtcMillis};
 
 use crate::audit::{AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditHash, AuditPosition, AuditReceipt};
@@ -22,6 +24,9 @@ pub const SINK_RECORD_VERSION: u16 = 1;
 
 /// No record is longer: a longer one in the copy of a sink is not one of Vilicus.
 pub const SINK_RECORD_MAX: usize = 512;
+
+/// The time from one record to the next while the sink takes them (PRD, section 11). `[ASSUMPTION]`.
+pub const SINK_RECORD_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// Most records, or places of the log, that one request of a comparison has: with [`SINK_RECORD_MAX`] they are far below
 /// a frame of a socket.
@@ -113,6 +118,11 @@ impl Wire for SinkRecord {
         }
         Ok(Self { backup, sealed })
     }
+}
+
+/// Whether `bytes` have the form of a [`SinkRecord`]. Whoever has no key knows no more of them.
+pub fn is_sink_record(bytes: &[u8]) -> bool {
+    wire::decode::<SinkRecord>(bytes).is_ok()
 }
 
 /// Where the audit log was when a record was made, and which records came before it.

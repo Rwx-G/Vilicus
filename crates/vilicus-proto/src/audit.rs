@@ -430,7 +430,10 @@ impl Wire for AuditRequest {
 /// A peer that sends a higher one is refused here, before anything has to be written of it.
 pub const AUDIT_SEQUENCE_MAX: u64 = i64::MAX as u64;
 
-fn sequence(fields: &mut Fields<'_>, type_name: &'static str) -> Result<u64, DecodeError> {
+pub(crate) fn sequence(
+    fields: &mut Fields<'_>,
+    type_name: &'static str,
+) -> Result<u64, DecodeError> {
     let sequence = fields.required("sequence")?;
     if sequence > AUDIT_SEQUENCE_MAX {
         return Err(DecodeError::Invalid {

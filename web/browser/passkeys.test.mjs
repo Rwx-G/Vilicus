@@ -1013,7 +1013,7 @@ for (const browser of BROWSERS) {
       // The page that is open learns of it, without a push and without its member.
       await move(own, 3);
       await notice.waitFor();
-      await shows(text("clock.cause.clock_jump"));
+      await shows(text("clock.cause.clock_jump.ahead"));
       await shows(textIn("en", "clock.days", { days: 3 }));
       await shows(text("clock.held.adult_veto"));
       await shows(text("clock.own"));
@@ -1049,6 +1049,7 @@ for (const browser of BROWSERS) {
           await page.reload();
         }
         await notice.waitFor();
+        await shows(text(days === 1 ? "clock.cause.clock_jump.ahead" : "clock.cause.clock_jump"));
         await button("clock.check").click();
         await button("action.confirm").click();
         await title("confirm.done").waitFor();

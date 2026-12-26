@@ -386,7 +386,9 @@ export const en = {
   "private.confirm.told":
     "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
   "clock.title": "The clock of the server has to be checked",
-  "clock.cause.clock_jump": "The clock of the server moved by itself, or somebody moved it.",
+  "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
+  "clock.cause.clock_jump.ahead":
+    "The clock of the server jumped ahead. The server may have slept in between, or its clock may have been set, by itself or by hand.",
   "clock.cause.clock_behind": "When Vilicus started, the clock of the server was behind the time it had last seen.",
   "clock.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
   "clock.before": "Before, it showed {when:instant}.",
@@ -416,6 +418,7 @@ export const en = {
     },
   },
   "clock.held": "Until an adult has looked at it, these do not go on:",
+  "clock.held.none": "No delay waits for it now. One that begins would not end until an adult has looked at the clock.",
   "clock.held.adult_veto": "The time in which the adults can refuse another adult",
   "clock.held.recovery_wait": "The wait before an account is recovered",
   "clock.held.other": "Another delay that protects the household",
@@ -428,6 +431,9 @@ export const en = {
   "clock.check": "The time of the server is right",
   "clock.not_yours":
     "You cannot confirm this yourself. Show it to another adult, or to the person who looks after the server.",
+  "clock.not_yours.admin":
+    "You cannot confirm this here. Ask an adult of the household to do it on their own device. Or do it at the server, once its clock is right, with this command:",
+  "clock.command": "sudo vilicus clock acknowledge",
   "clock.confirm": "When you were asked, the clock of the server showed {when:instant}. You confirm that this was right.",
   "clock.confirm.goes_on":
     "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",

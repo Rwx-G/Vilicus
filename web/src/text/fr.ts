@@ -409,14 +409,16 @@ export const fr = {
   "private.confirm.told":
     "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
   "clock.title": "L’horloge du serveur est à vérifier",
-  "clock.cause.clock_jump": "L’horloge du serveur s’est déplacée, ou quelqu’un l’a changée.",
+  "clock.cause.clock_jump": "L’horloge du serveur a fait un saut. Elle a pu être réglée, toute seule ou à la main.",
+  "clock.cause.clock_jump.ahead":
+    "L’horloge du serveur a fait un saut en avant. Le serveur a pu être en veille entre-temps, ou son horloge a pu être réglée, toute seule ou à la main.",
   "clock.cause.clock_behind":
     "Au démarrage de Vilicus, l’horloge du serveur était en retard sur la dernière heure qu’il avait vue.",
   "clock.cause.delay_disagreement": "L’horloge du serveur et le temps compté par Vilicus ne concordent pas.",
   "clock.before": "Avant, elle indiquait le {when:instant}.",
   "clock.before.last": "Avant, Vilicus l’avait vue indiquer le {when:instant} pour la dernière fois.",
   "clock.after": "Ensuite, elle indiquait le {when:instant}.",
-  "clock.restored": "Elle a été remise depuis, à moins d’une minute près.",
+  "clock.restored": "Elle a été remise depuis, à une minute près.",
   "clock.not_measured": "On ne sait pas de combien elle a bougé\u202f: Vilicus n’a pas tourné pendant tout ce temps.",
   "clock.minutes": {
     by: "minutes",
@@ -443,6 +445,8 @@ export const fr = {
     },
   },
   "clock.held": "Tant qu’un adulte n’a pas regardé, ceci est en pause\u202f:",
+  "clock.held.none":
+    "Aucun délai n’attend pour l’instant. Un délai qui commencerait ne se terminerait pas avant qu’un adulte ait regardé l’horloge.",
   "clock.held.adult_veto": "Le délai pendant lequel les adultes peuvent refuser un autre adulte",
   "clock.held.recovery_wait": "L’attente avant la récupération d’un compte",
   "clock.held.other": "Un autre délai qui protège le foyer",
@@ -457,6 +461,9 @@ export const fr = {
   "clock.check": "L’heure du serveur est juste",
   "clock.not_yours":
     "Tu ne peux pas le confirmer toi-même. Montre-le à un autre adulte, ou à la personne qui s’occupe du serveur.",
+  "clock.not_yours.admin":
+    "Tu ne peux pas le confirmer ici. Demande à un adulte du foyer de le faire sur son propre appareil. Ou fais-le sur le serveur, une fois son horloge à l’heure, avec cette commande\u202f:",
+  "clock.command": "sudo vilicus clock acknowledge",
   "clock.confirm":
     "Au moment de la demande, l’horloge du serveur indiquait le {when:instant}. Tu confirmes que c’était juste.",
   "clock.confirm.goes_on":

@@ -63,10 +63,13 @@ interface Asked {
   readonly suspension: DelaysSuspended["suspension"];
 }
 
-function causeOf({ cause }: DelaysSuspended): TextKey {
+function causeOf({ cause, before, after }: DelaysSuspended): TextKey {
   switch (cause) {
     case "clock_jump":
-      return "clock.cause.clock_jump";
+      // The time that Vilicus counts stands still while the host sleeps, and the clock does not.
+      return before !== undefined && new Date(after) > new Date(before)
+        ? "clock.cause.clock_jump.ahead"
+        : "clock.cause.clock_jump";
     case "clock_behind":
       return "clock.cause.clock_behind";
     case "delay_disagreement":
@@ -88,6 +91,7 @@ function heldOf(kind: DelaysSuspended["delays"][number]): TextKey {
 
 class ClockNotice extends Component {
   static override properties = {
+    isAdmin: { attribute: false },
     told: { state: true },
     asked: { state: true },
     error: { state: true },
@@ -123,6 +127,8 @@ class ClockNotice extends Component {
     `,
   ];
 
+  /** Whether it is for the instance admin, who acknowledges at the server and not here. */
+  declare isAdmin: boolean;
   declare private told: Told | null;
   declare private asked: Asked | null;
   declare private error: TextKey | null;
@@ -133,6 +139,7 @@ class ClockNotice extends Component {
 
   constructor() {
     super();
+    this.isAdmin = false;
     this.told = null;
     this.asked = null;
     this.error = null;
@@ -243,10 +250,12 @@ class ClockNotice extends Component {
     const isApart = Math.abs(now.getTime() - here.getTime()) > MINUTE_MS;
     return html`<section>
       ${suspended.before === undefined ? nothing : this.moved(suspended, new Date(suspended.before))}
-      <p>${text("clock.held")}</p>
-      <ul>
-        ${[...new Set(suspended.delays.map(heldOf))].map((held) => html`<li>${text(held)}</li>`)}
-      </ul>
+      ${suspended.delays.length === 0
+        ? html`<p>${text("clock.held.none")}</p>`
+        : html`<p>${text("clock.held")}</p>
+            <ul>
+              ${[...new Set(suspended.delays.map(heldOf))].map((held) => html`<li>${text(held)}</li>`)}
+            </ul>`}
       ${suspended.is_own && suspended.may_acknowledge ? html`<p>${text("clock.own")}</p>` : nothing}
       <p><strong>${text("clock.now", { when: now })}</strong></p>
       <p>${text("clock.here", { when: here })}</p>
@@ -257,7 +266,8 @@ class ClockNotice extends Component {
         ? html`<button type="button" ?disabled=${this.isTrying} @click=${() => this.begin(suspended)}>
             ${text("clock.check")}
           </button>`
-        : html`<p>${text("clock.not_yours")}</p>`}
+        : html`<p>${text(this.isAdmin ? "clock.not_yours.admin" : "clock.not_yours")}</p>
+            ${this.isAdmin ? html`<p><code>${text("clock.command")}</code></p>` : nothing}`}
     </section>`;
   }
 

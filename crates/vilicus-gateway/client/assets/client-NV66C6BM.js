@@ -1848,7 +1848,8 @@ var en = {
   "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
   "clock.title": "The clock of the server has to be checked",
-  "clock.cause.clock_jump": "The clock of the server moved by itself, or somebody moved it.",
+  "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
+  "clock.cause.clock_jump.ahead": "The clock of the server jumped ahead. The server may have slept in between, or its clock may have been set, by itself or by hand.",
   "clock.cause.clock_behind": "When Vilicus started, the clock of the server was behind the time it had last seen.",
   "clock.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
   "clock.before": "Before, it showed {when:instant}.",
@@ -1878,6 +1879,7 @@ var en = {
     }
   },
   "clock.held": "Until an adult has looked at it, these do not go on:",
+  "clock.held.none": "No delay waits for it now. One that begins would not end until an adult has looked at the clock.",
   "clock.held.adult_veto": "The time in which the adults can refuse another adult",
   "clock.held.recovery_wait": "The wait before an account is recovered",
   "clock.held.other": "Another delay that protects the household",
@@ -1888,6 +1890,8 @@ var en = {
   "clock.compare": "Compare the time of the server with a watch or a phone that is right. If it is wrong, have the person who looks after the server set it first.",
   "clock.check": "The time of the server is right",
   "clock.not_yours": "You cannot confirm this yourself. Show it to another adult, or to the person who looks after the server.",
+  "clock.not_yours.admin": "You cannot confirm this here. Ask an adult of the household to do it on their own device. Or do it at the server, once its clock is right, with this command:",
+  "clock.command": "sudo vilicus clock acknowledge",
   "clock.confirm": "When you were asked, the clock of the server showed {when:instant}. You confirm that this was right.",
   "clock.confirm.goes_on": "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
@@ -2329,13 +2333,14 @@ var fr = {
   "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
   "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
   "clock.title": "L’horloge du serveur est à vérifier",
-  "clock.cause.clock_jump": "L’horloge du serveur s’est déplacée, ou quelqu’un l’a changée.",
+  "clock.cause.clock_jump": "L’horloge du serveur a fait un saut. Elle a pu être réglée, toute seule ou à la main.",
+  "clock.cause.clock_jump.ahead": "L’horloge du serveur a fait un saut en avant. Le serveur a pu être en veille entre-temps, ou son horloge a pu être réglée, toute seule ou à la main.",
   "clock.cause.clock_behind": "Au démarrage de Vilicus, l’horloge du serveur était en retard sur la dernière heure qu’il avait vue.",
   "clock.cause.delay_disagreement": "L’horloge du serveur et le temps compté par Vilicus ne concordent pas.",
   "clock.before": "Avant, elle indiquait le {when:instant}.",
   "clock.before.last": "Avant, Vilicus l’avait vue indiquer le {when:instant} pour la dernière fois.",
   "clock.after": "Ensuite, elle indiquait le {when:instant}.",
-  "clock.restored": "Elle a été remise depuis, à moins d’une minute près.",
+  "clock.restored": "Elle a été remise depuis, à une minute près.",
   "clock.not_measured": "On ne sait pas de combien elle a bougé : Vilicus n’a pas tourné pendant tout ce temps.",
   "clock.minutes": {
     by: "minutes",
@@ -2362,6 +2367,7 @@ var fr = {
     }
   },
   "clock.held": "Tant qu’un adulte n’a pas regardé, ceci est en pause :",
+  "clock.held.none": "Aucun délai n’attend pour l’instant. Un délai qui commencerait ne se terminerait pas avant qu’un adulte ait regardé l’horloge.",
   "clock.held.adult_veto": "Le délai pendant lequel les adultes peuvent refuser un autre adulte",
   "clock.held.recovery_wait": "L’attente avant la récupération d’un compte",
   "clock.held.other": "Un autre délai qui protège le foyer",
@@ -2372,6 +2378,8 @@ var fr = {
   "clock.compare": "Compare l’heure du serveur avec une montre ou un téléphone à l’heure. Si elle est fausse, fais-la d’abord régler par la personne qui s’occupe du serveur.",
   "clock.check": "L’heure du serveur est juste",
   "clock.not_yours": "Tu ne peux pas le confirmer toi-même. Montre-le à un autre adulte, ou à la personne qui s’occupe du serveur.",
+  "clock.not_yours.admin": "Tu ne peux pas le confirmer ici. Demande à un adulte du foyer de le faire sur son propre appareil. Ou fais-le sur le serveur, une fois son horloge à l’heure, avec cette commande :",
+  "clock.command": "sudo vilicus clock acknowledge",
   "clock.confirm": "Au moment de la demande, l’horloge du serveur indiquait le {when:instant}. Tu confirmes que c’était juste.",
   "clock.confirm.goes_on": "Les délais reprennent alors. Aucun ne raccourcit : chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
@@ -3044,10 +3052,10 @@ var ConfirmClock = class extends Confirm {
 };
 customElements.define("vilicus-confirm-clock", ConfirmClock);
 var TICK_MS = 5e3;
-function causeOf({ cause }) {
+function causeOf({ cause, before, after }) {
   switch (cause) {
     case "clock_jump":
-      return "clock.cause.clock_jump";
+      return before !== void 0 && new Date(after) > new Date(before) ? "clock.cause.clock_jump.ahead" : "clock.cause.clock_jump";
     case "clock_behind":
       return "clock.cause.clock_behind";
     case "delay_disagreement":
@@ -3067,6 +3075,7 @@ function heldOf(kind) {
 }
 var ClockNotice = class extends Component {
   static properties = {
+    isAdmin: { attribute: false },
     told: { state: true },
     asked: { state: true },
     error: { state: true },
@@ -3105,6 +3114,7 @@ var ClockNotice = class extends Component {
   next;
   constructor() {
     super();
+    this.isAdmin = false;
     this.told = null;
     this.asked = null;
     this.error = null;
@@ -3199,10 +3209,10 @@ var ClockNotice = class extends Component {
     const isApart = Math.abs(now.getTime() - here.getTime()) > MINUTE_MS;
     return b2`<section>
       ${suspended.before === void 0 ? A : this.moved(suspended, new Date(suspended.before))}
-      <p>${text("clock.held")}</p>
-      <ul>
-        ${[...new Set(suspended.delays.map(heldOf))].map((held) => b2`<li>${text(held)}</li>`)}
-      </ul>
+      ${suspended.delays.length === 0 ? b2`<p>${text("clock.held.none")}</p>` : b2`<p>${text("clock.held")}</p>
+            <ul>
+              ${[...new Set(suspended.delays.map(heldOf))].map((held) => b2`<li>${text(held)}</li>`)}
+            </ul>`}
       ${suspended.is_own && suspended.may_acknowledge ? b2`<p>${text("clock.own")}</p>` : A}
       <p><strong>${text("clock.now", { when: now })}</strong></p>
       <p>${text("clock.here", { when: here })}</p>
@@ -3211,7 +3221,8 @@ var ClockNotice = class extends Component {
       ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
       ${suspended.may_acknowledge ? b2`<button type="button" ?disabled=${this.isTrying} @click=${() => this.begin(suspended)}>
             ${text("clock.check")}
-          </button>` : b2`<p>${text("clock.not_yours")}</p>`}
+          </button>` : b2`<p>${text(this.isAdmin ? "clock.not_yours.admin" : "clock.not_yours")}</p>
+            ${this.isAdmin ? b2`<p><code>${text("clock.command")}</code></p>` : A}`}
     </section>`;
   }
   /** How long `time` is, in the largest unit of which there are two. */
@@ -5453,18 +5464,19 @@ var Shell = class extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
-    const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
-    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    return offer === "sign_out" ? "not_found" : "home";
+    return this.instance.offer === "sign_out" ? "not_found" : "home";
+  }
+  /** Whether it is the instance admin who is there, with the setup done. */
+  get isAdmin() {
+    const { offer } = this.instance;
+    return offer === "finished" || offer === "change_destination" || offer === "replace_code";
   }
   /** Whether the pages of a member are there, of whom an adult has to see that the clock of the server is in doubt. */
   get isSignedIn() {
-    const { offer } = this.instance;
-    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
-    return this.isOfInstance && (isAdmin || offer === "sign_out");
+    return this.isOfInstance && (this.isAdmin || this.instance.offer === "sign_out");
   }
   get titleKey() {
     switch (this.shown) {
@@ -5507,7 +5519,10 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.isSignedIn ? b2`<vilicus-clock-notice></vilicus-clock-notice>` : A} ${this.pageShown()}</main>
+      <main>
+        ${this.isSignedIn ? b2`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
+        ${this.pageShown()}
+      </main>
     `;
   }
   /** It says nothing of the instance, which is asked nothing before somebody brings a token. */

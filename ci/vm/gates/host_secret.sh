@@ -219,7 +219,7 @@ is "what the other service sealed opens" "$(sudo systemd-creds decrypt --name=ga
 
 # Held back in time: the operator keeps the new machine id.
 machine "$first"
-at_a_terminal "held back in time" 0 expect "$twice" expect "systemd deletes the secret of before" expect "$again" send 'yes\n' \
+at_a_terminal "held back in time" 0 expect "$twice" expect "systemd deletes $secret as it seals" expect "$again" send 'yes\n' \
   expect "The keys are sealed under" -- /usr/bin/vilicus host-secret restore
 opens "held back in time"
 sudo systemctl stop vilicus.target
@@ -238,7 +238,7 @@ is "it opens with the secret of before" "$opened" "of another service"
 # An instance from before the copy, whose machine id changes before its first start with it.
 sudo find "$(dirname $copy)" -type f -delete
 machine 44444444444444444444444444444444
-at_a_terminal "without a copy, the secret in its place" 0 expect "$twice" expect "systemd deletes" expect "$again" send 'yes\n' \
+at_a_terminal "without a copy, the secret in its place" 0 expect "$twice" expect "systemd deletes $secret as it seals" expect "$again" send 'yes\n' \
   expect "The keys are sealed under" -- /usr/bin/vilicus host-secret restore
 is "its copy is of the secret of now" "$(sum $copy)" "$(sum $secret)"
 opens "without a copy, the secret in its place"

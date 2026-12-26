@@ -2,7 +2,7 @@
 title: 'Admin recovery code redemption'
 epic: 8
 story: 5
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-5, D101, AD-52, D5, D128]

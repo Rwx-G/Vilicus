@@ -690,7 +690,8 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::AdminRecovery
             | Authentication::PasskeyCheck
             | Authentication::Request
-            | Authentication::DeviceAdded => false,
+            | Authentication::DeviceAdded
+            | Authentication::Enrolled => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -735,7 +736,8 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::AdminRecovery
                     | Authentication::PasskeyCheck
                     | Authentication::Request
-                    | Authentication::DeviceAdded => core
+                    | Authentication::DeviceAdded
+                    | Authentication::Enrolled => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

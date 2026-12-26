@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use vilicus_types::{ENROLLMENT_LIFETIME, SESSION_IDLE};
+
 use super::shape::{Shape, Shaped, Variant};
 use super::{ApiError, BY_ITSELF, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
 use crate::one_time_token;
@@ -175,7 +177,7 @@ pub(super) fn module(routes: &[Route]) -> String {
         "{HEADER}\n{}\n{FORMS}{}{tables}{}",
         comment("", &rule),
         declarations.into_text(),
-        signing() + &by_itself() + &one_time_token()
+        signing() + &by_itself() + &one_time_token() + &enrollment_minutes()
     )
 }
 
@@ -203,6 +205,15 @@ fn one_time_token() -> String {
     format!(
         "\n/** How many characters a one-time token has, without its hyphens. */\n\
          export const oneTimeTokenLength = {len};\n"
+    )
+}
+
+/// What a client says of the time there is, before an enrollment begins.
+fn enrollment_minutes() -> String {
+    let [idle, whole] = [SESSION_IDLE, ENROLLMENT_LIFETIME].map(|time| time.as_secs() / 60);
+    format!(
+        "\n/** After how many minutes an enrollment is over: without a request of whoever is enrolled, and in all. */\n\
+         export const enrollmentMinutes = {{ idle: {idle}, whole: {whole} }} as const;\n"
     )
 }
 

@@ -40,7 +40,7 @@ So that an interrupted wizard never leaves the instance without a way to enroll 
 **And** the command grants no access to member or household data
 
 **Dependencies:**
-- Story 9.1 (first member enrollment flow)
+- Story 9.1 (first member enrollment flow: `begin_with_passkey` in `passkeys/access/enrolling.rs` is all of it but who may begin; the token takes the place of the session of the administrator, whose end is part of `open_enrollment`)
 
 **References:**
 - `doc/prd.md` FR-3, FR-7, FR-50, UJ-1 edge case

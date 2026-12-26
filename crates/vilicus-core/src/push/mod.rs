@@ -633,6 +633,19 @@ impl<T: Transport> Stage<T> {
         Ok(())
     }
 
+    /// The destination whose test had the reference that `recipient` typed, which ends that test. It is not stored.
+    fn confirm_unstored(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> std::result::Result<PushDestinationRow, NotConfirmed> {
+        let mut tests = self.tests();
+        let confirmed = tests.confirm(recipient, is_second, typed, Instant::now())?;
+        tests.end(recipient, is_second);
+        Ok(confirmed)
+    }
+
     /// Begins what is due.
     async fn look(self: &Arc<Self>) {
         let Some(core_db) = self.core_db.get() else {

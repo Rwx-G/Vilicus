@@ -322,7 +322,7 @@ The operator sets the listening addresses at the host CLI only, with `vilicus in
 The person running the wizard can enroll as the first member right after setting the instance name and creating the instance admin's passkey (FR-4).
 
 **Consequences (testable):**
-- Enrollment requires a passkey, a passphrase that passes the strength check (FR-110), and a recovery secret shown once and partially re-typed.
+- Enrollment requires a passkey, a passphrase that passes the strength check (FR-110), and a recovery secret shown once and partially re-typed. The secret is on paper, written by hand: the page offers no print button, since the print queue, the printer and a saved page keep what they were sent (D193).
 - Enrollment completes only with exactly one passkey, the confirmed recovery secret, and a redeemed test notification: the member configures an out-of-browser destination and redeems the token of a test notification sent to it (FR-56, DC-60). Further passkeys are added afterwards with a step-up (FR-10).
 - The Core generates the member's data key and key pair (DC-40); the household key is created and wrapped for this member, and the member's public key is authenticated as architecture spine AD-36 defines.
 - While no member exists, `vilicus member enroll-first` (root, with the admin recovery code typed at the prompt) prints an enrollment token, so an interrupted wizard never leaves the instance without a way to enroll its first member. The command is refused as soon as one member exists (DC-56).

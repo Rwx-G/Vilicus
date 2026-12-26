@@ -1,6 +1,6 @@
 //! Stories 8.2 and 8.4: the first passkey, of whoever has the setup, and what is stored with it.
 
-use vilicus_proto::client::NewAdministrator;
+use vilicus_proto::client::MadePasskey;
 
 use super::*;
 
@@ -67,14 +67,14 @@ impl First {
         self.finish_with(secret, made(prompt, soft, &SoftDevice::new()))
     }
 
-    fn finish_with(&self, secret: &SessionSecret, made: NewAdministrator) -> Result<(), ApiError> {
+    fn finish_with(&self, secret: &SessionSecret, made: MadePasskey) -> Result<(), ApiError> {
         let access = &self.core.access;
         self.core
             .wait(access.finish_first_registration(&self.bootstrap, secret, made))
     }
 
     /// The same after the setup was looked at, which `hold` is of.
-    fn finish_held(&self, hold: Hold, made: NewAdministrator) -> Result<(), ApiError> {
+    fn finish_held(&self, hold: Hold, made: MadePasskey) -> Result<(), ApiError> {
         let id = made.registration.0.as_slice().try_into().expect("an id");
         let first = super::First {
             by: super::By::Setup(hold),
@@ -117,10 +117,10 @@ pub(super) fn made(
     prompt: &RegistrationPrompt,
     soft: &SoftPasskey,
     device: &SoftDevice,
-) -> NewAdministrator {
+) -> MadePasskey {
     let created = soft.create(prompt.challenge.as_bytes());
     let key = device.public_key().to_vec();
-    NewAdministrator {
+    MadePasskey {
         registration: ByteString(prompt.id.to_vec()),
         client_data: ByteString(created.client_data),
         attestation_object: ByteString(created.attestation_object),
@@ -203,7 +203,7 @@ fn a_device_key_that_is_refused_refuses_the_passkey() {
     let first = First::new("first-device-refused");
     let secret = first.open();
     let device = SoftDevice::new();
-    type Change = fn(&mut NewAdministrator, &SoftDevice);
+    type Change = fn(&mut MadePasskey, &SoftDevice);
     let changes: [(&str, Change); 5] = [
         ("no proof", |made, _| made.device_proof.0.clear()),
         ("a proof of another key", |made, _| {

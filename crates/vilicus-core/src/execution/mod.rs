@@ -47,7 +47,7 @@ mod partition;
 mod pool;
 mod progress;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod threads;
 mod writer;
 
@@ -187,6 +187,12 @@ impl Execution {
         let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
         let core_db = Opening::new(SpoolSize::of(spool_entries));
         Self::start(handlers, states, cores()?, audit, Bounds::CORE, core_db)
+    }
+
+    /// The threads that a test waits for as it ends.
+    #[cfg(test)]
+    pub(crate) fn threads_for_tests(&self) -> Threads {
+        self.threads.clone()
     }
 
     /// How many threads the async runtime runs its tasks on.

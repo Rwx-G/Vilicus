@@ -405,8 +405,7 @@ fn no_request_gets_the_answer_of_another() {
         std::thread::sleep(Duration::from_millis((u64::from(number) * 7) % 13));
         Some(Ok(GatewayReply::Session(SessionState {
             member: member(number),
-            proof_minutes: 15,
-            setup: None,
+            ..crate::test_support::state()
         })))
     });
     let hasty = Core::at(fake.socket.clone(), Duration::from_millis(5)).peer;

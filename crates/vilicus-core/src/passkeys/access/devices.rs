@@ -1,7 +1,7 @@
 //! The paired devices (D35, D184; Story 7.7).
 //!
 //! **No route leads here.** Whoever calls [`Access::register_device`] has settled that the member may have another
-//! device: an enrolment token (Story 9.1), or a pairing that the member confirmed (Story 9.7). Story 9.8 removes one.
+//! device: an enrollment token (Story 9.1), or a pairing that the member confirmed (Story 9.7). Story 9.8 removes one.
 //! Nothing here can tell. The browser of the first administrator is paired with their passkey
 //! ([`Access::finish_first_registration`]).
 
@@ -11,7 +11,7 @@ use super::*;
 
 impl Access {
     /// Pairs a device with `member`, and gives its id. `key` is its public key, and `proof` its signature over it and
-    /// over `context`, what this pairing is known by: the enrolment token, or the message that binds a pairing. It
+    /// over `context`, what this pairing is known by: the enrollment token, or the message that binds a pairing. It
     /// opens no session: that takes a passkey.
     pub async fn register_device(
         &self,

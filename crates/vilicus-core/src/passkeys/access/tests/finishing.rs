@@ -59,10 +59,21 @@ impl Made {
     pub(super) fn new(label: &str) -> Self {
         let first = First::new(label);
         let (soft, device) = first.set_up(ella(), 1);
-        let phone = PushServer::default();
-        let core = &first.core;
+        let made = Self {
+            first,
+            soft,
+            device,
+            phone: PushServer::default(),
+        };
+        made.pushes();
+        made
+    }
+
+    /// Has the service of its Core send to the phone.
+    pub(super) fn pushes(&self) {
+        let core = self.core();
         let stage = Stage::new(
-            phone.clone(),
+            self.phone.clone(),
             Arc::clone(&core.core_db),
             Arc::clone(&core.alerts),
             core.trail.clone(),
@@ -70,12 +81,6 @@ impl Made {
             Stop::default(),
         );
         core.access.destinations().are_of(&Arc::new(stage));
-        Self {
-            first,
-            soft,
-            device,
-            phone,
-        }
     }
 
     pub(super) fn test(

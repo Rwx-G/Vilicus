@@ -9,8 +9,8 @@ use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
     DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
-    NewAdministrator, NewName, NewPasskey, PasskeyCheck, PushDestination, ReachedName,
+    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, NamedDestinations,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName,
     RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
     SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
     StepUpResult, TypedReference, to_json,
@@ -96,7 +96,7 @@ pub enum SetupRequest {
     /// What the first passkey is made for.
     BeginAdministrator,
     /// That passkey, which ends the setup.
-    MakeAdministrator(NewAdministrator),
+    MakeAdministrator(MadePasskey),
 }
 
 impl SetupRequest {
@@ -131,7 +131,7 @@ pub enum RecoveryRequest {
     /// What their next passkey is made for.
     Begin,
     /// That passkey.
-    Finish(NewAdministrator),
+    Finish(MadePasskey),
 }
 
 impl RecoveryRequest {
@@ -630,8 +630,8 @@ client_routes! {
         method: Post,
         path: "setup/administrator",
         scope: in_setup,
-        changes: NewAdministrator => SetupRequest::MakeAdministrator,
-        sample: crate::client::sample::new_administrator(),
+        changes: MadePasskey => SetupRequest::MakeAdministrator,
+        sample: crate::client::sample::made_passkey(),
         answer: AdministratorMade(SetupEnd),
     }
 
@@ -661,8 +661,8 @@ client_routes! {
         method: Post,
         path: "admin/recovery",
         scope: in_recovery,
-        changes: NewAdministrator => RecoveryRequest::Finish,
-        sample: crate::client::sample::new_administrator(),
+        changes: MadePasskey => RecoveryRequest::Finish,
+        sample: crate::client::sample::made_passkey(),
         answer: Recovered(RecoveryStep),
     }
 
@@ -816,6 +816,87 @@ client_routes! {
         scope: in_session,
         reads: SessionRequest::ReplaceRecoveryCode,
         answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+    /// confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
+    beginEnrollment {
+        method: Post,
+        path: "enrollment",
+        scope: in_session,
+        changes: NewMember => SessionRequest::BeginEnrollment,
+        sample: crate::client::sample::new_member(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+    /// can be asked again when none was made.
+    beginMemberPasskey {
+        method: Post,
+        path: "enrollment/passkey/begin",
+        scope: in_session,
+        reads: SessionRequest::BeginMemberPasskey,
+        answer: EnrollmentBegun(NewPasskey),
+    }
+
+    /// Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+    /// and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+    openEnrollment {
+        method: Post,
+        path: "enrollment/passkey",
+        scope: in_session,
+        changes: MadePasskey => SessionRequest::OpenEnrollment,
+        sample: crate::client::sample::made_passkey(),
+        answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
+    }
+
+    /// Chooses the passphrase of the new member.
+    setPassphrase {
+        method: Post,
+        path: "enrollment/passphrase",
+        scope: in_session,
+        changes: NewPassphrase => SessionRequest::SetPassphrase,
+        sample: crate::client::sample::new_passphrase(),
+        answer: Enrolling(SessionState),
+    }
+
+    /// Makes the recovery secret of the new member. One that was shown before and not confirmed is over.
+    beginRecoverySecret {
+        method: Post,
+        path: "enrollment/recovery-secret",
+        scope: in_session,
+        reads: SessionRequest::BeginRecoverySecret,
+        answer: SecretShown(ShownSecret),
+    }
+
+    /// Shows that it was written down.
+    confirmRecoverySecret {
+        method: Post,
+        path: "enrollment/recovery-secret/confirm",
+        scope: in_session,
+        changes: RetypedGroups => SessionRequest::ConfirmRecoverySecret,
+        sample: crate::client::sample::retyped_groups(),
+        answer: Enrolling(SessionState),
+    }
+
+    /// Has a test notification sent to where the new member wants to be alerted.
+    testMemberDestination {
+        method: Post,
+        path: "enrollment/destination",
+        scope: in_session,
+        changes: PushDestination => SessionRequest::TestMemberDestination,
+        sample: crate::client::sample::push_destination(),
+        answer: DestinationTaken(DestinationNext),
+    }
+
+    /// Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked.
+    finishEnrollment {
+        method: Post,
+        path: "enrollment/finish",
+        scope: in_session,
+        changes: TypedReference => SessionRequest::FinishEnrollment,
+        sample: crate::client::sample::typed_reference(),
+        answer: Enrolling(SessionState),
     }
 
     /// Logs out.

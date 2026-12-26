@@ -235,6 +235,7 @@ stored! {
         CoreDbBehind = "core_db_behind" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
+        MemberEnrolled = "member_enrolled" { member, passkeys, devices },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },
@@ -272,6 +273,8 @@ stored! {
         AuditLogReplaced = "audit_log_replaced" { entries_before, logs },
         AuditEndLost = "audit_end_lost" { entries_before, entries_now },
         AuditEndUnchecked = "audit_end_unchecked" {},
+        MemberEnrolled = "member_enrolled" { member },
+        HouseholdUnknown = "household_unknown" {},
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
@@ -347,6 +350,8 @@ impl Alert {
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
+                    | InstanceAdminAlert::MemberEnrolled { .. }
+                    | InstanceAdminAlert::HouseholdUnknown
                     | InstanceAdminAlert::AdministratorUnchecked { .. }
             ),
         }

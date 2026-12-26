@@ -40,7 +40,7 @@ use vilicus_crypto::{
 };
 use vilicus_proto::admin::{AdministratorStatus, OpenStep, PasskeyStatus};
 use vilicus_proto::client::{
-    DestinationNext, PushDestination, RetypedGroups, ServerStep, SetupStep, ShownSecret,
+    Account, DestinationNext, PushDestination, RetypedGroups, ServerStep, SetupStep, ShownSecret,
     TypedReference,
 };
 use vilicus_proto::value::Cbor;
@@ -52,7 +52,7 @@ use super::*;
 use crate::alert::InstanceAdminAlert;
 use crate::audit::Audited;
 use crate::core_db::record_owed;
-use crate::passkeys::step_up::{Done, NotDone};
+use crate::passkeys::step_up::Done;
 use crate::push::destinations::NewDestination;
 use crate::push::receipt::NotConfirmed;
 use crate::push::{self, DestinationRefused};
@@ -112,7 +112,7 @@ impl StepUpAction for ChangeDestination {
 
     fn run(self, _: Id, destinations: Destinations) -> Done<'static> {
         Box::pin(async move {
-            let sent = destinations.test(destination_of(&self.0));
+            let sent = destinations.test(destination_of(AlertRecipient::InstanceAdmin, &self.0));
             sent.await.map_err(|_| NotDone)
         })
     }
@@ -135,16 +135,20 @@ impl Wire for ReplaceCode {
 
 impl StepUpAction for ReplaceCode {
     const NAME: ActionName = ActionName::from_static("administrator.replace_code");
-    type Context = Access;
+    type Context = Lent;
 
-    fn run(self, member: Id, access: Access) -> Done<'static> {
-        Box::pin(async move { access.replace_code(member).await.map_err(|_| NotDone) })
+    fn run(self, member: Id, lent: Lent) -> Done<'static> {
+        Box::pin(async move {
+            let replaced = lent.access()?.replace_code(member).await;
+            replaced.map_err(|_| NotDone)
+        })
     }
 }
 
-fn destination_of(given: &PushDestination) -> NewDestination {
+/// `given`, as where `recipient` is alerted first.
+pub(super) fn destination_of(recipient: AlertRecipient, given: &PushDestination) -> NewDestination {
     NewDestination {
-        recipient: AlertRecipient::InstanceAdmin,
+        recipient,
         is_second: false,
         host: given.host.clone(),
         port: given.port,
@@ -154,8 +158,8 @@ fn destination_of(given: &PushDestination) -> NewDestination {
     }
 }
 
-/// What the administrator is told of a test that did not go, or of a reference that confirms nothing.
-fn told_of(why: NotConfirmed) -> ApiError {
+/// What somebody is told of a test that did not go, or of a reference that confirms nothing.
+pub(super) fn told_of(why: NotConfirmed) -> ApiError {
     match why {
         NotConfirmed::Destination(refused) => told_of_destination(refused),
         NotConfirmed::TooMany => ApiError::PushTooMany,
@@ -166,13 +170,18 @@ fn told_of(why: NotConfirmed) -> ApiError {
     }
 }
 
-fn told_of_destination(refused: DestinationRefused) -> ApiError {
+pub(super) fn told_of_destination(refused: DestinationRefused) -> ApiError {
     match refused {
         DestinationRefused::Host | DestinationRefused::Port => ApiError::PushHostRefused,
         DestinationRefused::Topic => ApiError::PushTopicRefused,
         DestinationRefused::Token => ApiError::PushTokenRefused,
         DestinationRefused::Guessable => ApiError::PushTopicGuessable,
     }
+}
+
+/// How often somebody shows that it is still them.
+pub(super) fn proof_minutes() -> u16 {
+    u16::try_from(SESSION_PROOF.as_secs() / 60).unwrap_or(u16::MAX)
 }
 
 /// What waits for a person, until the setup is finished.
@@ -273,7 +282,8 @@ fn can_replace(administrator: &AdministratorRow) -> bool {
 }
 
 /// A new secret as it is told, once, and what waits for its groups.
-fn told<K: SecretKind>() -> Result<(ShownSecret, vilicus_crypto::ShownSecret<K>), CryptoError> {
+pub(super) fn told<K: SecretKind>()
+-> Result<(ShownSecret, vilicus_crypto::ShownSecret<K>), CryptoError> {
     let (shown, text) = NewSecret::<K>::generate()?.show(<[u8]>::to_vec)?;
     let groups = shown.asked_groups().into_iter();
     let told = ShownSecret {
@@ -286,7 +296,7 @@ fn told<K: SecretKind>() -> Result<(ShownSecret, vilicus_crypto::ShownSecret<K>)
 }
 
 /// `shown`, whose asked groups `typed` has, or `shown` again.
-fn confirmed<K: SecretKind>(
+pub(super) fn confirmed<K: SecretKind>(
     shown: vilicus_crypto::ShownSecret<K>,
     typed: &RetypedGroups,
 ) -> Result<ConfirmedSecret<K>, vilicus_crypto::ShownSecret<K>> {
@@ -322,28 +332,43 @@ impl Access {
         session: SessionHandle,
         member: Id,
     ) -> Result<SessionState, ApiError> {
-        let step = {
-            let known = self.known().await?;
+        if let Some(enrolling) = self.enrolling_in(session).await? {
+            return Ok(enrolling);
+        }
+        let (step, account) = {
+            let known = self.settled_again().await?;
             let own = known.administrator.as_ref();
             let own = own.filter(|own| own.member == member);
-            own.map(|own| (open_step(own), own.recovery_code.is_some()))
+            // The browser forgets the key of a member once it hears that there is none.
+            let first = (known.members.is_empty() && !known.is_unsettled).then_some(
+                if known.has_other_household {
+                    SetupStep::OtherHousehold
+                } else {
+                    SetupStep::FirstMember
+                },
+            );
+            let step = own.map(|own| (open_step(own), own.recovery_code.is_some(), first));
+            (step, own.is_none().then(|| self.account_of(&known, member)))
         };
         let setup = match step {
             None => None,
-            Some((Some(OpenStep::RecoveryCode), has_code)) => {
+            Some((Some(OpenStep::RecoveryCode), has_code, _)) => {
                 let number = self.state().finishing.number_of(session);
                 let number = number.map_err(|_| ApiError::StorageUnavailable)?;
                 Some(SetupStep::Server(ServerStep { number, has_code }))
             }
-            Some((Some(OpenStep::SignIn), _)) => Some(SetupStep::SignedIn),
-            Some((Some(OpenStep::Destination), _)) => Some(SetupStep::Destination),
-            Some((Some(OpenStep::BackupSecret), _)) => Some(SetupStep::BackupSecret),
-            Some((Some(OpenStep::DestinationAgain), _)) => Some(SetupStep::DestinationAgain),
-            Some((None, _)) => Some(SetupStep::FirstMember),
+            Some((Some(OpenStep::SignIn), ..)) => Some(SetupStep::SignedIn),
+            Some((Some(OpenStep::Destination), ..)) => Some(SetupStep::Destination),
+            Some((Some(OpenStep::BackupSecret), ..)) => Some(SetupStep::BackupSecret),
+            Some((Some(OpenStep::DestinationAgain), ..)) => Some(SetupStep::DestinationAgain),
+            Some((None, _, first)) => first,
         };
         Ok(SessionState {
+            member,
+            account: account.unwrap_or(Account::Administrator),
+            proof_minutes: proof_minutes(),
             setup,
-            ..state_of(member)
+            enrollment: None,
         })
     }
 
@@ -569,7 +594,7 @@ impl Access {
         if !can_be {
             return Err(ApiError::NotFound);
         }
-        self.begin_step_up(by, ReplaceCode, self.clone()).await
+        self.begin_step_up(by, ReplaceCode, self.lent()).await
     }
 
     /// Opens the step of the code again, for `member`, and has every adult told, in one transaction.
@@ -657,7 +682,7 @@ impl Access {
     ) -> Result<DestinationNext, ApiError> {
         let is_first = self.has_no_destination(by.member).await?;
         let destinations = self.destinations();
-        let new = destination_of(&given);
+        let new = destination_of(AlertRecipient::InstanceAdmin, &given);
         if is_first {
             destinations.test(new).await.map_err(told_of)?;
             return Ok(DestinationNext::Typed);

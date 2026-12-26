@@ -51,7 +51,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DestinationRangeRefused
         | ApiError::SinkUrlRefused
         | ApiError::SetupNameRefused
-        | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
+        | ApiError::SetupNameIsAddress
+        | ApiError::MemberNameRefused
+        | ApiError::PassphraseTooShort
+        | ApiError::PassphraseTooLong
+        | ApiError::PassphraseCharacter
+        | ApiError::PassphraseGuessable => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
@@ -93,7 +98,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpFailed
         | ApiError::ClockNotSuspended
         | ApiError::ClockMovedAgain
-        | ApiError::DestinationsFull => StatusCode::CONFLICT,
+        | ApiError::DestinationsFull
+        | ApiError::OtherHousehold => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,

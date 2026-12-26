@@ -217,6 +217,16 @@ pub enum AdultsAlert {
         /// When. Each time is a cause of its own: a repeat would be held back while the last word is another one.
         at: UtcMillis,
     },
+    /// Somebody is a member of the household now (FR-56). Whose device it was is seen by the numbers: a passkey or a
+    /// browser more than they know of is that of somebody else.
+    MemberEnrolled {
+        /// The member.
+        member: Id,
+        /// How many passkeys they have.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+    },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
         /// Its name.
@@ -338,6 +348,14 @@ impl fmt::Display for AdultsAlert {
                     None => Ok(()),
                 }
             }
+            Self::MemberEnrolled {
+                member,
+                passkeys,
+                devices,
+            } => write!(
+                formatter,
+                "member {member} was enrolled, with {passkeys} passkey(s) and {devices} paired device(s)"
+            ),
             Self::PrivateDestinationRemoved {
                 host,
                 port,
@@ -611,6 +629,15 @@ pub enum InstanceAdminAlert {
         /// When it ends.
         not_after: UtcMillis,
     },
+    /// Somebody is a member of the household now. The members are told of it as well, with more
+    /// ([`AdultsAlert::MemberEnrolled`]).
+    MemberEnrolled {
+        /// The member.
+        member: Id,
+    },
+    /// The keys in `wrappers.db`, or files of a household beside it, are of a household that `core.db` does not know, as after a
+    /// restore that put back one of them alone. Nobody signs in as a member, and nobody is enrolled beside it.
+    HouseholdUnknown,
     /// More was to be told to somebody than the cap on their notifications allows: the next one tells of what
     /// waits (I11). Each alert is in the queue all the same. Raised once in a while for each recipient.
     NotificationsHeld {
@@ -921,10 +948,24 @@ impl fmt::Display for InstanceAdminAlert {
                 "the Gateway has no socket of the Core, and nobody is served over the network; see the logs of \
                  the Core and of vilicus-gateway-directory.service, then restart vilicus.target",
             ),
+            Self::MemberEnrolled { member } => {
+                write!(
+                    formatter,
+                    "member {member} was enrolled by the administrator, and is the first of the household. This \
+                     cannot be undone. If it was not you, somebody has your session and your passkey: nothing that \
+                     this household gets is yours alone. Stop vilicus.target, take back your passkey, and set the \
+                     instance up again from an empty data directory"
+                )
+            }
             Self::CertificateExpiring { not_after } => write!(
                 formatter,
                 "the certificate of the instance ends at {not_after}, and browsers refuse the instance after it: \
                  put a renewed one in its place"
+            ),
+            Self::HouseholdUnknown => formatter.write_str(
+                "the data directory has a household that core.db does not know: core.db is older than wrappers.db, or \
+                 the files are of two instances. Nobody can sign in as a member, and nobody can be enrolled. Nothing \
+                 was lost: put back all files of one backup together, then restart vilicus.target",
             ),
             Self::NotificationsHeld { member } => {
                 match member {

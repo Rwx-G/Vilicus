@@ -1,18 +1,22 @@
 import type {
+  Account,
   ApiError,
   Call,
   Changed,
   CheckNumber,
   DestinationNext,
   DeviceNonce,
+  EnrollmentStep,
   Id,
   InstanceState,
   LoggedIn,
   LoginChallenge,
   LogoutScope,
+  MemberAccount,
   NewPasskey,
   NamedDestinations,
   ClockStatus,
+  PushServer,
   RecoveryStep,
   SinkStatus,
   SessionId,
@@ -26,7 +30,7 @@ import type {
   StepUpResult,
 } from "./client-api.generated.ts";
 import { byItself, routes } from "./client-api.generated.ts";
-import { type Header, inTurn, type Turn, type Unsigned } from "../device.ts";
+import { type Header, inTurn, type Owner, type Turn, type Unsigned } from "../device.ts";
 import { newCallId } from "./values.ts";
 
 /** What came of a request. */
@@ -210,6 +214,41 @@ export async function change<Body, Answer>(
 }
 
 /**
+ * The same for a route that opens a session of `owner` in the place of the one it is asked in. No tab sends a request
+ * between the moment the cookie changes and the moment the id of the new session is kept.
+ */
+export async function changeSession<Body>(
+  { method, path }: ChangingRoute,
+  body: Body,
+  isAnswer: (value: unknown) => value is LoggedIn,
+  owner: Owner,
+  /** Keeps what the new session is signed with, before anything is sent, or says why nothing is to be sent. */
+  keep: () => Promise<Unsigned | null>,
+): Promise<Outcome<LoggedIn>> {
+  const call: Call<Body> = { call_id: newCallId(), body };
+  const limit = () => within(never, ANSWER_MS);
+  try {
+    return await inTurn(async (turn): Promise<Outcome<LoggedIn>> => {
+      const unkept = await keep();
+      if (unkept !== null) {
+        return unkept;
+      }
+      const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind === "answered") {
+        await turn.open(outcome.answer.session, owner);
+      }
+      return outcome;
+    });
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
+
+/**
  * Sends a request of the session in this turn. One that only reads, and that the browser sent twice, is asked once
  * more. After a passkey was used in it the session has another id: whoever does not know it asks for it, with the one
  * before, and signs again. The Core did nothing of what it refused for that.
@@ -346,9 +385,44 @@ export function isSessionState(value: unknown): value is SessionState {
     hasFields(value) &&
     typeof value["member"] === "string" &&
     typeof value["proof_minutes"] === "number" &&
-    (value["setup"] === undefined || isSetupStep(value["setup"]))
+    isAccount(value["account"]) &&
+    (value["setup"] === undefined || isSetupStep(value["setup"])) &&
+    (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"]))
   );
 }
+
+function isAccount(value: unknown): value is Account {
+  if (!hasFields(value)) {
+    return false;
+  }
+  return value["kind"] === "administrator" || (value["kind"] === "member" && isMemberAccount(value["value"]));
+}
+
+function isMemberAccount(value: unknown): value is MemberAccount {
+  return (
+    hasFields(value) &&
+    typeof value["name"] === "string" &&
+    typeof value["language"] === "string" &&
+    (value["unlocked_minutes"] === undefined || typeof value["unlocked_minutes"] === "number")
+  );
+}
+
+/** Each kind of an `EnrollmentStep`, or this does not compile. */
+const ENROLLMENT_KINDS = {
+  passphrase: null,
+  recovery_secret: null,
+  destination: null,
+} satisfies Record<EnrollmentStep["kind"], null>;
+
+function isEnrollmentStep(value: unknown): value is EnrollmentStep {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(ENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  return value["kind"] !== "destination" || (hasFields(value["value"]) && isOptionalServer(value["value"]["server"]));
+}
+
+const isOptionalServer = (value: unknown): value is PushServer | undefined =>
+  value === undefined || (hasFields(value) && typeof value["host"] === "string" && typeof value["port"] === "number");
 
 /** Each kind of a `SetupStep`, or this does not compile. */
 const STEP_KINDS = {
@@ -358,6 +432,7 @@ const STEP_KINDS = {
   backup_secret: null,
   destination_again: null,
   first_member: null,
+  other_household: null,
 } satisfies Record<SetupStep["kind"], null>;
 
 function isSetupStep(value: unknown): value is SetupStep {
@@ -424,6 +499,7 @@ export function isNewPasskey(value: unknown): value is NewPasskey {
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
     typeof value["device"] === "string" &&
+    ["string", "undefined"].includes(typeof value["name"]) &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(

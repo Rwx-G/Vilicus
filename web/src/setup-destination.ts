@@ -1,11 +1,12 @@
 import { html, nothing, type TemplateResult } from "lit";
 
 import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
-import { type DestinationNext, type PushDestination, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { type DestinationNext, type PushDestination, type PushServer, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
 import { change, isDestinationNext, isSessionState, type Outcome, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { Confirm } from "./confirm.ts";
 import { controls } from "./controls.ts";
+import type { Owner } from "./device.ts";
 import "./foreign.ts";
 import { language } from "./language.ts";
 import "./private-destinations.ts";
@@ -21,19 +22,19 @@ const PORT = 443;
  * What this tab keeps until the test arrived. A phone may drop the page while its owner is in the app, and the topic
  * they subscribed to there has to be the same when they are back.
  */
-const TOPIC = "vilicus-topic";
-const SENT = "vilicus-test-sent";
+const TOPICS = { administrator: "vilicus-topic", member: "vilicus-topic-member" } as const;
+const SENT = { administrator: "vilicus-test-sent", member: "vilicus-test-sent-member" } as const;
 /** What it says of a test to a place that was chosen, and of one to the place there is. */
 const ELSEWHERE = "";
 const THERE = "there";
 
-function keptTopic(): string {
-  const kept = sessionStorage.getItem(TOPIC);
+function keptTopic(owner: Owner): string {
+  const kept = sessionStorage.getItem(TOPICS[owner]);
   if (kept !== null) {
     return kept;
   }
   const topic = newTopic();
-  sessionStorage.setItem(TOPIC, topic);
+  sessionStorage.setItem(TOPICS[owner], topic);
   return topic;
 }
 
@@ -75,11 +76,13 @@ class ConfirmDestination extends Confirm<Where> {
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 
 /**
- * Has the administrator say where Vilicus alerts them when no page is open, and type what a test showed there. It
- * sends `kept` once Vilicus has it.
+ * Has the administrator, or a new member, say where Vilicus alerts them when no page is open, and type what a test
+ * showed there. It sends `kept` once Vilicus has it. A new member is offered the server of the administrator.
  */
 class SetupDestination extends Component {
   static override properties = {
+    isEnrolling: {},
+    offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
     isSent: { state: true },
@@ -92,11 +95,15 @@ class SetupDestination extends Component {
 
   static override styles = [controls, steps];
 
+  /** A new member, who cannot name the servers of the network and has nothing to confirm. */
+  declare isEnrolling: boolean;
+  /** The server that the administrator uses. */
+  declare offered: PushServer | undefined;
   /** There is a place already, and the administrator, who came back, has to say whether it is still theirs. */
   declare isAgain: boolean;
   /** They choose another. */
   declare private isElsewhere: boolean;
-  private topic: string;
+  private topic = "";
   /** A test went, or may have. */
   declare private isSent: boolean;
   /** What is to be confirmed before a test goes: there is a destination already. */
@@ -107,21 +114,33 @@ class SetupDestination extends Component {
    * Whose server it is, once they said it: that one of the internet carries the alerts is their choice. One at home is
    * asked about here, since the Core does not say why a test did not go.
    */
-  declare private server: "home" | "own" | "app" | null;
+  declare private server: "offered" | "home" | "own" | "app" | null;
   declare private error: TextKey | null;
   declare private isTrying: boolean;
 
   constructor() {
     super();
+    this.isEnrolling = false;
     this.isAgain = false;
-    this.isElsewhere = sessionStorage.getItem(SENT) === ELSEWHERE;
-    this.topic = keptTopic();
-    this.isSent = sessionStorage.getItem(SENT) !== null;
+    this.isElsewhere = false;
+    this.isSent = false;
     this.asked = null;
     this.isNaming = false;
     this.server = null;
     this.error = null;
     this.isTrying = false;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.topic = keptTopic(this.owner());
+    const sent = sessionStorage.getItem(SENT[this.owner()]);
+    this.isSent = sent !== null;
+    this.isElsewhere = sent === ELSEWHERE;
+  }
+
+  private owner(): Owner {
+    return this.isEnrolling ? "member" : "administrator";
   }
 
   private typed(id: string): string {
@@ -134,21 +153,29 @@ class SetupDestination extends Component {
     if (this.server === "app") {
       return { host: HOST, port: PORT, ...common };
     }
+    if (this.server === "offered" && this.offered !== undefined) {
+      return { host: this.offered.host, port: this.offered.port, ...common, ...this.token() };
+    }
     const host = understood(this.typed("host"));
     const port = Number(this.typed("port") || PORT);
-    const token = this.typed("token");
     return {
       // What is no name goes as it is typed, and the Core says so.
       host: host.kind === "name" ? host.host : this.typed("host"),
       port: Number.isInteger(port) && port > 0 && port <= 65_535 ? port : 0,
       ...common,
-      ...(token === "" ? {} : { token }),
+      ...this.token(),
     };
+  }
+
+  private token(): Pick<PushDestination, "token"> {
+    const token = this.typed("token");
+    return token === "" ? {} : { token };
   }
 
   private readonly sendTest = async (submit: Event): Promise<void> => {
     submit.preventDefault();
-    await this.test(() => change(routes.testDestination, this.place(), isDestinationNext));
+    const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
+    await this.test(() => change(route, this.place(), isDestinationNext));
   };
 
   private readonly sendThere = async (): Promise<void> => {
@@ -181,14 +208,14 @@ class SetupDestination extends Component {
   }
 
   private readonly testWent = async (): Promise<void> => {
-    sessionStorage.setItem(SENT, this.asksWhere() ? THERE : ELSEWHERE);
+    sessionStorage.setItem(SENT[this.owner()], this.asksWhere() ? THERE : ELSEWHERE);
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
   };
 
   private readonly startAgain = async (): Promise<void> => {
-    sessionStorage.removeItem(SENT);
+    sessionStorage.removeItem(SENT[this.owner()]);
     this.asked = null;
     this.isNaming = false;
     this.isSent = false;
@@ -205,6 +232,10 @@ class SetupDestination extends Component {
 
   private readonly nameServers = (): void => {
     this.isNaming = true;
+  };
+
+  private readonly takeOffered = (): void => {
+    this.server = "offered";
   };
 
   private readonly takeHome = (): void => {
@@ -231,11 +262,12 @@ class SetupDestination extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.confirmDestination, { reference: this.typed("reference") }, isSessionState);
+    const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
+    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
-      sessionStorage.removeItem(TOPIC);
-      sessionStorage.removeItem(SENT);
+      sessionStorage.removeItem(TOPICS[this.owner()]);
+      sessionStorage.removeItem(SENT[this.owner()]);
       this.dispatchEvent(new Event("kept"));
       return;
     }
@@ -288,6 +320,7 @@ class SetupDestination extends Component {
         <h2 tabindex="-1">${text("alerts.server")}</h2>
         <fieldset>
           <legend>${text("alerts.server.explanation")}</legend>
+          ${this.offered === undefined || this.offered.host === HOST ? nothing : this.asAdministrator(this.offered)}
           <label class="choice" for="home">
             <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
             <span>${text("alerts.server.home")}</span>
@@ -303,7 +336,7 @@ class SetupDestination extends Component {
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.server === "home" ? this.home() : nothing}
+        ${this.server === "home" ? (this.isEnrolling ? this.namedByAdministrator() : this.home()) : nothing}
         ${this.server === null ? nothing : this.onPhone(this.server !== "app")}
       </form>
       ${this.isAgain
@@ -314,7 +347,7 @@ class SetupDestination extends Component {
 
   private onPhone(isOwn: boolean): TemplateResult {
     return html`
-      ${isOwn ? this.own() : nothing}
+      ${isOwn ? this.own(this.server === "offered") : nothing}
       <h2>${text("alerts.app")}</h2>
       <ol>
         <li>${text("alerts.app.install")}</li>
@@ -329,7 +362,22 @@ class SetupDestination extends Component {
     `;
   }
 
-  private own(): TemplateResult {
+  /** The server that the administrator uses, which a new member need not type. */
+  private asAdministrator({ host }: PushServer): TemplateResult {
+    return html`
+      <label class="choice" for="offered">
+        <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
+        <span>${text("alerts.server.offered")}</span>
+      </label>
+      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
+    `;
+  }
+
+  private namedByAdministrator(): TemplateResult {
+    return html`<p>${text("alerts.home.by_administrator")}</p>`;
+  }
+
+  private address(): TemplateResult {
     return html`
       <p>
         <label for="host">${text("alerts.host")}</label>
@@ -340,6 +388,12 @@ class SetupDestination extends Component {
         <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
       </p>
       <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
+    `;
+  }
+
+  private own(isKnown: boolean): TemplateResult {
+    return html`
+      ${isKnown ? nothing : this.address()}
       <p>
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />

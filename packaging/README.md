@@ -91,6 +91,9 @@ sudo vilicus bootstrap finish
 
 9. Go on in the browser, which says what is next: where Vilicus alerts you ("Alerts" below), and the backup secret, for
    which you need paper again.
+10. Add the first member of the household, yourself most likely, in the same browser. The administrator reaches no data of
+    anybody, so you get a second account, with a passkey of its own. You need a passphrase, a third sheet of paper for the
+    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again.
 
 ### The administrator
 
@@ -105,7 +108,8 @@ browser, the one you made it with, to sign in. `vilicus bootstrap finish`:
   else. It is no session, and nobody signs in there. Type what you see in that window, and nothing that a message or a person
   gave you. A guest window does not do: some browsers use no passkey of the device there;
 - **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
-  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
+  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper. Keep that
+  paper at home, but not beside this host;
 - **has you sign in once with the browser you made the passkey with,** after you closed every tab of Vilicus there, opened a new
   one and reloaded it with the browser's own button, with the Shift key held if there is one. The Core then says at the
   terminal whether you did. If you cannot, the browser that is stored beside your passkey may be somebody else's:

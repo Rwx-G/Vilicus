@@ -9,6 +9,7 @@ import { setTimeout as pause } from "node:timers/promises";
 
 import { bundle } from "../build.mjs";
 import { byItself, routes } from "../src/api/client-api.generated.ts";
+import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
 import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
@@ -374,7 +375,12 @@ for (const browser of BROWSERS) {
       const { body } = await read();
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
-      await page.reload();
+      // The pages of the instance admin are none for somebody else (Story 11.6).
+      for (const path of Object.keys(pages).filter((path) => path !== "/")) {
+        await page.goto(`${ORIGIN}${path}`);
+        await title("page.not_found").waitFor();
+      }
+      await page.goto(`${ORIGIN}/`);
       await title("session.signed_in").waitFor();
       await button("action.sign_out").click();
       await title("session.signed_out").waitFor();

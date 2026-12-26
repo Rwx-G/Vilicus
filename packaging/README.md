@@ -348,10 +348,10 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
 
 Whoever is root on this host can write another audit log that is whole. A server elsewhere, the **remote audit sink**,
 keeps the end that the log had every quarter of an hour: a log that is cut or written again afterwards no longer has
-those. The instance admin sets its URL in Vilicus, with a passkey, and every adult is told. There is none until then.
+those. The instance admin sets its URL in Vilicus, on the page `/audit-sink` that the home page leads to, with a passkey, and every adult is told. There is none until then.
 
 **What it needs.** An HTTPS server with TLS 1.3, under a name whose certificate this host trusts. A sink on the network
-of the household is first named as a private destination, as for a push server. It takes a `POST` to the path of the
+of the household is first named as a private destination on the page `/private-destinations`, as for a push server. It takes a `POST` to the path of the
 URL, with a body of 512 bytes at most, and answers with a status of 200 to 299 once it has kept the record, and never
 before. For each record it adds one line to a file: the time by its own clock (RFC 3339), a space, and the body in
 hexadecimal.

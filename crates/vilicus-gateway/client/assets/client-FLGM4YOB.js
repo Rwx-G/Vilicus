@@ -1126,6 +1126,10 @@ function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
+function isSinkStatus(value) {
+  const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
+  return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
+}
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
 }
@@ -2314,7 +2318,11 @@ function unavailable(outcome) {
 }
 
 // src/pages.ts
-var pages = { "/": "home" };
+var pages = {
+  "/": "home",
+  "/private-destinations": "private_destinations",
+  "/audit-sink": "audit_sink"
+};
 function pageAt(path) {
   return isPath(path) ? pages[path] : "not_found";
 }
@@ -2748,6 +2756,779 @@ function refusedKey(outcome) {
   }
 }
 
+// src/api/cbor.ts
+var MAX_DEPTH = 32;
+function decodeCbor(bytes) {
+  let next = 0;
+  const taken = (count) => {
+    const from = next;
+    if (count > bytes.length - from) {
+      throw new RangeError("the bytes end too early");
+    }
+    next = from + count;
+    return bytes.slice(from, next);
+  };
+  const numberOf = (short) => {
+    if (short < 24) {
+      return BigInt(short);
+    }
+    if (short > 27) {
+      throw new RangeError("a length that is not said");
+    }
+    const width = 2 ** (short - 24);
+    let whole = 0n;
+    for (const byte of taken(width)) {
+      whole = whole * 256n + BigInt(byte);
+    }
+    if (whole < (width === 1 ? 24n : 2n ** BigInt(4 * width))) {
+      throw new RangeError("a number in more bytes than it needs");
+    }
+    return whole;
+  };
+  const valueWithin = (depth) => {
+    const [first = 0] = taken(1);
+    const kind = first >> 5;
+    if (kind === 7) {
+      return simpleOf(first);
+    }
+    const whole = numberOf(first & 31);
+    switch (kind) {
+      case 0:
+        return whole;
+      case 1:
+        if (whole >= 2n ** 63n) {
+          throw new RangeError("an integer below the least one");
+        }
+        return -1n - whole;
+      case 2:
+        return taken(Number(whole));
+      case 3:
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(taken(Number(whole)));
+      case 4:
+        return itemsWithin(depth, Number(whole));
+      case 5:
+        return fieldsWithin(depth, Number(whole));
+      default:
+        throw new RangeError("a tag");
+    }
+  };
+  const itemsWithin = (depth, count) => {
+    if (depth === 0) {
+      throw new RangeError("too deep");
+    }
+    const items = [];
+    for (let index = 0; index < count; index += 1) {
+      items.push(valueWithin(depth - 1));
+    }
+    return items;
+  };
+  const fieldsWithin = (depth, count) => {
+    if (depth === 0) {
+      throw new RangeError("too deep");
+    }
+    const fields = [];
+    let before = new Uint8Array();
+    for (let index = 0; index < count; index += 1) {
+      const from = next;
+      const key = valueWithin(depth - 1);
+      if (typeof key !== "string") {
+        throw new RangeError("a key that is no text");
+      }
+      const encoded = bytes.slice(from, next);
+      if (!isBefore(before, encoded)) {
+        throw new RangeError("keys out of their order");
+      }
+      before = encoded;
+      fields.push([key, valueWithin(depth - 1)]);
+    }
+    return new Map(fields);
+  };
+  const value = valueWithin(MAX_DEPTH);
+  if (next !== bytes.length) {
+    throw new RangeError("bytes after the value");
+  }
+  return value;
+}
+function simpleOf(first) {
+  switch (first) {
+    case 244:
+      return false;
+    case 245:
+      return true;
+    case 246:
+      return null;
+    default:
+      throw new RangeError("a value that no record has");
+  }
+}
+function isBefore(one, other) {
+  for (const [index, byte] of one.entries()) {
+    const beside = other.at(index);
+    if (byte !== beside) {
+      return beside !== void 0 && byte < beside;
+    }
+  }
+  return one.length < other.length;
+}
+function fieldsOf(record, keys) {
+  if (!(record instanceof Map) || record.size !== keys.length || keys.some((key) => !record.has(key))) {
+    throw new RangeError("not the fields of this record");
+  }
+  return (key) => record.get(key);
+}
+function textOf(value) {
+  if (typeof value !== "string") {
+    throw new RangeError("not a text");
+  }
+  return { foreign: value };
+}
+function bytesOf(value) {
+  if (!(value instanceof Uint8Array)) {
+    throw new RangeError("not bytes");
+  }
+  return value;
+}
+
+// src/asked.ts
+function readingOf(asked, actionName, understand) {
+  const given = { ...asked };
+  try {
+    const field = fieldsOf(decodeCbor(bytesFromBase64Url(given.request)), ["id", "member", "action", "parameters"]);
+    if (textOf(field("action")).foreign !== actionName) {
+      return null;
+    }
+    return { given, what: understand(decodeCbor(bytesOf(field("parameters")))) };
+  } catch {
+    return null;
+  }
+}
+
+// src/confirmation.ts
+var waiting = {
+  title: "confirm.waiting",
+  explanation: "confirm.waiting.explanation",
+  isOpen: true
+};
+var unreadable = {
+  title: "confirm.unreadable",
+  explanation: "confirm.unreadable.explanation",
+  isOpen: false
+};
+function confirmationView(outcome) {
+  switch (outcome.kind) {
+    case "answered":
+      return { title: "confirm.done", explanation: "confirm.done.explanation", isOpen: false };
+    case "refused": {
+      const explanation = errorTextKey(outcome.error);
+      switch (outcome.error.retry_class) {
+        case "retryable":
+          return { title: "confirm.not_done", explanation, isOpen: true };
+        case "not_retryable":
+          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
+        default:
+          return { title: "confirm.in_doubt", explanation, isOpen: false };
+      }
+    }
+    case "no_answer":
+      return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
+    case "unsigned":
+      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
+    case "not_given":
+      return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
+    case "other_address":
+      return { title: "confirm.not_done", explanation: "passkey.other_address", isOpen: false };
+    case "no_passkeys":
+      return { title: "confirm.not_done", explanation: "passkey.none", isOpen: false };
+  }
+}
+
+// src/foreign.ts
+var APART = /(\p{RGI_Emoji})|[[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]--[\n]]/gv;
+function piecesOf(value) {
+  const pieces = [];
+  let plain = "";
+  let end = 0;
+  for (const found of value.matchAll(APART)) {
+    plain += value.slice(end, found.index);
+    end = found.index + found[0].length;
+    if (found[1] !== void 0) {
+      plain += found[1];
+      continue;
+    }
+    if (plain !== "") {
+      pieces.push({ shown: plain, isMark: false });
+      plain = "";
+    }
+    const code = found[0].codePointAt(0);
+    pieces.push({ shown: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`, isMark: true });
+  }
+  plain += value.slice(end);
+  return plain === "" ? pieces : [...pieces, { shown: plain, isMark: false }];
+}
+var ForeignText = class extends Component {
+  static properties = {
+    foreign: { attribute: false }
+  };
+  static styles = i`
+    /* What piles up on a letter ends with the block. */
+    :host {
+      display: block;
+      overflow: hidden;
+      margin: 0 0 0.75rem;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 0.375rem;
+      background: var(--surface);
+      /* A hyphen here would read as one of the text. */
+      hyphens: none;
+      overflow-wrap: anywhere;
+    }
+    bdi {
+      white-space: pre-wrap;
+    }
+    .mark {
+      margin-inline: 0.125rem;
+      padding-inline: 0.25rem;
+      border: 1px solid currentColor;
+      border-radius: 0.25rem;
+      color: var(--accent-text);
+      font-size: 0.8125em;
+      unicode-bidi: isolate;
+    }
+    .quiet {
+      color: var(--quiet);
+    }
+  `;
+  render() {
+    if (this.foreign === void 0) {
+      return A;
+    }
+    const { foreign } = this.foreign;
+    if (foreign === "") {
+      return b2`<span class="quiet">${text("text.empty")}</span>`;
+    }
+    return b2`<bdi>${piecesOf(foreign).map(
+      ({ shown, isMark }) => isMark ? b2`<span class="mark">${text("text.foreign", { words: shown })}</span>` : text("text.foreign", { words: shown })
+    )}</bdi>`;
+  }
+};
+customElements.define("vilicus-foreign-text", ForeignText);
+
+// src/confirm.ts
+var Confirm = class extends Component {
+  static properties = {
+    asked: { attribute: false },
+    reading: { state: true },
+    shown: { state: true },
+    trying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+    `
+  ];
+  /** The prompt that `reading` is of. */
+  taken;
+  constructor() {
+    super();
+    this.reading = null;
+    this.shown = waiting;
+    this.trying = null;
+  }
+  willUpdate(changed) {
+    if (!changed.has("asked")) {
+      return;
+    }
+    if (this.trying === null) {
+      this.showAsked();
+    } else {
+      this.trying.abort();
+    }
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.trying?.abort();
+  }
+  /** Has what is asked now on the screen. */
+  showAsked = () => {
+    const { asked } = this;
+    this.taken = asked;
+    const isAsked = asked !== void 0;
+    this.reading = isAsked ? readingOf(asked, this.actionName, (parameters) => this.understand(parameters)) : null;
+    this.shown = isAsked && this.reading === null ? unreadable : waiting;
+  };
+  goOn = async () => {
+    this.showAsked();
+    await this.focusTitle();
+  };
+  async focusTitle() {
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1")?.focus();
+  }
+  ask = async () => {
+    const { reading } = this;
+    if (reading === null || this.trying !== null) {
+      return;
+    }
+    const trying = new AbortController();
+    this.trying = trying;
+    const outcome = await confirmWithPasskey(reading.given, trying.signal);
+    this.trying = null;
+    if (outcome === null) {
+      this.showAsked();
+      return;
+    }
+    this.shown = confirmationView(outcome);
+    await this.focusTitle();
+    if (outcome.kind === "answered") {
+      this.dispatchEvent(new Event("confirmed"));
+    }
+  };
+  render() {
+    const { title, explanation, isOpen } = this.shown;
+    return b2`
+      <div role="status">
+        <h1 tabindex="-1">${text(title)}</h1>
+        <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
+      </div>
+      ${this.reading === null ? A : this.describe(this.reading.what)}
+      ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
+      ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
+    `;
+  }
+};
+
+// src/audit-sink.ts
+var ConfirmSetting = class extends Confirm {
+  actionName = "instance.set_audit_sink";
+  understand(parameters) {
+    return textOf(fieldsOf(parameters, ["url"])("url"));
+  }
+  describe(url) {
+    return b2`<p>${text("sink.confirm.set")}</p>
+      <vilicus-foreign-text .foreign=${url}></vilicus-foreign-text>
+      <p>${text("sink.confirm.replaces")}</p>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-audit-sink", ConfirmSetting);
+var ConfirmRemoval = class extends Confirm {
+  actionName = "instance.remove_audit_sink";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port"]);
+    const port = field("port");
+    if (typeof port !== "bigint") {
+      throw new RangeError("no port");
+    }
+    return { host: textOf(field("host")), port: port.toString() };
+  }
+  describe({ host, port }) {
+    return b2`<p>${text("sink.confirm.remove")}</p>
+      <vilicus-foreign-text .foreign=${host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port })}</p>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval);
+function reasonOf(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var AuditSink = class extends Component {
+  static properties = {
+    sink: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      label {
+        display: block;
+        margin: 1.25rem 0 0;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.sink = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.readIt();
+  }
+  readIt = async () => {
+    const outcome = await read(routes.auditSink, isSinkStatus);
+    if (outcome.kind === "answered") {
+      this.sink = outcome.answer.sink;
+      this.error = null;
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  };
+  /** Shows what there is to confirm, once the Core says what that is. */
+  async begin(asking2, isRemoval) {
+    this.isTrying = true;
+    const outcome = await asking2;
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.error = null;
+      this.asked = { given: outcome.answer, isRemoval };
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  }
+  beginSetting = async (submit) => {
+    submit.preventDefault();
+    if (!this.isTrying) {
+      const url = this.renderRoot.querySelector("#url")?.value.trim() ?? "";
+      await this.begin(change(routes.setAuditSink, { url }, isStepUpPrompt), false);
+    }
+  };
+  beginRemoval = async ({ host, port }) => {
+    if (!this.isTrying) {
+      await this.begin(change(routes.removeAuditSink, { host, port }, isStepUpPrompt), true);
+    }
+  };
+  /** Goes back to what there is now. */
+  goBack = async () => {
+    this.asked = null;
+    await this.readIt();
+  };
+  render() {
+    if (this.asked !== null) {
+      const { given, isRemoval } = this.asked;
+      return b2`
+        ${isRemoval ? b2`<vilicus-confirm-audit-sink-removal .asked=${given}></vilicus-confirm-audit-sink-removal>` : b2`<vilicus-confirm-audit-sink .asked=${given}></vilicus-confirm-audit-sink>`}
+        <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+      `;
+    }
+    return b2`
+      <h1 tabindex="-1">${text("sink.title")}</h1>
+      <p>${text("sink.explanation")}</p>
+      <p>${text("sink.learns")}</p>
+      <p>${text("sink.key")}</p>
+      ${this.sink === null ? A : this.shown(this.sink)}
+      <form @submit=${this.beginSetting}>
+        <label for="url">${text("sink.url")}</label>
+        <input
+          id="url"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          aria-describedby="url-hint"
+        />
+        <p id="url-hint" class="quiet">${text("sink.url.hint")}</p>
+        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+        <button type="submit" ?disabled=${this.isTrying}>${text("sink.set")}</button>
+      </form>
+    `;
+  }
+  shown(sink) {
+    if (sink === void 0) {
+      return b2`<p>${text("sink.none")}</p>`;
+    }
+    const { taken_at: taken, failing_since: failing } = sink;
+    return b2`
+      <p class="part">${text("sink.now")}</p>
+      <vilicus-foreign-text .foreign=${{ foreign: sink.host }}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port: sink.port.toString() })}</p>
+      <p class="quiet">${text("sink.since", { when: new Date(sink.set_at) })}</p>
+      <p>${taken === void 0 ? text("sink.taken.none") : text("sink.taken", { when: new Date(taken) })}</p>
+      ${failing === void 0 ? A : b2`<p class="wrong">${text("sink.failing", { when: new Date(failing) })}</p>`}
+      <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(sink)}>${text("sink.remove")}</button>
+    `;
+  }
+};
+customElements.define("vilicus-audit-sink", AuditSink);
+
+// src/private-destinations.ts
+function portOf(value) {
+  if (typeof value !== "bigint") {
+    throw new RangeError("no port");
+  }
+  return value.toString();
+}
+var PlaceOf = class extends Component {
+  static properties = {
+    place: { attribute: false }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+        margin-bottom: 0.75rem;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+    `
+  ];
+  render() {
+    const { place } = this;
+    if (place === void 0) {
+      return b2``;
+    }
+    return b2`
+      <p class="part">${text("private.host")}</p>
+      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port: place.port })}</p>
+      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
+            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
+    `;
+  }
+};
+customElements.define("vilicus-private-place", PlaceOf);
+var ConfirmPlace = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    named: { attribute: false }
+  };
+  constructor() {
+    super();
+    this.named = void 0;
+  }
+  rangeNow({ host, port }) {
+    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
+    return now === void 0 ? void 0 : { foreign: now.range };
+  }
+};
+var ConfirmNaming = class extends ConfirmPlace {
+  actionName = "instance.name_private_destination";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port", "range"]);
+    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
+  }
+  describe(what) {
+    const now = this.rangeNow(what);
+    return b2`<p>${text("private.confirm.name")}</p>
+      <vilicus-private-place .place=${what}></vilicus-private-place>
+      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
+            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
+var ConfirmRemoval2 = class extends ConfirmPlace {
+  actionName = "instance.remove_private_destination";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port"]);
+    return { host: textOf(field("host")), port: portOf(field("port")) };
+  }
+  describe(what) {
+    const range = this.rangeNow(what);
+    return b2`<p>${text("private.confirm.remove")}</p>
+      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval2);
+function reasonOf2(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var PrivateDestinations = class extends Component {
+  static properties = {
+    named: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.25rem;
+      }
+      label {
+        display: block;
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.named = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.readThem();
+  }
+  readThem = async () => {
+    const outcome = await read(routes.privateDestinations, isNamedDestinations);
+    if (outcome.kind === "answered") {
+      this.named = outcome.answer.destinations;
+      this.error = null;
+    } else {
+      this.error = reasonOf2(outcome);
+    }
+  };
+  /** Shows what there is to confirm, once the Core says what that is. */
+  async begin(asking2, isRemoval) {
+    this.isTrying = true;
+    const outcome = await asking2;
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.error = null;
+      this.asked = { given: outcome.answer, isRemoval };
+    } else {
+      this.error = reasonOf2(outcome);
+    }
+  }
+  beginNaming = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
+    const port = typed("port");
+    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
+    if (destination.port > 65535) {
+      this.error = "error.private_destination.port";
+      return;
+    }
+    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
+  };
+  beginRemoval = async ({ host, port }) => {
+    if (!this.isTrying) {
+      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
+    }
+  };
+  /** Goes back to the list, which says what there is now. */
+  goBack = async () => {
+    this.asked = null;
+    await this.readThem();
+  };
+  render() {
+    if (this.asked !== null) {
+      const { given, isRemoval } = this.asked;
+      const named2 = this.named ?? void 0;
+      return b2`
+        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
+        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
+      `;
+    }
+    return b2`
+      <h1 tabindex="-1">${text("private.title")}</h1>
+      <p>${text("private.explanation")}</p>
+      ${this.named === null ? A : this.listed(this.named)}
+      <form @submit=${this.beginNaming}>
+        ${this.field("host", "private.host", "private.host.hint")}
+        ${this.field("port", "private.port", "private.port.hint")}
+        ${this.field("range", "private.range", "private.range.hint")}
+        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
+      </form>
+    `;
+  }
+  field(id, label, hint) {
+    return b2`
+      <label for=${id}>${text(label)}</label>
+      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
+      <p id="${id}-hint" class="quiet">${text(hint)}</p>
+    `;
+  }
+  listed(named2) {
+    if (named2.length === 0) {
+      return b2`<p>${text("private.none")}</p>`;
+    }
+    return b2`<ul>
+      ${named2.map(
+      (one) => b2`<li>
+          <vilicus-private-place
+            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
+          ></vilicus-private-place>
+          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
+          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
+        </li>`
+    )}
+    </ul>`;
+  }
+};
+customElements.define("vilicus-private-destinations", PrivateDestinations);
+
 // src/setup-style.ts
 var steps = i`
   :host {
@@ -3178,596 +3959,6 @@ var SetupCode = class extends Component {
   }
 };
 customElements.define("vilicus-setup-code", SetupCode);
-
-// src/api/cbor.ts
-var MAX_DEPTH = 32;
-function decodeCbor(bytes) {
-  let next = 0;
-  const taken = (count) => {
-    const from = next;
-    if (count > bytes.length - from) {
-      throw new RangeError("the bytes end too early");
-    }
-    next = from + count;
-    return bytes.slice(from, next);
-  };
-  const numberOf = (short) => {
-    if (short < 24) {
-      return BigInt(short);
-    }
-    if (short > 27) {
-      throw new RangeError("a length that is not said");
-    }
-    const width = 2 ** (short - 24);
-    let whole = 0n;
-    for (const byte of taken(width)) {
-      whole = whole * 256n + BigInt(byte);
-    }
-    if (whole < (width === 1 ? 24n : 2n ** BigInt(4 * width))) {
-      throw new RangeError("a number in more bytes than it needs");
-    }
-    return whole;
-  };
-  const valueWithin = (depth) => {
-    const [first = 0] = taken(1);
-    const kind = first >> 5;
-    if (kind === 7) {
-      return simpleOf(first);
-    }
-    const whole = numberOf(first & 31);
-    switch (kind) {
-      case 0:
-        return whole;
-      case 1:
-        if (whole >= 2n ** 63n) {
-          throw new RangeError("an integer below the least one");
-        }
-        return -1n - whole;
-      case 2:
-        return taken(Number(whole));
-      case 3:
-        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(taken(Number(whole)));
-      case 4:
-        return itemsWithin(depth, Number(whole));
-      case 5:
-        return fieldsWithin(depth, Number(whole));
-      default:
-        throw new RangeError("a tag");
-    }
-  };
-  const itemsWithin = (depth, count) => {
-    if (depth === 0) {
-      throw new RangeError("too deep");
-    }
-    const items = [];
-    for (let index = 0; index < count; index += 1) {
-      items.push(valueWithin(depth - 1));
-    }
-    return items;
-  };
-  const fieldsWithin = (depth, count) => {
-    if (depth === 0) {
-      throw new RangeError("too deep");
-    }
-    const fields = [];
-    let before = new Uint8Array();
-    for (let index = 0; index < count; index += 1) {
-      const from = next;
-      const key = valueWithin(depth - 1);
-      if (typeof key !== "string") {
-        throw new RangeError("a key that is no text");
-      }
-      const encoded = bytes.slice(from, next);
-      if (!isBefore(before, encoded)) {
-        throw new RangeError("keys out of their order");
-      }
-      before = encoded;
-      fields.push([key, valueWithin(depth - 1)]);
-    }
-    return new Map(fields);
-  };
-  const value = valueWithin(MAX_DEPTH);
-  if (next !== bytes.length) {
-    throw new RangeError("bytes after the value");
-  }
-  return value;
-}
-function simpleOf(first) {
-  switch (first) {
-    case 244:
-      return false;
-    case 245:
-      return true;
-    case 246:
-      return null;
-    default:
-      throw new RangeError("a value that no record has");
-  }
-}
-function isBefore(one, other) {
-  for (const [index, byte] of one.entries()) {
-    const beside = other.at(index);
-    if (byte !== beside) {
-      return beside !== void 0 && byte < beside;
-    }
-  }
-  return one.length < other.length;
-}
-function fieldsOf(record, keys) {
-  if (!(record instanceof Map) || record.size !== keys.length || keys.some((key) => !record.has(key))) {
-    throw new RangeError("not the fields of this record");
-  }
-  return (key) => record.get(key);
-}
-function textOf(value) {
-  if (typeof value !== "string") {
-    throw new RangeError("not a text");
-  }
-  return { foreign: value };
-}
-function bytesOf(value) {
-  if (!(value instanceof Uint8Array)) {
-    throw new RangeError("not bytes");
-  }
-  return value;
-}
-
-// src/asked.ts
-function readingOf(asked, actionName, understand) {
-  const given = { ...asked };
-  try {
-    const field = fieldsOf(decodeCbor(bytesFromBase64Url(given.request)), ["id", "member", "action", "parameters"]);
-    if (textOf(field("action")).foreign !== actionName) {
-      return null;
-    }
-    return { given, what: understand(decodeCbor(bytesOf(field("parameters")))) };
-  } catch {
-    return null;
-  }
-}
-
-// src/confirmation.ts
-var waiting = {
-  title: "confirm.waiting",
-  explanation: "confirm.waiting.explanation",
-  isOpen: true
-};
-var unreadable = {
-  title: "confirm.unreadable",
-  explanation: "confirm.unreadable.explanation",
-  isOpen: false
-};
-function confirmationView(outcome) {
-  switch (outcome.kind) {
-    case "answered":
-      return { title: "confirm.done", explanation: "confirm.done.explanation", isOpen: false };
-    case "refused": {
-      const explanation = errorTextKey(outcome.error);
-      switch (outcome.error.retry_class) {
-        case "retryable":
-          return { title: "confirm.not_done", explanation, isOpen: true };
-        case "not_retryable":
-          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
-        default:
-          return { title: "confirm.in_doubt", explanation, isOpen: false };
-      }
-    }
-    case "no_answer":
-      return { title: "confirm.in_doubt", explanation: "error.unknown_outcome", isOpen: false };
-    case "unsigned":
-      return { title: "confirm.not_done", explanation: unsignedTextKey(outcome), isOpen: outcome.why === "busy" };
-    case "not_given":
-      return { title: "confirm.not_done", explanation: "passkey.not_given", isOpen: true };
-    case "other_address":
-      return { title: "confirm.not_done", explanation: "passkey.other_address", isOpen: false };
-    case "no_passkeys":
-      return { title: "confirm.not_done", explanation: "passkey.none", isOpen: false };
-  }
-}
-
-// src/foreign.ts
-var APART = /(\p{RGI_Emoji})|[[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]--[\n]]/gv;
-function piecesOf(value) {
-  const pieces = [];
-  let plain = "";
-  let end = 0;
-  for (const found of value.matchAll(APART)) {
-    plain += value.slice(end, found.index);
-    end = found.index + found[0].length;
-    if (found[1] !== void 0) {
-      plain += found[1];
-      continue;
-    }
-    if (plain !== "") {
-      pieces.push({ shown: plain, isMark: false });
-      plain = "";
-    }
-    const code = found[0].codePointAt(0);
-    pieces.push({ shown: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`, isMark: true });
-  }
-  plain += value.slice(end);
-  return plain === "" ? pieces : [...pieces, { shown: plain, isMark: false }];
-}
-var ForeignText = class extends Component {
-  static properties = {
-    foreign: { attribute: false }
-  };
-  static styles = i`
-    /* What piles up on a letter ends with the block. */
-    :host {
-      display: block;
-      overflow: hidden;
-      margin: 0 0 0.75rem;
-      padding: 0.5rem 0.75rem;
-      border: 1px solid var(--line);
-      border-radius: 0.375rem;
-      background: var(--surface);
-      /* A hyphen here would read as one of the text. */
-      hyphens: none;
-      overflow-wrap: anywhere;
-    }
-    bdi {
-      white-space: pre-wrap;
-    }
-    .mark {
-      margin-inline: 0.125rem;
-      padding-inline: 0.25rem;
-      border: 1px solid currentColor;
-      border-radius: 0.25rem;
-      color: var(--accent-text);
-      font-size: 0.8125em;
-      unicode-bidi: isolate;
-    }
-    .quiet {
-      color: var(--quiet);
-    }
-  `;
-  render() {
-    if (this.foreign === void 0) {
-      return A;
-    }
-    const { foreign } = this.foreign;
-    if (foreign === "") {
-      return b2`<span class="quiet">${text("text.empty")}</span>`;
-    }
-    return b2`<bdi>${piecesOf(foreign).map(
-      ({ shown, isMark }) => isMark ? b2`<span class="mark">${text("text.foreign", { words: shown })}</span>` : text("text.foreign", { words: shown })
-    )}</bdi>`;
-  }
-};
-customElements.define("vilicus-foreign-text", ForeignText);
-
-// src/confirm.ts
-var Confirm = class extends Component {
-  static properties = {
-    asked: { attribute: false },
-    reading: { state: true },
-    shown: { state: true },
-    trying: { state: true }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-    `
-  ];
-  /** The prompt that `reading` is of. */
-  taken;
-  constructor() {
-    super();
-    this.reading = null;
-    this.shown = waiting;
-    this.trying = null;
-  }
-  willUpdate(changed) {
-    if (!changed.has("asked")) {
-      return;
-    }
-    if (this.trying === null) {
-      this.showAsked();
-    } else {
-      this.trying.abort();
-    }
-  }
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    this.trying?.abort();
-  }
-  /** Has what is asked now on the screen. */
-  showAsked = () => {
-    const { asked } = this;
-    this.taken = asked;
-    const isAsked = asked !== void 0;
-    this.reading = isAsked ? readingOf(asked, this.actionName, (parameters) => this.understand(parameters)) : null;
-    this.shown = isAsked && this.reading === null ? unreadable : waiting;
-  };
-  goOn = async () => {
-    this.showAsked();
-    await this.focusTitle();
-  };
-  async focusTitle() {
-    await this.updateComplete;
-    this.renderRoot.querySelector("h1")?.focus();
-  }
-  ask = async () => {
-    const { reading } = this;
-    if (reading === null || this.trying !== null) {
-      return;
-    }
-    const trying = new AbortController();
-    this.trying = trying;
-    const outcome = await confirmWithPasskey(reading.given, trying.signal);
-    this.trying = null;
-    if (outcome === null) {
-      this.showAsked();
-      return;
-    }
-    this.shown = confirmationView(outcome);
-    await this.focusTitle();
-    if (outcome.kind === "answered") {
-      this.dispatchEvent(new Event("confirmed"));
-    }
-  };
-  render() {
-    const { title, explanation, isOpen } = this.shown;
-    return b2`
-      <div role="status">
-        <h1 tabindex="-1">${text(title)}</h1>
-        <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
-      </div>
-      ${this.reading === null ? A : this.describe(this.reading.what)}
-      ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
-      ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
-    `;
-  }
-};
-
-// src/private-destinations.ts
-function portOf(value) {
-  if (typeof value !== "bigint") {
-    throw new RangeError("no port");
-  }
-  return value.toString();
-}
-var PlaceOf = class extends Component {
-  static properties = {
-    place: { attribute: false }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-        margin-bottom: 0.75rem;
-      }
-      .part {
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-    `
-  ];
-  render() {
-    const { place } = this;
-    if (place === void 0) {
-      return b2``;
-    }
-    return b2`
-      <p class="part">${text("private.host")}</p>
-      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
-      <p>${text("private.port.is", { port: place.port })}</p>
-      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
-            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
-    `;
-  }
-};
-customElements.define("vilicus-private-place", PlaceOf);
-var ConfirmPlace = class extends Confirm {
-  static properties = {
-    ...Confirm.properties,
-    named: { attribute: false }
-  };
-  constructor() {
-    super();
-    this.named = void 0;
-  }
-  rangeNow({ host, port }) {
-    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
-    return now === void 0 ? void 0 : { foreign: now.range };
-  }
-};
-var ConfirmNaming = class extends ConfirmPlace {
-  actionName = "instance.name_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port", "range"]);
-    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
-  }
-  describe(what) {
-    const now = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.name")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
-      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
-            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
-var ConfirmRemoval = class extends ConfirmPlace {
-  actionName = "instance.remove_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port"]);
-    return { host: textOf(field("host")), port: portOf(field("port")) };
-  }
-  describe(what) {
-    const range = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval);
-function reasonOf(outcome) {
-  switch (outcome.kind) {
-    case "refused":
-      return errorTextKey(outcome.error);
-    case "unsigned":
-      return unsignedTextKey(outcome);
-    case "no_answer":
-      return "error.retryable";
-  }
-}
-var PrivateDestinations = class extends Component {
-  static properties = {
-    named: { state: true },
-    asked: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-      ul {
-        margin: 1.25rem 0;
-        padding: 0;
-        list-style: none;
-      }
-      li {
-        margin-bottom: 1.25rem;
-      }
-      label {
-        display: block;
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 2.75rem;
-        margin-top: 0.375rem;
-        padding: 0.5rem 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        color: var(--ink);
-        font: 1.0625rem / 1.5 ui-monospace, monospace;
-      }
-      input:focus-visible {
-        outline: 0.1875rem solid var(--focus);
-        outline-offset: 0.1875rem;
-      }
-      .wrong {
-        margin: 0.75rem 0 0;
-        color: var(--accent-text);
-      }
-    `
-  ];
-  constructor() {
-    super();
-    this.named = null;
-    this.asked = null;
-    this.error = null;
-    this.isTrying = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    void this.readThem();
-  }
-  readThem = async () => {
-    const outcome = await read(routes.privateDestinations, isNamedDestinations);
-    if (outcome.kind === "answered") {
-      this.named = outcome.answer.destinations;
-      this.error = null;
-    } else {
-      this.error = reasonOf(outcome);
-    }
-  };
-  /** Shows what there is to confirm, once the Core says what that is. */
-  async begin(asking2, isRemoval) {
-    this.isTrying = true;
-    const outcome = await asking2;
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.error = null;
-      this.asked = { given: outcome.answer, isRemoval };
-    } else {
-      this.error = reasonOf(outcome);
-    }
-  }
-  beginNaming = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
-    const port = typed("port");
-    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
-    if (destination.port > 65535) {
-      this.error = "error.private_destination.port";
-      return;
-    }
-    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
-  };
-  beginRemoval = async ({ host, port }) => {
-    if (!this.isTrying) {
-      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
-    }
-  };
-  /** Goes back to the list, which says what there is now. */
-  goBack = async () => {
-    this.asked = null;
-    await this.readThem();
-  };
-  render() {
-    if (this.asked !== null) {
-      const { given, isRemoval } = this.asked;
-      const named2 = this.named ?? void 0;
-      return b2`
-        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
-        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
-      `;
-    }
-    return b2`
-      <h1>${text("private.title")}</h1>
-      <p>${text("private.explanation")}</p>
-      ${this.named === null ? A : this.listed(this.named)}
-      <form @submit=${this.beginNaming}>
-        ${this.field("host", "private.host", "private.host.hint")}
-        ${this.field("port", "private.port", "private.port.hint")}
-        ${this.field("range", "private.range", "private.range.hint")}
-        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
-        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
-      </form>
-    `;
-  }
-  field(id, label, hint) {
-    return b2`
-      <label for=${id}>${text(label)}</label>
-      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
-      <p id="${id}-hint" class="quiet">${text(hint)}</p>
-    `;
-  }
-  listed(named2) {
-    if (named2.length === 0) {
-      return b2`<p>${text("private.none")}</p>`;
-    }
-    return b2`<ul>
-      ${named2.map(
-      (one) => b2`<li>
-          <vilicus-private-place
-            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
-          ></vilicus-private-place>
-          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
-          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
-        </li>`
-    )}
-    </ul>`;
-  }
-};
-customElements.define("vilicus-private-destinations", PrivateDestinations);
 
 // src/setup-destination.ts
 var HOST = "ntfy.sh";
@@ -4289,6 +4480,7 @@ customElements.define("vilicus-setup-secret", SetupSecret);
 
 // src/shell.ts
 var OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" };
+var ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" };
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
@@ -4363,7 +4555,7 @@ var Shell = class extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
-    this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS2;
+    this.isSilent = this.page !== "not_found" && performance.now() <= SILENCE_MS2;
   }
   connectedCallback() {
     super.connectedCallback();
@@ -4402,7 +4594,7 @@ var Shell = class extends Component {
   look(isByItself) {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
-    if (isOpen && !this.isSigning && this.page === "home" && !document.hidden) {
+    if (isOpen && !this.isSigning && this.page !== "not_found" && !document.hidden) {
       void this.ask(isByItself);
     }
   }
@@ -4429,7 +4621,7 @@ var Shell = class extends Component {
       this.isTrying = false;
       await this.updateComplete;
       if (!this.shadowRoot?.activeElement) {
-        this.focusTitle();
+        await this.focusTitle();
       }
     }
   }
@@ -4485,7 +4677,7 @@ var Shell = class extends Component {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
   signIn = () => {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
@@ -4510,7 +4702,7 @@ var Shell = class extends Component {
     this.signings += 1;
     this.instance = await next();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   }
   runOffer = () => {
     switch (this.instance.offer) {
@@ -4528,10 +4720,33 @@ var Shell = class extends Component {
     this.endSilence();
     this.wake();
     await this.updateComplete;
-    this.focusTitle();
+    await this.focusTitle();
   };
-  focusTitle() {
-    this.renderRoot.querySelector("h1")?.focus();
+  async focusTitle() {
+    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink");
+    await page?.updateComplete;
+    (page ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+  /**
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
+   * another member, and for anybody else what the home page says, until it says who they are.
+   */
+  get shown() {
+    const { offer } = this.instance;
+    if (this.page === "home" || this.page === "not_found" || offer === "finished" || offer === "change_destination") {
+      return this.page;
+    }
+    return offer === "sign_out" ? "not_found" : "home";
+  }
+  get titleKey() {
+    switch (this.shown) {
+      case "home":
+        return this.instance.title;
+      case "not_found":
+        return "page.not_found";
+      default:
+        return ADMIN_PAGES[this.shown];
+    }
   }
   /** Follows a link to a page of the client without loading the document again. */
   follow = (click) => {
@@ -4548,8 +4763,7 @@ var Shell = class extends Component {
   };
   updated() {
     followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
-    const title = this.page === "home" ? this.instance.title : "page.not_found";
-    document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
+    document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
   render() {
     return b2`
@@ -4562,8 +4776,29 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      <main>${this.page === "home" ? this.home() : this.notFound()}</main>
+      <main>${this.pageShown()}</main>
     `;
+  }
+  pageShown() {
+    switch (this.shown) {
+      case "home":
+        return this.home();
+      case "not_found":
+        return this.notFound();
+      case "private_destinations":
+        return b2`
+          <vilicus-private-destinations></vilicus-private-destinations>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "audit_sink":
+        return b2`
+          <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+    }
+  }
+  linkTo(path, words) {
+    return b2`<a href=${path} @click=${this.follow}>${text(words)}</a>`;
   }
   home() {
     if (this.isSilent) {
@@ -4620,6 +4855,10 @@ var Shell = class extends Component {
         `;
       case "finished":
         return b2`
+          <ul>
+            <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
+            <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+          </ul>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
@@ -4667,7 +4906,7 @@ var Shell = class extends Component {
     return b2`
       <h1 tabindex="-1">${text("page.not_found")}</h1>
       <p>${text("not_found.explanation")}</p>
-      <p><a href="/" @click=${this.follow}>${text("not_found.home")}</a></p>
+      <p>${this.linkTo("/", "not_found.home")}</p>
     `;
   }
 };

@@ -4,7 +4,9 @@
 //! The code is typed at the terminal, with the echo off, and goes to the Core alone. A right one gives a token that a
 //! browser takes in its place, so that the code is in no page and passes no Gateway. The Gateway is started again before
 //! the token is shown: one that was taken over could use it for a passkey of its own. That it may still have done so is
-//! what `vilicus bootstrap finish` finds out, which has to come next.
+//! what `vilicus bootstrap finish` finds out, which has to come next. Neither cleans the browser: what a Gateway that was
+//! taken over once left there can take the token, and show the number that root types (R165). So the command asks for a
+//! browser that never opened this instance, where there is one.
 //!
 //! The code shows that whoever is root has the paper too. Root can write what the Core compares it with, so it keeps
 //! nobody out who is root and knows how.
@@ -27,6 +29,17 @@ pub(crate) const RECOVER: HostCommand = HostCommand {
 
 /// How often a code that is no code by its form is asked for again.
 const TRIES: usize = 3;
+
+/// The code was right, and the audit log does not have it yet.
+const UNRECORDED: &str = "the code is right and is still good, and no token can be shown now: the audit log has no entry of \
+     it yet, since the audit writer does not answer. Nothing was changed. Start the audit writer:\n  \
+     sudo systemctl start vilicus-audit\n\n\
+     If it does not start, `journalctl -u vilicus-audit` says why. Then run the command again, with the same code.";
+
+/// The code was right, and the audit log will not have its entry.
+const REFUSED_ENTRY: &str = "the code is right and is still good, and no token was shown. Run the command again, with the \
+     same code.\n\nThe audit log refused the entry of it, since it holds another one under the same id. Somebody may \
+     have written to the log: `journalctl -u vilicus-core` names the entry.";
 
 /// The administrator who can come back, or why no code can be good here.
 fn to_recover(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
@@ -75,8 +88,10 @@ fn recover(host: &mut dyn Host) -> Result<(), Failure> {
         )
     })?;
     host.answer(&format!(
-        "\nThe code is right. On the device you want to sign in with, open this page:\n\n  {}{RECOVERY_PAGE}\n\n\
-         and type this token there. It works once, for {} minutes:\n\n  {}\n\n\
+        "\nThe code is right. The next step is on the device you want to sign in with. If you can, take a browser, \
+         or a profile of one, that never opened this instance: what somebody left in one that did could show you a \
+         false page. If you have no other, take the one you have, and close every tab of Vilicus first.\n\nOpen this page there:\n\n  {}{RECOVERY_PAGE}\n\n\
+         and type this token. It works once, for {} minutes:\n\n  {}\n\n\
          The page asks for this token alone. The recovery code is never typed into a page: one that asks for it is not \
          this instance.\n\nPress Enter once the page says that your passkey is stored. ",
         name.origin(),
@@ -127,6 +142,12 @@ The admin recovery code, which is not shown as you type it: "
                 question = "That is not how a code is written: a character is missing, wrong or too many. It counts as \
                             no try.\nThe code again: "
                     .to_owned();
+            }
+            Err(failure) if is_refused(&failure, "admin.done_unrecorded") => {
+                return Err(Failure::NotRecovered(UNRECORDED.to_owned()));
+            }
+            Err(failure) if is_refused(&failure, "admin.done_conflict") => {
+                return Err(Failure::NotRecovered(REFUSED_ENTRY.to_owned()));
             }
             Err(failure) => return Err(failure),
         }

@@ -896,8 +896,15 @@ fn the_instance_has_one_administrator() {
         Some(expected.clone())
     );
     within(&mut store, |tables| {
+        // There is a code when its check was passed over.
+        assert!(tables.set_check_passed_over(at(9)).is_err());
         tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.set_check_passed_over(at(10))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.check_passed_over_at, Some(at(10)));
         tables.set_recovery_code(&[2; 66], at(11))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.check_passed_over_at, None);
         tables.set_destination_confirmed(at(12))?;
         tables.set_backup_key(&[3; 80], at(13))
     });

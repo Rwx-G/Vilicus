@@ -58,7 +58,9 @@ So that a push server, backup target or audit sink on the household's network wo
 
 **The list** is `crates/vilicus-core/src/private_destinations.rs` over two tables of `core.db`, both under its MAC: the private destinations, and the account of the instance admin, which the first passkey of the instance sets. A push destination has no range any more: it is private when its host and port are in the list. The decisions are in D189.
 
-**Two actions with a step-up**, `instance.name_private_destination` and `instance.remove_private_destination`, on what Story 7.6 built, so the confirmation is bound to the bytes of the host, the port and the range, and its audit entry is written as for every other. What the action changes and the alert to the adults are one transaction. The refusals come before the passkey is asked for, and once more in that transaction.
+**Two actions with a step-up**, `instance.name_private_destination` and `instance.remove_private_destination`, on what Story 7.6 built, so the confirmation is bound to the bytes of the host, the port and the range, and its audit entry is written as for every other. What the action changes and the alert to the adults are one transaction. The refusals come before the passkey is asked for, and once more in that transaction. The audit entry has the host, the port and the range in a field of its own (`AuditDestination`), which the Core reads from the signed bytes and which no other action has.
+
+**The alerts to the adults** go to the instance admin while there is no adult, all of them and not those of this story alone. The first adults get those that are not over by then. The list of the account of the instance admin has what is for the instance admin (`alerts_of`).
 
 **The proxy** already knew private destinations (Story 5.5). It now notes whom it refused and why, for the Core to ask (`EgressRequest::Refusals`). Requests that are wrong in themselves are no refusals in that sense.
 
@@ -87,7 +89,7 @@ So that a push server, backup target or audit sink on the household's network wo
 |---|---|---|
 | AC1, named with a step-up | **Pass** in the Core and in the browsers of the testbed; no page of the product leads there | `a_private_destination_is_named_with_a_step_up`, `a_confirmation_is_for_the_destination_that_was_shown`, `private_destinations_are_for_the_instance_admin_alone`, `what_was_confirmed_is_looked_at_again`, the browser test "Story 11.7, AC1" |
 | AC1, given to the proxy | **Pass** | `what_is_named_is_let_through`, `the_core_reaches_the_servers_of_its_destinations` |
-| AC1, alert and audit entry | **Pass** | `a_private_destination_is_named_with_a_step_up`, `the_instance_admin_is_no_adult` |
+| AC1, alert and audit entry | **Pass** | `a_private_destination_is_named_with_a_step_up`, `a_destination_named_again_is_another_alert`, `the_instance_admin_is_no_adult`, `the_instance_admin_stands_in_for_the_first_adults` |
 | AC1, what is refused | **Pass** | `what_cannot_be_reached_is_not_named`, `a_range_is_one_of_a_private_network_in_its_one_text` |
 | AC2 | **Pass** at the proxy | `a_named_private_destination_is_reached_in_its_range_by_the_core_and_the_backup_caller` |
 | AC3 | **Pass** | `a_named_private_destination_is_no_way_for_others_and_the_core_is_told`, `whom_the_proxy_refuses_is_in_the_audit_log`, `a_refusal_is_recorded_again_after_an_hour` |

@@ -491,15 +491,16 @@ jobs:
         run: python3 ci/vm_harness.py collect --out "$VM_RESULTS"
       # Story 12.7: what differs on a host whose keys are under the secret of the host. A fresh guest, since the first
       # one had a TPM as its instances were made.
+      - name: Stop the VM with a TPM
+        if: always()
+        run: python3 ci/vm_harness.py down
       - name: Boot the Debian 13 VM without a TPM
         id: up-without-tpm
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         timeout-minutes: 20
         env:
           VM_TPM: "0"
-        run: |
-          python3 ci/vm_harness.py down
-          python3 ci/vm_harness.py up
+        run: python3 ci/vm_harness.py up
       - name: Release gates in the guest without a TPM
         if: ${{ !cancelled() && steps.up-without-tpm.outcome == 'success' }}
         timeout-minutes: 30

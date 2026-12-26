@@ -171,13 +171,14 @@ development_status:
   11-10-member-audit-view-and-head-hash: ready-for-dev
   epic-11-retrospective: optional
 
-  epic-12: backlog
+  epic-12: in-progress
   12-1-backup-target-configuration: ready-for-dev
   12-2-unattended-backup-assembly-and-upload: ready-for-dev
   12-3-backup-verification: ready-for-dev
   12-4-restore-on-a-fresh-host: ready-for-dev
   12-5-post-restore-security-state-acknowledgement: ready-for-dev
   12-6-restore-drill-in-ci: ready-for-dev
+  12-7-host-secret-copy: done
   epic-12-retrospective: optional
 
   epic-13: backlog

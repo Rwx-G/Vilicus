@@ -2,7 +2,7 @@
 title: 'A second copy of the secret of the host'
 epic: 12
 story: 7
-status: review
+status: done
 author: Rwx-G
 created: 2026-12-26
 implements: [FR-1, AD-22, D170]

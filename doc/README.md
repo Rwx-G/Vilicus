@@ -16,12 +16,12 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R197 (with gaps) | Revision 2 |
-| [`threat-model.md`](threat-model.md) | Threats T1 to T199 (with gaps) against adversaries A1 to A20 | Revision 2 |
+| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R200 (with gaps) | Revision 2 |
+| [`threat-model.md`](threat-model.md) | Threats T1 to T202 (with gaps) against adversaries A1 to A20 | Revision 2 |
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D196 | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D197 | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -117,6 +117,7 @@ Terms are used with one meaning across all documents.
 | **Physical security device** | A device whose action can let someone in or hide an intrusion: lock, alarm, gate, garage door, camera |
 | **Safety-relevant device** | A physical security device, or a device that powers the infrastructure (the server, a radio coordinator, a gateway). Locks, alarms, cameras, gates, garage doors, covers of unknown kind and `momentary` outputs are safety-relevant from discovery; an unclassified switch, plug or relay output accepts no command from a display, the assistant or a rule until an adult classifies it; an adapter cannot change a confirmed device's class (see D72, D109). Rules move it only toward the safe state; letting someone in or cutting its power is not offered before the native app (see D69) |
 | **Scene** | A named set of device states applied together |
+| **Secret of the host** | On a host without a TPM, the file of systemd under which the instance key and the audit key are sealed, `/var/lib/systemd/credential.secret`. It belongs to the machine id under which systemd made it. Vilicus keeps a copy of it (see D197) |
 | **Sealed inbox** | A write-only store per personal or household partition, sealed to that partition's inbox public key and ingested at its next unlock and while it stays unlocked (see D53), in a SQLCipher file under a key derived from the instance key (see D114); not in V0.1 (see D107). It protects confidentiality, not integrity, against whoever holds the instance key, so ingested rows are `external` unless they carry a MAC under a key derived from the household key, which the Core adds only to rows it produces while an adult is unlocked (see D93) |
 | **Researcher egress mode** | The egress proxy mode used only by the trusted fetcher for a researcher task: any public host, internal addresses blocked, per-host budgets (see D63, D73) |
 | **Staleness limit** | How late a scheduled task may still run once after a restart or a missed time; past it the run is cancelled and recorded (see D62) |

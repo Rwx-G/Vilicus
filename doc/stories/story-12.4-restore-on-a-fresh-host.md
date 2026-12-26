@@ -32,6 +32,7 @@ So that the household gets its data back after losing the host, without an old b
 **Given** a valid backup
 **When** the restore completes
 **Then** the instance and audit keys are written as new credentials sealed to the new host's TPM, or as file credentials without one
+**And** without one the host has the copy of its secret once both keys opened, through the same code as `vilicus instance create` (D197)
 **And** the backup private key is discarded
 
 **AC4 (FR-53, D52)**

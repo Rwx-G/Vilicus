@@ -136,7 +136,7 @@ export const fr = {
   "alerts.change.explanation":
     "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
-  "setup.destination_again": "Tes alertes t’arrivent-elles toujours\u202f?",
+  "setup.destination_again": "Tu reçois bien tes alertes\u202f?",
   "setup.destination_again.explanation":
     "Le code de secours de l’administrateur t’a permis de revenir. Vilicus t’alerte toujours au même endroit qu’avant, peut-être sur un téléphone que tu as perdu. Vérifie cet endroit, ou choisis-en un autre. En attendant, tu peux te servir de tout le reste.",
   "setup.destination_again.else": "Ou d’abord",

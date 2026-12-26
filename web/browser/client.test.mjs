@@ -9,7 +9,7 @@ import { errorsOfApi } from "../catalogs.mjs";
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
-import { pages } from "../src/pages.ts";
+import { pageAt, pages } from "../src/pages.ts";
 import { en } from "../src/text/en.ts";
 import { textIn } from "../src/text.ts";
 import { BROWSERS, launch } from "./browsers.mjs";
@@ -276,14 +276,19 @@ for (const browser of BROWSERS) {
         assert.equal(launched.version(), version);
       });
 
+      // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token.
+      const SHOWN = { home: "instance.unavailable", admin_recovery: "recovery.title", not_found: "page.not_found" };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
+          const asked = [];
+          page.on("request", (request) => asked.push(new URL(request.url()).pathname));
           const response = await page.goto(GATEWAY + path);
           const isPage = Object.hasOwn(pages, path.split("?")[0]);
           assert.equal(response.status(), isPage ? 200 : 404);
           assert.match(response.headers()["content-security-policy"], /require-trusted-types-for 'script'/);
-          // No Core runs beside this Gateway.
-          await title(isPage ? "instance.unavailable" : "page.not_found").waitFor();
+          const shown = pageAt(path.split("?")[0]);
+          await title(SHOWN[shown]).waitFor();
+          assert.equal(asked.some((one) => one.startsWith("/api/")), shown === "home", String(asked));
           assert.equal(await page.getByRole("img").or(page.locator("img")).evaluate((image) => image.naturalWidth > 0), true);
           assert.equal(await page.locator("body").evaluate((body) => getComputedStyle(body).marginTop), "0px");
           const isShown = (shell) => {

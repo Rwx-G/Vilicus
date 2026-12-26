@@ -9,11 +9,12 @@
 //! against it need.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use vilicus_crypto::{MemberDek, PartitionRoot};
-use vilicus_types::{Id, ModuleName, TimeZoneName};
+use vilicus_proto::admin::{AdminReply, AdminRequest};
+use vilicus_types::{ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName};
 
 use crate::alert::queue::{self, QueuedAlert};
 use crate::audit::ParameterHashes;
@@ -21,11 +22,89 @@ use crate::clock::HostClocks;
 use crate::core_db::{self, BesideNewCoreDb, CorePaths};
 use crate::execution::ScopeFile;
 use crate::keys::{HeldFileKey, KeyError, create_file};
+use crate::passkeys::access::Access;
+use crate::push::{Sent, Transport};
+use crate::sockets::admin::AdminService;
 
 pub use vilicus_storage::{
     CORE_SCHEMA_VERSION, CallKey, DeliveryState, EffectState, Error as StorageError, FileKeying,
     KEY_TEXT_LEN, KeyEpoch, MigrationTrack, ModuleFile, OutboxState, Partition, SqlValue,
 };
+use vilicus_storage::{PrivateDestinationRow, PushDestinationRow};
+
+/// A push server that takes all it is sent, and keeps it: what a phone would show.
+#[derive(Clone, Default)]
+pub struct PushServer(Arc<Mutex<Vec<Pushed>>>);
+
+/// A notification, and the topic it came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    /// The topic.
+    pub topic: String,
+    /// The whole text.
+    pub text: String,
+}
+
+impl PushServer {
+    /// What came, the first one first.
+    pub fn pushed(&self) -> Vec<Pushed> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Transport for PushServer {
+    async fn allow(&self, _: &[PushDestinationRow], _: &[PrivateDestinationRow]) -> bool {
+        true
+    }
+
+    async fn send(&self, destination: &PushDestinationRow, body: &str) -> Sent {
+        let pushed = Pushed {
+            topic: destination.topic.clone(),
+            text: body.to_owned(),
+        };
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(pushed);
+        Sent::Taken
+    }
+}
+
+/// What root does at the host of a Core that a test runs, without the administration socket.
+pub struct Host {
+    service: AdminService,
+    access: Access,
+    phone: PushServer,
+}
+
+impl Host {
+    pub(crate) fn new(service: AdminService, access: Access, phone: PushServer) -> Self {
+        Self {
+            service,
+            access,
+            phone,
+        }
+    }
+
+    /// What the phone of the administrator shows.
+    pub fn phone(&self) -> &PushServer {
+        &self.phone
+    }
+
+    /// The logins, sessions and step-ups of this Core.
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    /// Has the Core do `request` as it would for the host's CLI, with its entry in the audit log.
+    pub async fn ask(&self, request: AdminRequest) -> Result<AdminReply, ErrorCode> {
+        let answered = self.service.answer(request).await;
+        answered.map_err(|refused| refused.code())
+    }
+}
 
 /// Creates `file`, a new module file whose Core track is at the Core's version and whose module
 /// track has run nothing, keyed with `key` at `epoch`, and closes it: what a partition's bring-up

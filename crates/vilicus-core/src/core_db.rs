@@ -48,7 +48,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
-use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
+use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
 use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
@@ -58,6 +58,7 @@ use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
+use crate::push::destinations::Along;
 use crate::push::{self, Push, Reached, Sent};
 
 mod opening;
@@ -282,6 +283,15 @@ pub(crate) fn keep_entry(
         .to_stored()
         .map_err(|error| io::Error::other(error.to_string()))?;
     tables.append_audit_entry(owed.entry().id, stored.as_bytes())
+}
+
+/// Has the audit log take `owed`, the entry of something that is done, which `core_db` keeps until it did.
+pub(crate) async fn record_owed(trail: &Trail, core_db: &CoreDb, owed: &OwedEntry) {
+    let is_recorded = trail.append(owed, Standing::Ordinary).await.is_ok()
+        && core_db.entry_recorded(owed.entry().id).await.is_ok();
+    if !is_recorded {
+        trail.owes_core_entry();
+    }
 }
 
 /// Whether the `core.db` of `directory` opens under `instance`.
@@ -1581,10 +1591,12 @@ impl CoreDb {
         .await
     }
 
-    /// Stores a destination that was just confirmed, in place of the one its recipient has there.
+    /// Stores a destination that was just confirmed, in place of the one its recipient has there, and does `along` in the
+    /// same transaction.
     pub(crate) async fn confirm_push_destination(
         &self,
         destination: PushDestinationRow,
+        along: Along,
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             let confirmed = PushDestinationRow {
@@ -1592,7 +1604,10 @@ impl CoreDb {
                 failing_since: None,
                 ..destination
             };
-            let set = |tables: &CoreTables<'_>| tables.set_push_destination(&confirmed);
+            let set = |tables: &CoreTables<'_>| {
+                tables.set_push_destination(&confirmed)?;
+                along(tables)
+            };
             Ok(keeper.store.transaction(set)?)
         })
         .await

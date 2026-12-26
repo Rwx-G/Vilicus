@@ -30,8 +30,11 @@
 //!
 //! The first passkey of the instance, that of its first administrator (Story 8.4), has two calls of its own:
 //! [`Access::begin_first_registration`] and [`Access::finish_first_registration`]. It belongs to the browser that has
-//! the setup, from its beginning until it is stored, and is the first or is not stored; the bootstrap ends in its
-//! transaction (D185). The other two store nothing before that.
+//! the setup, from its beginning until it is stored, and is the first or is not stored. The key of that browser, who
+//! the administrator is, the end of the bootstrap and the audit entry are in its transaction (D185, D190): without a
+//! paired device a passkey opens no session. The other two calls store nothing before that.
+//!
+//! What the instance needs after that is in [`finishing`].
 //!
 //! # What the audit log has
 //!
@@ -48,18 +51,18 @@ use tokio::sync::MappedMutexGuard;
 use vilicus_crypto::{CryptoError, LOGIN_NONCE_LEN, LoginChallengeKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{
-    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, PasskeyAssertion,
-    SessionState, StepUp, StepUpPrompt,
+    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, NewAdministrator,
+    PasskeyAssertion, SessionState, StepUp, StepUpPrompt,
 };
 use vilicus_proto::gateway::NewSession;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
-use vilicus_storage::{AlertRecipient, CoreTables, PasskeyRow};
+use vilicus_storage::{AdministratorRow, AlertRecipient, CoreTables, DeviceRow, PasskeyRow};
 use vilicus_types::{
-    CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName, PASSKEY_PROMPT_TIMEOUT,
-    SESSION_PROOF, Tier,
+    ActionName, CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName,
+    PASSKEY_PROMPT_TIMEOUT, SESSION_PROOF, Tier, UtcMillis,
 };
 
 use super::CEREMONY_LIFETIME;
@@ -73,14 +76,19 @@ use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotTaken, Requests, StepUpAction};
 use super::tickets::Tickets;
 use crate::alert::{AdultsAlert, Alerts, queue};
-use crate::audit::{Authentication, Event, Standing, Trail};
+use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
+use crate::bootstrap::administrator::new_id;
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
-use crate::core_db::{CoreDb, CoreDbError, Opening};
+use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry};
+use crate::execution::BlockingPool;
 use crate::log;
 use crate::push::destinations::Destinations;
 
+use finishing::Finishing;
+
 mod devices;
+pub(crate) mod finishing;
 mod requests;
 mod streams;
 
@@ -103,6 +111,9 @@ const LOGINS_OF_ONE_DEVICE: usize = 16;
 const TOKEN_LEN: usize = LOGIN_NONCE_LEN + size_of::<u64>();
 
 type LoginNonce = [u8; LOGIN_NONCE_LEN];
+
+/// The making of the first administrator, in the audit log.
+const MAKE_ADMINISTRATOR: ActionName = ActionName::from_static("administrator.create");
 
 /// Id of a registration.
 pub type RegistrationId = [u8; 16];
@@ -132,6 +143,7 @@ struct Known {
     name: Option<InstanceName>,
     credentials: HashSet<Vec<u8>>,
     devices: Vec<Device>,
+    administrator: Option<AdministratorRow>,
 }
 
 struct Begun {
@@ -140,8 +152,30 @@ struct Begun {
     user_handle: UserHandle,
     challenge: Challenge<Registering>,
     begun: Duration,
-    /// The setup whose browser began it, for the first passkey alone.
-    setup: Option<SetupSession>,
+    /// For the first passkey alone.
+    first: Option<OfSetup>,
+}
+
+/// The setup whose browser began a registration.
+#[derive(Clone, Copy)]
+struct OfSetup {
+    session: SetupSession,
+    /// The id this browser has as a device, once the passkey is stored.
+    device: Id,
+}
+
+/// What comes with the first passkey.
+struct First {
+    hold: Hold,
+    device_key: Vec<u8>,
+    device_proof: Vec<u8>,
+}
+
+/// What is stored with the first passkey.
+struct WithFirst {
+    administrator: AdministratorRow,
+    device: DeviceRow,
+    owed: OwedEntry,
 }
 
 /// Whose failures are counted together. A stranger takes no room from a member, and whoever has a stolen cookie takes
@@ -225,6 +259,7 @@ struct State {
     tickets: Tickets,
     streams: Streams,
     registering: VecDeque<Begun>,
+    finishing: Finishing,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -253,6 +288,7 @@ impl State {
         self.requests.keep_of(|session| lasting.contains(session));
         self.tickets.keep_of(|session| lasting.contains(session));
         self.streams.keep_of(|session| lasting.contains(session));
+        self.finishing.keep_of(|session| lasting.contains(session));
     }
 }
 
@@ -261,9 +297,13 @@ struct Shared {
     trail: Trail,
     alerts: Arc<Alerts>,
     clocks: Arc<dyn Clocks>,
+    /// Derives from the secrets that are written down.
+    pool: BlockingPool,
     /// `None` until it was read. Held while the file is written, so that it never says less than it.
     known: tokio::sync::Mutex<Option<Known>>,
     state: Mutex<State>,
+    /// Held while the first passkey is stored, and while its registration begins.
+    first: tokio::sync::Mutex<()>,
     destinations: Destinations,
 }
 
@@ -343,6 +383,7 @@ fn state_of(member: Id) -> SessionState {
     SessionState {
         member,
         proof_minutes: u16::try_from(SESSION_PROOF.as_secs() / 60).unwrap_or(u16::MAX),
+        setup: None,
     }
 }
 
@@ -405,19 +446,22 @@ fn verified<P>(
 
 impl Access {
     /// Over what `core_db` holds once it is open. `trail` has its entries, `alerts` what the adults are told, and
-    /// `clocks` its times.
+    /// `clocks` its times. What takes the processor for long runs in `pool`.
     pub(crate) fn new(
         core_db: Arc<Opening>,
         trail: Trail,
         alerts: Arc<Alerts>,
         clocks: Arc<dyn Clocks>,
+        pool: BlockingPool,
     ) -> Self {
         Self(Arc::new(Shared {
             core_db,
             trail,
             alerts,
             clocks,
+            pool,
             known: tokio::sync::Mutex::default(),
+            first: tokio::sync::Mutex::default(),
             destinations: Destinations::default(),
             state: Mutex::new(State {
                 key: None,
@@ -429,6 +473,7 @@ impl Access {
                 tickets: Tickets::default(),
                 streams: Streams::default(),
                 registering: VecDeque::new(),
+                finishing: Finishing::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -477,6 +522,7 @@ impl Access {
                     credentials: rows.into_iter().map(|row| row.credential_id).collect(),
                     // One that is not read back can sign nothing.
                     devices: tables.devices()?.iter().filter_map(Device::of).collect(),
+                    administrator: tables.administrator()?,
                 })
             });
             *known = Some(read.await.map_err(|_| ApiError::StorageUnavailable)?);
@@ -611,11 +657,13 @@ impl Access {
                     .trail
                     .authenticated(Some(member), Authentication::Login, done)
                     .await;
+                // The client asks again for what cannot be read now.
+                let state = self.state_in(SessionHandle::of(&secret), member).await;
                 Ok(NewSession {
                     secret,
                     told: LoggedIn {
                         session: ByteString(id.to_vec()),
-                        state: state_of(member),
+                        state: state.unwrap_or_else(|_| state_of(member)),
                     },
                 })
             }
@@ -651,9 +699,10 @@ impl Access {
         let assertion = login.assertion.clone();
         let of_device = bound.device().member;
         let core_db = self.core_db().map_err(Failed::new)?;
+        let at_wall = self.0.clocks.read().wall;
         let (member, stored) = core_db
             .passkeys(move |tables| {
-                verified(tables, &assertion, |rows, passkeys| {
+                let verified = verified(tables, &assertion, |rows, passkeys| {
                     let accepted = party.verify_sign_in(&challenge, passkeys, given(&assertion))?;
                     // Before its counter is stored: nothing is done with it.
                     let is_of_device = |row: &PasskeyRow| {
@@ -661,7 +710,11 @@ impl Access {
                     };
                     let is_of_device = rows.iter().any(is_of_device);
                     is_of_device.then_some(accepted).ok_or(Refusal::OtherMember)
-                })
+                })?;
+                if verified.is_ok() {
+                    tables.passkey_signed_in(&assertion.credential_id.0, at_wall)?;
+                }
+                Ok(verified)
             })
             .await?
             .map_err(refused)?;
@@ -924,22 +977,32 @@ impl Access {
     }
 
     /// Begins the registration of the first passkey, for the administrator `member`, by the browser that shows
-    /// `secret` and has the setup.
+    /// `secret` and has the setup. The id is the one that browser has as a device from then on.
+    ///
+    /// The one before is over: a browser that began again has the key of its later try alone, and the earlier one, still
+    /// on its way, would be stored with a key that no browser has.
     pub async fn begin_first_registration(
         &self,
         bootstrap: &Bootstrap,
         secret: &SessionSecret,
         member: Id,
-    ) -> Result<RegistrationPrompt, ApiError> {
+    ) -> Result<(RegistrationPrompt, Id), ApiError> {
+        let _alone = self.0.first.lock().await;
         let hold = bootstrap.hold(secret).await?;
-        let hold = hold.ok_or(ApiError::RegistrationExpired)?;
-        self.begin_to_register(member, Some(hold.session())).await
+        // Before the browser makes a passkey that would then not be stored.
+        self.may_be_recorded().await.map_err(|failed| failed.told)?;
+        let first = OfSetup {
+            session: hold.ok_or(ApiError::SetupSessionEnded)?.session(),
+            device: new_id(self.0.clocks.read().wall)?,
+        };
+        let prompt = self.begin_to_register(member, Some(first)).await?;
+        Ok((prompt, first.device))
     }
 
     async fn begin_to_register(
         &self,
         member: Id,
-        setup: Option<SetupSession>,
+        first: Option<OfSetup>,
     ) -> Result<RegistrationPrompt, ApiError> {
         let endings = self.state().endings;
         let party = self.relying_party().await?;
@@ -965,6 +1028,9 @@ impl Access {
         if state.endings != endings {
             return Err(ApiError::RegistrationExpired);
         }
+        if first.is_some() {
+            state.registering.retain(|begun| begun.first.is_none());
+        }
         if state.registering.len() >= REGISTRATIONS_AT_ONCE {
             state.registering.pop_front();
         }
@@ -974,7 +1040,7 @@ impl Access {
             user_handle,
             challenge,
             begun,
-            setup,
+            first,
         });
         Ok(RegistrationPrompt {
             id,
@@ -999,26 +1065,31 @@ impl Access {
         self.finish(id, None, client_data, attestation_object).await
     }
 
-    /// Ends the registration `id` of the first passkey, by the browser that began it, and the bootstrap with it. It
-    /// is refused when that browser has the setup no more, up to the moment it is stored, and when there is a first
-    /// passkey already.
+    /// Ends the registration of the first passkey, by the browser that began it, and the bootstrap with it. That browser
+    /// is paired in the same transaction: a key it does not show to hold, for this registration, refuses all of it. So
+    /// does a browser that has the setup no more, up to the moment it is stored, and a first passkey that is there
+    /// already.
     ///
     /// It goes on to its end when whoever asked is gone: the setup is not left open beside a stored passkey.
     pub async fn finish_first_registration(
         &self,
         bootstrap: &Bootstrap,
         secret: &SessionSecret,
-        id: &RegistrationId,
-        client_data: Vec<u8>,
-        attestation_object: Vec<u8>,
+        made: NewAdministrator,
     ) -> Result<(), ApiError> {
         let hold = bootstrap.hold(secret).await?;
-        let hold = hold.ok_or(ApiError::RegistrationExpired)?;
-        let (access, id) = (self.clone(), *id);
+        let first = First {
+            hold: hold.ok_or(ApiError::SetupSessionEnded)?,
+            device_key: made.device_key.0,
+            device_proof: made.device_proof.0,
+        };
+        let id = made.registration.0.as_slice().try_into();
+        let id: RegistrationId = id.map_err(|_| ApiError::RegistrationExpired)?;
+        let access = self.clone();
+        let (client_data, object) = (made.client_data.0, made.attestation_object.0);
         let finished = tokio::spawn(async move {
-            access
-                .finish(&id, Some(hold), &client_data, &attestation_object)
-                .await
+            let _alone = access.0.first.lock().await;
+            access.finish(&id, Some(first), &client_data, &object).await
         });
         finished.await.unwrap_or(Err(ApiError::OutcomeUnknown))
     }
@@ -1026,21 +1097,22 @@ impl Access {
     async fn finish(
         &self,
         id: &RegistrationId,
-        first: Option<Hold>,
+        first: Option<First>,
         client_data: &[u8],
         attestation_object: &[u8],
     ) -> Result<(), ApiError> {
-        let setup = first.as_ref().map(Hold::session);
+        let setup = first.as_ref().map(|first| first.hold.session());
         let party = self.relying_party().await?;
         let (begun, endings) = {
             let mut state = self.state();
-            let is_it = |one: &Begun| one.id == *id && one.setup == setup;
+            let is_it =
+                |one: &Begun| one.id == *id && one.first.map(|first| first.session) == setup;
             let place = state.registering.iter().position(is_it);
             let begun = place.and_then(|place| state.registering.remove(place));
             (begun, state.endings)
         };
         let begun = begun.ok_or(ApiError::RegistrationExpired)?;
-        let member = begun.member;
+        let (member, is_first) = (begun.member, first.is_some());
         let how = Authentication::PasskeyAdded;
         let registered = self
             .try_registration(
@@ -1064,9 +1136,36 @@ impl Access {
                 ));
             }
         };
-        let trail = &self.0.trail;
-        trail.authenticated(Some(member), how, outcome).await;
+        // That of the first is recorded from its transaction.
+        if !is_first {
+            let trail = &self.0.trail;
+            trail.authenticated(Some(member), how, outcome).await;
+        }
         Ok(())
+    }
+
+    /// The administrator, the device and the entry that are stored with the first passkey, whose registration `begun`
+    /// was, at `at`.
+    async fn with_first(
+        &self,
+        begun: &Begun,
+        device: Id,
+        first: &First,
+        at: UtcMillis,
+    ) -> Result<WithFirst, Failed> {
+        let key = device::new_key(&begun.id, &first.device_key, &first.device_proof);
+        let key = key.ok_or_else(|| Failed::new(ApiError::DeviceRefused))?;
+        let owed = first.hold.entry(MAKE_ADMINISTRATOR, &begun.member).await;
+        Ok(WithFirst {
+            administrator: AdministratorRow::new(begun.member, at),
+            device: DeviceRow {
+                id: device,
+                member: begun.member,
+                public_key: *key.as_bytes(),
+                registered_at: at,
+            },
+            owed: owed.map_err(Failed::new)?,
+        })
     }
 
     /// Whether there is room for the entry of something that does not happen without one.
@@ -1079,7 +1178,7 @@ impl Access {
         &self,
         party: &RelyingParty,
         begun: Begun,
-        first: Option<Hold>,
+        first: Option<First>,
         endings: u64,
         client_data: &[u8],
         attestation_object: &[u8],
@@ -1100,6 +1199,14 @@ impl Access {
             )
             .map_err(refused)?;
         self.may_be_recorded().await?;
+        let at = self.0.clocks.read().wall;
+        let first = match (begun.first, first) {
+            (Some(of_setup), Some(first)) => {
+                let with = self.with_first(&begun, of_setup.device, &first, at).await?;
+                Some(Arc::new((first.hold, with)))
+            }
+            _ => None,
+        };
         let row = PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,
@@ -1108,13 +1215,13 @@ impl Access {
             sign_count: passkey.sign_count,
             backup_eligible: passkey.backup_eligible,
             backed_up: passkey.backed_up,
-            registered_at: self.0.clocks.read().wall,
+            registered_at: at,
+            signed_in_at: None,
         };
         let mut known = self.known().await.map_err(Failed::new)?;
         let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
-        let first = first.map(Arc::new);
         let of_setup = first.clone();
         let is_stored = core_db
             .passkeys(move |tables| {
@@ -1127,7 +1234,9 @@ impl Access {
                 match &of_setup {
                     Some(_) if has_ended => return Ok(Err(ApiError::NotFound)),
                     // Root took the setup back meanwhile, or its time ended.
-                    Some(hold) if !hold.stands() => return Ok(Err(ApiError::RegistrationExpired)),
+                    Some(first) if !first.0.stands() => {
+                        return Ok(Err(ApiError::SetupSessionEnded));
+                    }
                     None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
                     _ => {}
                 }
@@ -1138,12 +1247,24 @@ impl Access {
                 if tables.passkeys()?.iter().any(is_apart) {
                     return Ok(Ok(false));
                 }
-                let is_stored = tables.insert_passkey(&row)?;
-                if is_stored && of_setup.is_some() {
-                    tables.end_bootstrap(row.registered_at)?;
-                    tables.set_instance_admin(row.member)?;
+                let Some(first) = &of_setup else {
+                    return Ok(Ok(tables.insert_passkey(&row)?));
+                };
+                let (_, with) = &**first;
+                // All of it or nothing: what is there already is of nobody who could sign in, and says that this file
+                // is not what it should be.
+                let is_empty = tables.passkeys()?.is_empty()
+                    && tables.devices()?.is_empty()
+                    && tables.administrator()?.is_none();
+                if !is_empty {
+                    return Ok(Err(ApiError::RegistrationRefused));
                 }
-                Ok(Ok(is_stored))
+                tables.insert_passkey(&row)?;
+                tables.insert_device(&with.device)?;
+                tables.insert_administrator(&with.administrator)?;
+                tables.end_bootstrap(at)?;
+                keep_entry(tables, &with.owed)?;
+                Ok(Ok(true))
             })
             .await?;
         match is_stored {
@@ -1152,8 +1273,14 @@ impl Access {
             Err(over) => return Err(Failed::new(over)),
         }
         known.credentials.insert(credential);
-        if let Some(hold) = first {
+        if let Some(first) = first {
+            let (hold, with) = &*first;
+            // The key was read before it was stored.
+            known.devices.extend(Device::of(&with.device));
+            known.administrator = Some(with.administrator.clone());
+            drop(known);
             hold.ended().await;
+            hold.record(&with.owed).await;
         }
         Ok(())
     }

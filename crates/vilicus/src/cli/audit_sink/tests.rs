@@ -223,6 +223,18 @@ impl Host for Scripted {
     fn ask_with_secret(&mut self, _: AdminRequest, _: &SecretText) -> Result<AdminReply, Failure> {
         panic!("this command has no secret to send")
     }
+
+    fn hold_finish(&mut self) -> Result<(), Failure> {
+        panic!("this command finishes no setup")
+    }
+
+    fn restart_gateway(&mut self) -> Result<(), Failure> {
+        panic!("this command starts nothing")
+    }
+
+    fn local_time(&mut self, _: UtcMillis) -> String {
+        panic!("the times of the sink are told in UTC")
+    }
 }
 
 /// A log that has every place holds, up to the last one, and the operator is told what that does not show.
@@ -605,6 +617,15 @@ fn without_the_audit_writer_nothing_is_asked() {
             _: &SecretText,
         ) -> Result<AdminReply, Failure> {
             panic!("no secret")
+        }
+        fn hold_finish(&mut self) -> Result<(), Failure> {
+            panic!("this command finishes no setup")
+        }
+        fn restart_gateway(&mut self) -> Result<(), Failure> {
+            panic!("this command starts nothing")
+        }
+        fn local_time(&mut self, _: UtcMillis) -> String {
+            panic!("the times of the sink are told in UTC")
         }
     }
     let mut host = NoWriter(Vec::new());

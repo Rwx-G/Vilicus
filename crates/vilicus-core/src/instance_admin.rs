@@ -20,11 +20,33 @@ pub(crate) async fn read<T: Send + 'static>(
     let core_db = core_db.get().ok_or(ApiError::StorageUnavailable)?;
     let member = by.member();
     let found = core_db.transaction(move |tables, _| {
-        let is_admin = tables.instance_admin()? == Some(member);
-        is_admin.then(|| read(tables)).transpose()
+        Ok(match stands(tables, member)? {
+            Stands::Admin => Ok(read(tables)?),
+            Stands::Unconfirmed => Err(ApiError::NotFound),
+            Stands::Other => Err(ApiError::InstanceAdminOnly),
+        })
     });
-    let found = found.await.map_err(|_| ApiError::StorageUnavailable)?;
-    found.ok_or(ApiError::InstanceAdminOnly)
+    found.await.map_err(|_| ApiError::StorageUnavailable)?
+}
+
+/// Who a member is to what the instance admin alone may.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    /// The instance admin.
+    Admin,
+    /// The same, and root did not say yet that it is the operator (D190): there is nothing of this for them.
+    Unconfirmed,
+    /// Somebody else.
+    Other,
+}
+
+fn stands(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Stands> {
+    let own = tables.administrator()?;
+    Ok(match own.filter(|own| own.member == member) {
+        Some(own) if own.recovery_code.is_some() => Stands::Admin,
+        Some(_) => Stands::Unconfirmed,
+        None => Stands::Other,
+    })
 }
 
 /// Runs `change` for `member` in a transaction that has it told to every adult; nothing changes when it gives no alert.
@@ -38,7 +60,7 @@ pub(crate) async fn change(
     let core_db = core_db.get().ok_or(NotDone)?;
     let changed = core_db.transaction(move |tables, now| {
         // They may be the instance admin no more since they asked.
-        if tables.instance_admin()? != Some(member) {
+        if stands(tables, member)? != Stands::Admin {
             return Ok(false);
         }
         let Some(alert) = change(tables, now)? else {

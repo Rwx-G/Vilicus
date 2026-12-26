@@ -2,7 +2,7 @@
 # The browser tests of the web client (Story 7.3, AC4 to AC7): the shipped executable serves the client it embeds
 # to the current and the previous release of Chrome and Firefox, on a desktop and as on a phone. Nothing here has a
 # network once the packages and the browsers are installed. Then the sign-in and the confirmation of an action, with
-# virtual authenticators and before a Core of the testbed (Story 7.6).
+# virtual authenticators and before a Core of the testbed (Story 7.6), and the whole setup of an instance (Story 8.4).
 #
 # Usage: bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed> [<directory for screenshots and for
 #        what the authenticators signed>], both built for Debian 13
@@ -47,7 +47,7 @@ tests_of() {
     shift 2
     gateway="$(docker create "${sandbox[@]}" "$@" --network none --add-host "${NAME}:127.0.0.1" -v "${tls}:/run/tls" \
         -v "${web}/browser/gateway.py:/gateway.py:ro" "${rust}" python3 /gateway.py /vilicus "${NAME}" /run/tls \
-        ${testbed:+/vilicus-testbed})"
+        ${testbed:+/vilicus-testbed} ${stage})"
     # `set -e` has no effect in here, where the caller asks how it ended.
     docker cp --quiet "${vilicus}" "${gateway}:/vilicus" || return 1
     [ -z "${testbed}" ] || docker cp --quiet "${testbed}" "${gateway}:/vilicus-testbed" || return 1
@@ -57,6 +57,7 @@ tests_of() {
         return 1
     fi
     browsers="$(docker create "${sandbox[@]}" --network "container:${gateway}" --shm-size 1g --cpus 3 --memory 4g --env "NAME=${NAME}" \
+        --env "BROWSER=${browser}" \
         -v "${web}:/repo/web:ro" -v "${doc}:/repo/doc:ro" -v "${work}:/work:ro" -v "${tls}:/run/tls:ro" \
         vilicus-web-browsers sh -euc '
             mkdir -p /tmp/repo/web /tmp/shots
@@ -77,8 +78,17 @@ tests_of() {
     return "${status}"
 }
 
+# What gateway.py makes of the instance of the testbed, and the one browser of a file that has one.
+stage=""
+browser=""
 failed=0
 tests_of client.test.mjs "" || failed=1
 # The Core finds the unit of its client in this directory.
 tests_of passkeys.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
+# An instance is set up once (Story 8.4).
+stage=setup
+for browser in $(sed -n 's/^  { name: "\([a-z-]*\)", engine: .*/\1/p' "${here}/browsers.mjs"); do
+    tests_of setup.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
+done
+[ -n "${browser}" ] || failed=1
 exit "${failed}"

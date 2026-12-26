@@ -337,6 +337,8 @@ fn the_cli_takes_nothing_of_the_core_but_what_asks_it() {
             let name = &source[place..];
             assert!(
                 name.starts_with("vilicus_core::host_cli::")
+                    // The file of the package.
+                    || name.starts_with("vilicus_<version>")
                     || (makes_an_instance && name.starts_with("vilicus_core::instance::")),
                 "{}",
                 name.lines().next().unwrap_or_default()

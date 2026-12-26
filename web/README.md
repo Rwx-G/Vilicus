@@ -13,11 +13,12 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/instance.ts` | What a member is told of the state of the instance |
 | `src/setup.ts` | How far the setup is, and what a name is understood as |
 | `src/setup-code.ts`, `src/setup-name.ts`, `src/setup-check.ts` | The elements of its steps: the setup code, the name of the instance, and the check that this browser reaches it there |
+| `src/setup-admin.ts`, `src/setup-destination.ts`, `src/setup-secret.ts` | What comes after the name: the passkey of the first administrator, where they are alerted, and the backup secret. What the server asks for in between is in `src/session.ts` |
 | `src/setup-policy.ts`, `src/setup-style.ts` | Whether the page may ask the name yet, and what the steps look like |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
 | `src/device.ts` | The key of this browser, the id and the counter of its session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
 | `src/signed.ts` | The bytes that a device signs |
-| `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it. No page uses one yet, so the bundle does not have it: the first story with such an action does |
+| `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
 | `src/component.ts` | What each component is made from: it follows the language of the page |

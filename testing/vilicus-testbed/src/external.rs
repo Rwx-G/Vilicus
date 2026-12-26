@@ -208,6 +208,8 @@ fn answer(request: GatewayRequest, held: &Held) -> Result<GatewayReply, ClientEr
         })),
         GatewayRequest::Instance => Ok(GatewayReply::Instance(InstanceState {
             bootstrap_complete: true,
+            is_proxy_silent: None,
+            is_unconfirmed: None,
         })),
         GatewayRequest::InSession {
             signed,

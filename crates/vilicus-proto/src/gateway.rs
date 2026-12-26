@@ -11,10 +11,12 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations, NewName, ReachedName,
-    SessionId, SessionProof, SessionState, SetupCode, SetupMark, SetupState, SinkStatus,
-    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, base64url, from_base64url,
+    CertificateFinding, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
+    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
+    NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName, RetypedGroups, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -64,6 +66,16 @@ pub enum GatewayRequest {
         session: SessionSecret,
         /// What it brings.
         reached: ReachedName,
+    },
+    /// What the first passkey is made for, asked with the session of the setup (Story 8.4). The Core forgets it by
+    /// itself.
+    BeginAdministrator(SessionSecret),
+    /// The first passkey and the key of its browser, which end the setup.
+    MakeAdministrator {
+        /// The session of the setup.
+        session: SessionSecret,
+        /// What the browser made.
+        made: NewAdministrator,
     },
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
@@ -115,6 +127,14 @@ pub enum SessionRequest {
     Logout(LogoutScope),
     /// The confirmation of a request of the session.
     StepUp(StepUp),
+    /// A new backup secret, for the administrator, while the setup waits for it. Nothing is stored of it.
+    BeginBackupSecret,
+    /// That it was written down.
+    ConfirmBackupSecret(RetypedGroups),
+    /// A test notification to where the administrator wants to be alerted.
+    TestDestination(PushDestination),
+    /// That it arrived.
+    ConfirmDestination(TypedReference),
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
     /// the client may read it: that is for the Core to find out, by the session.
     ExternalContent(Id),
@@ -139,6 +159,7 @@ impl RequestBody for SessionRequest {
             | Self::SessionId
             | Self::Changes
             | Self::ProofChallenge
+            | Self::BeginBackupSecret
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
             | Self::AuditSink => false,
@@ -148,7 +169,10 @@ impl RequestBody for SessionRequest {
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
             | Self::SetAuditSink(_)
-            | Self::RemoveAuditSink(_) => true,
+            | Self::RemoveAuditSink(_)
+            | Self::ConfirmBackupSecret(_)
+            | Self::TestDestination(_)
+            | Self::ConfirmDestination(_) => true,
         }
     }
 }
@@ -163,6 +187,12 @@ impl Wire for SessionRequest {
             Self::Prove(proof) => wire::tagged("prove", proof.to_cbor()),
             Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
             Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
+            Self::BeginBackupSecret => Cbor::from("begin_backup_secret"),
+            Self::ConfirmBackupSecret(typed) => {
+                wire::tagged("confirm_backup_secret", typed.to_cbor())
+            }
+            Self::TestDestination(given) => wire::tagged("test_destination", given.to_cbor()),
+            Self::ConfirmDestination(typed) => wire::tagged("confirm_destination", typed.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
@@ -184,6 +214,16 @@ impl Wire for SessionRequest {
             "prove" => SessionProof::from_cbor(read.payload(TYPE)?).map(Self::Prove),
             "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
             "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
+            "begin_backup_secret" => read.no_payload(TYPE).map(|()| Self::BeginBackupSecret),
+            "confirm_backup_secret" => {
+                RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmBackupSecret)
+            }
+            "test_destination" => {
+                PushDestination::from_cbor(read.payload(TYPE)?).map(Self::TestDestination)
+            }
+            "confirm_destination" => {
+                TypedReference::from_cbor(read.payload(TYPE)?).map(Self::ConfirmDestination)
+            }
             "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
             "private_destinations" => read.no_payload(TYPE).map(|()| Self::PrivateDestinations),
             "name_destination" => {
@@ -258,6 +298,7 @@ impl RequestBody for GatewayRequest {
             | Self::Instance
             | Self::Setup(_)
             | Self::SetupMark(_)
+            | Self::BeginAdministrator(_)
             | Self::LoginChallenge
             | Self::DeviceNonce(_)
             | Self::Changes { .. }
@@ -265,6 +306,7 @@ impl RequestBody for GatewayRequest {
             Self::OpenSetup(_)
             | Self::ChooseName { .. }
             | Self::ConfirmName { .. }
+            | Self::MakeAdministrator { .. }
             | Self::Login(_) => true,
             Self::InSession { request, .. } => request.writes(),
         }
@@ -300,6 +342,13 @@ impl Wire for GatewayRequest {
                     ("session", session.to_cbor()),
                     ("reached", reached.to_cbor()),
                 ]),
+            ),
+            Self::BeginAdministrator(session) => {
+                wire::tagged("begin_administrator", session.to_cbor())
+            }
+            Self::MakeAdministrator { session, made } => wire::tagged(
+                "make_administrator",
+                wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
             Self::LoginChallenge => Cbor::from("login_challenge"),
             Self::Login(login) => wire::tagged("login", login.to_cbor()),
@@ -373,6 +422,17 @@ impl Wire for GatewayRequest {
                 let request = Self::ConfirmName {
                     session: fields.required("session")?,
                     reached: fields.required("reached")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "begin_administrator" => {
+                SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::BeginAdministrator)
+            }
+            "make_administrator" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::MakeAdministrator {
+                    session: fields.required("session")?,
+                    made: fields.required("made")?,
                 };
                 fields.finish().map(|()| request)
             }
@@ -503,6 +563,10 @@ pub enum GatewayReply {
     SetupMark(SetupMark),
     /// To [`GatewayRequest::OpenSetup`]: the setup is open for this browser.
     SetupOpened(NewSetupSession),
+    /// To [`GatewayRequest::BeginAdministrator`].
+    AdministratorBegun(NewPasskey),
+    /// To [`GatewayRequest::MakeAdministrator`]: the setup is over.
+    AdministratorMade(SetupEnd),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
     /// To [`GatewayRequest::DeviceNonce`].
@@ -525,6 +589,14 @@ pub enum GatewayReply {
     LoggedOut(LogoutScope),
     /// To [`SessionRequest::StepUp`].
     StepUp(StepUpResult),
+    /// To [`SessionRequest::BeginBackupSecret`].
+    SecretShown(ShownSecret),
+    /// To [`SessionRequest::ConfirmBackupSecret`]: the key is kept, and this is how far the setup is.
+    BackupSecretKept(SessionState),
+    /// To [`SessionRequest::TestDestination`].
+    DestinationTaken(DestinationNext),
+    /// To [`SessionRequest::ConfirmDestination`]: it is kept, and this is how far the setup is.
+    DestinationKept(SessionState),
     /// To [`SessionRequest::ExternalContent`].
     TicketedContent(TicketedContent),
     /// To [`GatewayRequest::FramedContent`].
@@ -605,6 +677,8 @@ pub enum SessionChange<'a> {
     OpensSetup(&'a SessionSecret),
     /// The browser holds none any more.
     Ends,
+    /// The browser holds none of the setup any more.
+    EndsSetup,
 }
 
 impl GatewayReply {
@@ -614,10 +688,12 @@ impl GatewayReply {
             Self::LoggedIn(session) => SessionChange::Opens(&session.secret),
             Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
             Self::LoggedOut(_) => SessionChange::Ends,
+            Self::AdministratorMade(_) => SessionChange::EndsSetup,
             Self::Listeners(_)
             | Self::Instance(_)
             | Self::Setup(_)
             | Self::SetupMark(_)
+            | Self::AdministratorBegun(_)
             | Self::LoginChallenge(_)
             | Self::DeviceNonce(_)
             | Self::Session(_)
@@ -627,6 +703,10 @@ impl GatewayReply {
             | Self::ProofChallenge(_)
             | Self::Proven(_)
             | Self::StepUp(_)
+            | Self::SecretShown(_)
+            | Self::BackupSecretKept(_)
+            | Self::DestinationTaken(_)
+            | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
             | Self::AuditSink(_)
             | Self::ToConfirm(_)
@@ -644,6 +724,10 @@ impl Wire for GatewayReply {
             Self::Setup(state) => wire::tagged("setup", state.to_cbor()),
             Self::SetupMark(mark) => wire::tagged("setup_mark", mark.to_cbor()),
             Self::SetupOpened(session) => wire::tagged("setup_opened", session.to_cbor()),
+            Self::AdministratorBegun(prompt) => {
+                wire::tagged("administrator_begun", prompt.to_cbor())
+            }
+            Self::AdministratorMade(end) => wire::tagged("administrator_made", end.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
             Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
@@ -656,6 +740,10 @@ impl Wire for GatewayReply {
             Self::Changes(news) => wire::tagged("changes", news.to_cbor()),
             Self::LoggedOut(scope) => wire::tagged("logged_out", scope.to_cbor()),
             Self::StepUp(result) => wire::tagged("step_up", result.to_cbor()),
+            Self::SecretShown(shown) => wire::tagged("secret_shown", shown.to_cbor()),
+            Self::BackupSecretKept(state) => wire::tagged("backup_secret_kept", state.to_cbor()),
+            Self::DestinationTaken(next) => wire::tagged("destination_taken", next.to_cbor()),
+            Self::DestinationKept(state) => wire::tagged("destination_kept", state.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
@@ -675,6 +763,8 @@ impl Wire for GatewayReply {
             "setup" => SetupState::from_cbor(payload).map(Self::Setup),
             "setup_mark" => SetupMark::from_cbor(payload).map(Self::SetupMark),
             "setup_opened" => NewSetupSession::from_cbor(payload).map(Self::SetupOpened),
+            "administrator_begun" => NewPasskey::from_cbor(payload).map(Self::AdministratorBegun),
+            "administrator_made" => SetupEnd::from_cbor(payload).map(Self::AdministratorMade),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
             "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
@@ -687,6 +777,10 @@ impl Wire for GatewayReply {
             "changes" => Vec::from_cbor(payload).map(Self::Changes),
             "logged_out" => LogoutScope::from_cbor(payload).map(Self::LoggedOut),
             "step_up" => StepUpResult::from_cbor(payload).map(Self::StepUp),
+            "secret_shown" => ShownSecret::from_cbor(payload).map(Self::SecretShown),
+            "backup_secret_kept" => SessionState::from_cbor(payload).map(Self::BackupSecretKept),
+            "destination_taken" => DestinationNext::from_cbor(payload).map(Self::DestinationTaken),
+            "destination_kept" => SessionState::from_cbor(payload).map(Self::DestinationKept),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
@@ -885,7 +979,10 @@ impl Wire for TemporaryCertificate {
 mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
-    use crate::client::{Changed, ChangedRecord, NamedDestination, SetupName, SinkInForce, sample};
+    use crate::client::{
+        Changed, ChangedRecord, NamedDestination, ServerStep, SetupName, SetupStep, SinkInForce,
+        sample,
+    };
     use crate::wire::{ByteString, decode, encode};
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
@@ -941,6 +1038,11 @@ mod tests {
                 session: secret(),
                 reached: sample::reached_name(),
             },
+            GatewayRequest::BeginAdministrator(secret()),
+            GatewayRequest::MakeAdministrator {
+                session: secret(),
+                made: sample::new_administrator(),
+            },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::DeviceNonce(sample::id()),
@@ -962,6 +1064,10 @@ mod tests {
             SessionRequest::Prove(sample::session_proof()),
             SessionRequest::Logout(LogoutScope::ThisSession),
             SessionRequest::StepUp(sample::step_up()),
+            SessionRequest::BeginBackupSecret,
+            SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
+            SessionRequest::TestDestination(sample::push_destination()),
+            SessionRequest::ConfirmDestination(sample::typed_reference()),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
@@ -984,6 +1090,7 @@ mod tests {
                 | GatewayRequest::Instance
                 | GatewayRequest::Setup(_)
                 | GatewayRequest::SetupMark(_)
+                | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::DeviceNonce(_)
                 | GatewayRequest::Changes { .. }
@@ -991,17 +1098,22 @@ mod tests {
                 GatewayRequest::OpenSetup(_)
                 | GatewayRequest::ChooseName { .. }
                 | GatewayRequest::ConfirmName { .. }
+                | GatewayRequest::MakeAdministrator { .. }
                 | GatewayRequest::Login(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
                     | SessionRequest::SessionId
                     | SessionRequest::Changes
                     | SessionRequest::ProofChallenge
+                    | SessionRequest::BeginBackupSecret
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
+                    | SessionRequest::ConfirmBackupSecret(_)
+                    | SessionRequest::TestDestination(_)
+                    | SessionRequest::ConfirmDestination(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
@@ -1128,7 +1240,30 @@ mod tests {
         let state = SessionState {
             member: sample::member(),
             proof_minutes: 15,
+            setup: None,
         };
+        let in_setup = |setup| SessionState {
+            setup: Some(setup),
+            ..state.clone()
+        };
+        let number = Some("004217".to_owned());
+        replies.extend([
+            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep { number: None }))),
+            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep { number }))),
+            GatewayReply::Session(in_setup(SetupStep::Destination)),
+            GatewayReply::Session(in_setup(SetupStep::BackupSecret)),
+            GatewayReply::BackupSecretKept(in_setup(SetupStep::FirstMember)),
+            GatewayReply::SecretShown(sample::shown_secret()),
+            GatewayReply::DestinationKept(in_setup(SetupStep::BackupSecret)),
+            GatewayReply::DestinationTaken(DestinationNext::Typed),
+            GatewayReply::DestinationTaken(DestinationNext::Confirmed(StepUpPrompt {
+                request_id: ByteString(vec![1; 16]),
+                request: ByteString(vec![2; 40]),
+                challenge: ByteString(vec![3; 32]),
+                rp_id: "home.example.org".to_owned(),
+                timeout_seconds: 300,
+            })),
+        ]);
         let content = |is_cut| ExternalContent {
             member: sample::member(),
             html: "<p>".to_owned(),
@@ -1143,6 +1278,8 @@ mod tests {
         replies.extend([
             GatewayReply::Instance(InstanceState {
                 bootstrap_complete: true,
+                is_proxy_silent: None,
+                is_unconfirmed: None,
             }),
             GatewayReply::Setup(SetupState::CodeNeeded),
             GatewayReply::SetupOpened(NewSetupSession {
@@ -1156,6 +1293,8 @@ mod tests {
             GatewayReply::SetupMark(SetupMark {
                 mark: sample::reached_name().mark,
             }),
+            GatewayReply::AdministratorBegun(sample::new_passkey()),
+            GatewayReply::AdministratorMade(SetupEnd::Ended),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::DeviceNonce(DeviceNonce {
                 token: ByteString(vec![1; 24]),
@@ -1234,8 +1373,8 @@ mod tests {
         }
     }
 
-    /// The browser is given a session by a login alone, that of the setup by the setup code alone, loses it by a logout alone, and the answer to the client
-    /// has nothing of it.
+    /// The browser is given a session by a login alone and loses it by a logout alone. It is given that of the setup by
+    /// the setup code alone, and loses it by the first passkey alone. The answer to the client has nothing of either.
     #[test]
     fn a_session_is_in_no_answer_to_a_client() {
         for reply in replies() {
@@ -1243,6 +1382,7 @@ mod tests {
                 GatewayReply::LoggedIn(_) => SessionChange::Opens(&secret()),
                 GatewayReply::SetupOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::LoggedOut(_) => SessionChange::Ends,
+                GatewayReply::AdministratorMade(_) => SessionChange::EndsSetup,
                 _ => SessionChange::None,
             };
             assert_eq!(reply.session_change(), expected);

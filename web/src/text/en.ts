@@ -35,16 +35,122 @@ export const en = {
   "setup.fingerprint.chrome":
     "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
   "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
-  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.step.code": "It shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
   "setup.open_it": "Start the setup",
   "setup.trying": "Checking the code.",
   "setup.code_in_doubt":
     "Vilicus did not answer. Try again. If it then says that the code was already used, ask the server for a new one: sudo vilicus bootstrap token",
-  "setup.open": "The setup is open",
-  "setup.open.explanation":
-    "This browser alone can go on with the setup. The next step is to create the first administrator, and this version cannot do that yet.",
+  "setup.hand": "Have these at hand",
+  "setup.hand.name": "A name for Vilicus, such as home.example.org, and a certificate for it. The next page says where to get them.",
+  "setup.hand.device": "The device you will administer Vilicus with, with a screen lock or a security key.",
+  "setup.hand.phone":
+    "A phone with an app that shows notifications, or a notification server of your own. Vilicus needs a way to alert you when no page is open.",
+  "setup.hand.paper": "Pen and paper for two codes that are shown once.",
+  "setup.proxy_silent":
+    "Your reverse proxy does not say where a visitor comes from, so Vilicus cannot turn away those from the internet. Keep the proxy closed to the internet until Vilicus has its administrator.",
+  "setup.admin_needed": "Create your passkey",
+  "setup.admin_needed.explanation":
+    "You become the administrator with it. This browser alone can go on with the setup. Your device now makes a passkey, which you sign in with from now on. There is no password.",
+  "setup.admin.before": "Before you go on",
+  "setup.admin.browser":
+    "Use the browser you will administer Vilicus with, and no private window. Vilicus will know this browser, and no other yet.",
+  "setup.admin.device": "Your device asks for your fingerprint, your face or its PIN.",
+  "setup.admin.server":
+    "Stay near the server, or connected to it. The next step is there, and until it is done nothing replaces a lost passkey.",
+  "setup.admin.make": "Create my passkey",
+  "setup.admin.not_given":
+    "Your device made no passkey. You cancelled, it took too long, or this device cannot keep one. Try again, or with a security key.",
+  "setup.admin.no_storage":
+    "This browser keeps nothing for Vilicus, so you could not sign in with it. Leave the private window, or allow this site to keep data, then reload this page.",
+  "setup.admin.in_doubt":
+    "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
+  "setup.admin_made": "Go to the server now",
+  "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
+  "setup.made.refused": "Vilicus does not accept your passkey",
+  "setup.made.refused.explanation":
+    "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
+  "setup.server": "Go on at the server",
+  "setup.server.explanation":
+    "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
+  "setup.number": "Type this number at the server",
+  "setup.number.explanation": "The command that runs at the server asks for the number this page shows. Then it shows you the admin recovery code.",
+  "setup.number.words": "{number:text}",
+  "setup.number.not_asked":
+    "If the server does not ask for a number, or refuses this one, do not go on: run the command again there. Give this number to nobody.",
+  "setup.destination": "Choose where Vilicus alerts you",
+  "setup.destination.explanation":
+    "The admin recovery code is good. Vilicus now needs a way to alert you when no page is open, for example before its certificate ends.",
+  "alerts.app": "Get the alerts on your phone",
+  "alerts.app.install": "Install the app ntfy on your phone. It is free, and it is in the app stores.",
+  "alerts.app.subscribe": "In the app, add a subscription to this topic:",
+  "alerts.app.subscribe.own": "In the app, add a subscription to this topic, and choose your own server there:",
+  "alerts.app.allow": "Let the app show notifications when the phone asks.",
+  "alerts.topic": "Topic",
+  "alerts.topic.words": "{topic:text}",
+  "alerts.topic.secret":
+    "Vilicus made this topic up for you. Keep it to yourself: whoever knows it sees when Vilicus alerts you. The notifications do not say what about.",
+  "alerts.server": "Which server carries the notifications?",
+  "alerts.server.explanation": "It carries them from Vilicus to your phone. It sees when Vilicus alerts you, and not what about.",
+  "alerts.server.app": "ntfy.sh, the server of the app",
+  "alerts.server.app.explanation":
+    "A server on the internet: it also learns the address of your internet connection. Nothing to install at home.",
+  "alerts.server.home": "A server of my own, at home",
+  "alerts.server.own": "A server of my own, on the internet",
+  "alerts.server.own.explanation": "A server of your own is the better choice if you have one. It has to understand what ntfy understands, over HTTPS with TLS 1.3.",
+  "alerts.host": "Name of the server",
+  "alerts.token": "Access token, if the server asks for one",
+  "alerts.home": "Name your server first",
+  "alerts.home.explanation":
+    "Vilicus reaches nothing on your own network but the servers you name. If you did it already, go on.",
+  "alerts.home.name": "Name a server on my network",
+  "alerts.send": "Send a test",
+  "alerts.trying": "One moment. This can take half a minute.",
+  "alerts.sent_in_doubt":
+    "Vilicus did not answer. If the notification arrives, go on here. Otherwise go back and send another test.",
+  "alerts.arrived": "What does the notification show?",
+  "alerts.arrived.explanation":
+    "A test is on its way to your phone. It ends with 8 letters and digits in brackets. They are good for 10 minutes.",
+  "alerts.reference": "The 8 letters and digits",
+  "alerts.check": "Check",
+  "alerts.nothing": "Nothing arrived?",
+  "alerts.nothing.explanation":
+    "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
+  "alerts.nothing.back": "Go back and send another",
+  "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.back": "Go back",
+  "alerts.confirm":
+    "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
+  "alerts.confirm.token": "With the access token you typed.",
+  "alerts.change": "Change where Vilicus alerts you",
+  "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
+  "alerts.keep": "Change nothing",
+  "setup.secret": "Write down the backup secret",
+  "setup.secret.explanation":
+    "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",
+  "setup.secret.paper": "Have pen and paper ready. Vilicus shows the secret once, and asks for parts of it afterwards.",
+  "setup.secret.what_for": "Nobody can give it back to you. Without it, no backup can be restored.",
+  "setup.secret.not_admin_code": "It is another code than the one the server showed you. Write on the paper which is which.",
+  "setup.secret.show": "Show the backup secret",
+  "setup.secret.write": "Backup secret",
+  "setup.secret.words": "{secret:text}",
+  "setup.secret.once": "Write all of it down. Do not take a photo and do not save it on this device. If you leave this page now, Vilicus makes another secret, and this one is good for nothing.",
+  "setup.secret.written": "I wrote it down",
+  "setup.secret.type": "Type these groups from your paper",
+  "setup.secret.group": "Group {group:number}",
+  "setup.secret.confirm": "Check",
+  "setup.secret.see_again": "Show the secret again",
+  "setup.secret.trying": "One moment. This can take a few seconds.",
+  "setup.secret.in_doubt":
+    "Vilicus did not answer. Reload this page. If it offers to show a backup secret again, the one on your paper is good for nothing: start again with a new one.",
+  "setup.finished": "Vilicus is set up",
+  "setup.finished.explanation":
+    "The administrator, the alerts and the backup secret are ready. Next come the members of the household. This version cannot add them yet.",
+  "setup.second_passkey":
+    "You have one passkey. If you lose it, the admin recovery code is the only way back, and this version cannot take it yet. A second passkey on another device would be a safer one. It cannot add one yet either.",
+  "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation":
     "This browser alone can now set up Vilicus. The household will open Vilicus at a name, with a certificate that browsers accept. An address in numbers is not enough: passkeys need a name.",
@@ -333,6 +439,12 @@ export const en = {
     "Too many tries came from the address of this device. Wait half a minute, then try again. If they were not yours, open this page on a device that is on the same network as the server, or on the server itself, at https://127.0.0.1:8444",
   "error.setup.session_ended":
     "This browser no longer has the setup: it waited too long, or a new code was made. On the server, “sudo vilicus bootstrap token” gives you a new code. Then reload this page.",
+  "error.setup.secret_not_copied":
+    "One of these groups is not what the secret has there. Compare your paper with the secret, and correct the paper.",
+  "error.setup.secret_over":
+    "The secret on your paper is good for nothing any more: Vilicus was restarted, or could not keep it. Cross it out, and start again with a new one.",
+  "error.setup.from_outside":
+    "Until Vilicus has its administrator, it answers the household network alone, and your reverse proxy says that this device comes from the internet. If the device is at home, your router sends it out and back in. On the server, the README of the package, in /usr/share/doc/vilicus, says what to do.",
   "error.setup.name_refused": "This is not a whole name. It needs a dot, as in home.example.org, and has no port and no path.",
   "error.setup.name_is_address": "This is an address in numbers, and passkeys need a name.",
   "error.setup.name_not_reached":
@@ -369,6 +481,22 @@ export const en = {
   "error.step_up.in_doubt":
     "Vilicus cannot tell whether your request went through. Check first whether it is done: trying again could do it twice.",
   "error.instance.admin_only": "Only the person who administers Vilicus can do this.",
+  "error.push.host":
+    "This is not the name of a server, or not a port. A name looks like push.example.org, and a port is a number from 1 to 65535.",
+  "error.push.topic":
+    "Vilicus cannot use this topic. Reload this page to get another one.",
+  "error.push.token":
+    "This is not an access token. Copy it again, without spaces.",
+  "error.push.guessable":
+    "Somebody could guess this topic. Reload this page to get another one.",
+  "error.push.too_many":
+    "Vilicus sent many tests in the last hour. Wait a while, then send another.",
+  "error.push.not_sent":
+    "The test did not go out. The name of the server may be wrong, or its certificate. A server at home has to be named first. Or Vilicus has just started. Check this, then send another.",
+  "error.push.over":
+    "This test is over. Send another one.",
+  "error.push.reference":
+    "These are not the letters and digits of the last test. Look at the newest notification.",
   "error.private_destination.host":
     "This is not the name of a server. Write a name such as push.home.arpa, without https:// and not an address.",
   "error.private_destination.port": "This is not a port. It is a number from 1 to 65535.",

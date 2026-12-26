@@ -75,8 +75,8 @@ pub use audit_spool::{
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
 pub use core_db::{
-    Acknowledger, AlertDeliveryRow, AlertId, AlertPushRow, AlertRecipient, AlertRow,
-    AuditCheckResult, AuditCheckRow, AuditLossRow, AuditSinkRow, AuditSpoolRow,
+    Acknowledger, AdministratorRow, AlertDeliveryRow, AlertId, AlertPushRow, AlertRecipient,
+    AlertRow, AuditCheckResult, AuditCheckRow, AuditLossRow, AuditSinkRow, AuditSpoolRow,
     CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockRow, CoreStore, CoreTables, DeadlineId,
     DeadlineRow, DeviceRow, NewAlert, NewDeadline, PasskeyRow, PrivateDestinationRow,
     PushDestinationRow, PushId, PushTimeRow, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow,

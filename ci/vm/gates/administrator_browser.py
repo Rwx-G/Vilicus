@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""The browser of the operator, and a push server at home, for the gate on the first administrator (Story 8.4).
+
+  network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
+  group                      reads what a terminal showed, and prints the group of the code that was asked for last
+  DIRECTORY BASE AUTHORITY STEP...
+                             one step of the browser that keeps what it has in DIRECTORY, at the origin BASE, whose
+                             certificate is of the file AUTHORITY. The name of BASE leads to this host
+
+  ask PATH [JSON]            a request of no session; with JSON, a call with that body
+  passkey                    makes the passkey and the key of the browser
+  sign-in                    signs in with both
+  number                     signs in, and prints the number the page then shows alone
+  signed METHOD PATH [JSON]  a request of the session
+  confirm JSON               confirms the prompt JSON with the passkey
+
+A step prints the status and the body of the last answer. It is a browser and an authenticator in software: what a real
+one does with the page is tested in web/browser. Standard library and openssl only.
+"""
+
+import base64
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import egress_probe
+
+PATIENCE = 60
+USER_PRESENT, USER_VERIFIED, NEW_CREDENTIAL = 1 << 0, 1 << 2, 1 << 6
+CREDENTIAL_ID = bytes([1]) * 32
+
+
+# --- The push server, and what reads the terminal --------------------------------------------------
+
+
+class PushServer(http.server.BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        said = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        print(f"pushed {self.path} {said}", flush=True)
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+def network(zone: str, chain: str, key: str) -> None:
+    names = json.loads(Path(zone).read_text(encoding="utf-8"))
+    threading.Thread(target=egress_probe.serve_names, args=(names,), daemon=True).start()
+    server = http.server.HTTPServer(("0.0.0.0", 443), PushServer)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(chain, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    print("listening 443", flush=True)
+    server.serve_forever()
+
+
+def group_asked_for(shown: str) -> str:
+    code = re.findall(r"\b(?:[0-9A-Z]{5}-)+[0-9A-Z]{5}\b", shown)[-1]
+    return code.split("-")[int(re.findall(r"Read group (\d+)", shown)[-1]) - 1]
+
+
+# --- The browser -----------------------------------------------------------------------------------
+
+
+def text(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+
+
+def raw(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def sized(part: bytes) -> bytes:
+    return struct.pack(">I", len(part)) + part
+
+
+class Key:
+    """A key pair of P-256, made when it is not there yet."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        if not path.exists():
+            made = ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(path)]
+            subprocess.run(made, check=True)
+
+    def public(self) -> bytes:
+        """The uncompressed point, which ends its DER."""
+        asked = ["openssl", "ec", "-in", str(self.path), "-pubout", "-outform", "DER"]
+        return subprocess.run(asked, check=True, capture_output=True).stdout[-65:]
+
+    def sign(self, message: bytes) -> bytes:
+        """In DER, as a passkey signs."""
+        asked = ["openssl", "dgst", "-sha256", "-sign", str(self.path)]
+        return subprocess.run(asked, check=True, capture_output=True, input=message).stdout
+
+    def sign_plain(self, message: bytes) -> str:
+        """The two integers one after the other, as a browser signs."""
+        der = self.sign(message)
+        parts, at = [], 2
+        for _ in range(2):
+            length = der[at + 1]
+            parts.append(int.from_bytes(der[at + 2 : at + 2 + length], "big").to_bytes(32, "big"))
+            at += 2 + length
+        return text(b"".join(parts))
+
+
+class Browser:
+    def __init__(self, directory: str, base: str, authority: str):
+        self.directory, self.base = Path(directory), base
+        self.directory.mkdir(exist_ok=True)
+        self.host, _, port = base.removeprefix("https://").partition(":")
+        self.port = int(port or 443)
+        self.trust = ssl.create_default_context(cafile=authority)
+        self.kept_in = self.directory / "kept.json"
+        self.kept = json.loads(self.kept_in.read_text()) if self.kept_in.exists() else {"cookies": {}}
+        self.passkey, self.device = Key(self.directory / "passkey"), Key(self.directory / "device")
+
+    def keep(self, **what: object) -> None:
+        self.kept.update(what)
+        self.kept_in.write_text(json.dumps(self.kept))
+
+    def send(self, method: str, path: str, body: str = "", headers: dict[str, str] | None = None) -> tuple[int, dict]:
+        connection = http.client.HTTPSConnection(self.host, self.port, timeout=PATIENCE, context=self.trust)
+        plain = socket.create_connection(("127.0.0.1", self.port), PATIENCE)
+        connection.sock = self.trust.wrap_socket(plain, server_hostname=self.host)
+        cookies = "; ".join(f"{name}={value}" for name, value in self.kept["cookies"].items())
+        sent = {"Origin": self.base, "Sec-Fetch-Site": "same-origin", **(headers or {})}
+        sent |= {"Cookie": cookies} if cookies else {}
+        sent |= {"Content-Type": "application/json"} if body else {}
+        connection.request(method, path, body or None, sent)
+        answer = connection.getresponse()
+        for cookie in answer.headers.get_all("Set-Cookie") or []:
+            name, _, value = cookie.split(";")[0].partition("=")
+            self.kept["cookies"][name] = value
+        self.keep()
+        return answer.status, json.loads(answer.read())
+
+    def ask(self, path: str, body: str | None = None, method: str = "") -> tuple[int, dict]:
+        return self.send(method or ("POST" if body else "GET"), path, called(body))
+
+    def signed(self, method: str, path: str, body: str | None = None) -> tuple[int, dict]:
+        json_sent = called(body)
+        status, answer = self.sign_and_send(method, path, json_sent)
+        if answer.get("code") == "session.renewed":
+            _, told = self.sign_and_send("GET", "/api/v1/session/id", "")
+            self.keep(session=told["session"], counter=0)
+            status, answer = self.sign_and_send(method, path, json_sent)
+        return status, answer
+
+    def sign_and_send(self, method: str, path: str, body: str) -> tuple[int, dict]:
+        counter = self.kept["counter"] + 1
+        self.keep(counter=counter)
+        signed = b"vilicus/v1/req" + raw(self.kept["session"]) + struct.pack(">Q", counter)
+        signed += sized(method.encode()) + sized(path.encode()) + hashlib.sha256(body.encode()).digest()
+        signature = self.device.sign_plain(signed)
+        return self.send(method, path, body, {"X-Vilicus-Counter": str(counter), "X-Vilicus-Signature": signature})
+
+    def client_data(self, ceremony: str, challenge: str) -> bytes:
+        return json.dumps(
+            {"type": ceremony, "challenge": challenge, "origin": self.base, "crossOrigin": False},
+            separators=(",", ":"),
+        ).encode()
+
+    def authenticator_data(self, flags: int) -> bytes:
+        return hashlib.sha256(self.host.encode()).digest() + bytes([USER_PRESENT | USER_VERIFIED | flags]) + bytes(4)
+
+    def make_passkey(self) -> tuple[int, dict]:
+        status, asked = self.ask("/api/v1/setup/administrator/challenge", method="POST")
+        if status != 200:
+            return status, asked
+        self.keep(device=asked["device"], user_handle=asked["user_handle"])
+        point = self.passkey.public()
+        cose = b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + point[1:33] + b"\x22\x58\x20" + point[33:]
+        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + struct.pack(">H", len(CREDENTIAL_ID)) + CREDENTIAL_ID + cose
+        attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58" + bytes([len(data)]) + data
+        key = self.device.public()
+        administrator = {
+            "registration": asked["registration"],
+            "client_data": text(self.client_data("webauthn.create", asked["challenge"])),
+            "attestation_object": text(attestation),
+            "device_key": text(key),
+            "device_proof": self.device.sign_plain(b"vilicus/v1/device-pop" + sized(raw(asked["registration"])) + key),
+        }
+        return self.ask("/api/v1/setup/administrator", json.dumps(administrator))
+
+    def assertion(self, challenge: str) -> dict[str, str]:
+        client_data, data = self.client_data("webauthn.get", challenge), self.authenticator_data(0)
+        return {
+            "credential_id": text(CREDENTIAL_ID),
+            "client_data": text(client_data),
+            "authenticator_data": text(data),
+            "signature": text(self.passkey.sign(data + hashlib.sha256(client_data).digest())),
+            "user_handle": self.kept["user_handle"],
+        }
+
+    def sign_in(self) -> tuple[int, dict]:
+        status, asked = self.ask("/api/v1/login/challenge", method="POST")
+        if status != 200:
+            return status, asked
+        status, nonce = self.ask(f"/api/v1/login/device/{self.kept['device']}")
+        if status != 200:
+            return status, nonce
+        opening = b"vilicus/v1/session" + uuid.UUID(self.kept["device"]).bytes + raw(nonce["nonce"])
+        proof = {"device": self.kept["device"], "token": nonce["token"], "signature": self.device.sign_plain(opening)}
+        login = {"token": asked["token"], "assertion": self.assertion(asked["challenge"]), "device": proof}
+        status, answer = self.ask("/api/v1/login", json.dumps(login))
+        if status == 200:
+            self.keep(session=answer["session"], counter=0)
+        return status, answer
+
+    def confirm(self, prompt: str) -> tuple[int, dict]:
+        asked = json.loads(prompt)
+        step_up = {
+            "request_id": asked["request_id"],
+            "request_hash": text(hashlib.sha256(raw(asked["request"])).digest()),
+            "assertion": self.assertion(asked["challenge"]),
+        }
+        return self.signed("POST", "/api/v1/step-up", json.dumps(step_up))
+
+
+def called(body: str | None) -> str:
+    """A call with that body. Its id is a UUIDv7 in its form, and random in the rest."""
+    if not body:
+        return ""
+    drawn = bytearray(os.urandom(16))
+    drawn[6], drawn[8] = drawn[6] & 0x0F | 0x70, drawn[8] & 0x3F | 0x80
+    return json.dumps({"call_id": str(uuid.UUID(bytes=bytes(drawn))), "body": json.loads(body)})
+
+
+def main() -> None:
+    match sys.argv[1:]:
+        case ["network", zone, chain, key]:
+            network(zone, chain, key)
+        case ["group"]:
+            print(group_asked_for(sys.stdin.read()))
+        case [directory, base, authority, "number"]:
+            status, answer = Browser(directory, base, authority).sign_in()
+            if status != 200:
+                sys.exit(f"{status} {answer}")
+            print(answer["state"]["setup"]["value"]["number"])
+        case [directory, base, authority, step, *arguments]:
+            browser = Browser(directory, base, authority)
+            steps = {
+                "ask": browser.ask,
+                "passkey": browser.make_passkey,
+                "sign-in": browser.sign_in,
+                "signed": browser.signed,
+                "confirm": browser.confirm,
+            }
+            status, answer = steps[step](*arguments)
+            print(status, json.dumps(answer, separators=(",", ":")))
+        case _:
+            sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

@@ -199,6 +199,16 @@ export async function ownDevice(): Promise<Unsigned | { readonly kind: "paired";
   }
 }
 
+/** Why this browser could keep no key, or `null`. It is tried, since some say so only when something is written. */
+export async function keepsAnything(): Promise<Unsigned | null> {
+  try {
+    await inStore("readwrite", (store) => store.put(true, "tried"));
+    return navigator.locks === undefined ? { kind: "unsigned", why: "too_old" } : null;
+  } catch (error) {
+    return unkept(error);
+  }
+}
+
 /** Signs that this device opens a session. Throws when it is paired no more. */
 export async function proofFor({ token, nonce }: DeviceNonce): Promise<DeviceProof> {
   const { id, key } = (await kept.device()) as Device;
@@ -229,13 +239,12 @@ export interface NewDevice {
   readonly key: Base64Url;
   /** That this browser holds the private one. */
   readonly proof: Base64Url;
-  /** Keeps it, once the Core has given it an id. */
+  /** Keeps it with the id the Core gave it. */
   readonly keep: (id: Id) => Promise<void>;
 }
 
 /**
- * Makes the key pair of this browser for the pairing `context`. No page of this version pairs one: those of
- * Stories 8.4, 9.1 and 9.7 do.
+ * Makes the key pair of this browser for the pairing `context`.
  */
 export async function newDevice(context: Uint8Array): Promise<NewDevice> {
   // The private half cannot be taken out, whoever asks. The public one always can.

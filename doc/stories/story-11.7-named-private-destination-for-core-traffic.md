@@ -96,4 +96,4 @@ So that a push server, backup target or audit sink on the household's network wo
 | AC4 | **Pass** | `a_named_private_destination_is_no_way_for_others_and_the_core_is_told`, `a_name_with_an_internal_address_is_refused` |
 | AC5 | **Pass** | `a_named_private_destination_is_no_way_for_others_and_the_core_is_told`, `a_name_that_rebinds_reaches_nothing_internal` |
 
-Beside the criteria: a removal (`a_private_destination_is_taken_back_with_a_step_up`), the bound of the list (`there_are_so_many_private_destinations`), who the instance admin is (`the_first_passkey_makes_the_instance_admin`, `the_first_instance_admin_stays`), one range for each destination (`a_private_destination_has_one_range`).
+Beside the criteria: a removal (`a_private_destination_is_taken_back_with_a_step_up`), the bound of the list (`there_are_so_many_private_destinations`), who the instance admin is (`the_first_passkey_makes_the_instance_admin`, `the_instance_has_one_administrator`), one range for each destination (`a_private_destination_has_one_range`).

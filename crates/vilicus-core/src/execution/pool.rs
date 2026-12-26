@@ -94,6 +94,14 @@ impl BlockingPool {
         }
     }
 
+    /// One of a single permit, on a runtime that lasts as long as the tests.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+            std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("a runtime"));
+        Self::new(RUNTIME.handle().clone(), NonZeroUsize::MIN, Threads::new())
+    }
+
     /// How many jobs run at once at most.
     pub fn size(&self) -> NonZeroUsize {
         self.size

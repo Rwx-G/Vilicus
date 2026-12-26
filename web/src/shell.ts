@@ -19,11 +19,14 @@ import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { proofView, sessionView, signedOut, signInView } from "./session.ts";
-import { named, otherName, setupView } from "./setup.ts";
+import { otherDestination, proofView, sessionView, signedOut, signInView } from "./session.ts";
+import { administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
+import "./setup-destination.ts";
 import "./setup-name.ts";
+import "./setup-secret.ts";
 import { text } from "./text.ts";
 
 /** What the button says for each thing a member can do. */
@@ -82,6 +85,9 @@ class Shell extends Component {
       main a {
         color: var(--accent-text);
       }
+      .number {
+        font: 600 2.5rem / 1.3 ui-monospace, monospace;
+      }
       a:focus-visible {
         outline: 0.1875rem solid var(--focus);
         outline-offset: 0.1875rem;
@@ -103,6 +109,8 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
+  /** Root did not confirm yet that the administrator is the operator. */
+  private isUnconfirmed = false;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
@@ -199,9 +207,15 @@ class Shell extends Component {
    * has a time that a request of the page itself must not prolong.
    */
   private async viewNow(isByItself: boolean): Promise<InstanceView> {
-    const view = viewOf(await read(routes.instance, isInstanceState));
+    const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
+    const view = viewOf(instance);
     if (view === notSetUp) {
-      return setupView(await read(routes.setup, isSetupState));
+      const setup = setupView(await read(routes.setup, isSetupState));
+      const isSilent = instance.kind === "answered" && instance.answer.is_proxy_silent === true;
+      return isSilent ? { ...setup, advice: "setup.proxy_silent" } : setup;
     }
     return view ?? sessionView(await (isByItself ? this.readSessionAgain() : read(routes.session, isSessionState)));
   }
@@ -247,7 +261,10 @@ class Shell extends Component {
     this.focusTitle();
   }
 
-  private readonly signIn = (): Promise<void> => this.runSigning(async () => signInView(await signIn()));
+  private readonly signIn = (): Promise<void> => {
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
+    return this.runSigning(async () => viewOfIt(await signIn()));
+  };
 
   private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
 
@@ -268,6 +285,10 @@ class Shell extends Component {
     const { chosen } = this.instance;
     return this.showSetup(async () => (chosen ? named(chosen.name) : this.instance));
   };
+
+  private readonly administratorIsMade = (): Promise<void> => this.showSetup(async () => administratorMade);
+
+  private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
 
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
     this.signings += 1;
@@ -316,7 +337,7 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
-    followChanges(this.isConnected && this.instance.offer === "sign_out");
+    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
     const title = this.page === "home" ? this.instance.title : "page.not_found";
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
@@ -341,11 +362,13 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
+        ${number === undefined ? nothing : html`<p class="number">${text("setup.number.words", { number })}</p>`}
+        ${advice === undefined ? nothing : html`<p>${text(advice)}</p>`}
         ${proofMinutes === undefined
           ? nothing
           : html`<p class="quiet">${proofMinutes % 60 === 0
@@ -377,6 +400,29 @@ class Shell extends Component {
         ></vilicus-setup-check>`;
       case "setup_moved":
         return this.moved(host ?? "");
+      case "setup_admin":
+        return html`<vilicus-setup-admin @made=${this.administratorIsMade}></vilicus-setup-admin>`;
+      case "setup_made":
+        return this.made();
+      case "setup_server":
+        return this.atServer();
+      case "setup_secret":
+        return html`<vilicus-setup-secret @kept=${this.tryAgain}></vilicus-setup-secret>`;
+      case "setup_destination":
+        return html`
+          <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
+      case "change_destination":
+        return html`
+          <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
+        `;
+      case "finished":
+        return html`
+          <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       default:
         return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
@@ -391,6 +437,26 @@ class Shell extends Component {
       </ol>
       <p>${text("setup.moved.devices")}</p>
       <p class="quiet">${text("setup.moved.lost")} <code>${text("setup.command.restart")}</code></p>
+    `;
+  }
+
+  /** What the operator does on the host before anything else, and here. */
+  private made(): TemplateResult {
+    return html`
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
+        <li>${text("setup.made.sign_in")}</li>
+      </ol>
+    `;
+  }
+
+  /** The step that is done at the server, while this page waits. */
+  private atServer(): TemplateResult {
+    return html`
+      ${this.instance.number === undefined
+        ? html`<p>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></p>`
+        : html`<p>${text("setup.number.not_asked")}</p>`}
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }
 

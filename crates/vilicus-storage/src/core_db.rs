@@ -5,8 +5,8 @@
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
 //! acknowledged, the id of the log that has the others, what the last check of its chain found, which
 //! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
-//! it, whether its bootstrap ended, the passkeys and the device keys of its members, and where the notifications of each
-//! recipient are pushed.
+//! it, whether its bootstrap ended, who administers it, the passkeys and the device keys of its members, and where the
+//! notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -66,11 +66,11 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// hidden (D173). An older passkey has an older signature counter, and may be one that was removed since; it is bound
 /// to the name of the instance (D183), and an older choice of the setup would have the setup listener open again
 /// (D186). Without the row that says that the bootstrap ended, whoever comes first could make themselves the
-/// administrator (D185). An older device key may be one that was removed since (D184).
-/// An older destination would have the alerts pushed where nobody reads them any more (D188). With an older private
-/// destination the Core would reach a host of the household that was taken back since, and with another instance admin
-/// somebody else would name one (D189). An older remote audit sink would have the places of the log sent to somebody who
-/// was given up, and the one that is meant left without them (D192).
+/// administrator (D185), as without the row of who that is it would be nobody (D190). An older device key may be one that
+/// was removed since (D184). An older destination would have the alerts pushed where nobody reads them any more (D188).
+/// With an older private destination the Core would reach a host of the household that was taken back since (D189). An
+/// older remote audit sink would have the places of the log sent to somebody who was given up, and the one that is meant
+/// left without them (D192).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -88,10 +88,10 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("instance", "SELECT * FROM instance"),
     ("setup_choice", "SELECT * FROM setup_choice"),
     ("bootstrap", "SELECT * FROM bootstrap"),
+    ("administrator", "SELECT * FROM administrator"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
-    ("instance_admin", "SELECT * FROM instance_admin"),
     ("private_destinations", "SELECT * FROM private_destinations"),
     ("audit_sink", "SELECT * FROM audit_sink"),
     (
@@ -231,6 +231,16 @@ const SCHEMA: &str = "
         id INTEGER PRIMARY KEY CHECK (id = 1),
         ended_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE administrator (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        member BLOB NOT NULL CHECK (length(member) = 16),
+        made_at INTEGER NOT NULL,
+        recovery_code BLOB,
+        recovery_code_at INTEGER CHECK ((recovery_code IS NULL) = (recovery_code_at IS NULL)),
+        destination_at INTEGER,
+        backup_key BLOB,
+        backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL))
+    ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
         member BLOB NOT NULL CHECK (length(member) = 16),
@@ -240,7 +250,8 @@ const SCHEMA: &str = "
         sign_count INTEGER NOT NULL CHECK (sign_count BETWEEN 0 AND 4294967295),
         backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
         backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
-        registered_at INTEGER NOT NULL
+        registered_at INTEGER NOT NULL,
+        signed_in_at INTEGER
     ) STRICT;
     CREATE TABLE devices (
         seq INTEGER PRIMARY KEY,
@@ -260,10 +271,6 @@ const SCHEMA: &str = "
         language TEXT NOT NULL,
         confirmed_at INTEGER NOT NULL,
         failing_since INTEGER
-    ) STRICT;
-    CREATE TABLE instance_admin (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        account BLOB NOT NULL CHECK (length(account) = 16)
     ) STRICT;
     CREATE TABLE private_destinations (
         seq INTEGER PRIMARY KEY,
@@ -561,6 +568,23 @@ pub struct PasskeyRow {
     pub backed_up: bool,
     /// When it was registered, on the wall clock.
     pub registered_at: UtcMillis,
+    /// When it last opened a session, on the wall clock; `None` until it did.
+    pub signed_in_at: Option<UtcMillis>,
+}
+
+/// Who administers the instance (Story 8.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdministratorRow {
+    /// Their id, which their passkeys and their devices have. They are no member of the household by it.
+    pub member: Id,
+    /// When their first passkey was stored, on the wall clock.
+    pub made_at: UtcMillis,
+    /// The hash of the admin recovery code, as `vilicus-crypto` writes it, and when its code was made.
+    pub recovery_code: Option<(Vec<u8>, UtcMillis)>,
+    /// When their out-of-browser destination was confirmed.
+    pub destination_at: Option<UtcMillis>,
+    /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
+    pub backup_key: Option<(Vec<u8>, UtcMillis)>,
 }
 
 /// A device of a member, by its public key, as the Core stores it (D35).
@@ -1119,6 +1143,29 @@ fn passkey_of(row: &Row<'_>) -> Result<PasskeyRow> {
         backup_eligible: row.get(5)?,
         backed_up: row.get(6)?,
         registered_at: instant(row.get(7)?, column("registered_at"))?,
+        signed_in_at: row
+            .get::<_, Option<i64>>(8)?
+            .map(|at| instant(at, column("signed_in_at")))
+            .transpose()?,
+    })
+}
+
+fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
+    let column = |column| malformed("administrator", column);
+    let at = |index, name| {
+        let at: Option<i64> = row.get(index)?;
+        at.map(|at| instant(at, column(name))).transpose()
+    };
+    let made = |index, name| {
+        let made: Option<Vec<u8>> = row.get(index)?;
+        Ok::<_, Error>(made.zip(at(index + 1, name)?))
+    };
+    Ok(AdministratorRow {
+        member: id_of(row.get(0)?, || column("member"))?,
+        made_at: instant(row.get(1)?, column("made_at"))?,
+        recovery_code: made(2, "recovery_code_at")?,
+        destination_at: at(4, "destination_at")?,
+        backup_key: made(5, "backup_key_at")?,
     })
 }
 
@@ -1201,6 +1248,19 @@ fn audit_sink_of(row: &Row<'_>) -> Result<AuditSinkRow> {
         failing_since: at(6, "failing_since")?,
         is_told: row.get(7)?,
     })
+}
+
+impl AdministratorRow {
+    /// The administrator `member`, who made themselves that at `made_at` and has done nothing else yet.
+    pub const fn new(member: Id, made_at: UtcMillis) -> Self {
+        Self {
+            member,
+            made_at,
+            recovery_code: None,
+            destination_at: None,
+            backup_key: None,
+        }
+    }
 }
 
 /// The tables of `core.db` inside one transaction.
@@ -1333,7 +1393,7 @@ impl CoreTables<'_> {
     pub fn passkeys(&self) -> Result<Vec<PasskeyRow>> {
         self.rows(
             "SELECT member, user_handle, credential_id, public_key, sign_count, backup_eligible, backed_up, \
-             registered_at FROM passkeys ORDER BY seq",
+             registered_at, signed_in_at FROM passkeys ORDER BY seq",
             [],
             passkey_of,
         )
@@ -1347,7 +1407,7 @@ impl CoreTables<'_> {
         }
         self.change_one(
             "INSERT INTO passkeys (member, user_handle, credential_id, public_key, sign_count, backup_eligible, \
-             backed_up, registered_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             backed_up, registered_at, signed_in_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 passkey.member.to_bytes(),
                 passkey.user_handle,
@@ -1357,6 +1417,65 @@ impl CoreTables<'_> {
                 passkey.backup_eligible,
                 passkey.backed_up,
                 passkey.registered_at.as_millis(),
+                passkey.signed_in_at.map(UtcMillis::as_millis),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Stores that the passkey of that credential id opened a session at `at`; fails when none has it.
+    pub fn passkey_signed_in(&self, credential_id: &[u8], at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE passkeys SET signed_in_at = ?2 WHERE credential_id = ?1",
+            rusqlite::params![credential_id, at.as_millis()],
+        )
+    }
+
+    /// Who administers the instance, once somebody does.
+    pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
+        let rows = self.rows(
+            "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at \
+             FROM administrator",
+            [],
+            administrator_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores the hash of a recovery code of the administrator, made at `at`, in the place of the one before.
+    pub fn set_recovery_code(&self, hash: &[u8], at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2",
+            rusqlite::params![hash, at.as_millis()],
+        )
+    }
+
+    /// Stores that the out-of-browser destination of the administrator was confirmed at `at`.
+    pub fn set_destination_confirmed(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET destination_at = ?1",
+            rusqlite::params![at.as_millis()],
+        )
+    }
+
+    /// Stores the public key backups are made for, whose secret was made at `at`.
+    pub fn set_backup_key(&self, public_key: &[u8], at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET backup_key = ?1, backup_key_at = ?2",
+            rusqlite::params![public_key, at.as_millis()],
+        )
+    }
+
+    /// Stores who administers the instance, with nothing else of them; false when somebody does already.
+    pub fn insert_administrator(&self, administrator: &AdministratorRow) -> Result<bool> {
+        if self.administrator()?.is_some() {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO administrator (id, member, made_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![
+                administrator.member.to_bytes(),
+                administrator.made_at.as_millis()
             ],
         )?;
         Ok(true)
@@ -1461,22 +1580,7 @@ impl CoreTables<'_> {
 
     /// The account of the instance admin, once there is one.
     pub fn instance_admin(&self) -> Result<Option<Id>> {
-        let rows = self.rows("SELECT account FROM instance_admin", [], |row| {
-            id_of(row.get(0)?, || malformed("instance_admin", "account"))
-        })?;
-        Ok(rows.into_iter().next())
-    }
-
-    /// Makes `account` that of the instance admin; false when there is one already, which stays.
-    pub fn set_instance_admin(&self, account: Id) -> Result<bool> {
-        if self.instance_admin()?.is_some() {
-            return Ok(false);
-        }
-        self.change_one(
-            "INSERT INTO instance_admin (id, account) VALUES (1, ?1)",
-            [account.to_bytes()],
-        )?;
-        Ok(true)
+        Ok(self.administrator()?.map(|admin| admin.member))
     }
 
     /// Every private destination, in the order they were named.

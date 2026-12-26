@@ -251,6 +251,7 @@ fn access_of(execution: &Execution) -> Access {
         execution.trail().clone(),
         Arc::clone(execution.alerts()),
         clocks,
+        execution.pool().clone(),
     )
 }
 
@@ -368,7 +369,33 @@ pub fn run_with_access<F: Future<Output = ()>>(
     cgroups: Arc<dyn UnitCgroups>,
     work: impl FnOnce(Access) -> F + Send + 'static,
 ) -> Result<(), StartError> {
-    let (given, access) = mpsc::channel();
+    run_with_gateway(handlers, paths, audit, cgroups, true, |host| {
+        work(host.access().clone())
+    })
+}
+
+/// The same, of an instance that has its name and no administrator yet. `work` is what root does at the host.
+#[cfg(feature = "testing")]
+pub fn run_with_setup<F: Future<Output = ()>>(
+    handlers: Handlers,
+    paths: CorePaths,
+    audit: PathBuf,
+    cgroups: Arc<dyn UnitCgroups>,
+    work: impl FnOnce(crate::testing::Host) -> F + Send + 'static,
+) -> Result<(), StartError> {
+    run_with_gateway(handlers, paths, audit, cgroups, false, work)
+}
+
+#[cfg(feature = "testing")]
+fn run_with_gateway<F: Future<Output = ()>>(
+    handlers: Handlers,
+    paths: CorePaths,
+    audit: PathBuf,
+    cgroups: Arc<dyn UnitCgroups>,
+    is_set_up: bool,
+    work: impl FnOnce(crate::testing::Host) -> F + Send + 'static,
+) -> Result<(), StartError> {
+    let (given, taken) = mpsc::channel();
     let mut work = Some(work);
     serve(
         handlers,
@@ -376,20 +403,34 @@ pub fn run_with_access<F: Future<Output = ()>>(
         Some(audit),
         vilicus_storage::initialise,
         move |sockets, execution, names| {
-            let _ = given.send((names.access.clone(), names.bootstrap.clone()));
-            names.bootstrap.skip();
+            let service = AdminService::new(
+                execution.core_db_opening(),
+                execution.trail().clone(),
+                names.clone(),
+            );
+            let phone = crate::testing::PushServer::default();
+            let stage = Stage::of(execution, phone.clone(), Stop::default());
+            names.access.destinations().are_of(&Arc::new(stage));
+            let host = crate::testing::Host::new(service, names.access.clone(), phone);
+            let _ = given.send((host, names.bootstrap.clone()));
+            if is_set_up {
+                names.bootstrap.skip();
+            }
             names.setup.certificate_installed();
             let (trail, alerts) = (execution.trail(), execution.alerts());
             listen_gateway(sockets, cgroups, names, trail, alerts);
         },
         move |_, _, _| {
-            if let (Some(work), Ok((access, bootstrap))) = (work.take(), access.try_recv()) {
+            if let (Some(work), Ok((host, bootstrap))) = (work.take(), taken.try_recv()) {
                 let runtime = Handle::current();
                 std::thread::spawn(move || {
                     runtime.block_on(async move {
+                        if !is_set_up {
+                            return work(host).await;
+                        }
                         // A passkey of a member comes after that of the first administrator.
                         match bootstrap.end_in_core_db().await {
-                            Ok(()) => work(access).await,
+                            Ok(()) => work(host).await,
                             Err(error) => {
                                 log::line(format_args!("the setup did not end: {error}"));
                             }

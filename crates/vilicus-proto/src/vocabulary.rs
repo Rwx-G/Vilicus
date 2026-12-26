@@ -8,7 +8,7 @@
 
 use vilicus_types::{
     ActionName, AuditFlaw, CallId, CertificateSource, ClientError, DataType, DeadlineKind,
-    ErrorCode, ExceptionClass, Id, InstanceName, MessageKey, ModuleName, OperatorSetting,
+    ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName, OperatorSetting,
     Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
 };
 
@@ -122,6 +122,7 @@ closed_sets!(
     SuspensionCause,
     AuditFlaw,
     CertificateSource,
+    Language,
 );
 
 /// Maps a dotted name type of `vilicus-types` as its text, checked by its `parse`.

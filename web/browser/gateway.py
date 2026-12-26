@@ -5,7 +5,9 @@ One listener is that of browsers, with a certificate of a CA made here for the r
 There is no Core, unless a vilicus-testbed is given. Its Core then has members with passkeys (Story 7.6), or, with a
 JSON file of contents, external content (Story 7.5), and there are the listeners of its origin too.
 Usage: gateway.py <path of vilicus> <name of the instance> <directory for the certificates>
-[<path of vilicus-testbed> [<JSON file of the contents>]]
+[<path of vilicus-testbed> [setup | <JSON file of the contents>]]
+
+With `setup`, the instance of the Core has its name and no administrator yet (Story 8.4).
 """
 
 from __future__ import annotations
@@ -75,7 +77,7 @@ def files_of_core(testbed: str) -> Path:
     return data
 
 
-def core_with_members(testbed: str, name: str) -> None:
+def core_with_members(testbed: str, name: str, how: str = "--access") -> None:
     """The Core of `testbed`, which serves this process as systemd would have it: the unit is the cgroup this one is
     listed in, on a file system the container has in the place of that of the kernel."""
     group = Path("/sys/fs/cgroup") / UNIT
@@ -86,7 +88,7 @@ def core_with_members(testbed: str, name: str) -> None:
     Path("/run/vilicus/core").mkdir(mode=0o700)
     # Systemd mounts the directory of the unit there.
     CORE_SOCKET.symlink_to(own / "core.sock")
-    running = subprocess.Popen([testbed, "core", "--access", str(files_of_core(testbed)), name])
+    running = subprocess.Popen([testbed, "core", how, str(files_of_core(testbed)), name])
     # It serves the tests once the instance has its name. A Gateway that asks before answers for no name yet.
     while not ((own / "core.sock").exists() and is_served(CORE_PORT)):
         if running.poll() is not None:
@@ -123,6 +125,8 @@ def main() -> None:
     match with_core:
         case [testbed]:
             core_with_members(testbed, name)
+        case [testbed, "setup"]:
+            core_with_members(testbed, name, "--setup")
         case [testbed, contents]:
             core_with_contents(testbed, contents, name, Path(tls))
             listeners += CONTENT_LISTENERS

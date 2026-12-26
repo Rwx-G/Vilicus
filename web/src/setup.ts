@@ -1,6 +1,8 @@
-import type { SetupMark, SetupState } from "./api/client-api.generated.ts";
+import type { SessionState, SetupMark, SetupState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import { type InstanceView, notSetUp, unavailable } from "./instance.ts";
+import type { NoAssertion } from "./passkey.ts";
+import { signInView } from "./session.ts";
 import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
 
 const codeNeeded: InstanceView = {
@@ -20,11 +22,22 @@ const nameNeeded: InstanceView = {
 /** The operator wants another name than the one they chose. What they type does not go when the page is seen again. */
 export const otherName: InstanceView = { ...nameNeeded, again: "never" };
 
-/** The first administrator is Story 8.4's. */
-const setupOpen: InstanceView = {
-  title: "setup.open",
-  explanation: "setup.open.explanation",
+const adminNeeded: InstanceView = {
+  title: "setup.admin_needed",
+  explanation: "setup.admin_needed.explanation",
   again: "when_seen",
+  offer: "setup_admin",
+};
+
+/**
+ * The instance has its administrator, whom this browser may be. The sign-in shows it, once the host says when, and in a
+ * page that the Gateway sent since it was started again: this one offers none.
+ */
+export const administratorMade: InstanceView = {
+  title: "setup.admin_made",
+  explanation: "setup.admin_made.explanation",
+  again: "never",
+  offer: "setup_made",
 };
 
 /**
@@ -33,6 +46,18 @@ const setupOpen: InstanceView = {
  */
 export function isAtName(): boolean {
   return location.port === "";
+}
+
+/**
+ * What came of a sign-in while root did not confirm yet who the administrator is: nobody but the operator has a passkey
+ * here then, so one that is not accepted is no passkey they chose wrong.
+ */
+export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+  const isAnothers =
+    outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
+  return isAnothers
+    ? { title: "setup.made.refused", explanation: "setup.made.refused.explanation", again: "never" }
+    : signInView(outcome);
 }
 
 /** How far the setup is for this browser. The Gateway has it where the instance is set up alone. */
@@ -56,7 +81,7 @@ export function setupView(outcome: Outcome<SetupState>): InstanceView {
         chosen: answer.value,
       };
     case "named":
-      return isAtName() ? setupOpen : named(answer.value.name);
+      return isAtName() ? adminNeeded : named(answer.value.name);
   }
 }
 
@@ -115,6 +140,48 @@ export function nameErrorKey(outcome: Failure): TextKey {
 export function mayHaveOpened(outcome: Failure): boolean {
   const isUsed = outcome.kind === "refused" && outcome.error.code === "setup.code_used";
   return isUsed || isInDoubt(outcome);
+}
+
+/** Why the first administrator was not made. */
+export type AdministratorFailure = Failure | NoAssertion;
+
+/** What the administrator is told when a step of the secret was refused. */
+export const secretErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/** So many that a random byte gives each as often, and none that is read as another. */
+const SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
+const GROUPS = 5;
+const GROUP = 5;
+
+/** A topic that nobody guesses: whoever knows it reads the alerts. It is typed on a phone, so it is in groups. */
+export function newTopic(): string {
+  const groups = Array.from({ length: GROUPS }, () => {
+    const random = crypto.getRandomValues(new Uint8Array(GROUP));
+    return Array.from(random, (byte) => {
+      const place = byte % SYMBOLS.length;
+      return SYMBOLS.slice(place, place + 1);
+    }).join("");
+  });
+  return groups.join("-");
+}
+
+/** What the administrator is told when nothing goes to where they want to be alerted. */
+export const alertsErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/** What the operator is told of it. */
+export function administratorErrorKey(failure: AdministratorFailure): TextKey {
+  switch (failure.kind) {
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    case "unsigned":
+      return failure.why === "no_storage" ? "setup.admin.no_storage" : unsignedTextKey(failure);
+    default:
+      return isInDoubt(failure) ? "setup.admin.in_doubt" : refusedKey(failure);
+  }
 }
 
 /** What the person is told of a code that did not open the setup. */

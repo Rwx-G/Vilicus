@@ -23,6 +23,8 @@ fn runtime() -> Runtime {
 
 const INSTANCE: GatewayReply = GatewayReply::Instance(InstanceState {
     bootstrap_complete: false,
+    is_proxy_silent: None,
+    is_unconfirmed: None,
 });
 
 /// What the client API asks.
@@ -346,6 +348,9 @@ fn the_question_about_the_streams_has_its_places() {
         drop(of_clients);
         let _of_changes = hold(&core.peer.of_changes, CHANGES_AT_ONCE);
         assert!(core.ask(None, LOOK).await.is_ok());
+        // Nor has a step of the setup one of these.
+        let of_setup = Ask::read(GatewayRequest::Setup(None));
+        assert!(core.ask(None, of_setup).await.is_ok());
         let error = core.ask(None, question()).await.expect_err("no place");
         assert!(matches!(error, AskError::NotSent(_)), "{error}");
     });
@@ -401,6 +406,7 @@ fn no_request_gets_the_answer_of_another() {
         Some(Ok(GatewayReply::Session(SessionState {
             member: member(number),
             proof_minutes: 15,
+            setup: None,
         })))
     });
     let hasty = Core::at(fake.socket.clone(), Duration::from_millis(5)).peer;

@@ -14,6 +14,8 @@ mod audit_loss;
 mod audit_sink;
 mod bootstrap;
 mod clock;
+mod date;
+mod finish;
 pub(crate) mod host;
 mod instance;
 mod program;
@@ -95,6 +97,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     bootstrap::STATUS,
     bootstrap::TOKEN,
     bootstrap::RESTART,
+    finish::FINISH,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     audit::VERIFY,

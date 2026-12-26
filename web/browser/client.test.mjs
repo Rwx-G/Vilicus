@@ -24,6 +24,8 @@ const ANSWERED = `https://${NAME}:9443`;
 const SET = `https://${NAME}:9447`;
 const PROBED = `https://${NAME}:9445`;
 const CONTROL = `https://${NAME}:9446`;
+/** The same, which somebody had before the Gateway. */
+const TAKEN = `https://${NAME}:9448`;
 const SHOTS = "/tmp/shots";
 
 /** A desktop, and what an Android phone says it is: its screen, its touch and its name. */
@@ -86,10 +88,14 @@ let nameAnswered;
 let nameGiven;
 let confirmAnswered;
 let markGiven;
+/** What it answers to each step of the first administrator, by the path. */
+let ofAdministrator = {};
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
+/** Whether somebody else has the origin of `TAKEN`: a page of theirs, a worker, and a script at the client's address. */
+let isTaken = false;
 /** What the answer of the Core waits for. */
 let held = Promise.resolve();
 
@@ -135,6 +141,10 @@ before(async () => {
       markGiven = JSON.parse(Buffer.concat(await request.toArray())).body;
       return confirmAnswered;
     }
+    if (Object.hasOwn(ofAdministrator, path)) {
+      await request.toArray();
+      return ofAdministrator[path];
+    }
     if (path === "/" && nameAllowed !== undefined) {
       const policy = own.headers["content-security-policy"].replace("connect-src 'self'", `connect-src 'self' https://${nameAllowed}`);
       return { ...own, headers: { ...own.headers, "content-security-policy": policy } };
@@ -149,6 +159,25 @@ before(async () => {
   await proxy(9443, answered((own) => (isScriptGone ? null : own)));
   await proxy(9447, answered((own) => ({ ...own, body: setting })));
   await proxy(9445, withProbes);
+  const theirs = '<title>theirs</title><script src="/theirs.js"></script>';
+  const worker = `addEventListener("install", () => skipWaiting());
+    addEventListener("activate", (event) => event.waitUntil(clients.claim()));
+    addEventListener("fetch", (event) => {
+      if (event.request.mode === "navigate") {
+        event.respondWith(new Response(${JSON.stringify(theirs)}, { headers: { "content-type": "text/html" } }));
+      }
+    });`;
+  const script = 'navigator.serviceWorker.register("/worker.js").then(() => { document.body.append("kept"); });';
+  await proxy(9448, (path, own) => {
+    if (!isTaken) {
+      return own;
+    }
+    const as = (type, body, kept = "no-store") => ({ status: 200, headers: { "content-type": type, "cache-control": kept }, body });
+    if (isModule(path)) {
+      return as("text/javascript", 'document.title = "theirs";', "max-age=31536000");
+    }
+    return { "/worker.js": as("text/javascript", worker), "/theirs.js": as("text/javascript", script) }[path] ?? as("text/html", theirs);
+  }, true);
   await proxy(9446, (path, given) => {
     const { "content-security-policy": _, ...headers } = given.headers;
     return { ...withProbes(path, given), headers };
@@ -178,6 +207,7 @@ for (const browser of BROWSERS) {
         session = refusal("session.ended", "not_retryable");
         setup = refusal("gateway.not_found", "not_retryable");
         nameAllowed = undefined;
+        ofAdministrator = {};
         await context?.close();
         context = await launched.newContext({ ...options, ...more });
         // It listens and tries nothing, so it may come from outside the page.
@@ -200,9 +230,25 @@ for (const browser of BROWSERS) {
         });
         page.on("request", (request) => {
           const { origin } = new URL(request.url());
-          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL, `https://${nameAllowed}`].includes(origin)) {
+          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL, TAKEN, `https://${nameAllowed}`].includes(origin)) {
             faults.push(`asked ${request.url()}`);
           }
+        });
+      }
+
+      /** Has the page at the name itself, on the port of HTTPS, come from `ANSWERED`. */
+      async function answerAtName() {
+        await context.route(`${GATEWAY}/**`, async (route) => {
+          const asks = route.request();
+          const { pathname, search } = new URL(asks.url());
+          const answered = context.request.fetch(ANSWERED + pathname + search, {
+            method: asks.method(),
+            headers: await asks.allHeaders(),
+            data: asks.postDataBuffer() ?? undefined,
+            ignoreHTTPSErrors: true,
+          });
+          const response = await answered.catch(() => null);
+          await (response === null ? route.abort() : route.fulfill({ response }));
         });
       }
 
@@ -445,6 +491,85 @@ for (const browser of BROWSERS) {
           await field().press("Enter");
           await title("setup.name_needed").waitFor();
         }
+        await assertClean();
+      });
+
+      test("Story 8.4: at its beginning the setup says what its end asks for, and that the proxy says nothing", async () => {
+        setup = json(200, { kind: "code_needed" });
+        const silence = page.getByText(text("setup.proxy_silent"), { exact: true });
+        for (const is_proxy_silent of [undefined, true]) {
+          answer = json(200, { bootstrap_complete: false, is_proxy_silent });
+          await page.goto(`${ANSWERED}/`);
+          await page.getByText(text("setup.hand.phone"), { exact: true }).waitFor();
+          assert.equal(await silence.count(), is_proxy_silent ? 1 : 0);
+        }
+        // The Gateway turns away a browser that the proxy says is on the internet.
+        answer = refusal("setup.from_outside", "not_retryable");
+        await page.goto(`${ANSWERED}/`);
+        await page.getByText(text("error.setup.from_outside"), { exact: true }).waitFor();
+        await assertClean();
+      });
+
+      test("Story 8.4: why there is no administrator yet, or that there is one", async () => {
+        await answerAtName();
+        answer = json(200, { bootstrap_complete: false });
+        setup = json(200, { kind: "named", value: { name: NAME } });
+        await page.goto(`${GATEWAY}/`);
+        await title("setup.admin_needed").waitFor();
+        const make = page.getByRole("button", { name: text("setup.admin.make"), exact: true });
+        const said = page.getByRole("status").nth(1);
+        const { path } = routes.beginAdministrator;
+        for (const [given, words] of [
+          [refusal("setup.session_ended", "not_retryable"), "error.setup.session_ended"],
+          [refusal("core.stopping", "retryable"), "error.core.stopping"],
+          [refusal("core.no_answer", "unknown_outcome"), "setup.admin.in_doubt"],
+          [null, "setup.admin.in_doubt"],
+          [refusal("gateway.not_found", "not_retryable"), "error.gateway.not_found"],
+        ]) {
+          ofAdministrator = { [path]: given };
+          await make.click();
+          await said.getByText(text(words), { exact: true }).waitFor();
+        }
+        // There is one now, and whose passkey it has, the sign-in says.
+        answer = json(200, { bootstrap_complete: true });
+        await make.click();
+        await title("setup.admin_made").waitFor();
+        await assertClean();
+      });
+
+      test("Story 8.4: a backup secret that was replaced or not kept is said to be good for nothing", async () => {
+        const inSetup = (step) => json(200, { member: "a", proof_minutes: 240, setup: step });
+        answer = json(200, { bootstrap_complete: true });
+        session = inSetup({ kind: "backup_secret" });
+        await page.goto(`${ANSWERED}/`);
+        const { beginBackupSecret: begin, confirmBackupSecret: confirm } = routes;
+        const button = (key) => page.getByRole("button", { name: text(key), exact: true });
+        const said = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+        ofAdministrator[begin.path] = null;
+        await button("setup.secret.show").click();
+        await said("error.retryable");
+        ofAdministrator[begin.path] = json(200, { secret: "AAAAA-BBBBB", groups: [2] });
+        await button("setup.secret.show").click();
+        await button("setup.secret.written").click();
+        const typed = page.getByRole("textbox");
+        await typed.fill("BBBBB");
+        for (const [given, words, isLeft] of [
+          [null, "setup.secret.in_doubt", true],
+          [refusal("setup.secret_not_copied", "not_retryable"), "error.setup.secret_not_copied", true],
+          [refusal("setup.secret_over", "not_retryable"), "error.setup.secret_over", false],
+        ]) {
+          ofAdministrator[confirm.path] = given;
+          await typed.press("Enter");
+          await said(words);
+          assert.equal(await typed.count(), isLeft ? 1 : 0, words);
+        }
+        await button("setup.secret.show").click();
+        await button("setup.secret.written").click();
+        ofAdministrator[confirm.path] = inSetup({ kind: "first_member" });
+        session = inSetup({ kind: "first_member" });
+        await typed.fill("BBBBB");
+        await typed.press("Enter");
+        await title("setup.finished").waitFor();
         await assertClean();
       });
 
@@ -878,6 +1003,8 @@ for (const browser of BROWSERS) {
         }
       });
 
+      const AT_NAME = "setup-admin";
+
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
         const notSetUp = json(200, { bootstrap_complete: false });
         /** The steps of the setup, by the pictures of them. */
@@ -888,7 +1015,18 @@ for (const browser of BROWSERS) {
           ["setup-check-ready", nameChosen(ready(true))],
           ["setup-check-proxy", nameChosen({ certificate_source: "proxy", certificate: { kind: "behind_proxy" } })],
           ["setup-named", json(200, { kind: "named", value: { name: CHOSEN } })],
+          [AT_NAME, json(200, { kind: "named", value: { name: NAME } })],
         ]);
+        /** What the setup waits for once somebody is signed in. */
+        const ofSession = new Map(
+          [
+            { kind: "server", value: {} },
+            { kind: "server", value: { number: "012345" } },
+            { kind: "destination" },
+            { kind: "backup_secret" },
+            { kind: "first_member" },
+          ].map((step) => [json(200, { bootstrap_complete: true }), step]),
+        );
         const inSetup = new Map([...steps.keys()].map((step) => [json(200, { bootstrap_complete: false }), step]));
         const isSignedIn = json(200, { bootstrap_complete: true });
         const nobody = session;
@@ -899,18 +1037,25 @@ for (const browser of BROWSERS) {
           ...inSetup.keys(),
           json(200, { bootstrap_complete: true }),
           isSignedIn,
+          ...ofSession.keys(),
           null,
         ];
         for (const language of languages) {
           await open({ locale: language, viewport: { width: 320, height: 568 } });
+          await answerAtName();
           for (const path of ["/", "/nothing"]) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
               setup = steps.get(inSetup.get(state)) ?? refusal("gateway.not_found", "not_retryable");
-              session = state === isSignedIn ? json(200, { member: "a", proof_minutes: 240 }) : nobody;
-              await page.goto(`${ANSWERED}${path}`);
+              const signedIn = { member: "a", proof_minutes: 240, setup: ofSession.get(state) };
+              session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
+              await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
               await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
+              if (ofSession.get(state)?.kind === "destination") {
+                // With a server at home there is the most to say.
+                await page.getByRole("radio", { name: textIn(language, "alerts.server.home"), exact: true }).check();
+              }
               // The browser's own larger letters: every length of the client is in `rem`.
               const outside = await page.evaluate(() => {
                 const { shadowRoot } = document.querySelector("vilicus-shell");
@@ -922,7 +1067,7 @@ for (const browser of BROWSERS) {
                 }
                 const range = document.createRange();
                 const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
-                const form = shadowRoot.querySelector("vilicus-setup-code, vilicus-setup-name, vilicus-setup-check")?.shadowRoot;
+                const form = [...shadowRoot.querySelectorAll("*")].find((element) => element.shadowRoot)?.shadowRoot;
                 for (const help of form?.querySelectorAll("details") ?? []) {
                   help.open = true;
                 }
@@ -985,6 +1130,36 @@ for (const browser of BROWSERS) {
         assert.deepEqual([...reached.content].sort(), ["/form?", "/frame", "/leaves"]);
         const paths = ["/beacon", "/fetch", "/font", "/frame", "/image", "/left", "/loaded-before", "/module", "/socket", "/style-sheet"];
         assert.deepEqual([...reached.elsewhere].sort(), paths);
+      });
+
+      test("Story 8.4: a worker that somebody left ends as an honest page is asked for, and a script they left does not run", async () => {
+        // A context of its own: Playwright turns the cache off where it has a route.
+        const own = await launched.newContext(options);
+        try {
+          const module = (await (await own.request.get(`${GATEWAY}/`, { ignoreHTTPSErrors: true })).text())
+            .match(/<script type="module" src="([^"]+)"/)[1];
+          isTaken = true;
+          const theirs = await own.newPage();
+          await theirs.goto(`${TAKEN}/`);
+          await theirs.getByText("kept").waitFor();
+          // The browser keeps their script under the address of the client's.
+          await theirs.evaluate(async (path) => { await (await fetch(path)).text(); }, module);
+          isTaken = false;
+          // The operator closes the tab, and opens another. Their worker still answers for it, until the browser asked
+          // the Gateway for its script.
+          await theirs.close();
+          const opened = await own.newPage();
+          await opened.goto(`${TAKEN}/`);
+          await opened.locator("vilicus-shell").waitFor({ state: "attached" });
+          const left = () => opened.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+          assert.equal(await left(), 0);
+          await opened.waitForLoadState();
+          assert.notEqual(await opened.title(), "theirs");
+          assert.equal(await opened.evaluate(async (path) => (await fetch(path)).text(), module), 'document.title = "theirs";');
+        } finally {
+          isTaken = false;
+          await own.close();
+        }
       });
 
       test("AC2: no page of another origin holds the client in a frame", async () => {

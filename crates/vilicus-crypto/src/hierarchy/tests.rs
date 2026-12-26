@@ -501,6 +501,23 @@ fn a_new_credential_key_is_written_once_and_read_back() {
     }
 }
 
+/// D197: a key that is sealed again is the one that was opened, and no other is taken for it.
+#[test]
+fn a_credential_key_that_is_sealed_again_is_told_from_another() {
+    let read = |bytes: &[u8]| NewCredentialKey::from_opened_credential(&mut &bytes[..]);
+    let opened = read(&[0x42; 32]).expect("a key");
+    let mut other = [0x42; 32];
+    assert_eq!(opened.is_same_as(&read(&other).expect("a key")), Ok(true));
+    other[31] ^= 1;
+    assert_eq!(opened.is_same_as(&read(&other).expect("a key")), Ok(false));
+    let mut written = Vec::new();
+    opened.hand_to(&mut written).expect("written");
+    assert_eq!(written, [0x42; 32]);
+    for refused in [&[0x42; 31][..], &[0x42; 33], &[]] {
+        assert_eq!(read(refused).err(), Some(CryptoError::CredentialLength));
+    }
+}
+
 /// A pipe nobody reads any more is an error, not a key taken for sealed.
 #[test]
 fn a_new_credential_key_nobody_takes_is_an_error() {

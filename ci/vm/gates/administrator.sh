@@ -150,7 +150,7 @@ finishes() {
   local check=(answer "$browser_of check") ends='exited 0'
   local last=(expect "One thing is left" expect "Press Enter once" answer "$browser_of enter" expect "good from now on")
   if [ "${1:-}" = unchecked ]; then
-    check=(send '\n' expect "yes or no: " send 'no\n' expect "IS ALSO WHAT YOU SEE" expect "NO PAGE OF VILICUS" \
+    check=(send '\n' expect "in whatever words? Type yes or no: " send 'no\n' expect "IS ALSO WHAT YOU SEE" expect "NO PAGE OF VILICUS" \
       expect "type: nobody checked" expect ": " send 'nobody checked that this passkey is mine\n' \
       expect "The number, or Enter" answer "$browser_of number")
     last=(expect "good from now on")
@@ -178,6 +178,9 @@ root_runs "vilicus status" 0 status
 shows "sudo vilicus bootstrap finish"
 gets "the administrator signs in" 200 '"kind":"signed_in"' sign-in
 gets "and can do nothing before the server saw it" 404 not_found signed GET /api/v1/private-destinations
+shown=$(sudo python3 "$here/pty_driver.py" expect "Press Enter once" send 'no\n' \
+  expect "SOMEBODY IS SIGNED IN AS THE ADMINISTRATOR" $finish) || failed "a sign-in that is not the operator's: $shown"
+echo "ok: a sign-in that is not the operator's leads to the recovery alone"
 shown=$(sudo python3 "$here/pty_driver.py" expect "One thing is left" expect "Press Enter once" send '\n' \
   expect "can go on, in the browser" $finish) || failed "the last step: $shown"
 echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "the last step: it did not end well"

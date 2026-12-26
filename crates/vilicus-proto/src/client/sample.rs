@@ -168,6 +168,7 @@ pub fn new_passkey() -> NewPasskey {
         user_handle: ByteString(vec![4; 32]),
         algorithms: vec![PasskeyAlgorithm::Es256, PasskeyAlgorithm::Rs256],
         device: id(),
+        name: Some(new_member().name),
         timeout_seconds: 300,
     }
 }

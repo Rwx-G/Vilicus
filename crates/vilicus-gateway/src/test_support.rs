@@ -371,6 +371,7 @@ pub(crate) fn new_passkey() -> NewPasskey {
         user_handle: ByteString(vec![3; 32]),
         algorithms: vec![PasskeyAlgorithm::Es256],
         device: member(),
+        name: None,
         timeout_seconds: 300,
     }
 }

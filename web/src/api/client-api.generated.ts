@@ -368,6 +368,8 @@ export interface NewPasskey {
   readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
   /** The id this browser has as a device of whoever the passkey is of, once that is stored. */
   readonly device: Id;
+  /** What the new member is called, as it was confirmed. The administrator has no name. */
+  readonly name?: string;
   /** How long the browser may ask the person, in seconds. */
   readonly timeout_seconds: Uint16;
 }

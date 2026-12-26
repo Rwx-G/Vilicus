@@ -374,6 +374,8 @@ client_type! {
         algorithms: Vec<PasskeyAlgorithm>,
         /// The id this browser has as a device of whoever the passkey is of, once that is stored.
         device: Id,
+        /// What the new member is called, as it was confirmed. The administrator has no name.
+        name: Option<String>,
         /// How long the browser may ask the person, in seconds.
         timeout_seconds: u16,
     }

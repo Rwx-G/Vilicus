@@ -86,11 +86,12 @@ enum Stage {
     Confirmed { by: SessionHandle, begun: Duration },
     /// The browser makes the passkey.
     Passkey {
-        /// The session it was begun in.
+        /// The session it was confirmed in.
         by: SessionHandle,
         registration: RegistrationId,
         user_handle: UserHandle,
         challenge: Challenge<Registering>,
+        /// When it was confirmed. Asking again, or for another passkey, gives no more time.
         begun: Duration,
         device: Id,
     },
@@ -557,27 +558,27 @@ impl Access {
             let mut state = self.state();
             state.forget_ended(now);
             let one = state.enrolling.0.as_ref();
-            let one = one.filter(|one| match &one.stage {
-                Stage::Confirmed { by: begun_by, .. } | Stage::Passkey { by: begun_by, .. } => {
-                    *begun_by == by.handle
-                }
-                Stage::Open(_) => false,
-            });
-            one.map(|one| (one.member, one.name.clone(), one.language))
+            one.and_then(|one| {
+                let confirmed = match &one.stage {
+                    Stage::Confirmed { by, begun } | Stage::Passkey { by, begun, .. } => {
+                        (*by, *begun)
+                    }
+                    Stage::Open(_) => return None,
+                };
+                let named = (one.member, one.name.clone(), one.language);
+                (confirmed.0 == by.handle).then_some((confirmed, named))
+            })
         };
-        let (member, name, language) = confirmed.ok_or(ApiError::RegistrationExpired)?;
-        self.begin_with_passkey(by.handle, member, name, language)
-            .await
+        let (confirmed, named) = confirmed.ok_or(ApiError::RegistrationExpired)?;
+        self.begin_with_passkey(confirmed, named).await
     }
 
     /// Has the browser of the session `by` make the passkey of `member`. Whoever calls it has settled that they may be
-    /// enrolled, which is all that sets the enrollment of the first member apart from another.
+    /// enrolled, at `begun`, which is all that sets the enrollment of the first member apart from another.
     async fn begin_with_passkey(
         &self,
-        by: SessionHandle,
-        member: Id,
-        name: String,
-        language: Language,
+        (by, begun): (SessionHandle, Duration),
+        (member, name, language): (Id, String, Language),
     ) -> Result<NewPasskey, ApiError> {
         let party = self.relying_party().await?;
         let unavailable = |_| ApiError::StorageUnavailable;
@@ -596,18 +597,21 @@ impl Access {
         };
         self.state().enrolling = Enrolling(Some(Enrollment {
             member,
-            name,
+            name: name.clone(),
             language,
             stage: Stage::Passkey {
                 by,
                 registration: id,
                 user_handle,
                 challenge,
-                begun: self.now(),
+                begun,
                 device,
             },
         }));
-        Ok(administrator::new_passkey(prompt, device))
+        Ok(NewPasskey {
+            name: Some(name),
+            ..administrator::new_passkey(prompt, device)
+        })
     }
 
     /// Takes the passkey of the new member and the key of their browser, and opens the session in which they are
@@ -620,13 +624,22 @@ impl Access {
         let _alone = self.0.step.lock().await;
         let begun = {
             let mut state = self.state();
-            let is_it = |one: &mut Enrollment| {
-                matches!(&one.stage, Stage::Passkey { by: begun_by, registration, .. }
-                    if *begun_by == by.handle && registration[..] == made.registration.0[..])
+            let mut confirmed_at = None;
+            let is_it = |one: &mut Enrollment| match &one.stage {
+                Stage::Passkey {
+                    by: begun_by,
+                    registration,
+                    begun,
+                    ..
+                } if *begun_by == by.handle && registration[..] == made.registration.0[..] => {
+                    confirmed_at = Some(*begun);
+                    true
+                }
+                _ => false,
             };
-            state.enrolling.0.take_if(is_it)
+            state.enrolling.0.take_if(is_it).zip(confirmed_at)
         };
-        let begun = begun.ok_or(ApiError::RegistrationExpired)?;
+        let (begun, confirmed_at) = begun.ok_or(ApiError::RegistrationExpired)?;
         let member = begun.member;
         let confirmed = (begun.name.clone(), begun.language);
         match self.try_open(by, begun, made).await {
@@ -644,7 +657,7 @@ impl Access {
                 let (name, language) = confirmed;
                 let stage = Stage::Confirmed {
                     by: by.handle,
-                    begun: self.now(),
+                    begun: confirmed_at,
                 };
                 self.state().enrolling = Enrolling(Some(Enrollment {
                     member,

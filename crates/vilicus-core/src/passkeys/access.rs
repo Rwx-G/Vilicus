@@ -728,9 +728,14 @@ impl Access {
         let is_unsettled = known.is_unsettled;
         drop(known);
         if device.is_none() && is_unsettled {
-            // It may be of the member whose account waits to be stored.
+            // It may be of the member whose account waits to be stored. A stranger has the files read again with it, at
+            // the rate of the logins, for as long as that rare state lasts.
             let known = self.settled_again().await.map_err(Failed::new)?;
             device = known.devices.iter().find(|device| device.id == id).copied();
+            if device.is_none() && known.is_unsettled {
+                // Whether somebody has it is not known. It is the same for every device that is not.
+                return Err(Failed::new(ApiError::StorageUnavailable));
+            }
         }
         let device = device.ok_or_else(|| Failed::new(ApiError::DeviceNotPaired))?;
         let given = self.with_key(|key| key.device_nonce(&id.to_bytes(), &nonce, at));

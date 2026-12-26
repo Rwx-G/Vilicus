@@ -14,6 +14,7 @@ use super::finishing::{Made, alone, copied, misread};
 use super::requests::Page;
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
+use crate::bootstrap::name::NameSetup;
 use crate::household::tests::Rooms;
 use crate::keys::Wrappers;
 use crate::member_keys::found_household;
@@ -80,6 +81,16 @@ impl Wizard {
     fn crash(&mut self) {
         self.made.first.core.again(PATIENT);
         self.is_wired();
+    }
+
+    /// Has the Core look at how the setup stands, as it does when it starts.
+    fn starts(&self) {
+        let (bootstrap, access) = (
+            self.made.first.bootstrap.clone(),
+            self.core().access.clone(),
+        );
+        self.core()
+            .wait(NameSetup::new(bootstrap, access, Arc::default()).begin());
     }
 
     fn begin(&self, admin: &SessionSecret, new: NewMember) -> Result<RegistrationPrompt, ApiError> {
@@ -516,6 +527,21 @@ fn what_an_enrollment_holds_goes_with_its_session() {
     wizard.begin(&admin, ella_by_name()).expect("begun");
     wizard.core().clocks.pass(CEREMONY_LIFETIME);
     assert_eq!(wizard.held(), None);
+
+    // The time is that of the confirmation: asking again gives no more of it, nor does a passkey that is refused.
+    wizard.begin(&admin, ella_by_name()).expect("begun");
+    let half = CEREMONY_LIFETIME / 2;
+    wizard.core().clocks.pass(half);
+    let (again, _) = wizard.passkey(&admin).expect("in time");
+    let (soft, device) = (first::soft_for(&again, 5), SoftDevice::new());
+    let mut refused = first::made(&again, &soft, &device);
+    refused.attestation_object.0.clear();
+    let refused = wizard.open(&admin, refused).map(drop);
+    assert_eq!(refused, Err(ApiError::RegistrationRefused));
+    wizard.passkey(&admin).expect("in time");
+    wizard.core().clocks.pass(half);
+    let late = wizard.passkey(&admin).map(drop);
+    assert_eq!(late, Err(ApiError::RegistrationExpired));
 }
 
 /// AC3: the enrollment has an end of its own, whatever its member does meanwhile.
@@ -705,6 +731,14 @@ fn keys_that_cannot_be_read_settle_nothing() {
     assert_eq!(wizard.setup_of(&admin), None);
     assert!(wizard.members().is_empty());
     assert!(wizard.read(|tables| Ok(tables.enrollment_intent()?.is_some())));
+    // Nor is their browser told that nobody has its key, and one that nobody has is told the same.
+    let refused = wizard.login(&ella).map(drop);
+    assert_eq!(refused, Err(ApiError::StorageUnavailable));
+    let core = wizard.core();
+    let unknown = core.proof_of(&SoftDevice::new());
+    let login = login_for(&core.begin_login(), &ella.soft, unknown);
+    let refused = core.wait(core.access.login(&login)).map(drop);
+    assert_eq!(refused, Err(ApiError::StorageUnavailable));
 
     assert_eq!(wizard.setup_of(&admin), None);
     std::fs::write(&path, whole).expect("written");
@@ -931,6 +965,11 @@ fn the_administrator_confirms_whose_household_it_is() {
     let elsewhere = wizard.core().login_on(&elsewhere, &wizard.made.soft);
     let none = wizard.passkey(&elsewhere).map(drop);
     assert_eq!(none, Err(ApiError::RegistrationExpired));
+    // Their passkey is called what was confirmed, whatever the page has that asks for it.
+    let by = wizard.core().admitted(&admin).expect("lasts");
+    let asked = wizard.core().access.begin_member_passkey(&by);
+    let asked = wizard.core().wait(asked).expect("begun");
+    assert_eq!(asked.name.as_deref(), Some("Ella"));
     // So is the passkey that is made next, and another session does not use it up.
     let (prompt, _) = wizard.passkey(&admin).expect("begun");
     let (soft, device) = (first::soft_for(&prompt, 2), SoftDevice::new());
@@ -951,6 +990,26 @@ fn told_of_another(wizard: &Wizard) -> usize {
     let raised = wizard.core().access.0.alerts.raised();
     let unknown = Alert::from(InstanceAdminAlert::HouseholdUnknown);
     raised.iter().filter(|alert| **alert == unknown).count()
+}
+
+/// The household of a member whom `core.db` knows is no other one, wherever the enrollment stopped before.
+#[test]
+fn a_healthy_instance_alerts_nobody_as_it_starts() {
+    let _alone = alone();
+    for is_whole in [true, false] {
+        let mut wizard = Wizard::new(&format!("enroll-healthy-{is_whole}"));
+        let ella = wizard.nearly(2);
+        if is_whole {
+            let finished = wizard.finish(&ella, &wizard.made.reference());
+            finished.expect("enrolled");
+        } else {
+            wizard.has_keys(&ella);
+        }
+        wizard.crash();
+        wizard.starts();
+        assert_eq!(wizard.members().len(), 1);
+        assert_eq!(told_of_another(&wizard), 0);
+    }
 }
 
 /// T182, R127: a `core.db` from before the enrollment beside the keys of the household asks nobody for a passphrase or a
@@ -989,10 +1048,7 @@ fn an_older_core_db_enrolls_nobody_beside_the_household() {
 
     // It is there as the Core starts. Nobody has to ask.
     wizard.crash();
-    wizard
-        .core()
-        .wait(wizard.core().access.look())
-        .expect("looked");
+    wizard.starts();
     assert_eq!(told_of_another(&wizard), 1);
     let admin = wizard.made.login();
     assert_eq!(wizard.setup_of(&admin), Some(SetupStep::OtherHousehold));

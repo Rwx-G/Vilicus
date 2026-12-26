@@ -576,6 +576,8 @@ async function enrollFirstMember() {
   await pressed("setup.secret.written").click();
   const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret)));
   const typed = page.getByRole("textbox");
+  // The administrator began to change where their own alerts go, in this very tab.
+  await page.evaluate(() => sessionStorage.setItem("vilicus-topic", "topic-of-the-administrator"));
   for (const right of [false, true]) {
     for (const [each, group] of groups.entries()) {
       await typed.nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
@@ -590,6 +592,8 @@ async function enrollFirstMember() {
   await page.getByRole("radio", { name: said("alerts.server.offered"), exact: true }).check();
   const topic = await page.locator("code").textContent();
   assert.ok(!(await host({ pushed: {} })).some((sent) => JSON.stringify(sent).includes(topic)), "it is a topic of their own");
+  assert.notEqual(topic, "topic-of-the-administrator");
+  await page.evaluate(() => sessionStorage.removeItem("vilicus-topic"));
   await shoot("enroll-destination");
   await pressed("alerts.send").click();
   const reference = page.getByRole("textbox", { name: said("alerts.reference"), exact: true });

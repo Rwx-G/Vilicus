@@ -21,13 +21,14 @@ cleanup() {
 trap cleanup EXIT
 sudo install -m 0644 -t "$opt" "$here/egress_probe.py" "$here/administrator_browser.py"
 
-# --- An authority of the household, with a certificate for the instance and one for the push server
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=gate authority" \
+# --- An authority of the household, with a certificate for the instance and one for the push server. They
+# last longer than the time from which the Core tells that a certificate ends
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 60 -subj "/CN=gate authority" \
   -addext "keyUsage=critical,keyCertSign" -keyout "$work/authority.key" -out "$work/authority.crt" 2>/dev/null
 certificate() {
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$1" -keyout "$work/$1.key" -out "$work/$1.csr" 2>/dev/null
   printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:false\n' "$1" >"$work/$1.ext"
-  openssl x509 -req -days 2 -in "$work/$1.csr" -CA "$work/authority.crt" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
+  openssl x509 -req -days 60 -in "$work/$1.csr" -CA "$work/authority.crt" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
     -out "$work/$1.leaf" 2>/dev/null
   cat "$work/$1.leaf" "$work/authority.crt" >"$work/$1.chain"
 }

@@ -19,7 +19,7 @@ directory_unit() { echo "vilicus-peer-directory@$1"; }
 
 failed() {
   echo "FAILED: $1"
-  test -z "${status_said:-}" || printf 'vilicus status said:\n%s\n' "$status_said"
+  test -z "${status_said:-}" || printf 'vilicus status said, when it was last waited for:\n%s\n' "$status_said"
   sudo journalctl --no-pager --since "-10min" -u 'vilicus-*' | tail -80
   exit 1
 }

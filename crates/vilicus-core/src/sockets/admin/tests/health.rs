@@ -53,7 +53,9 @@ fn token_of(health: &InstanceHealth) -> &TokenStatus {
 /// says which of the two it was.
 #[test]
 fn the_setup_code_is_told_at_a_terminal_alone() {
-    let core = Core::new("health-code");
+    let mut core = Core::new("health-code");
+    // However slow the host is.
+    core.service.started = std::time::Instant::now() + HOUR;
     let first = core.token();
     let health = core.health(true);
     assert_eq!(health.core_db, CoreDbState::Answers);

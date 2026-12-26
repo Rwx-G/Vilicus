@@ -1,6 +1,7 @@
 # Stories 8.2 and 8.3: how the setup of a new instance is opened, on the shipped units, and how the instance gets its name:
 # the setup code that the journal of the Core and `vilicus status` have, the session of the browser that brought it,
-# another code of root, the certificate of the name, the end of the page at the address, the way back, and the end for good.
+# another code of root, the certificate of the name, the end of the page at the address, the way back, the end for good, and
+# the alert of a certificate that ends soon.
 . "$(dirname "$0")/common.sh"
 . "$here/instance.sh"
 
@@ -111,13 +112,13 @@ test "$third" != "$first" || failed "the code of the start before"
 
 # --- Story 8.3, AC1 and AC7: the name, and what the server has for it
 name=home.example.org
-# An authority as a household makes one, and a certificate `1` of it for the name `2`.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=gate authority" \
+# An authority as a household makes one, and a certificate `1` of it for the name `2`, of `3` days.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 -subj "/CN=gate authority" \
   -addext "keyUsage=critical,keyCertSign" -keyout "$work/authority.key" -out "$work/authority.pem" 2>/dev/null
 certificate() {
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$1" -keyout "$work/$1.key" -out "$work/$1.csr" 2>/dev/null
   printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:false\n' "$2" >"$work/$1.ext"
-  openssl x509 -req -days 2 -in "$work/$1.csr" -CA "$work/authority.pem" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
+  openssl x509 -req -days "${3:-2}" -in "$work/$1.csr" -CA "$work/authority.pem" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
     -out "$work/$1.leaf" 2>/dev/null
   cat "$work/$1.leaf" "$work/authority.pem" >"$work/$1.chain"
 }
@@ -252,3 +253,37 @@ wait_for "core.db kept it" is_pending "This instance is set up"
 sudo test -e $data/bootstrap-ended || failed "the file was not made again"
 root_runs "there is no other code" 1 bootstrap token
 is "nor in what it shows" "$(code)" ""
+
+# --- Story 8.3, AC4: a certificate that ends soon. The queue in core.db is not read here: each alert is a line of the log.
+alerts_of_end() { journal_of vilicus-core | grep -c "the certificate of the instance ends at" || true; }
+are_told() { test "$(alerts_of_end)" = "$1"; }
+stays_told() {
+  sleep 3
+  is "$1" "$(alerts_of_end)" "$2"
+}
+is "none during the setup, nor behind a proxy" "$(alerts_of_end)" 0
+certificate soon $name 5
+certificate sooner $name 3
+certificate later $name 60
+sudo rm -rf "$operator/vilicus-gateway.socket.d" "$operator/vilicus-gateway-content.socket.d"
+sudo install -D -m u=rw,go= "$work/later.chain" /etc/credstore/vilicus.tls-certificate
+sudo install -D -m u=rw,go= "$work/later.key" /etc/credstore/vilicus.tls-key
+sudo systemctl daemon-reload
+sudo systemctl restart vilicus.target
+at_the_name
+is_served() { test "$(at_name /api/v1/instance https://$name "${trusted[@]}")" = 200; }
+wait_for "the name answers with files" is_served
+stays_told "a certificate of 60 days is none to tell of" 0
+installs sooner.chain sooner
+wait_for "the instance admin and the adults are told" are_told 2
+sudo systemctl restart vilicus-gateway
+wait_for "the name answers" is_served
+stays_told "a start of the Gateway tells it no second time" 2
+sudo systemctl restart vilicus.target
+wait_for "the name answers" is_served
+stays_told "nor does one of the Core" 2
+installs soon.chain soon
+wait_for "another certificate that ends soon is told" are_told 4
+installs later.chain later
+wait_for "the name answers" is_served
+stays_told "a renewed one is not" 4

@@ -482,7 +482,9 @@ systemctl reload-or-restart vilicus-gateway
     else's to have.
   - *If the certificate expires or is lost,* the browser refuses the instance and offers no way past the warning. No data
     is lost, the Core runs and the host's CLI works. Install a valid certificate for the same name, as above: nothing has
-    to be done on the devices. With a private authority, it has to be one they trust. Watch the expiry.
+    to be done on the devices. With a private authority, it has to be one they trust. The instance admin and every adult are told
+    14 days before (`certificate_alert_lead_time` in `/etc/vilicus/vilicus.toml`), once for each certificate, and the log of the
+    Core has it too. Behind a reverse proxy nobody is: watch the expiry there yourself.
   - *After a new installation* open the setup page at the address the Core prints, not at the name: the temporary
     certificate is for the addresses, and these browsers would refuse it at the name.
   - *To end it,* the name has to answer `Strict-Transport-Security: max-age=0` over HTTPS with a valid certificate, and

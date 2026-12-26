@@ -239,13 +239,15 @@ impl Access {
 
     /// Stores what the browser that shows `secret` made, in the place of what the administrator had. It goes on to its
     /// end when whoever asked is gone. A browser that had no answer sends the same again: it is told that it is done if it
-    /// is, until root has another token made or the Core ends.
+    /// is, until root has another token made or the Core ends. Another passkey of the same browser, made in a second tab,
+    /// is not told so: it was not stored.
     pub(crate) async fn finish_recovery(
         &self,
         secret: &SessionSecret,
         made: NewAdministrator,
     ) -> Result<RecoveryStep, ApiError> {
         let session = SetupSession::of(secret);
+        let registration = registration_of(&made)?;
         let finished = if self.has_recovery(session) {
             self.finish_with(By::Recovery(session), made).await
         } else {
@@ -253,7 +255,9 @@ impl Access {
         };
         // Looked at last: the one before may have been under way.
         match finished {
-            Err(refused) if !self.state().redemption.has_recovered(session) => Err(refused),
+            Err(refused) if !self.state().redemption.has_recovered(session, registration) => {
+                Err(refused)
+            }
             _ => Ok(RecoveryStep::Recovered),
         }
     }

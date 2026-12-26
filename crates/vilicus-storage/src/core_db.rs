@@ -233,7 +233,8 @@ const SCHEMA: &str = "
         destination_at INTEGER,
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
-        recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL)
+        recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
+        replacing_at INTEGER CHECK (replacing_at IS NULL OR recovery_code IS NOT NULL)
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -564,6 +565,8 @@ pub struct AdministratorRow {
     /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
     /// with is good until then.
     pub recovered_at: Option<UtcMillis>,
+    /// When they asked for another code in the place of one that is good (Story 8.5), until it is stored.
+    pub replacing_at: Option<UtcMillis>,
 }
 
 /// A device of a member, by its public key, as the Core stores it (D35).
@@ -1114,6 +1117,7 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         destination_at: at(4, "destination_at")?,
         backup_key: made(5, "backup_key_at")?,
         recovered_at: at(7, "recovered_at")?,
+        replacing_at: at(8, "replacing_at")?,
     })
 }
 
@@ -1189,6 +1193,7 @@ impl AdministratorRow {
             destination_at: None,
             backup_key: None,
             recovered_at: None,
+            replacing_at: None,
         }
     }
 }
@@ -1371,7 +1376,7 @@ impl CoreTables<'_> {
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
             "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
-             recovered_at FROM administrator",
+             recovered_at, replacing_at FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1381,8 +1386,17 @@ impl CoreTables<'_> {
     /// Stores the hash of a recovery code of the administrator, made at `at`, in the place of the one before.
     pub fn set_recovery_code(&self, hash: &[u8], at: UtcMillis) -> Result<()> {
         self.change_one(
-            "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2, recovered_at = NULL",
+            "UPDATE administrator SET recovery_code = ?1, recovery_code_at = ?2, recovered_at = NULL, \
+             replacing_at = NULL",
             rusqlite::params![hash, at.as_millis()],
+        )
+    }
+
+    /// Stores that the administrator asked at `at` for another recovery code. The one they have is good until then.
+    pub fn replace_recovery_code(&self, at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET replacing_at = ?1",
+            rusqlite::params![at.as_millis()],
         )
     }
 

@@ -961,6 +961,29 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
     assert_eq!(within(&mut store, |tables| tables.passkeys()).len(), 2);
 }
 
+/// Story 8.5, AC6: a code that is to be replaced is good until another is stored, and there is none to replace before
+/// the first.
+#[test]
+fn a_recovery_code_is_replaced_once_another_is_stored() {
+    let (_, mut store) = created("core-replacing");
+    within(&mut store, |tables| {
+        tables.insert_administrator(&administrator(1))
+    });
+    let too_early = store.transaction(|tables| tables.replace_recovery_code(at(5)));
+    assert!(too_early.is_err());
+    within(&mut store, |tables| {
+        tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.replace_recovery_code(at(20))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.replacing_at, Some(at(20)));
+        assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
+        tables.set_recovery_code(&[2; 66], at(30))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.replacing_at, None);
+        Ok(())
+    });
+}
+
 /// Story 7.6: the one name of the instance is kept, and another takes its place.
 #[test]
 fn the_name_of_the_instance_is_kept() {

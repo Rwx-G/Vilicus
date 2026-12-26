@@ -144,27 +144,44 @@ shows "the setup is being finished, or the administrator brought back, at anothe
 root_runs "vilicus status, after the command was cut short" 0 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
-# signs in at the end; or, with `unchecked`, root has the check passed over and types the number of a session.
+# signs in at the end; or, with `unchecked`, root has the check passed over and types the number of a session; or, with
+# `cut`, the command ends before that sign-in.
 finishes() {
-  local check=(answer "$browser_of check") last=(expect "One thing is left" expect "Press Enter once" answer "$browser_of enter")
+  local check=(answer "$browser_of check") ends='exited 0'
+  local last=(expect "One thing is left" expect "Press Enter once" answer "$browser_of enter" expect "good from now on")
   if [ "${1:-}" = unchecked ]; then
-    check=(send '\n' expect "NO PAGE OF VILICUS" expect "back to the number: " send 'nobody checked that this passkey is mine\n' \
+    check=(send '\n' expect "yes or no: " send 'no\n' expect "IS ALSO WHAT YOU SEE" expect "NO PAGE OF VILICUS" \
+      expect "type: nobody checked" expect ": " send 'nobody checked that this passkey is mine\n' \
       expect "The number, or Enter" answer "$browser_of number")
-    last=()
+    last=(expect "good from now on")
+  elif [ "${1:-}" = cut ]; then
+    last=(expect "One thing is left" expect "Press Enter once" send '\x03') ends='(killed|exited [1-9])'
   fi
   shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" "${check[@]}" \
     expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
-    expect "Read group" answer "$group" "${last[@]}" expect "good from now on" $finish) || failed "finish: $shown"
-  echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
+    expect "Read group" answer "$group" "${last[@]}" $finish) || failed "finish: $shown"
+  echo "$shown" | grep -qE "^-- $ends.*, echo on$" || failed "finish: it did not end as it should"
   kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
 }
-finishes
+finishes cut
 test "$kept" != "$left" || failed "the code of the command that was cut short came again"
 echo "ok: the admin recovery code was made, and it is another one"
 for one in "$left" "$kept"; do
   is "the code is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done
+
+# --- D196: the sign-in at the end is awaited, whatever happens meanwhile, and the command run again asks for it alone
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "DID NOT SIGN IN YET"
+root_runs "vilicus status" 0 status
+shows "sudo vilicus bootstrap finish"
+gets "the administrator signs in" 200 '"kind":"signed_in"' sign-in
+gets "and can do nothing before the server saw it" 404 not_found signed GET /api/v1/private-destinations
+shown=$(sudo python3 "$here/pty_driver.py" expect "One thing is left" expect "Press Enter once" send '\n' \
+  expect "can go on, in the browser" $finish) || failed "the last step: $shown"
+echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "the last step: it did not end well"
+echo "ok: the command run again asked for the sign-in alone"
 root_runs "it is made once" 1 bootstrap finish
 
 # --- AC3 and AC7: the notifications, by the shipped Core and the shipped egress proxy

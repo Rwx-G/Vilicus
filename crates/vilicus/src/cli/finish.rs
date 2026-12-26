@@ -27,6 +27,10 @@ pub(crate) const FINISH: HostCommand = HostCommand {
 /// How often the operator types a number that no browser shows before the command takes it that theirs shows none.
 const TRIES: usize = 3;
 
+/// What a recovery leaves as it was, to whoever lost the device they were alerted on.
+const LOST_PHONE: &str = "\nIf the phone you lost got your alerts, it still gets them, and you do not. Choose another \
+     place now, in that browser: \"Change where Vilicus alerts you\".\n";
+
 /// What the operator does when another one is the administrator, or their passkey is lost before there is a code.
 /// `name` is the one the instance had.
 pub(super) fn begin_anew(name: Option<&InstanceName>) -> String {
@@ -154,6 +158,7 @@ Vilicus starts its Gateway again now, and every browser is signed out."
             "The setup goes on in the browser, where you are signed in.",
         )
     };
+    let alerts = if came_back { LOST_PHONE } else { "" };
     host.say(&format!(
         "The admin recovery code is good from now on, and is not shown again. {before}Keep the paper where you keep \
          papers that matter, away from this host. If you lose your passkey, this command takes the code, on this \
@@ -161,7 +166,7 @@ Vilicus starts its Gateway again now, and every browser is signed out."
          This terminal still has the code, and so has the window you see it in, above what it shows. Clear both now:\n  \
          clear\n\
          and then close the window. Over SSH, it is the window of the device you sit at.\n\n\
-         {next}\n"
+         {next}\n{alerts}"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => {

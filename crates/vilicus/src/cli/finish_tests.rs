@@ -459,6 +459,12 @@ fn an_administrator_who_came_back_is_told_of_that() {
     let mut host = Scripted::new(&typed, [status_of(came_back()), begun, code(), kept]);
     finish(&mut host).expect("finished");
     assert!(host.said().contains("destroy its paper"), "{}", host.said());
+    // A recovery leaves the alerts where they went, which may be what was lost. The page names the button like that.
+    let button = "Change where Vilicus alerts you";
+    assert!(host.said().contains(button), "{}", host.said());
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/text/en.ts");
+    let page = std::fs::read_to_string(page).expect("the texts of the page");
+    assert!(page.contains(&format!("\"alerts.change\": \"{button}\"")));
 }
 
 /// Story 8.5, AC6: a code that is to be replaced works still, which is said wherever it is not replaced yet.

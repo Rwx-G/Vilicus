@@ -76,8 +76,9 @@ Nothing is on the disk before the reference of the test notification is typed. T
 | After `core.db` stored the intent | The intent: the account, the counter and the household key version to come. No key and nothing that opens one | The next start finds no keys, and forgets the intent, the counter and the version. The enrollment starts again | `a_crash_before_the_keys_leaves_no_account` |
 | After `wrappers.db` committed the keys, **from where there is no way back** | The intent, and the keys | The next start makes the account, with its entries and alerts. The member signs in with the passkey they made. To undo it would delete keys whose secret is on paper | `a_crash_after_the_keys_leaves_the_whole_account` |
 | After `core.db` made the account | Everything | The member signs in, and is locked | `a_crash_after_the_account_leaves_a_member_who_signs_in` |
-| While the partitions open | Everything, and maybe not each file of a module | The next unlock makes the files that are not there (Story 9.3) | `an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not`, in `household/tests.rs` |
-| `wrappers.db` cannot be read at the start | The intent stays | Nobody is enrolled meanwhile. It is looked at again at the next start, and whenever the administrator is told how far the setup is. Until then they are not told that there is no member, since their browser would forget the key of one | `keys_that_cannot_be_read_settle_nothing` |
+| While the partitions open | Everything, and maybe not each file of a module, or one that is half made | The next unlock makes the files that are not there (Story 9.3). A file that does not open stops its module, and the others work | `an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not`, in `household/tests.rs` |
+| `wrappers.db` cannot be read at the start | The intent stays | Nobody is enrolled meanwhile. It is looked at again at the next start, when somebody signs in with a passkey that nobody knows, when the member tries the last step again, and whenever the administrator is told how far the setup is. Until then they are not told that there is no member, since their browser would forget the key of one | `keys_that_cannot_be_read_settle_nothing`, `a_member_goes_on_once_the_keys_can_be_read_again` |
+| A `core.db` of before the enrollment is put back beside the keys: no crash, but a restore gone wrong | The keys of a household, and no member | Nobody is enrolled. The administrator is alerted as the Core starts, and the page says to put back the files of one backup | `an_older_core_db_enrolls_nobody_beside_the_household` |
 
 The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.rs`, and start the Core in the order of the product. An answer that is lost after the last step is the third or fourth row: the page says that it may have been done.
 
@@ -96,7 +97,8 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 
 | Story | What it needs |
 |---|---|
-| 9.2 | `begin_with_passkey` is all of the enrollment but who may begin it. The token takes the place of the session of the administrator, in `begin_enrollment` and `open_enrollment` |
+| 9.2 | `begin_with_passkey` is all of the enrollment but who may begin it. The token takes the place of the session of the administrator and of what they confirmed, in `begin_enrollment`, `begin_member_passkey` and `open_enrollment` |
+| 12.4 | `SetupStep::OtherHousehold` and `InstanceAdminAlert::HouseholdUnknown` say that `core.db` knows nothing of the household in the files |
 | 9.5 and on | `beginMember` of the page keeps the new key in the place of the member's key there was, which is good for nothing here, since the Core begins only while there is no member. Where one joins a household, the browser has to know that the new one is stored before the old one goes |
 | 9.3 | `Household::unlock` takes the member's DEK and the confirmed household key. What a member is told of it is `MemberAccount::unlocked_minutes`. The end of the window is in memory: a restart locks everybody |
 | 9.9 | The name and the language are in the row of the member, and nothing changes them yet |
@@ -108,6 +110,10 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 - **AC5:** a second key for the same browser, since the first one belongs to the administrator (D184, D193).
 - **Until Story 9.3** a member cannot unlock again (R176).
 - **Not tried:** a real authenticator or phone. That authenticators and browsers cut a long name at its end is taken from the WebAuthn specification, which lets an authenticator keep 64 bytes; so what tells two passkeys apart comes first in their names.
+
+## What the administrator confirms
+
+Nobody can undo a first member in this version, so the administrator confirms it with their passkey, bound to the name and the language (`administrator.enroll_member`). The page says why it asks again so soon after they signed in: from here on there is a household. The passkey of the member is made after it, with a button of its own under a heading that names it. What was confirmed holds in that session alone, for as long as a ceremony lasts, and a passkey that is refused can be made again.
 
 ## With the way back of the administrator (Story 8.5)
 

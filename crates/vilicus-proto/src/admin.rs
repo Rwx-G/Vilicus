@@ -7,7 +7,7 @@ use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause,
 
 use crate::audit::{AuditFinding, AuditReceipt, sequence};
 use crate::audit_sink::{SinkNote, batch};
-use crate::client::{RetypedGroups, ShownSecret};
+use crate::client::{NewMember, RetypedGroups, ShownSecret};
 use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
@@ -50,6 +50,11 @@ pub enum AdminRequest {
     },
     /// Make an admin token, for who has the admin recovery code, which comes with this as its secret (Story 8.5).
     Recover,
+    /// Whether the first member can be enrolled now: asked before anything is asked of the operator (Story 9.2).
+    MayEnrollFirst,
+    /// Make an enrollment token for the first member, for who has the admin recovery code, which comes with this as its
+    /// secret. An enrollment that is under way is over then, and leaves nothing.
+    EnrollFirst(NewMember),
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -111,6 +116,7 @@ impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Status
+            | Self::MayEnrollFirst
             | Self::ClockState
             | Self::AuditLossState
             | Self::OpenSinkRecords { .. } => false,
@@ -124,6 +130,7 @@ impl RequestBody for AdminRequest {
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
+            | Self::EnrollFirst(_)
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -134,7 +141,7 @@ impl RequestBody for AdminRequest {
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover)
+        matches!(self, Self::Recover | Self::EnrollFirst(_))
     }
 }
 
@@ -155,6 +162,8 @@ impl Wire for AdminRequest {
             Self::FinishWithoutSignIn => Cbor::from("finish_without_sign_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
+            Self::MayEnrollFirst => Cbor::from("may_enroll_first"),
+            Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -221,6 +230,8 @@ impl Wire for AdminRequest {
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
+            "may_enroll_first" => read.no_payload(TYPE).map(|()| Self::MayEnrollFirst),
+            "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -299,10 +310,12 @@ pub enum AdminReply {
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
-    /// To [`AdminRequest::Recover`]: the code is right, and the token waits.
+    /// To [`AdminRequest::Recover`] and [`AdminRequest::EnrollFirst`]: the code is right, and the token waits.
     AdminToken(AdminToken),
-    /// To [`AdminRequest::Recover`]: it is not, or was not looked at.
+    /// To the same two: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
+    /// To [`AdminRequest::MayEnrollFirst`]: it can. What keeps it from that is a refusal.
+    FirstMemberDue,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -419,6 +432,7 @@ impl Wire for AdminReply {
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
+            Self::FirstMemberDue => Cbor::from("first_member_due"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -480,6 +494,7 @@ impl Wire for AdminReply {
             "admin_code_refused" => {
                 WrongCodes::from_cbor(read.payload(TYPE)?).map(Self::AdminCodeRefused)
             }
+            "first_member_due" => read.no_payload(TYPE).map(|()| Self::FirstMemberDue),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -527,7 +542,8 @@ impl Wire for AdminReply {
     }
 }
 
-/// A token that lets one browser make the administrator another passkey, for root on this host.
+/// A token that lets one browser make the administrator another passkey, or the first member theirs, for root on this
+/// host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminToken {
     /// What is typed into the page.
@@ -1234,6 +1250,8 @@ mod tests {
             (AdminRequest::FinishSignedIn, true),
             (AdminRequest::FinishWithoutSignIn, true),
             (AdminRequest::Recover, true),
+            (AdminRequest::MayEnrollFirst, false),
+            (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1282,7 +1300,11 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            assert_eq!(request.carries_secret(), request == AdminRequest::Recover);
+            let takes_code = matches!(
+                request,
+                AdminRequest::Recover | AdminRequest::EnrollFirst(_)
+            );
+            assert_eq!(request.carries_secret(), takes_code);
         }
     }
 
@@ -1486,6 +1508,7 @@ mod tests {
                 AdminReply::SignInPassedOver,
                 AdminReply::SignedIn(true),
                 AdminReply::SignedIn(false),
+                AdminReply::FirstMemberDue,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

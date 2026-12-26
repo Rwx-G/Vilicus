@@ -82,6 +82,8 @@ pub(crate) enum Failure {
     NotYours(String),
     /// The administrator has no other passkey; why, and what to do, is said.
     NotRecovered(String),
+    /// Nobody is known to be a member; why, and what to do, is said.
+    NotEnrolled(String),
     /// The setup of this instance ended, and it has no administrator; what to do is said.
     NoAdministrator(String),
     /// The admin recovery code that the operator wrote down was not stored.
@@ -145,6 +147,7 @@ impl fmt::Display for Failure {
             Self::NoInstance(why)
             | Self::NotYours(why)
             | Self::NotRecovered(why)
+            | Self::NotEnrolled(why)
             | Self::NoAdministrator(why) => formatter.write_str(why),
             Self::CodeIsVoid(why) => write!(
                 formatter,
@@ -307,7 +310,7 @@ pub(crate) trait Host {
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
 
-    /// Has no other process finish the setup, or bring the administrator back, beside this one, until this one ends however it does.
+    /// Has no other process finish the setup, bring the administrator back, or enroll the first member beside this one, until this one ends however it does.
     fn hold_finish(&mut self) -> Result<(), Failure>;
 
     /// Starts the Gateway again, which is another process then.

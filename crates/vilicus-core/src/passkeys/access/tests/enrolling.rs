@@ -26,6 +26,8 @@ use vilicus_proto::admin::OpenStep;
 use vilicus_proto::client::sample::push_destination;
 use vilicus_types::{ENROLLMENT_LIFETIME, PASSPHRASE_MAX_COMBINING_RUN};
 
+mod from_host;
+
 const PASSPHRASE: &str = "quartz umbrella ninety lantern";
 
 /// An instance whose administrator finished the setup, and the browser in which the first member is enrolled.
@@ -279,6 +281,11 @@ impl Wizard {
 
     /// `newcomer` is a member with all that they need, and once.
     fn has_all_of(&self, newcomer: &Newcomer) {
+        self.has_all(newcomer, false);
+    }
+
+    /// The same of one who was enrolled by root or by the administrator.
+    fn has_all(&self, newcomer: &Newcomer, from_host: bool) {
         let member = newcomer.member;
         let members = self.members();
         assert_eq!(members.len(), 1);
@@ -308,21 +315,29 @@ impl Wizard {
         assert_eq!((counter.confirmed, counter.intended), (Some(1), None));
         let wrappers = Wrappers::open(&self.core().data).expect("opened");
         assert!(!wrappers.is_fresh().expect("read"));
-        for (told, times) in self.told_of(member) {
-            assert_eq!(times, 1, "{told:?}");
-        }
+        let by_root = self.told_of(member, true).map(|(_, times)| times);
+        let by_admin = self.told_of(member, false).map(|(_, times)| times);
+        assert_eq!(
+            (by_root, by_admin),
+            if from_host {
+                ([1; 2], [0; 2])
+            } else {
+                ([0; 2], [1; 2])
+            }
+        );
     }
 
-    /// Each alert that says that `member` is there, and how often it was raised.
-    fn told_of(&self, member: Id) -> [(Alert, usize); 2] {
+    /// Each alert that says that `member` is there, by root or by the administrator, and how often it was raised.
+    fn told_of(&self, member: Id, from_host: bool) -> [(Alert, usize); 2] {
         let core_db = self.core().core_db.get().expect("open");
         let queued = self.core().wait(core_db.alerts()).expect("read");
         let to_adults = AdultsAlert::MemberEnrolled {
             member,
             passkeys: 1,
             devices: 1,
+            from_host,
         };
-        let to_admin = InstanceAdminAlert::MemberEnrolled { member };
+        let to_admin = InstanceAdminAlert::MemberEnrolled { member, from_host };
         [to_adults.into(), to_admin.into()].map(|alert: Alert| {
             let times = queued.iter().filter(|one| one.alert == alert).count();
             (alert, times)
@@ -799,7 +814,7 @@ fn what_was_good_before_is_checked_again_as_it_is_stored() {
     let intend = |intent: &EnrollmentIntentRow| core.wait(core.access.intend(intent.clone()));
     let with = |passkey: PasskeyRow, destination: PushDestinationRow| {
         let device = good.device().clone();
-        EnrollmentIntentRow::new(good.member().clone(), passkey, device, destination)
+        EnrollmentIntentRow::new(good.member().clone(), passkey, device, destination, false)
     };
 
     // Another account has the passkey, or its user handle.

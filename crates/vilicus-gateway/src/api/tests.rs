@@ -19,7 +19,8 @@ use vilicus_proto::client::{
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
-    ListenerState, Naming, NewSession, NewSetupSession, SessionChange, SessionRequest,
+    ListenerState, Naming, NewHostEnrollment, NewSession, NewSetupSession, SessionChange,
+    SessionRequest,
 };
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
@@ -99,10 +100,8 @@ fn answer_with(
     body: Sent,
 ) -> Response<ClientJson> {
     let of_path = |route: &Route| route.path == path.split('?').next().unwrap_or(path);
-    let is_of_recovery = ROUTES
-        .iter()
-        .any(|route| route.of_recovery && of_path(route));
-    let kind = if is_of_recovery {
+    let is_by_token = ROUTES.iter().any(|route| route.by_token && of_path(route));
+    let kind = if is_by_token {
         Kind::Https
     } else {
         Kind::Setup
@@ -519,7 +518,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         changes_state,
         needs_session: false,
         of_setup: false,
-        of_recovery: false,
+        by_token: false,
         at_chosen_name: false,
         make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
@@ -701,6 +700,13 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::RecoveryOpened(secret()),
         GatewayReply::RecoveryBegun(crate::test_support::new_passkey()),
         GatewayReply::Recovered(RecoveryStep::Recovered),
+        GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
+            secret: secret(),
+            member: vilicus_proto::client::NewMember {
+                name: String::new(),
+                language: vilicus_types::Language::French,
+            },
+        }),
         GatewayReply::StreamOpened(OpenedStream {
             stream: StreamId::from_bytes([0; STREAM_ID_LEN]),
             first: Changed {
@@ -1067,18 +1073,19 @@ fn the_tries_of_an_address_are_limited() {
 }
 
 const OPEN_RECOVERY: &str = "/api/v1/admin/recovery/open";
+const OPEN_HOST_ENROLLMENT: &str = "/api/v1/enrollment/host/open";
 
 /// An admin recovery code, by its form alone: 7 groups of 5 characters.
 const RECOVERY_CODE: &str = "A0000-11111-22222-33333-44444-55555-66666";
 
-/// Story 8.5: the routes of a recovery are wherever the instance is served, whether anybody comes back or not, and not
+/// Story 8.5; Story 9.2: the routes by a token are wherever the instance is served, whether one waits or not, and not
 /// where it is set up, which has no administrator.
 #[test]
-fn a_recovery_is_everywhere_but_at_the_setup() {
+fn a_token_is_taken_everywhere_but_at_the_setup() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let mut called = 0;
-    for route in ROUTES.iter().filter(|route| route.of_recovery) {
+    for route in ROUTES.iter().filter(|route| route.by_token) {
         for kind in Kind::ALL {
             let entrance = at(kind, 1);
             // Its form is refused before anything else is looked at.
@@ -1093,17 +1100,18 @@ fn a_recovery_is_everywhere_but_at_the_setup() {
     assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
-/// Story 8.5, AC3: the admin recovery code is taken nowhere. The one route that takes a code refuses it by its form,
-/// before the Core hears of it, and it is no try.
+/// Story 8.5, AC3: the admin recovery code is taken nowhere. The routes that take a token refuse it by its form, before
+/// the Core hears of it, and it is no try.
 #[test]
 fn the_admin_recovery_code_goes_no_further_than_the_gateway() {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let body = setup_code().replace(SETUP_CODE, RECOVERY_CODE);
-    for _ in 0..100 {
+    for index in 0..100 {
         let sent = Sent::whole(&body);
         let entrance = at(Kind::Https, 1);
-        let answer = from_page(entrance, &core, &Method::POST, OPEN_RECOVERY, "", sent);
+        let path = [OPEN_RECOVERY, OPEN_HOST_ENROLLMENT][index % 2];
+        let answer = from_page(entrance, &core, &Method::POST, path, "", sent);
         let (status, told) = read(&answer);
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(told["code"], "setup.code_mistyped");
@@ -1112,38 +1120,52 @@ fn the_admin_recovery_code_goes_no_further_than_the_gateway() {
     assert!(fake.asked().is_empty(), "the Core was asked");
 }
 
-/// Story 8.5, AC5: the tries of an address have a limit, which is not that of the setup, and which a browser that
-/// brought its token does not meet, whoever else tries from there.
+/// Story 8.5, AC5; Story 9.2, AC2: the tries of an address have a limit, which is not that of the setup, and which a
+/// browser that brought its token does not meet, whoever else tries from there.
 #[test]
-fn the_tries_of_an_admin_token_are_limited() {
+fn the_tries_of_a_token_are_limited() {
+    let next = json!({ "kind": "passkey_next" });
+    let challenge = "/api/v1/admin/recovery/challenge";
+    let begun = GatewayRequest::BeginRecovery(secret());
+    tries_are_limited((OPEN_RECOVERY, next), (challenge, begun));
+    let next = json!({ "name": "Ella", "language": "fr" });
+    let challenge = "/api/v1/enrollment/host/challenge";
+    let begun = GatewayRequest::BeginHostEnrollment(secret());
+    tries_are_limited((OPEN_HOST_ENROLLMENT, next), (challenge, begun));
+}
+
+/// A token is brought at `open`, which answers `next`, and what comes of it is asked for at `challenge`.
+fn tries_are_limited(
+    (open, next): (&str, serde_json::Value),
+    (challenge, begins): (&str, GatewayRequest),
+) {
     let fake = FakeCore::new(NOT_SET_UP);
     let core = core(fake.socket.clone());
     let send = |client, path: &str, cookie: &str, body: &str| {
         let (entrance, body) = (at(Kind::Https, client), Sent::whole(body));
         from_page(entrance, &core, &Method::POST, path, cookie, body)
     };
-    let opened = send(1, OPEN_RECOVERY, "", &setup_code());
-    assert_eq!(
-        read(&opened),
-        (StatusCode::OK, json!({ "kind": "passkey_next" }))
-    );
+    let opened = send(1, open, "", &setup_code());
+    assert_eq!(read(&opened), (StatusCode::OK, next));
     let told = opened.headers()[SET_COOKIE].to_str().expect("text");
     let own = told.split(';').next().expect("a pair").to_owned();
     assert!(own.starts_with("__Host-vilicus-setup="), "{own}");
     let mut taken = 1;
-    while send(1, OPEN_RECOVERY, "", &setup_code()).status() == StatusCode::OK {
+    while send(1, open, "", &setup_code()).status() == StatusCode::OK {
         taken += 1;
         assert!(taken < 100, "there is no limit");
     }
-    let refused = send(1, OPEN_RECOVERY, "", &setup_code());
-    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    // The other token has the same tries: whoever is refused one does not go on with the other.
+    for path in [OPEN_RECOVERY, OPEN_HOST_ENROLLMENT] {
+        let refused = send(1, path, "", &setup_code());
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
     assert_eq!(fake.asked().len(), taken);
-    let elsewhere = send(2, OPEN_RECOVERY, "", &setup_code());
+    let elsewhere = send(2, open, "", &setup_code());
     assert_eq!(elsewhere.status(), StatusCode::OK);
     assert!(core.setup_tries.take([10, 0, 0, 1].into(), Instant::now()));
 
     let entrance = at(Kind::Https, 1);
-    let challenge = "/api/v1/admin/recovery/challenge";
     let begun = from_page(
         entrance,
         &core,
@@ -1154,7 +1176,7 @@ fn the_tries_of_an_admin_token_are_limited() {
     );
     assert_eq!(begun.status(), StatusCode::OK);
     let asked = fake.asked();
-    assert_eq!(asked.last(), Some(&GatewayRequest::BeginRecovery(secret())));
+    assert_eq!(asked.last(), Some(&begins));
     // Without what the browser holds the Core is not asked.
     let begun = from_page(entrance, &core, &Method::POST, challenge, "", Sent::none());
     assert_eq!(read(&begun).1["code"], "setup.session_ended");

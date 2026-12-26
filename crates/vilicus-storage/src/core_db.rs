@@ -284,7 +284,8 @@ const SCHEMA: &str = "
         host TEXT NOT NULL,
         port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
         topic TEXT NOT NULL,
-        token TEXT
+        token TEXT,
+        from_host INTEGER NOT NULL CHECK (from_host IN (0, 1))
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -719,17 +720,19 @@ pub struct EnrollmentIntentRow {
     passkey: PasskeyRow,
     device: DeviceRow,
     destination: PushDestinationRow,
+    is_from_host: bool,
 }
 
 impl EnrollmentIntentRow {
     /// The account of `member`, with their first passkey, the device they are paired with, and where their
-    /// notifications go. Whose these are, since when and in which language is taken from `member`; the uptime of that
+    /// notifications go. `is_from_host` says that root had it begun, and not the administrator in a session. Whose these are, since when and in which language is taken from `member`; the uptime of that
     /// moment is the one `passkey` has.
     pub fn new(
         member: MemberRow,
         passkey: PasskeyRow,
         device: DeviceRow,
         destination: PushDestinationRow,
+        is_from_host: bool,
     ) -> Self {
         let (id, at, language) = (member.id, member.enrolled_at, member.language);
         Self {
@@ -756,7 +759,13 @@ impl EnrollmentIntentRow {
                 failing_since: None,
                 ..destination
             },
+            is_from_host,
         }
+    }
+
+    /// Whether root had the enrollment begun.
+    pub fn is_from_host(&self) -> bool {
+        self.is_from_host
     }
 
     /// The member.
@@ -1446,6 +1455,7 @@ fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
         passkey,
         device,
         destination,
+        row.get(17)?,
     ))
 }
 
@@ -1873,8 +1883,8 @@ impl CoreTables<'_> {
     pub fn enrollment_intent(&self) -> Result<Option<EnrollmentIntentRow>> {
         let rows = self.rows(
             "SELECT id, name, language, enrolled_at, user_handle, credential_id, public_key, sign_count, \
-             backup_eligible, backed_up, device, device_key, host, port, topic, token, enrolled_uptime \
-             FROM enrollment_intent",
+             backup_eligible, backed_up, device, device_key, host, port, topic, token, enrolled_uptime, \
+             from_host FROM enrollment_intent",
             [],
             enrollment_intent_of,
         )?;
@@ -1891,12 +1901,13 @@ impl CoreTables<'_> {
             passkey,
             device,
             destination,
+            is_from_host,
         } = intent;
         self.change_one(
             "INSERT INTO enrollment_intent (one, id, name, language, enrolled_at, user_handle, credential_id, \
              public_key, sign_count, backup_eligible, backed_up, device, device_key, host, port, topic, token, \
-             enrolled_uptime) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             enrolled_uptime, from_host) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             rusqlite::params![
                 member.id.to_bytes(),
                 member.name,
@@ -1918,6 +1929,7 @@ impl CoreTables<'_> {
                     passkey.registered_at.uptime,
                     malformed("enrollment_intent", "enrolled_uptime"),
                 )?,
+                is_from_host,
             ],
         )?;
         Ok(true)

@@ -29,6 +29,7 @@ use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
+use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
@@ -74,6 +75,14 @@ pub(crate) enum AdminRefused {
     CodeNotCopied,
     /// No code could be made, or what stands for it. The one that was shown is good for nothing.
     NoAdminCode,
+    /// The instance has a member, and the first one is enrolled from the host alone.
+    HasMember,
+    /// The setup waits for something else than its first member.
+    SetupOpen,
+    /// The data directory has a household that `core.db` does not know.
+    OtherHousehold,
+    /// No member can have that name.
+    NameRefused,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -127,6 +136,20 @@ impl From<CannotRecover> for AdminRefused {
     }
 }
 
+impl From<CannotEnroll> for AdminRefused {
+    fn from(why: CannotEnroll) -> Self {
+        match why {
+            CannotEnroll::NotDue(NotDue::Unavailable) => Self::CoreDbFailed,
+            CannotEnroll::NotDue(NotDue::NoAdministrator) => Self::NoAdministrator,
+            CannotEnroll::NotDue(NotDue::OpenStep) => Self::SetupOpen,
+            CannotEnroll::NotDue(NotDue::HasMember) => Self::HasMember,
+            CannotEnroll::NotDue(NotDue::OtherHousehold) => Self::OtherHousehold,
+            CannotEnroll::Name => Self::NameRefused,
+            CannotEnroll::Code(why) => why.into(),
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -164,6 +187,10 @@ impl ClientFacingError for AdminRefused {
             Self::SomebodySignedIn => "admin.somebody_signed_in",
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
+            Self::HasMember => "admin.has_member",
+            Self::SetupOpen => "admin.setup_open",
+            Self::OtherHousehold => "admin.other_household",
+            Self::NameRefused => "admin.name_refused",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -192,6 +219,10 @@ impl ClientFacingError for AdminRefused {
             Self::SomebodySignedIn => "error.admin.somebody_signed_in",
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
+            Self::HasMember => "error.admin.has_member",
+            Self::SetupOpen => "error.admin.setup_open",
+            Self::OtherHousehold => "error.admin.other_household",
+            Self::NameRefused => "error.admin.name_refused",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -221,6 +252,10 @@ impl ClientFacingError for AdminRefused {
             | Self::CheckRefused
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
+            | Self::HasMember
+            | Self::SetupOpen
+            | Self::OtherHousehold
+            | Self::NameRefused
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -453,10 +488,23 @@ impl AdminService {
                     outcome: AuditOutcome::Done,
                 })?;
                 let redeemed = self.names.access.redeem(typed, owed.clone()).await?;
-                Ok(match redeemed {
-                    Redeemed::Token(token) => (AdminReply::AdminToken(token), Some(owed)),
-                    Redeemed::Refused(wrong) => (AdminReply::AdminCodeRefused(wrong), None),
-                })
+                Ok(answered(redeemed, owed))
+            }
+            AdminRequest::MayEnrollFirst => {
+                let due = self.names.access.first_member_due(None).await;
+                due.map_err(CannotEnroll::from)?;
+                Ok((AdminReply::FirstMemberDue, None))
+            }
+            AdminRequest::EnrollFirst(new) => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let redeemed = access.enroll_first(new, typed, owed.clone()).await?;
+                Ok(answered(redeemed, owed))
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -619,6 +667,14 @@ impl AdminService {
     }
 }
 
+/// What root is told of the admin recovery code they typed. A token has its entry `owed` in `core.db`.
+fn answered(redeemed: Redeemed, owed: OwedEntry) -> Answered {
+    match redeemed {
+        Redeemed::Token(token) => (AdminReply::AdminToken(token), Some(owed)),
+        Redeemed::Refused(wrong) => (AdminReply::AdminCodeRefused(wrong), None),
+    }
+}
+
 impl AdminService {
     /// Answers `request` in a task of its own.
     async fn to_its_end(
@@ -657,6 +713,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         }
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
+        AdminRequest::MayEnrollFirst => ("member.may_enroll_first", Tier::Read, Ordinary),
+        AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -672,6 +730,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     let action = ActionName::from_static(action);
     let audited = match request {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        // Nor whose name was typed, which the hash of a guess would show.
+        AdminRequest::EnrollFirst(_) => Audited::new(action, tier, &AdminRequest::MayEnrollFirst),
         _ => Audited::new(action, tier, request),
     };
     let audited = audited.ok()?;
@@ -725,7 +785,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 23] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 27] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -746,6 +806,10 @@ pub(super) const ALL_REFUSED: [AdminRefused; 23] = [
     AdminRefused::LostAgain,
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
+    AdminRefused::HasMember,
+    AdminRefused::SetupOpen,
+    AdminRefused::OtherHousehold,
+    AdminRefused::NameRefused,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

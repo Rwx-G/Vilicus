@@ -453,6 +453,8 @@ impl Access {
             entries: _,
             counters_told: _,
             enrolling,
+            // Nor is an enrollment token of these.
+            from_host: _,
             clock_news: _,
         } = &*state;
         (

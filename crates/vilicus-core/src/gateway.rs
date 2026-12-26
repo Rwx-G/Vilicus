@@ -702,6 +702,19 @@ impl Service for GatewayService {
                 .to_its_end(async move { access.finish_recovery(&session, made).await })
                 .await
                 .map(GatewayReply::Recovered),
+            GatewayRequest::OpenHostEnrollment(token) => self
+                .to_its_end(async move { access.open_host_enrollment(&token).await })
+                .await
+                .map(GatewayReply::HostEnrollmentOpened),
+            GatewayRequest::BeginHostEnrollment(session) => access
+                .begin_host_enrollment(&session)
+                .await
+                .map(GatewayReply::EnrollmentBegun)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::EnrollFromHost { session, made } => self
+                .to_its_end(async move { access.enroll_from_host(&session, made).await })
+                .await
+                .map(GatewayReply::LoggedIn),
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await

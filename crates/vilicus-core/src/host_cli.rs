@@ -21,19 +21,20 @@ pub use vilicus_proto::audit_sink::SinkRecord;
 pub use vilicus_proto::audit_sink::{
     SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
-pub use vilicus_proto::client::{RetypedGroups, ShownSecret};
+pub use vilicus_proto::client::{NewMember, RetypedGroups, ShownSecret};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
-    AuditFlaw, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, MessageKey, RetryClass,
-    SuspensionCause, UtcMillis,
+    AuditFlaw, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, Language, MessageKey,
+    RetryClass, SuspensionCause, UtcMillis,
 };
 
 pub use crate::bootstrap::TOKEN_COMMAND;
 pub use crate::bootstrap::administrator::FINISH_COMMAND;
 pub use crate::bootstrap::name::RESTART_COMMAND;
+pub use crate::passkeys::access::from_host::{ENROLL_FIRST_COMMAND, ENROLLMENT_PAGE, member_name};
 pub use crate::passkeys::access::recovery::{RECOVER_COMMAND, RECOVERY_PAGE};
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};

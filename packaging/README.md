@@ -93,7 +93,9 @@ sudo vilicus bootstrap finish
    which you need paper again.
 10. Add the first member of the household, yourself most likely, in the same browser. The administrator reaches no data of
     anybody, so you get a second account, with a passkey of its own. You need a passphrase, a third sheet of paper for the
-    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again.
+    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again. If the
+    administrator cannot sign in, or the first member has a browser of their own, root can let them in ("The first member from
+    the host" below).
 
 ### The administrator
 
@@ -230,6 +232,37 @@ lost: whoever has it sees when there is an alert, and not what about. Send a tes
 place, which your new passkey confirms. Nothing else waits for this step, except the first member of a household that has none.
 If the push server is away for days, use the instance meanwhile, or choose a server that answers. The page shows the step first, and
 `vilicus status` says so at each call, until a test arrived. The alert that says that the administrator came back still goes to the place before.
+
+### The first member from the host
+
+The administrator adds the first member in the browser. Take this way instead when they cannot, for example since the setup was
+left at that step and their browser is gone, or when the first member is somebody else, with a device of their own. You need root at a
+terminal of the host, the paper with the admin recovery code, and the person beside you.
+
+```
+sudo vilicus member enroll-first
+```
+
+1. Type the name and the language of the first member, then the code, which the prompt does not show. It is typed there and nowhere
+   else: a page that asks for it is not this instance.
+2. The command starts the Gateway again and shows the address of a page and a token, which works once, for 15 minutes. **The member
+   types the token on their own device** and makes their passkey there. A browser that never opened this instance is best, as above.
+3. The page goes on with the passphrase, the recovery secret and the notifications, which are theirs alone. Press Enter at the terminal
+   once the page says that they are a member. If you end the command before, the page goes on all the same.
+
+It is there while the instance has its administrator, no other step of the setup is open, and nobody is a member: the first member who
+is stored ends it for good. An adult of the household adds the others, and not in this
+way. An enrollment that was begun in a browser ends as the token is made, and leaves nothing.
+
+| What happened | What to do |
+|---|---|
+| The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
+| The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
+| The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
+| An alert or the command says that there is a first member, and it is none of yours | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance ("A new instance" above) |
+
+The administrator is told that the member was enrolled from the host, and so is the member. The token shows nobody anything of the
+household, and neither does the code: they let a person begin, and that person chooses what opens their data.
 
 ### Another admin recovery code
 

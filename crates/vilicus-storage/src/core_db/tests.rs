@@ -1092,6 +1092,7 @@ fn enrollment_intent(number: u8) -> EnrollmentIntentRow {
             language: Language::English,
             ..push_destination(number + 1)
         },
+        number == 4,
     )
 }
 
@@ -1157,6 +1158,14 @@ fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {
     });
     let twice: Result<()> = store.transaction(|tables| tables.remove_enrollment_intent());
     assert!(matches!(twice, Err(Error::CoreDbMixed)), "{twice:?}");
+    // Story 9.2: that root had it begun is kept with it.
+    let by_root = enrollment_intent(4);
+    assert!(by_root.is_from_host());
+    let kept = within(&mut store, |tables| {
+        tables.insert_enrollment_intent(&by_root)?;
+        tables.enrollment_intent()
+    });
+    assert_eq!(kept, Some(by_root));
 }
 
 /// Story 9.1: the version of a member who never had the household key is forgotten, and no other.

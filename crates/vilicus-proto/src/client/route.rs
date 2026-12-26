@@ -16,7 +16,8 @@ use crate::client::{
     StepUpResult, TypedReference, to_json,
 };
 use crate::gateway::{
-    GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
+    GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
+    TicketedContent,
 };
 use crate::session::SessionSecret;
 use crate::signed::SignedRequest;
@@ -68,9 +69,9 @@ pub enum Asked {
     InSession(SessionRequest),
     /// One of the setup of the instance, which goes there with the session of the setup, if the browser has one.
     InSetup(SetupRequest),
-    /// One of an administrator who comes back, which goes there with what their browser holds since it brought the
-    /// admin token.
-    InRecovery(RecoveryRequest),
+    /// One of whoever brings a token that root was given at the host, which goes there with what their browser holds
+    /// since.
+    ByToken(TokenRequest),
     /// One that is made under the name that was chosen for the instance, which goes to the Core with that name.
     AtChosenName(NameRequest),
 }
@@ -123,25 +124,38 @@ impl SetupRequest {
     }
 }
 
-/// A request of an administrator who has no passkey any more. No session and no device of theirs is there to sign it.
+/// A request of whoever has a token that root was given for the admin recovery code: an administrator who has no passkey
+/// any more, or the first member. No session and no device of theirs is there to sign it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RecoveryRequest {
+pub enum TokenRequest {
     /// An admin token.
-    Open(SetupCode),
-    /// What their next passkey is made for.
-    Begin,
+    OpenRecovery(SetupCode),
+    /// What the next passkey of the administrator is made for.
+    BeginRecovery,
     /// That passkey.
-    Finish(MadePasskey),
+    Recover(MadePasskey),
+    /// An enrollment token.
+    OpenEnrollment(SetupCode),
+    /// What the passkey of the first member is made for.
+    BeginEnrollment,
+    /// That passkey.
+    Enroll(MadePasskey),
 }
 
-impl RecoveryRequest {
+impl TokenRequest {
     /// What the Core is asked for a browser that shows `session`, or none, which then may not do it.
     fn of(self, session: Option<SessionSecret>) -> Result<GatewayRequest, ApiError> {
         let session = session.ok_or(ApiError::SetupSessionEnded);
         Ok(match self {
-            Self::Open(token) => GatewayRequest::OpenRecovery(token),
-            Self::Begin => GatewayRequest::BeginRecovery(session?),
-            Self::Finish(made) => GatewayRequest::Recover {
+            Self::OpenRecovery(token) => GatewayRequest::OpenRecovery(token),
+            Self::BeginRecovery => GatewayRequest::BeginRecovery(session?),
+            Self::Recover(made) => GatewayRequest::Recover {
+                session: session?,
+                made,
+            },
+            Self::OpenEnrollment(token) => GatewayRequest::OpenHostEnrollment(token),
+            Self::BeginEnrollment => GatewayRequest::BeginHostEnrollment(session?),
+            Self::Enroll(made) => GatewayRequest::EnrollFromHost {
                 session: session?,
                 made,
             },
@@ -188,9 +202,9 @@ pub struct Route {
     /// is given is that of the setup, never that of a member. Once the instance has its name, it has it there instead.
     /// No device signs it.
     pub of_setup: bool,
-    /// Whether it is of an administrator who comes back with their recovery code. The Gateway has it wherever the
-    /// instance is served and is not set up any more, whether anybody comes back or not. No device signs it.
-    pub of_recovery: bool,
+    /// Whether it is of whoever brings a token that root was given for the admin recovery code. The Gateway has it
+    /// wherever the instance is served and is not set up any more, whether such a token waits or not. No device signs it.
+    pub by_token: bool,
     /// Whether it is served under the name that was chosen for the instance and not checked yet, and there alone: the
     /// setup page asks it from its own address, which is another origin.
     pub at_chosen_name: bool,
@@ -255,7 +269,7 @@ pub fn read_signed(method: &[u8], path: &[u8], body: &[u8]) -> Result<ReadReques
             call_id: made.call_id,
             is_by_itself,
         }),
-        Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::InRecovery(_) | Asked::AtChosenName(_) => {
+        Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::ByToken(_) | Asked::AtChosenName(_) => {
             Err(ApiError::NotFound)
         }
     }
@@ -301,7 +315,7 @@ impl Route {
                 request,
             },
             Asked::InSetup(request) => request.of(None)?,
-            Asked::InRecovery(request) => request.of(None)?,
+            Asked::ByToken(request) => request.of(None)?,
             Asked::AtChosenName(_) => return Err(ApiError::NotFound),
         };
         Ok(Ask { request, call_id })
@@ -321,7 +335,7 @@ impl Route {
                 request: request.of(session)?,
                 call_id,
             }),
-            Asked::InRecovery(request) => Ok(Ask {
+            Asked::ByToken(request) => Ok(Ask {
                 request: request.of(session)?,
                 call_id,
             }),
@@ -338,16 +352,15 @@ impl Route {
             Asked::AtChosenName(NameRequest::Mark) => {
                 Ok(Ask::read(GatewayRequest::SetupMark(name.clone())))
             }
-            Asked::OfAnybody(_)
-            | Asked::InSession(_)
-            | Asked::InSetup(_)
-            | Asked::InRecovery(_) => Err(ApiError::NotFound),
+            Asked::OfAnybody(_) | Asked::InSession(_) | Asked::InSetup(_) | Asked::ByToken(_) => {
+                Err(ApiError::NotFound)
+            }
         }
     }
 }
 
 /// What differs between a route that `reads` and one that `changes`, each for anybody, `in_session`, `in_setup` or
-/// `in_recovery`.
+/// `by_token`.
 macro_rules! of_route {
     (of_setup in_setup $($rest:tt)*) => {
         true
@@ -355,14 +368,14 @@ macro_rules! of_route {
     (of_setup $($rest:tt)*) => {
         false
     };
-    (of_recovery in_recovery $($rest:tt)*) => {
+    (by_token by_token $($rest:tt)*) => {
         true
     };
-    (of_recovery $($rest:tt)*) => {
+    (by_token $($rest:tt)*) => {
         false
     };
-    (make in_recovery $($rest:tt)*) => {
-        of_route!(made InRecovery $($rest)*)
+    (make by_token $($rest:tt)*) => {
+        of_route!(made ByToken $($rest)*)
     };
     (at_chosen_name at_chosen_name $($rest:tt)*) => {
         true
@@ -379,7 +392,7 @@ macro_rules! of_route {
     (make in_setup $($rest:tt)*) => {
         of_route!(made InSetup $($rest)*)
     };
-    ($what:ident in_recovery $($rest:tt)*) => {
+    ($what:ident by_token $($rest:tt)*) => {
         of_route!($what $($rest)*)
     };
     ($what:ident in_setup $($rest:tt)*) => {
@@ -494,8 +507,8 @@ macro_rules! of_reply {
 /// the Core, `reads_by_id:` one made of the id its path ends with too, or `changes:` something with a body, given as
 /// its type and what makes the request of it: it is then sent as a [`Call`](super::Call). With the scope `in_session`,
 /// who is not logged in is refused, and what is made is a [`SessionRequest`]; a record is read in a session alone.
-/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `in_recovery` it
-/// is of an administrator who comes back, and what is made is a [`RecoveryRequest`]. With `at_chosen_name` it reads, for
+/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `by_token` it
+/// is of whoever brings a token from the host, and what is made is a [`TokenRequest`]. With `at_chosen_name` it reads, for
 /// anybody, and what is made is a [`NameRequest`].
 /// A route that changes something also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
@@ -526,7 +539,7 @@ macro_rules! client_routes {
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
                 of_setup: of_route!(of_setup $($scope)?),
-                of_recovery: of_route!(of_recovery $($scope)?),
+                by_token: of_route!(by_token $($scope)?),
                 at_chosen_name: of_route!(at_chosen_name $($scope)?),
                 make: of_route!(
                     make $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
@@ -640,8 +653,8 @@ client_routes! {
     openRecovery {
         method: Post,
         path: "admin/recovery/open",
-        scope: in_recovery,
-        changes: SetupCode => RecoveryRequest::Open,
+        scope: by_token,
+        changes: SetupCode => TokenRequest::OpenRecovery,
         sample: crate::client::sample::setup_code(),
         answer: RecoveryOpened(RecoveryStep) of |_: &SessionSecret| &RecoveryStep::PasskeyNext,
     }
@@ -650,8 +663,8 @@ client_routes! {
     beginRecovery {
         method: Post,
         path: "admin/recovery/challenge",
-        scope: in_recovery,
-        reads: RecoveryRequest::Begin,
+        scope: by_token,
+        reads: TokenRequest::BeginRecovery,
         answer: RecoveryBegun(NewPasskey),
     }
 
@@ -660,10 +673,41 @@ client_routes! {
     recover {
         method: Post,
         path: "admin/recovery",
-        scope: in_recovery,
-        changes: MadePasskey => RecoveryRequest::Finish,
+        scope: by_token,
+        changes: MadePasskey => TokenRequest::Recover,
         sample: crate::client::sample::made_passkey(),
         answer: Recovered(RecoveryStep),
+    }
+
+    /// Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
+    /// passkey of the first member. It is told whom root named.
+    openHostEnrollment {
+        method: Post,
+        path: "enrollment/host/open",
+        scope: by_token,
+        changes: SetupCode => TokenRequest::OpenEnrollment,
+        sample: crate::client::sample::setup_code(),
+        answer: HostEnrollmentOpened(NewMember) of |opened: &NewHostEnrollment| &opened.member,
+    }
+
+    /// Has this browser make that passkey. It can be asked again when none was made.
+    beginHostEnrollment {
+        method: Post,
+        path: "enrollment/host/challenge",
+        scope: by_token,
+        reads: TokenRequest::BeginEnrollment,
+        answer: EnrollmentBegun(NewPasskey),
+    }
+
+    /// Brings that passkey and the key this browser has for the new member. A session of theirs opens, which does nothing
+    /// but this enrollment until it is finished. Nothing is stored yet.
+    enrollFromHost {
+        method: Post,
+        path: "enrollment/host",
+        scope: by_token,
+        changes: MadePasskey => TokenRequest::Enroll,
+        sample: crate::client::sample::made_passkey(),
+        answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
     }
 
     /// Begins a login. The server keeps nothing of it.
@@ -1117,7 +1161,7 @@ pub(super) mod tests {
                 assert_eq!(asked, Err(ApiError::SessionEnded), "{}", route.path);
             } else {
                 let without = match asked {
-                    Err(ApiError::SetupSessionEnded) => route.of_setup || route.of_recovery,
+                    Err(ApiError::SetupSessionEnded) => route.of_setup || route.by_token,
                     Err(ApiError::NotFound) => route.at_chosen_name,
                     asked => asked.is_ok(),
                 };
@@ -1177,7 +1221,7 @@ pub(super) mod tests {
                     asked:
                         Asked::OfAnybody(_)
                         | Asked::InSetup(_)
-                        | Asked::InRecovery(_)
+                        | Asked::ByToken(_)
                         | Asked::AtChosenName(_),
                     ..
                 } => {
@@ -1245,13 +1289,13 @@ pub(super) mod tests {
         assert!(of_setup > 0);
     }
 
-    /// Story 8.5, AC3: a route of a recovery takes an admin token, and without what a browser holds since it brought one
-    /// the others do nothing.
+    /// Story 8.5, AC3; Story 9.2, AC2: a route by a token takes one, and without what a browser holds since it brought
+    /// it the others do nothing.
     #[test]
-    fn a_route_of_a_recovery_takes_what_its_browser_holds() {
-        let of_recovery = ROUTES.iter().filter(|route| route.of_recovery);
+    fn a_route_by_a_token_takes_what_its_browser_holds() {
+        let by_token = ROUTES.iter().filter(|route| route.by_token);
         let mut without_it = Vec::new();
-        for route in of_recovery {
+        for route in by_token {
             let sample = route.sample.map(|sample| sample());
             let body = sample.as_ref().map(|call| call.as_str().as_bytes());
             let session = crate::client::sample::session();
@@ -1262,9 +1306,18 @@ pub(super) mod tests {
         let refused = Err(ApiError::SetupSessionEnded);
         let code = crate::client::sample::setup_code();
         let expected = [
-            ("openRecovery", Ok(GatewayRequest::OpenRecovery(code))),
+            (
+                "openRecovery",
+                Ok(GatewayRequest::OpenRecovery(code.clone())),
+            ),
             ("beginRecovery", refused.clone()),
-            ("recover", refused),
+            ("recover", refused.clone()),
+            (
+                "openHostEnrollment",
+                Ok(GatewayRequest::OpenHostEnrollment(code)),
+            ),
+            ("beginHostEnrollment", refused.clone()),
+            ("enrollFromHost", refused),
         ];
         assert_eq!(without_it, expected);
     }
@@ -1292,10 +1345,17 @@ pub(super) mod tests {
             "beginAdministrator",
             "makeAdministrator",
         ];
-        // Whoever comes back has no passkey and no device.
-        const IN_RECOVERY: [&str; 3] = ["openRecovery", "beginRecovery", "recover"];
+        // Whoever comes back has no passkey and no device, and neither has the first member.
+        const BY_TOKEN: [&str; 6] = [
+            "openRecovery",
+            "beginRecovery",
+            "recover",
+            "openHostEnrollment",
+            "beginHostEnrollment",
+            "enrollFromHost",
+        ];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
-        let mut in_recovery = Vec::new();
+        let mut by_token = Vec::new();
         let mut at_chosen_name = Vec::new();
         for route in ROUTES {
             let (path, body) = sent(route);
@@ -1303,8 +1363,8 @@ pub(super) mod tests {
             let body = Some(&*body).filter(|body| !body.is_empty());
             let made = (route.make)(id, body).expect("its own sample").asked;
             let (name, scope) = (route.name, (route.needs_session, route.of_setup));
-            let is_in_recovery = matches!(made, Asked::InRecovery(_));
-            assert_eq!(route.of_recovery, is_in_recovery, "{name}");
+            let is_by_token = matches!(made, Asked::ByToken(_));
+            assert_eq!(route.by_token, is_by_token, "{name}");
             let signed = crate::client::sample::signed(route.path);
             let asked = route.ask(id, body, Some(signed)).map(|asked| asked.request);
             let is_signed = matches!(asked, Ok(GatewayRequest::InSession { .. }));
@@ -1317,9 +1377,9 @@ pub(super) mod tests {
                     assert_eq!(scope, (false, true), "{name}");
                     in_setup.push(name);
                 }
-                Asked::InRecovery(_) => {
+                Asked::ByToken(_) => {
                     assert_eq!(scope, (false, false), "{name}");
-                    in_recovery.push(name);
+                    by_token.push(name);
                 }
                 Asked::InSession(_) => assert_eq!(scope, (true, false), "{name}"),
                 Asked::AtChosenName(_) => {
@@ -1335,12 +1395,12 @@ pub(super) mod tests {
             // The setup session opens nothing of a member.
             let session = Some(crate::client::sample::session());
             let of_setup = route.ask_in_setup(id, body, session);
-            let is_taken = route.of_setup || route.of_recovery;
+            let is_taken = route.of_setup || route.by_token;
             assert_eq!(of_setup.is_ok(), is_taken, "{name}");
         }
         assert_eq!(of_anybody, OF_ANYBODY);
         assert_eq!(in_setup, IN_SETUP);
-        assert_eq!(in_recovery, IN_RECOVERY);
+        assert_eq!(by_token, BY_TOKEN);
         assert_eq!(at_chosen_name, AT_CHOSEN_NAME);
     }
 
@@ -1385,7 +1445,7 @@ pub(super) mod tests {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-        let ask = if route.of_setup || route.of_recovery {
+        let ask = if route.of_setup || route.by_token {
             route.ask_in_setup(id, body, Some(crate::client::sample::session()))
         } else if route.at_chosen_name {
             route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))

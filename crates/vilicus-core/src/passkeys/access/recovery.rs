@@ -37,6 +37,7 @@ use vilicus_types::{ARGON2ID_QUEUE_WAIT, ONE_TIME_TOKEN_LIFETIME};
 use super::*;
 use crate::bootstrap::administrator::new_passkey;
 use crate::bootstrap::draw;
+use crate::clock::ClockReading;
 use crate::execution::DeriveError;
 use crate::unlock::backoff_after;
 
@@ -123,6 +124,19 @@ impl Access {
         typed: SecretText,
         owed: OwedEntry,
     ) -> Result<Redeemed, CannotRecover> {
+        let waits = |state: &mut State, token, now: ClockReading| {
+            state.redemption.wait_for(token, now.monotonic, now.wall);
+        };
+        self.token_for(typed, owed, waits).await
+    }
+
+    /// The same for a token that `waits` has wait.
+    pub(super) async fn token_for(
+        &self,
+        typed: SecretText,
+        owed: OwedEntry,
+        waits: impl FnOnce(&mut State, OneTimeToken, ClockReading),
+    ) -> Result<Redeemed, CannotRecover> {
         let stored = Self::stored_code(&*self.known().await?)?;
         let hash = AdminCodeHash::from_bytes(&stored).map_err(|_| CannotRecover::Unavailable)?;
         let code = AdminCode::read(typed.as_ref()).map_err(|error| match error {
@@ -169,9 +183,7 @@ impl Access {
         let read = self.0.clocks.read();
         let mut state = self.state();
         state.wrong_codes = WrongInARow::default();
-        state
-            .redemption
-            .wait_for(token.clone(), read.monotonic, read.wall);
+        waits(&mut state, token.clone(), read);
         Ok(Redeemed::Token(AdminToken {
             token,
             seconds_left: ONE_TIME_TOKEN_LIFETIME.as_secs(),
@@ -180,7 +192,7 @@ impl Access {
 
     /// Has the browser that brings `code`, which is spent by it, make the administrator another passkey.
     pub(crate) async fn open_recovery(&self, code: &SetupCode) -> Result<SessionSecret, ApiError> {
-        match self.try_recovery(code).await {
+        match self.brought(code, |state| &mut state.redemption).await {
             Ok(secret) => {
                 log::line(format_args!(
                     "the admin token was used: a browser may make the administrator another passkey now. If it is not \
@@ -194,10 +206,16 @@ impl Access {
         }
     }
 
-    async fn try_recovery(&self, code: &SetupCode) -> Result<SessionSecret, ApiError> {
+    /// Spends the token that waits in what `of` gives, if `code` is that, for the browser that shows the secret from now
+    /// on.
+    pub(super) async fn brought(
+        &self,
+        code: &SetupCode,
+        of: fn(&mut State) -> &mut Redemption,
+    ) -> Result<SessionSecret, ApiError> {
         let typed = OneTimeToken::from_text(&code.code);
         let now = self.now();
-        self.state().redemption.check(typed.as_ref(), now)?;
+        of(&mut self.state()).check(typed.as_ref(), now)?;
         // For the right one alone, so that no answer to another says how the audit log is.
         self.may_be_recorded().await.map_err(|failed| failed.told)?;
         let mut secret = [0; SESSION_SECRET_LEN];
@@ -205,9 +223,7 @@ impl Access {
         let secret = SessionSecret::from_bytes(secret);
         let read = self.0.clocks.read();
         let mut state = self.state();
-        state
-            .redemption
-            .open(typed.as_ref(), &secret, read.monotonic, read.wall)?;
+        of(&mut state).open(typed.as_ref(), &secret, read.monotonic, read.wall)?;
         Ok(secret)
     }
 
@@ -271,6 +287,7 @@ impl Access {
         state.finishing = Finishing::default();
         state.sessions.end_all(|session| session.is_enrolling);
         state.enrolling = Enrolling::default();
+        state.from_host.end();
     }
 
     /// Stores what the administrator comes back with, in the job of `core.db` that `tables` is of. Their sessions end

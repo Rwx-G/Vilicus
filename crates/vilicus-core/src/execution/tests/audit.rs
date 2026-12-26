@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
+use vilicus_proto::client::sample;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
@@ -73,6 +74,8 @@ kinds!(
     FinishWithoutSignIn,
     FinishCopied,
     Recover,
+    MayEnrollFirst,
+    EnrollFirst,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
@@ -81,6 +84,8 @@ kinds!(
     DeviceAdded,
     DeviceRemoved,
     Enrolled,
+    EnrolledFromHost,
+    EnrollmentOpened,
     Confirmed,
     Intrusion,
     NotificationHeld,
@@ -108,6 +113,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
+            Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
+            Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -135,6 +142,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::DeviceAdded => Kind::DeviceAdded,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
             Authentication::Enrolled => Kind::Enrolled,
+            Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
+            Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
@@ -357,6 +366,25 @@ impl Core {
                 self.wait(asked).expect_err("no administrator");
                 "administrator.recover"
             }
+            Kind::MayEnrollFirst => {
+                let asked = self.admin.answer(AdminRequest::MayEnrollFirst);
+                self.wait(asked).expect_err("no administrator");
+                "member.may_enroll_first"
+            }
+            Kind::EnrollFirst => {
+                let new = AdminRequest::EnrollFirst(sample::new_member());
+                let asked = self.admin.answer_to(new, Some(secret_text("x")));
+                self.wait(asked).expect_err("no administrator");
+                "member.enroll_first"
+            }
+            Kind::EnrollmentOpened => {
+                let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
+                self.wait(trail.authenticated(None, how, done));
+                "member.open_enrollment"
+            }
+            Kind::EnrolledFromHost => {
+                self.authenticate(Authentication::EnrolledFromHost, "member.enroll_from_host")
+            }
             Kind::Status => {
                 let asked = self.admin.answer(AdminRequest::Status);
                 self.wait(asked).expect("answered");
@@ -493,6 +521,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::DeviceAdded
             | Kind::DeviceRemoved
             | Kind::Enrolled
+            | Kind::EnrolledFromHost
+            | Kind::EnrollmentOpened
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld => Principal::Event,
             Kind::EgressRefusal => Principal::Plugin,
@@ -507,6 +537,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
+            | Kind::MayEnrollFirst
+            | Kind::EnrollFirst
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

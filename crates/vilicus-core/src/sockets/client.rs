@@ -327,6 +327,23 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "somebody is signed in as the administrator now, so the sign-in is not passed over. Run the command again: \
              press Enter if it was you. If it was not, bring the administrator back with the code on your paper."
         }
+        "admin.has_member" => {
+            "this instance has a member, and only its first one is enrolled from the host. Nothing was changed. Whoever \
+             lost their passkey is still a member: that is no reason for another first one."
+        }
+        "admin.setup_open" => {
+            "the setup of this instance waits for something else first: `sudo vilicus status` says for what. Nothing was \
+             changed."
+        }
+        "admin.other_household" => {
+            "the data directory has the keys or the files of a household that core.db does not know, as after a restore \
+             that put back one of them alone. Nobody is enrolled beside it. Nothing was changed: put back the core.db, \
+             the wrappers.db and the files of one backup together, with the Core stopped."
+        }
+        "admin.name_refused" => {
+            "no member can have that name: it is empty or too long, or has a character that nobody could type back. \
+             Nothing was changed."
+        }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {
             "the host could not make the code now. A code that was shown is good for nothing. Run the command again."

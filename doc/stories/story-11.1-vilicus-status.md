@@ -61,8 +61,10 @@ So that I can see at the host whether services, members, migrations, the audit c
 **Open and limits:**
 - AC2 stays open until Epic 9: the instance has no members before it. The message, its rendering and its tests are there with members of the tests; Story 9.1 and 9.6 fill the list in the Core. Names are shown at a terminal alone, and counts elsewhere (D195).
 - AC4 is shown for the instance admin today, and for a member by name once Epic 9 has their names in `core.db`.
+- AC1: the health of the Gateway is what it says itself every few seconds, and not only what systemd has of it (D195, R199). The certificate of the instance has a section of its own.
 - AC5: the setup code is shown at a terminal alone (D195). Elsewhere the status says that a code waits, and `vilicus bootstrap token` gives a script one.
 - AC6: a call that does not reach the Core leaves no entry, since only the Core appends (R188). While neither the audit log nor the spool takes one, the status is answered without it and says so (R187).
+- That nobody can unlock (`wrappers.db` missing or refused) stands first and ends with 5, as everything but the audit log does (R198).
 - Of the remote audit sink (Story 11.6) the status says whether it takes the records and since when it does not, without its address. A log that is not what the sink was sent ends it with 3, also when the chain is whole, and the weekly check does not take that back.
 
 **Dependencies:**

@@ -707,16 +707,28 @@ that the unit of whom it asks listens on the administration socket: when it refu
 before you try again.
 
 `vilicus status` says how the instance is, and unlocks nothing. What you have to see to comes first, each with the command or
-the page that helps; then the processes, the audit log with the date and the result of the last check of its chain, whether the remote audit
+the page that helps; then the processes, the certificate, the audit log with the date and the result of the last check of its chain, whether the remote audit
 sink takes its records and since when it does not (never where it is), whom the
 alerts do not reach, the module files whose migration failed or runs, the members, and the setup. It is of use when something
 does not run as well: it waits no longer than about ten seconds for whoever hangs, and says what it could not ask. Only the
-Core knows the setup, the members and the alerts, so without it those are not told.
+Core knows the setup, the members and the alerts, so without it those are not told. What it could not look at, or not lately,
+is never told as well: a chain that was not checked for two weeks is something to see to, whatever the last check found.
+
+The Gateway says to the Core every few seconds that it takes clients, and what it has as the certificate of the instance. When
+the Core hears nothing for 20 seconds, `vilicus status` says that the Gateway does not serve, although systemd has it as active;
+systemd ends a Gateway that hangs after half a minute and starts it again. After a start of the Core or of the Gateway it can take
+some seconds until the first word: run the command again.
+
+**"NOBODY CAN UNLOCK"** stands first when `wrappers.db`, which has the wrapped keys of the members, is missing or is not a file
+the Core wrote. Make no new one and delete nothing: put back the data directory of a backup, whole, or the file alone if it is
+the one that belongs to this `core.db`.
 
 - **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
   a code waits, and how many members there are. A script that needs a code makes one: `vilicus bootstrap token`.
-- **For a monitor** the status it ends with is enough (the table below): run it every 15 minutes. Each call has its entry in the
-  audit log, so a shorter time fills that log for nothing.
+- **For a monitor** the status it ends with says whether there is something to see to (the table below): run it every 15 minutes.
+  Each call has its entry in the audit log, so a shorter time fills that log for nothing. **Keep the text beside a 5, and look at
+  each one:** 5 says that there is something, not what or how bad it is, so a grave fault that joins a small one that you know of
+  leaves the status as it was. A script that compares the text with the one before sees the difference.
 - **It is answered when the audit log takes no entry either,** and says so; no other command is. It then shows neither the code
   nor a name.
 
@@ -747,7 +759,7 @@ A command ends with one of these:
 | 2 | The command line was not understood; the usage comes with it |
 | 3 | The chain of the audit log is broken, or the log is not as it was noted, or not as the remote audit sink was sent. `vilicus status` ends with it when the last check found the chain broken, and as long as a difference with the sink is neither explained nor acknowledged |
 | 4 | Its caller is not root |
-| 5 | `vilicus status`: there is something to see to, or somebody it asks gave no answer. `vilicus audit compare-sink`: something in the file of the sink needs an explanation |
+| 5 | `vilicus status`: there is something to see to, however small or grave, or somebody it asks gave no answer. The text says what. `vilicus audit compare-sink`: something in the file of the sink needs an explanation |
 
 When several hold for `vilicus status`, it is 3 before any other, and it is never 0 on a host whose Core gives no answer.
 

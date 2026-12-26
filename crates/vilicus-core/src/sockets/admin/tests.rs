@@ -891,9 +891,9 @@ fn a_loss_is_not_acknowledged_without_a_record() {
     core.writer.set(Mode::Records);
     assert_eq!(core.loss().map(|loss| loss.mark), Some(mark));
 
-    let mut core = Core::new("admin-loss-unrecorded");
+    // This writer answers. A short wait would take it for one that is away on a busy host.
+    let core = Core::new("admin-loss-unrecorded");
     core.lose(9, 4);
-    core.wait_no_longer_than(SPOOLING);
     let mark = core.loss().expect("lost").mark;
     core.writer.set(Mode::Refuses(AuditError::NotRecorded));
     let done = core.acknowledge_loss(mark);

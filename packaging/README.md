@@ -666,8 +666,9 @@ makes another setup code, and `vilicus bootstrap finish` the admin recovery code
 and brings the administrator back.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
-suspended, how the clock moved, and the clock of the host: set that clock right first. An adult can do the same in
-Vilicus, where each page says it. If the clock moves again by more than a
+suspended, how the clock moved, and the clock of the host: set that clock right first. How far it moved is not known
+where the Core did not run all of that time, and a host that slept looks like one whose clock jumped. An adult can do
+the same in Vilicus, where each page says it. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 `vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which

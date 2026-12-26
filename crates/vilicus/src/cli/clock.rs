@@ -53,7 +53,9 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
 /// What the operator decides on.
 fn shown(state: &ClockState, suspension: &Suspension) -> String {
     let cause = match suspension.cause {
-        SuspensionCause::ClockJump => "the clock of this host jumped while the Core ran",
+        SuspensionCause::ClockJump => {
+            "the clock of this host jumped while the Core ran, or this host slept"
+        }
         SuspensionCause::ClockBehind => {
             "at its start, the Core found the clock of this host behind the last time it had seen"
         }
@@ -309,6 +311,8 @@ mod tests {
             let line = before.lines().find(|line| line.starts_with("  Cause: "));
             causes.push(line.expect("the cause").to_owned());
         }
+        // The clock that Vilicus counts by stands still while the host sleeps.
+        assert!(causes.iter().any(|cause| cause.contains("this host slept")));
         causes.dedup();
         assert_eq!(causes.len(), SuspensionCause::ALL.len());
     }

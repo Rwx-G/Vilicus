@@ -204,10 +204,14 @@ impl Core {
         state.asked.iter().map(open).collect()
     }
 
+    /// Records an entry, and waits until its place is known as the end: the Core compares the log first.
     fn append(&self, number: u8) -> AuditReceipt {
+        let sequence = |end: Option<AuditReceipt>| end.map_or(0, |end| end.position.sequence);
+        let before = sequence(self.db().last_audit_end());
         let entry = owed(number);
         let appended = self.trail.append(&entry, Standing::Ordinary);
         self.runtime.block_on(appended).expect("recorded");
+        until(|| sequence(self.db().last_audit_end()) > before);
         self.db().last_audit_end().expect("one")
     }
 

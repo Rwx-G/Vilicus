@@ -126,6 +126,8 @@ class Shell extends Component {
   declare private owners: ReadonlyArray<Owner>;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
+  /** Counts the views that were to be shown: one that comes late is not. */
+  private views = 0;
   /** Root did not confirm yet that the administrator is the operator. */
   private isUnconfirmed = false;
   private isAsking = false;
@@ -281,6 +283,8 @@ class Shell extends Component {
 
   /** Shows `view`, in the language it is told in, and nothing of it before that. */
   private async present(view: InstanceView): Promise<void> {
+    this.views += 1;
+    const { views } = this;
     if (view.offer === "sign_in") {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
@@ -288,6 +292,10 @@ class Shell extends Component {
     if (view.offer === "finished") {
       // There is no member yet, so a key for one is of somebody who was not enrolled in the end.
       await forgetMember();
+    }
+    // The browser took its time, and the member went on to something else.
+    if (views !== this.views) {
+      return;
     }
     if (view.language !== undefined) {
       setLanguage(view.language === "of_browser" ? undefined : view.language);

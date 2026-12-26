@@ -4880,6 +4880,8 @@ var Shell = class extends Component {
   ];
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   signings = 0;
+  /** Counts the views that were to be shown: one that comes late is not. */
+  views = 0;
   /** Root did not confirm yet that the administrator is the operator. */
   isUnconfirmed = false;
   isAsking = false;
@@ -5019,12 +5021,17 @@ var Shell = class extends Component {
   }
   /** Shows `view`, in the language it is told in, and nothing of it before that. */
   async present(view) {
+    this.views += 1;
+    const { views } = this;
     if (view.offer === "sign_in") {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
     }
     if (view.offer === "finished") {
       await forgetMember();
+    }
+    if (views !== this.views) {
+      return;
     }
     if (view.language !== void 0) {
       setLanguage(view.language === "of_browser" ? void 0 : view.language);

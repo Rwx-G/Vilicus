@@ -573,6 +573,46 @@ for (const browser of BROWSERS) {
         await assertClean();
       });
 
+      test("Story 9.1: what is shown late takes nothing from whoever went on to enroll a member", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const administrator = { member: "a", account: { kind: "administrator" }, proof_minutes: 240 };
+        session = json(200, { ...administrator, setup: { kind: "first_member" } });
+        await page.goto(`${ANSWERED}/`);
+        await title("setup.finished").waitFor();
+        const { promise, resolve } = Promise.withResolvers();
+        sessionHeld = promise;
+        try {
+          // The page asks again, and then has to wait for this browser before it can show the answer.
+          const asked = sessionsAsked;
+          await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
+          while (sessionsAsked === asked) {
+            await page.waitForTimeout(10);
+          }
+          await page.evaluate(() => {
+            globalThis.isHeld = navigator.locks.request("vilicus-session", () => new Promise((resolve) => {
+              globalThis.letGo = resolve;
+            }));
+          });
+          resolve();
+          const isWaiting = async () => (await navigator.locks.query()).pending.length > 0 && globalThis.letGo !== undefined;
+          await page.waitForFunction(isWaiting);
+          await page.getByRole("button", { name: text("enroll.start"), exact: true }).click();
+          await title("enroll.begin").waitFor();
+          await page.getByRole("textbox").fill("Ella");
+          await page.evaluate(() => globalThis.letGo());
+          await page.waitForFunction(async () => {
+            const { pending, held } = await navigator.locks.query();
+            return pending.length + held.length === 0;
+          });
+          await page.waitForTimeout(200);
+          assert.equal(await page.getByRole("textbox").inputValue(), "Ella");
+        } finally {
+          resolve();
+          sessionHeld = Promise.resolve();
+        }
+        await assertClean();
+      });
+
       const CHOSEN = "home.example.org";
       const nameChosen = (more = {}) =>
         json(200, {

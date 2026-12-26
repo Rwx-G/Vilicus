@@ -1021,6 +1021,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
     let state = to_json(&InstanceState {
         bootstrap_complete: true,
         is_proxy_silent: None,
+        is_unconfirmed: Some(true),
     });
     records
         .chain(choices)

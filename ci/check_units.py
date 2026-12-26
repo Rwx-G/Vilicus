@@ -298,7 +298,7 @@ WantedBy=multi-user.target
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
 Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
+After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
 [Service]
 Type=notify
 User=vilicus-core

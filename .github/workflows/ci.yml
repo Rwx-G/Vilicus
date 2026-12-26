@@ -105,8 +105,12 @@ jobs:
           pkg-config --modversion openssl
       - name: Build
         run: cargo build --workspace --frozen --config ci/cargo-vendored.toml
+      # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
+      # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
       - name: Test
-        run: cargo test --workspace --frozen --config ci/cargo-vendored.toml
+        run: |
+          sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
+          cargo test --workspace --frozen --config ci/cargo-vendored.toml
 
   # Story 4.2 (AC2, AC6, AC7, AC9, AC10; D131, E16): the key memory regression harness of
   # crates/vilicus-crypto/examples/key_memory on the release build, each group in a container of

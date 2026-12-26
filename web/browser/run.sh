@@ -35,6 +35,8 @@ cleanup() {
 }
 trap cleanup EXIT
 sandbox=(--cap-drop ALL --security-opt no-new-privileges)
+# Of the Core, which locks the working memory of Argon2id: LimitMEMLOCK of vilicus-core.service.
+memlock=$((1040 * 1024 * 1024))
 
 docker run --rm "${sandbox[@]}" -v "${web}:/repo/web:ro" -v "${work}:/work" -w /work "${node}" sh -euc '
     cp /repo/web/package.json /repo/web/package-lock.json .
@@ -45,7 +47,7 @@ docker run --rm "${sandbox[@]}" -v "${web}:/repo/web:ro" -v "${work}:/work" -w /
 tests_of() {
     local file="$1" testbed="$2" status=0
     shift 2
-    gateway="$(docker create "${sandbox[@]}" "$@" --network none --add-host "${NAME}:127.0.0.1" -v "${tls}:/run/tls" \
+    gateway="$(docker create "${sandbox[@]}" "$@" --ulimit "memlock=${memlock}:${memlock}" --network none --add-host "${NAME}:127.0.0.1" -v "${tls}:/run/tls" \
         -v "${web}/browser/gateway.py:/gateway.py:ro" "${rust}" python3 /gateway.py /vilicus "${NAME}" /run/tls \
         ${testbed:+/vilicus-testbed} ${stage})"
     # `set -e` has no effect in here, where the caller asks how it ended.

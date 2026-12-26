@@ -2,7 +2,7 @@
 title: 'Remote audit sink'
 epic: 11
 story: 6
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-32, FR-50, FR-56, AD-17, D40, D106, DC-7, DC-61]
@@ -44,16 +44,54 @@ So that tampering by root on the host is detected for every entry older than the
 **When** a member opens the audit view
 **Then** the current head hash is shown for information only
 
-**Decision tasks:**
-- [ ] Decide the confirmation level for configuring or changing the remote sink. Recommended: a step-up bound to the configuration with every adult notified, as FR-50 states, since a wrong sink silently weakens the root-tamper claim. Gives up: nothing material.
-
 **Dependencies:**
 - Story 6.4 (audit verify)
 - Story 8.1 (out-of-browser notification stage)
 - Story 7.6 (action-bound step-up)
+- Story 11.7 (private destinations), for a sink on the household's network
 
 **References:**
 - `doc/prd.md` FR-32, FR-50
 - `doc/architecture-spine.md` AD-17, AD-31
 - `doc/architecture.md` sections 14, 17
-- `doc/decisions.md` D40, D106
+- `doc/decisions.md` D40, D106, D192
+
+## Implementation Notes
+
+**What is sent, by whom and when**, what the comparison rests on and what each choice gives up are in D192.
+
+**The record** is `vilicus-proto`'s `audit_sink` module alone: the clear part, and the sealed note, which has one length for every value. `vilicus-crypto` seals it under a key of its own label, which is derived when the instance key is.
+
+**The sender** is `audit_sink/sender.rs`. It reads the sink that is set, asks the egress proxy for that one destination, and posts through `https.rs`, which is made for one request and reads one status. The push stage keeps its own way. The last record is `Execution::do_last`: after all other work of the stop, within a time of its own.
+
+**`vilicus audit compare-sink`** is `crates/vilicus/src/cli/audit_sink.rs`. The Core opens the records on its admin socket, the audit writer says which places its log has on its own, and neither reads the file.
+
+**The page** is `<vilicus-audit-sink>` in `web/src/audit-sink.ts`. As with the page of Story 11.7, no address of the client leads to it before Story 8.4.
+
+**The receiver** is `packaging/examples/audit-sink.py`, tested by `ci/test_audit_sink_example.py`. The guide of the operator is in `packaging/README.md`.
+
+## Deviations
+
+- *AC2, "carrying the head hash, its sequence number".* Both are sealed: a number in clear tells the sink how much was audited in each quarter of an hour, which the criterion wants to keep from it (D192, point 1). FR-32, AD-17 and section 14 of the architecture document are changed with it.
+- *AC3, "`vilicus audit verify` runs against the head hashes".* It is a command of its own, `vilicus audit compare-sink`, which checks the chain first and then the places (D192, point 6).
+- *AC4, "head hashes are queued".* None is: the newest end covers all that is before it. What this gives up is in D192, point 3.
+- *AC5* goes to Story 11.10, which makes the audit view of the members.
+- *Removal* is in no criterion. It is there with the same step-up and the same alert.
+
+## Open points
+
+- **Nobody can open the page in the shipped product** before Story 8.4, as with Story 11.7.
+- **The shipped Core, the shipped proxy and a sink together** were not run in the guest. The Core reaches a TLS server through a real proxy in its tests, and the command meets doubles of both sockets.
+- **The number and the hash of the latest backup** are empty until there are backups (Epic 12).
+
+## Result
+
+| Criterion | Result | Test that can fail |
+|---|---|---|
+| AC1 | **Pass** in the Core and in the browsers of the testbed; no page of the product leads there | `a_sink_is_set_with_a_step_up`, `a_confirmation_is_for_the_address_that_was_shown`, `a_sink_is_for_the_instance_admin_alone`, `a_sink_is_removed_with_a_step_up`, `the_address_of_a_sink_has_one_text`, the browser test "Story 11.6, AC1" |
+| AC2, through the proxy | **Pass** | `the_core_reaches_its_audit_sink_beside_the_rest`, `a_server_with_a_certificate_the_host_trusts_is_asked`, `a_record_goes_with_these_headers_alone` |
+| AC2, the rhythm | **Pass** | `the_wait_grows_with_the_failures_up_to_the_rhythm`, `no_record_goes_before_it_is_due`, `records_go_also_when_nothing_happened_and_look_the_same` |
+| AC2, at the stop | **Pass** | `the_last_record_has_the_end_of_the_log`, `what_is_done_last_does_not_hold_the_end`, `a_stop_without_its_record_is_no_alert` |
+| AC3 | **Pass**, in two parts: the log that was written again under its key, and the command | `a_log_rewritten_under_its_key_has_not_the_places_it_gave`, `a_log_that_was_rewritten_is_found`, `a_log_that_was_cut_is_found`, `another_log_is_found` |
+| AC4 | **Pass**, the newest end only | `a_sink_that_takes_nothing_for_a_day_is_told_once`, `a_failure_is_told_over_a_restart` |
+| AC5 | **To Story 11.10** | |

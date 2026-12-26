@@ -123,8 +123,8 @@ pub(crate) struct Due {
     held: Vec<AlertRecipient>,
 }
 
-/// Settles who receives each alert that is new, or whose recipients are all gone. One for the adults waits while there
-/// are none.
+/// Settles who receives each alert that is new, or whose recipients are all gone. One for the adults is for the instance
+/// admin while there are none, and for the first adults as well once they are there.
 fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
     let adults: Vec<AlertRecipient> = queue::adults(tables)?
         .into_iter()
@@ -134,11 +134,14 @@ fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
     for one in queue::all(tables)? {
         let recipients: &[AlertRecipient] = match one.alert.audience() {
             AlertAudience::InstanceAdmin => &[AlertRecipient::InstanceAdmin],
+            AlertAudience::EveryAdult if adults.is_empty() => &[AlertRecipient::InstanceAdmin],
             AlertAudience::EveryAdult => &adults,
         };
-        if one.deliveries.is_empty() && !recipients.is_empty() {
+        if one.deliveries.is_empty() {
             // The queue refuses none of these.
             let _ = queue::address(tables, one.id, recipients, now)?;
+        } else {
+            queue::hand_over(tables, &one, &adults, now)?;
         }
     }
     Ok(())

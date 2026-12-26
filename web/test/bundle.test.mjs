@@ -76,6 +76,8 @@ for (const image of images) {
   words.set(`name ${name.replaceAll("-", "_")}_default`, 2);
   words.set(`text /${only(new RegExp(`^assets/${name}-[A-Z0-9]+\\.svg$`)).path}`, 1);
 }
+// The bundler writes `undefined` as `void 0`.
+words.set("text 0", (words.get("text 0") ?? 0) + (words.get("name undefined") ?? 0));
 const added = (more) => moreThan(words, wordsOf(api, "bundle.js", script + more));
 
 test("the script has no name and no text more often than its sources", () => {

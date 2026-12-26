@@ -65,7 +65,7 @@ use vilicus_types::{
 use self::name::SETUP_ENDED_FILE;
 use crate::audit::{Audited, Authentication, Event, OwedEntry, Standing, Trail};
 use crate::clock::Clocks;
-use crate::core_db::{Opening, record_owed};
+use crate::core_db::{CoreDb, Opening, record_owed};
 use crate::log;
 use crate::passkeys::access::{Entries, Entry};
 
@@ -396,6 +396,11 @@ impl Bootstrap {
     /// Whether the bootstrap is known to be pending.
     fn is_pending(&self) -> bool {
         matches!(*self.stage(), Stage::Pending(_))
+    }
+
+    /// The `core.db` of the instance, once it is open.
+    pub(crate) fn core_db(&self) -> Option<&CoreDb> {
+        self.0.core_db.get()
     }
 
     /// Whether the bootstrap is known to have ended.

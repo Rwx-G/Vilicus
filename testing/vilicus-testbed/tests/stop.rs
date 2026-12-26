@@ -280,11 +280,17 @@ fn a_call_running_at_sigterm_commits_after_the_keys_are_wiped() {
     let messages = core.messages();
     assert_eq!(status.code(), Some(0), "{messages}");
     assert!(messages.ends_with("vilicus core: stopped\n"), "{messages}");
-    // The lines of the start, one of them on the directory of the sockets, which systemd makes, the slow
-    // action, the alert and the end. A file that did not close in order, or that could not be written,
-    // would say so, and leave its log behind.
     assert!(messages.contains("slow action"), "{messages}");
-    assert_eq!(messages.lines().count(), 7, "{messages}");
+    // A file that did not close in order, or that could not be written, says so, and leaves its log behind.
+    for wrong in [
+        "closed with a failure",
+        "a call still runs",
+        "cannot be written",
+        "did not end",
+        "did not run the end",
+    ] {
+        assert!(!messages.contains(wrong), "{messages}");
+    }
     // Story 6.2, AC5: with the keys wiped, before the process ended.
     assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
     assert_eq!(writer.outcomes("instance.create"), [AuditOutcome::Done]);

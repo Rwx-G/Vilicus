@@ -4,7 +4,9 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use vilicus_crypto::{AuditParametersKey, CryptoError, InstanceKey};
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
+use vilicus_proto::audit::{
+    AuditDestination, AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash,
+};
 use vilicus_proto::canonical::CanonicalBytes;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::profile::Rejection;
@@ -92,6 +94,7 @@ pub struct Audited {
     action: ActionName,
     tier: Tier,
     parameters: Digest,
+    destination: Option<AuditDestination>,
 }
 
 impl Audited {
@@ -113,15 +116,22 @@ impl Audited {
             action,
             tier,
             parameters: Digest(vilicus_crypto::sha256(canonical.as_bytes())),
+            destination: None,
         })
     }
 
-    /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for.
-    pub(crate) fn of_canonical(action: ActionName, canonical: &[u8]) -> Self {
+    /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for. What
+    /// those say of a private destination is in the entry as it is.
+    pub(crate) fn of_canonical(
+        action: ActionName,
+        canonical: &[u8],
+        destination: Option<AuditDestination>,
+    ) -> Self {
         Self {
             action,
             tier: Tier::HumanOnly,
             parameters: Digest(vilicus_crypto::sha256(canonical)),
+            destination,
         }
     }
 
@@ -404,6 +414,7 @@ impl Event<'_> {
                 parameters: hashes
                     .of(id, Digest(vilicus_crypto::sha256(&[EMPTY_MAP])))
                     .map_err(NotMade::Parameters)?,
+                destination: None,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -480,6 +491,7 @@ fn plain(
         tier: audited.tier,
         identifiers: AuditIdentifiers::default(),
         parameters,
+        destination: audited.destination.clone(),
         taint: Taint::Trusted,
         outcome,
     })

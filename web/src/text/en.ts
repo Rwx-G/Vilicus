@@ -322,15 +322,18 @@ export const en = {
   "private.port.is": "Port {port:text}",
   "private.range": "Range of addresses",
   "private.range.hint":
-    "The address of the server alone, such as 192.168.1.20/32. Or the smallest range it stays in when it changes, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
+    "The address of the server and /32, such as 192.168.1.20/32. If that address changes now and then, the smallest range it stays in, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
   "private.name_it": "Name this server",
   "private.remove": "Remove this server",
   "private.back": "Back to the list",
   "private.confirm.name":
     "Vilicus will be able to reach this server, at an address of this range and on this port alone. The assistant and the plugins will not.",
   "private.confirm.remove":
-    "Vilicus will no longer reach this server. If notifications go there, nobody gets them any more.",
-  "private.confirm.told": "Every adult of the household is told, and the audit log keeps it.",
+    "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
+  "private.confirm.replaces":
+    "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
+  "private.confirm.told":
+    "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",

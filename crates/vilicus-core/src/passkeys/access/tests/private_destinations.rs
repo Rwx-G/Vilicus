@@ -1,5 +1,6 @@
 //! Story 11.7, AC1: the instance admin names a private destination and takes it back, each with a step-up.
 
+use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::{DestinationToName, DestinationToRemove, NamedDestinations};
 use vilicus_proto::step_up::StepUpRequest;
 
@@ -27,13 +28,25 @@ fn to_remove(host: &str) -> DestinationToRemove {
     }
 }
 
-fn named_alert(range: &str) -> Alert {
+fn named_alert(range_text: &str, replaced: Option<&str>) -> Alert {
+    let range = |text| PrivateRange::parse(text).expect("a range");
     AdultsAlert::PrivateDestinationNamed {
         host: InstanceName::new(HOST).expect("a name"),
         port: 8443,
-        range: PrivateRange::parse(range).expect("a range"),
+        range: range(range_text),
+        replaced: replaced.map(range),
+        at: noon(),
     }
     .into()
+}
+
+/// What an entry says of [`HOST`].
+fn audited(range: Option<(&str, u8)>) -> Option<AuditDestination> {
+    Some(AuditDestination {
+        host: InstanceName::new(HOST).expect("a name"),
+        port: 8443,
+        range: range.map(|(first, length)| (first.parse().expect("an address"), length)),
+    })
 }
 
 /// A Core whose instance admin is ella, beside noe, with the passkey of each.
@@ -125,13 +138,14 @@ fn a_private_destination_is_named_with_a_step_up() {
         (one.host.as_str(), one.port, one.range.as_str()),
         (HOST, 8443, "10.0.0.0/24")
     );
-    assert_eq!(home.alerts(), [named_alert("10.0.0.0/24")]);
+    assert_eq!(home.alerts(), [named_alert("10.0.0.0/24", None)]);
     let entries = home.entries_of(NAME);
     let [entry] = entries.as_slice() else {
         panic!("one: {entries:?}");
     };
     assert_eq!(entry.outcome, AuditOutcome::Done);
     assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
+    assert_eq!(entry.destination, audited(Some(("10.0.0.0", 24))));
 
     // Another range takes its place, and is told as something else.
     let moved = home
@@ -140,7 +154,8 @@ fn a_private_destination_is_named_with_a_step_up() {
     home.confirm(&moved).expect("done");
     let moved = (HOST.to_owned(), "10.0.1.0/24".to_owned());
     assert_eq!(home.in_force(), [moved]);
-    assert_eq!(home.alerts().len(), 2);
+    let replaced = named_alert("10.0.1.0/24", Some("10.0.0.0/24"));
+    assert_eq!(home.alerts(), [named_alert("10.0.0.0/24", None), replaced]);
 }
 
 /// What was signed for one destination names no other.
@@ -192,17 +207,54 @@ fn a_private_destination_is_taken_back_with_a_step_up() {
     let removed = AdultsAlert::PrivateDestinationRemoved {
         host: InstanceName::new(HOST).expect("a name"),
         port: 8443,
+        at: noon(),
     };
-    assert_eq!(home.alerts(), [named_alert("10.0.0.0/24"), removed.into()]);
+    let named = named_alert("10.0.0.0/24", None);
+    assert_eq!(home.alerts(), [named, removed.into()]);
     // What is gone already is not taken back twice, and nobody is told that it was.
     assert_eq!(home.confirm(&twice), Err(ApiError::StepUpFailed));
     assert_eq!(home.alerts().len(), 2);
-    let outcomes: Vec<bool> = home
-        .entries_of("instance.remove_private_destination")
+    let entries = home.entries_of("instance.remove_private_destination");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.destination == audited(None))
+    );
+    let outcomes: Vec<bool> = entries
         .iter()
         .map(|entry| entry.outcome == AuditOutcome::Done)
         .collect();
     assert_eq!(outcomes, [true, false]);
+}
+
+/// Named, taken back and named again are three things to tell: the last one is not held back as a repeat of the first.
+#[test]
+fn a_destination_named_again_is_another_alert() {
+    let home = Household::new("private-thrice");
+    let name = || {
+        let prompt = home.ask(&home.admin, to_name(HOST, "10.0.0.0/24"));
+        home.confirm(&prompt.expect("asked")).expect("done");
+    };
+    name();
+    home.core.clocks.pass(Duration::from_secs(1));
+    home.confirm(&home.ask_back(&home.admin, HOST).expect("asked"))
+        .expect("done");
+    home.core.clocks.pass(Duration::from_secs(1));
+    name();
+    home.core.clocks.pass(Duration::from_secs(1));
+    name();
+    let core_db = home.core.core_db.get().expect("open");
+    let queued = home.core.wait(core_db.alerts()).expect("read");
+    let times: Vec<u32> = queued.iter().map(|one| one.times).collect();
+    assert_eq!(times, [1, 1, 1, 1]);
+    // The same range takes the place of no other.
+    let replaces_nothing = |alert: &Alert| {
+        matches!(
+            alert,
+            Alert::EveryAdult(AdultsAlert::PrivateDestinationNamed { replaced: None, .. })
+        )
+    };
+    assert!(replaces_nothing(&queued[3].alert), "{:?}", queued[3].alert);
 }
 
 /// The number is bounded as they are asked, and again as they are done.

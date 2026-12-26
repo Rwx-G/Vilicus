@@ -99,9 +99,10 @@ Nothing replaces the passkey before the admin recovery code exists, so make the 
 - **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
   the device you sit at. Clear it and close the window; the command does not do that for you.
 
-What it does not find: a Gateway that was taken over again after its restart, and one that left a page in the cache of your
-browser before it. Either can show you a number that is not yours, and you would approve a passkey of somebody else. The
-Gateway and your browser also see the backup secret as it is shown. That is why the setup is done soon, in one go.
+What it does not find: a Gateway that was taken over again after its restart, and one that left a page or a service
+worker in your browser before it, which can stay there after you closed its tabs. Either can show you a number that is
+not yours, and you would approve a passkey of somebody else. The Gateway and your browser also see the backup secret as
+it is shown. That is why the setup is done soon, in one go.
 
 Without a terminal it does nothing, and says so. A second one that runs at the same time is refused. When it is cut short at any
 point, run it again: nothing is stored before its last question, and a code that you wrote down until then is good for nothing.

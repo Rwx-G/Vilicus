@@ -121,7 +121,7 @@ development_status:
   8-1-out-of-browser-notification-stage: review
   8-2-bootstrap-token-and-pre-bootstrap-mode: done
   8-3-instance-name-and-certificate-setup: done
-  8-4-instance-admin-passkey-destination-and-backup-secret: ready-for-dev
+  8-4-instance-admin-passkey-destination-and-backup-secret: done
   8-5-admin-recovery-code-redemption: ready-for-dev
   epic-8-retrospective: optional
 

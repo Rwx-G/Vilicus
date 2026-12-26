@@ -230,6 +230,8 @@ pub enum AdultsAlert {
         host: InstanceName,
         /// The port.
         port: u16,
+        /// When, as for a private destination.
+        at: UtcMillis,
     },
     /// The instance admin removed it.
     AuditSinkRemoved {
@@ -237,6 +239,8 @@ pub enum AdultsAlert {
         host: InstanceName,
         /// The port.
         port: u16,
+        /// When.
+        at: UtcMillis,
     },
     /// It has taken nothing for long.
     AuditSinkUnreached {
@@ -315,19 +319,20 @@ impl fmt::Display for AdultsAlert {
                 "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at {at}: \
                  a push server there gets nothing any more"
             ),
-            Self::AuditSinkSet { host, port } => write!(
+            Self::AuditSinkSet { host, port, at } => write!(
                 formatter,
-                "the instance admin has the remote audit sink at {host}, port {port}, sent where the audit log \
-                 ends; one that was set before gets nothing any more"
+                "the instance admin has the remote audit sink on the server named \"{host}\", port {port}, sent \
+                 where the audit log ends, since {at}; one that was set before gets nothing any more"
             ),
-            Self::AuditSinkRemoved { host, port } => write!(
+            Self::AuditSinkRemoved { host, port, at } => write!(
                 formatter,
-                "the instance admin removed the remote audit sink at {host}, port {port}: no other machine is \
+                "the instance admin removed the remote audit sink on the server named \"{host}\", port {port}, at \
+                 {at}: no other machine is \
                  told where the audit log ends"
             ),
             Self::AuditSinkUnreached { host, port } => write!(
                 formatter,
-                "the remote audit sink at {host}, port {port}, takes nothing: a change of the audit log since it \
+                "the remote audit sink on the server named \"{host}\", port {port}, takes nothing: a change of the audit log since it \
                  last did cannot be seen from it"
             ),
         }

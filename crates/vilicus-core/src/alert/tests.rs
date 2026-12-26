@@ -95,11 +95,13 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::AuditSinkSet {
             host: InstanceName::new("sink.example.org").expect("a name"),
             port: 443,
+            at: noon(),
         }
         .into(),
         AdultsAlert::AuditSinkRemoved {
             host: InstanceName::new("sink.example.org").expect("a name"),
             port: 8443,
+            at: noon(),
         }
         .into(),
         AdultsAlert::AuditSinkUnreached {

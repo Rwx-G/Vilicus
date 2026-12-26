@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::{
     ApiError, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUpPrompt,
 };
@@ -128,6 +129,16 @@ impl StepUpAction for SetIt {
     const NAME: ActionName = ActionName::from_static("instance.set_audit_sink");
     type Context = Arc<Opening>;
 
+    /// The path is not among it: it is what keeps others from sending there.
+    fn destination(&self) -> Option<AuditDestination> {
+        let SinkUrl { host, port, .. } = SinkUrl::parse(&self.0.url)?;
+        Some(AuditDestination {
+            host,
+            port,
+            range: None,
+        })
+    }
+
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {
             let SinkUrl { host, port, path } = SinkUrl::parse(&self.0.url).ok_or(NotDone)?;
@@ -142,7 +153,11 @@ impl StepUpAction for SetIt {
                     is_told: false,
                 })?;
                 queue::end(tables, Over::AuditSinkUnreached, now)?;
-                Ok(Some(AdultsAlert::AuditSinkSet { host, port }))
+                Ok(Some(AdultsAlert::AuditSinkSet {
+                    host,
+                    port,
+                    at: now,
+                }))
             })
             .await
         })
@@ -166,6 +181,14 @@ impl StepUpAction for RemoveIt {
     const NAME: ActionName = ActionName::from_static("instance.remove_audit_sink");
     type Context = Arc<Opening>;
 
+    fn destination(&self) -> Option<AuditDestination> {
+        Some(AuditDestination {
+            host: InstanceName::new(&self.0.host)?,
+            port: self.0.port,
+            range: None,
+        })
+    }
+
     fn run(self, member: Id, core_db: Arc<Opening>) -> Done<'static> {
         Box::pin(async move {
             instance_admin::change(&core_db, member, move |tables, now| {
@@ -177,7 +200,11 @@ impl StepUpAction for RemoveIt {
                 queue::end(tables, Over::AuditSinkUnreached, now)?;
                 let SinkToRemove { host, port } = self.0;
                 let host = InstanceName::new(&host);
-                Ok(host.map(|host| AdultsAlert::AuditSinkRemoved { host, port }))
+                Ok(host.map(|host| AdultsAlert::AuditSinkRemoved {
+                    host,
+                    port,
+                    at: now,
+                }))
             })
             .await
         })

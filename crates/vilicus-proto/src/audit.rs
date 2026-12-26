@@ -3,9 +3,9 @@
 //! (spine AD-55).
 //!
 //! An entry has no field for a value: what the action was given is there as one hash, and whom or what it
-//! was about as opaque identifiers. The one exception is an [`AuditDestination`], a server on the household's own network
-//! that the instance admin let the Core reach: it is of no member, and nobody could say afterwards what a hash of it
-//! stood for (D189). The writer stores the canonical encoding of an [`AuditRecord`] and
+//! was about as opaque identifiers. The one exception is an [`AuditDestination`], a server that the instance admin
+//! let the Core reach: it is of no member, and nobody could say afterwards what a hash of it
+//! stood for (D189, D192). The writer stores the canonical encoding of an [`AuditRecord`] and
 //! hashes those bytes into its chain; another kind of record, or another request, is another variant.
 //!
 //! No request changes or removes an entry. An answer [`AuditReply::Recorded`] means that the entry is on
@@ -149,14 +149,14 @@ impl Wire for AuditIdentifiers {
     }
 }
 
-/// The server that a private destination names, for the entry of its naming and of its removal.
+/// The server of a private destination or of the remote audit sink, for the entry of its naming and of its removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditDestination {
     /// Its DNS name.
     pub host: InstanceName,
     /// The port.
     pub port: u16,
-    /// The range its addresses must fall in: its first address and its length. A removal has none.
+    /// The range its addresses must fall in: its first address and its length. A removal has none, nor has a sink.
     pub range: Option<(IpAddr, u8)>,
 }
 
@@ -225,7 +225,7 @@ pub struct AuditEntry {
     pub identifiers: AuditIdentifiers,
     /// What stands for its parameters.
     pub parameters: ParametersHash,
-    /// The private destination it named or took back, which no other action has.
+    /// The private destination or the audit sink it named or took back, which no other action has.
     pub destination: Option<AuditDestination>,
     /// The taint it was decided under.
     pub taint: Taint,

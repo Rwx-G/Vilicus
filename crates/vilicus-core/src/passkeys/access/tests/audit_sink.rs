@@ -1,5 +1,6 @@
 //! Story 11.6, AC1: the instance admin sets the remote audit sink and removes it, each with a step-up.
 
+use vilicus_proto::audit::AuditDestination;
 use vilicus_proto::client::{SinkInForce, SinkToRemove, SinkToSet};
 use vilicus_proto::step_up::StepUpRequest;
 
@@ -18,7 +19,8 @@ fn to_set(url: &str) -> SinkToSet {
 
 fn set_alert(port: u16) -> Alert {
     let host = InstanceName::new(HOST).expect("a name");
-    AdultsAlert::AuditSinkSet { host, port }.into()
+    let at = noon();
+    AdultsAlert::AuditSinkSet { host, port, at }.into()
 }
 
 impl Household {
@@ -71,6 +73,13 @@ fn a_sink_is_set_with_a_step_up() {
     };
     assert_eq!(entry.outcome, AuditOutcome::Done);
     assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
+    // The path is told to nobody else.
+    let named = AuditDestination {
+        host: InstanceName::new(HOST).expect("a name"),
+        port: 443,
+        range: None,
+    };
+    assert_eq!(entry.destination, Some(named));
 
     // Another one takes its place.
     let other = home.set(&home.admin, "https://sink.example.org:8443/");
@@ -124,7 +133,12 @@ fn a_sink_is_removed_with_a_step_up() {
     home.confirm(&remove).expect("done");
     assert_eq!(home.port(), None);
     let host = InstanceName::new(HOST).expect("a name");
-    let removed = AdultsAlert::AuditSinkRemoved { host, port: 443 }.into();
+    let removed = AdultsAlert::AuditSinkRemoved {
+        host,
+        port: 443,
+        at: noon(),
+    }
+    .into();
     assert_eq!(home.alerts(), [set_alert(443), removed]);
     // What is gone already is not removed twice, and nobody is told that it was.
     assert_eq!(home.confirm(&twice), Err(ApiError::StepUpFailed));

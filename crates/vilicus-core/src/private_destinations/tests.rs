@@ -34,6 +34,9 @@ fn a_range_is_one_of_a_private_network_in_its_one_text() {
         "::1/128",
         "::ffff:10.0.0.0/104",
         "fe80::/64",
+        // The first bits of these are those of 10.0.0.0/8 and of 192.168.0.0/16.
+        "a00::/8",
+        "c0a8::/16",
         "a/8",
         "10.0.0.0/8/8",
         "",

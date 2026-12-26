@@ -260,6 +260,8 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   }
   assert.ok(isInstanceState({ bootstrap_complete: false, is_proxy_silent: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
+  assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
+  assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
   for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217 } }]) {
     assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
   }
@@ -286,7 +288,7 @@ test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone",
   assert.equal(new Set([...drawn].join("")).size, 33, "each symbol, and the hyphen");
 });
 
-test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {
+test("Story 8.4, AC11: before root confirmed the administrator, a passkey that is not accepted may be somebody else's", () => {
   const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
   for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
     assert.equal(firstSignInView(refusedWith(code)).title, "setup.made.refused");

@@ -125,7 +125,6 @@ So that I learn of recoveries, additions and new ways in even when the app is cl
 - **The shipped Core, the shipped proxy and a real server together** were not run: nothing sets a destination in the package. The first story that does needs a gate for it.
 - **A member without a passkey for a moment** loses what waits for them. Nothing in the code removes a passkey yet; Stories 9.12 and 9.14 have a criterion for it.
 - **Two tests at once** that name one server as private and as public exclude each other until one ends: the private one is let through. What somebody has confirmed is never touched. Story 11.7 takes the range out of a destination, and this with it.
-- **`Alerts::end` for the certificate** is called by nobody yet: Story 8.3 raises `certificate_expiring`, and has to end it with `Over::Certificates` once it has a certificate that ends later. The socket of the Gateway does both.
 - **What is left of an access token in memory** is said in D188, point 4.
 - **E13 on real phones** was not run. The second destination (AC5) is built; whether a household needs one is what that measure says.
 

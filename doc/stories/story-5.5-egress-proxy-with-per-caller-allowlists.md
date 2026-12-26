@@ -147,7 +147,8 @@ So that no Vilicus process can reach the household network or an unlisted host o
 - **Story 10.1:** the rules of each instance, with its cgroup; the bind of the whole `egress/data` directory into the unit (a bind of one socket would not survive a restart of the proxy); an allowlist review with a stated reason for a front end that does not refuse a Host other than the SNI (AC6, second part), which has no list to work on yet.
 - **The instance's own names.** The Core sends no `household_names` before an instance name exists. Until then a household behind a router with another public address than the host's is protected only by that router (R58).
 - **The backup caller** is `vilicus-backup.service`, `[ASSUMPTION]` until the story that ships it; its unit needs `SupplementaryGroups=vilicus-egress`.
-- **Named private destinations, budgets, NAT64 prefixes and the WireGuard subnet** have their place in the rules and no source in the Core: the H action of D105 and Story 5.7's settings.
+- **Named private destinations** come from the list of Story 11.7 (D189), for the Core alone; for the backup caller, from the story that ships it.
+- **Budgets, NAT64 prefixes and the WireGuard subnet** have their place in the rules and no source in the Core: Story 5.7's settings.
 - **Story 5.7:** the package scripts act on `vilicus.target` alone. A restart or a stop of `vilicus-filter-probe.service` by name restarts or stops the Core, which locks every partition; a stop of `vilicus-units-egress.socket` by name, before the proxy, meets R56.
 - **A host's resolver changed after the proxy started**, with a directory that was not there, is seen after a restart of the proxy only (`packaging/README.md`).
 - **`vilicus status`** shows the alert only (Story 5.6 or later).

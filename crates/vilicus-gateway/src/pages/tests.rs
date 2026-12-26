@@ -82,6 +82,7 @@ fn a_page_has_the_policy_of_the_client() {
                 ("style-src", vec!["'self'"]),
                 ("img-src", vec!["'self'"]),
                 ("connect-src", vec!["'self'"]),
+                ("worker-src", vec!["'none'"]),
                 ("frame-src", vec![frames]),
                 ("form-action", vec!["'none'"]),
                 ("base-uri", vec!["'none'"]),
@@ -92,6 +93,33 @@ fn a_page_has_the_policy_of_the_client() {
             assert_eq!(directives(&response), expected, "{kind:?}");
         }
     }
+}
+
+/// Story 8.4 (D190): whoever had this origin before may have left a worker that answers for it. Its script is the one that
+/// ends, wherever it was, and nothing else is given to a browser that asks for one.
+#[test]
+fn the_script_of_a_worker_is_the_one_that_ends() {
+    let worker = HeaderName::from_static("service-worker");
+    let asset = ASSETS[0].path;
+    for kind in [Kind::Https, Kind::Overlay, Kind::Proxy, Kind::Setup] {
+        for target in ["/", "/sw.js", "/a/b.js?1", "/api/v1/session", asset] {
+            let response = asked_with(kind, NAMED, target, [(worker.clone(), "script")]);
+            let response = response.expect("an answer");
+            assert_eq!(response.status(), StatusCode::OK);
+            let type_of = "text/javascript; charset=utf-8";
+            assert_eq!(header(&response, "content-type"), type_of);
+            assert_eq!(header(&response, "cache-control"), "no-store");
+            assert_eq!(header(&response, "service-worker-allowed"), "/");
+            let policy = header(&response, "content-security-policy");
+            assert!(!policy.contains("sandbox"), "{policy}");
+            assert_eq!(text(response), ENDING_WORKER);
+        }
+    }
+    assert!(ENDING_WORKER.contains("self.registration.unregister()"));
+    // A page that asks for the same address gets what is there.
+    assert!(asked(Kind::Https, NAMED, "/sw.js", None).is_none());
+    let other = asked_with(Kind::Https, NAMED, "/sw.js", [(worker, "other")]);
+    assert!(other.is_none());
 }
 
 /// AC7: frames of the name the browser uses, on the one other port, whatever port it uses itself. An address has

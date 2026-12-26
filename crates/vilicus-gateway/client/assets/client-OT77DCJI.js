@@ -1049,7 +1049,7 @@ async function ask({ method, inSession }, path, json, isAnswer, signal) {
   }
 }
 function isInstanceState(value) {
-  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean" && (value["is_proxy_silent"] === void 0 || typeof value["is_proxy_silent"] === "boolean");
+  return hasFields(value) && typeof value["bootstrap_complete"] === "boolean" && (value["is_proxy_silent"] === void 0 || typeof value["is_proxy_silent"] === "boolean") && (value["is_unconfirmed"] === void 0 || typeof value["is_unconfirmed"] === "boolean");
 }
 function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
@@ -1437,7 +1437,7 @@ var en = {
   "setup.fingerprint.compare": "Compare all of it. Colons and capitals do not matter.",
   "setup.fingerprint.chrome": "Chrome shows two, in small letters and without colons. Take the one of the certificate, not of the public key.",
   "setup.fingerprint.firefox": "Firefox cuts it short: click it to see all of it.",
-  "setup.step.code": "It also shows a setup code. Type it below.",
+  "setup.step.code": "It shows a setup code. Type it below.",
   "setup.code": "Setup code",
   "setup.code.hint": "Capitals, spaces and hyphens do not matter. The code works once, and the server says for how long.",
   "setup.open_it": "Start the setup",
@@ -1461,9 +1461,9 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "When it asks for a number, come back here and sign in. This page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
-  "setup.made.refused.explanation": "You just made this passkey, so somebody else may have put theirs in its place. Do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
+  "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation": "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
   "setup.number": "Type this number at the server",
@@ -1666,13 +1666,14 @@ var en = {
   "private.port.hint": "443 for most servers. The address of the server says if it is another one.",
   "private.port.is": "Port {port:text}",
   "private.range": "Range of addresses",
-  "private.range.hint": "The address of the server alone, such as 192.168.1.20/32. Or the smallest range it stays in when it changes, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
+  "private.range.hint": "The address of the server and /32, such as 192.168.1.20/32. If that address changes now and then, the smallest range it stays in, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
   "private.name_it": "Name this server",
   "private.remove": "Remove this server",
   "private.back": "Back to the list",
   "private.confirm.name": "Vilicus will be able to reach this server, at an address of this range and on this port alone. The assistant and the plugins will not.",
-  "private.confirm.remove": "Vilicus will no longer reach this server. If notifications go there, nobody gets them any more.",
-  "private.confirm.told": "Every adult of the household is told, and the audit log keeps it.",
+  "private.confirm.remove": "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
+  "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
+  "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -1810,7 +1811,7 @@ var fr = {
   "setup.fingerprint.compare": "Compare-les en entier. Les deux-points et les majuscules ne comptent pas.",
   "setup.fingerprint.chrome": "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
   "setup.fingerprint.firefox": "Firefox la coupe : clique dessus pour la voir en entier.",
-  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.step.code": "Elle montre un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint": "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
   "setup.open_it": "Commencer la configuration",
@@ -1834,9 +1835,9 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Quand elle demande un nombre, reviens ici et connecte-toi. Cette page montre alors le nombre.",
+  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet, et connecte-toi. La page montre alors le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
-  "setup.made.refused.explanation": "Tu viens de créer cette clé d’accès : quelqu’un d’autre a peut-être mis la sienne à sa place. Ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
+  "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur : sans lui, rien ne remplace une clé d’accès perdue.",
   "setup.number": "Tape ce nombre sur le serveur",
@@ -2042,13 +2043,14 @@ var fr = {
   "private.port.hint": "443 pour la plupart des serveurs. L’adresse du serveur le dit si c’est un autre.",
   "private.port.is": "Numéro de port : {port:text}",
   "private.range": "Plage d’adresses",
-  "private.range.hint": "L’adresse du serveur seule, comme 192.168.1.20/32. Ou la plus petite plage où elle reste quand elle change, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+  "private.range.hint": "L’adresse du serveur suivie de /32, comme 192.168.1.20/32. Si cette adresse change de temps en temps, la plus petite plage où elle reste, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
   "private.name_it": "Nommer ce serveur",
   "private.remove": "Retirer ce serveur",
   "private.back": "Revenir à la liste",
   "private.confirm.name": "Vilicus pourra joindre ce serveur, à une adresse de cette plage et sur ce port seulement. L’assistant et les plugins ne le pourront pas.",
-  "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Si des notifications passent par lui, plus personne ne les reçoit.",
-  "private.confirm.told": "Chaque adulte du foyer est prévenu, et le journal d’audit le garde.",
+  "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
+  "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
+  "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
@@ -3512,28 +3514,46 @@ var PlaceOf = class extends Component {
   }
 };
 customElements.define("vilicus-private-place", PlaceOf);
-var ConfirmNaming = class extends Confirm {
+var ConfirmPlace = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    named: { attribute: false }
+  };
+  constructor() {
+    super();
+    this.named = void 0;
+  }
+  rangeNow({ host, port }) {
+    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
+    return now === void 0 ? void 0 : { foreign: now.range };
+  }
+};
+var ConfirmNaming = class extends ConfirmPlace {
   actionName = "instance.name_private_destination";
   understand(parameters) {
     const field = fieldsOf(parameters, ["host", "port", "range"]);
     return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
   }
   describe(what) {
+    const now = this.rangeNow(what);
     return b2`<p>${text("private.confirm.name")}</p>
       <vilicus-private-place .place=${what}></vilicus-private-place>
+      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
+            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
       <p>${text("private.confirm.told")}</p>`;
   }
 };
 customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
-var ConfirmRemoval = class extends Confirm {
+var ConfirmRemoval = class extends ConfirmPlace {
   actionName = "instance.remove_private_destination";
   understand(parameters) {
     const field = fieldsOf(parameters, ["host", "port"]);
     return { host: textOf(field("host")), port: portOf(field("port")) };
   }
   describe(what) {
+    const range = this.rangeNow(what);
     return b2`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
+      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
       <p>${text("private.confirm.told")}</p>`;
   }
 };
@@ -3655,8 +3675,9 @@ var PrivateDestinations = class extends Component {
   render() {
     if (this.asked !== null) {
       const { given, isRemoval } = this.asked;
+      const named2 = this.named ?? void 0;
       return b2`
-        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given}></vilicus-confirm-private-destination>`}
+        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
         <button type="button" @click=${this.goBack}>${text("private.back")}</button>
       `;
     }
@@ -4281,8 +4302,8 @@ var Shell = class extends Component {
   ];
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   signings = 0;
-  /** This page made the first passkey. */
-  isMaker = false;
+  /** Root did not confirm yet that the administrator is the operator. */
+  isUnconfirmed = false;
   isAsking = false;
   next;
   stopListening;
@@ -4369,6 +4390,9 @@ var Shell = class extends Component {
    */
   async viewNow(isByItself) {
     const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
     const view = viewOf(instance);
     if (view === notSetUp) {
       const setup = setupView(await read(routes.setup, isSetupState));
@@ -4415,7 +4439,7 @@ var Shell = class extends Component {
     this.focusTitle();
   }
   signIn = () => {
-    const viewOfIt = this.isMaker ? firstSignInView : signInView;
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
     return this.runSigning(async () => viewOfIt(await signIn()));
   };
   prove = () => this.runSigning(async () => proofView(await proveSession()));
@@ -4431,10 +4455,7 @@ var Shell = class extends Component {
     const { chosen } = this.instance;
     return this.showSetup(async () => chosen ? named(chosen.name) : this.instance);
   };
-  administratorIsMade = () => {
-    this.isMaker = true;
-    return this.showSetup(async () => administratorMade);
-  };
+  administratorIsMade = () => this.showSetup(async () => administratorMade);
   changeDestination = () => this.showSetup(async () => otherDestination);
   async showSetup(next) {
     this.signings += 1;
@@ -4575,7 +4596,6 @@ var Shell = class extends Component {
         <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
         <li>${text("setup.made.sign_in")}</li>
       </ol>
-      <button type="button" @click=${this.runOffer}>${text("action.sign_in")}</button>
     `;
   }
   /** The step that is done at the server, while this page waits. */

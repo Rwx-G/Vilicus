@@ -68,8 +68,31 @@ class PlaceOf extends Component {
 }
 customElements.define("vilicus-private-place", PlaceOf);
 
+/**
+ * What both confirmations say beside what is signed: the range that the server has now, by the list the page shows. It
+ * decides nothing.
+ */
+abstract class ConfirmPlace extends Confirm<Place> {
+  static override properties = {
+    ...Confirm.properties,
+    named: { attribute: false },
+  };
+
+  declare named: ReadonlyArray<NamedDestination> | undefined;
+
+  constructor() {
+    super();
+    this.named = undefined;
+  }
+
+  protected rangeNow({ host, port }: Place): Foreign | undefined {
+    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
+    return now === undefined ? undefined : { foreign: now.range };
+  }
+}
+
 /** Asks the instance admin to confirm that Vilicus may reach a server. */
-class ConfirmNaming extends Confirm<Place> {
+class ConfirmNaming extends ConfirmPlace {
   protected override readonly actionName: string = "instance.name_private_destination";
 
   protected override understand(parameters: Cbor): Place {
@@ -78,15 +101,20 @@ class ConfirmNaming extends Confirm<Place> {
   }
 
   protected override describe(what: Place): TemplateResult {
+    const now = this.rangeNow(what);
     return html`<p>${text("private.confirm.name")}</p>
       <vilicus-private-place .place=${what}></vilicus-private-place>
+      ${now === undefined || now.foreign === what.range?.foreign
+        ? nothing
+        : html`<p>${text("private.confirm.replaces")}</p>
+            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
       <p>${text("private.confirm.told")}</p>`;
   }
 }
 customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
 
 /** The same for one that is taken back. */
-class ConfirmRemoval extends Confirm<Place> {
+class ConfirmRemoval extends ConfirmPlace {
   protected override readonly actionName: string = "instance.remove_private_destination";
 
   protected override understand(parameters: Cbor): Place {
@@ -95,8 +123,9 @@ class ConfirmRemoval extends Confirm<Place> {
   }
 
   protected override describe(what: Place): TemplateResult {
+    const range = this.rangeNow(what);
     return html`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
+      <vilicus-private-place .place=${range === undefined ? what : { ...what, range }}></vilicus-private-place>
       <p>${text("private.confirm.told")}</p>`;
   }
 }
@@ -245,10 +274,11 @@ class PrivateDestinations extends Component {
   protected override render(): TemplateResult {
     if (this.asked !== null) {
       const { given, isRemoval } = this.asked;
+      const named = this.named ?? undefined;
       return html`
         ${isRemoval
-          ? html`<vilicus-confirm-private-destination-removal .asked=${given}></vilicus-confirm-private-destination-removal>`
-          : html`<vilicus-confirm-private-destination .asked=${given}></vilicus-confirm-private-destination>`}
+          ? html`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named}></vilicus-confirm-private-destination-removal>`
+          : html`<vilicus-confirm-private-destination .asked=${given} .named=${named}></vilicus-confirm-private-destination>`}
         <button type="button" @click=${this.goBack}>${text("private.back")}</button>
       `;
     }

@@ -68,6 +68,12 @@ So that the household gets its data back after losing the host, without an old b
 **Then** it creates the empty file `bootstrap-ended` there, of the user of the Core and with mode 0600, before the Core can start on that directory, and syncs the file and the directory
 **And** the restored instance has no setup to open: `vilicus status` says that it is set up, `vilicus bootstrap token` is refused, and the routes of the setup are not found, also when the restored `core.db` is of before the first passkey
 
+**AC10 (D189, R127)**
+**Given** a backup from before a private destination was taken back or given another range
+**When** `vilicus restore` completes
+**Then** it prints the private destinations of the restored `core.db`, each with its host, port and range, and says that one that was taken back since is in force again
+**And** every adult is alerted that the instance was restored and that the list is to be looked at
+
 **Dependencies:**
 - Story 12.3 (verified backups)
 - Story 9.12 (re-enrollment after a restore)

@@ -1449,6 +1449,7 @@ fn slow_core(wait: Duration) -> FakeCore {
                 GatewayReply::Instance(vilicus_proto::client::InstanceState {
                     bootstrap_complete: false,
                     is_proxy_silent: None,
+                    is_unconfirmed: None,
                 })
             }
             other => panic!("{other:?}"),
@@ -1551,6 +1552,7 @@ fn requests_of_one_device_have_their_share_and_those_of_a_proxy_do_not() {
                     GatewayReply::Instance(vilicus_proto::client::InstanceState {
                         bootstrap_complete: false,
                         is_proxy_silent: None,
+                        is_unconfirmed: None,
                     })
                 }
                 other => panic!("{other:?}"),

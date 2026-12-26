@@ -31,11 +31,16 @@ function fromGateway(request) {
 
 /**
  * The Gateway behind a proxy on `port`. `change` takes the path, the answer and the request, whose body
- * nobody read, and may give another answer, or `null` for none.
+ * nobody read, and may give another answer, or `null` for none. The document names no digest of its files then, so that
+ * a test can have another script in the place of the client's, unless it `isChecked`.
  */
-export function proxy(port, change) {
+export function proxy(port, change, isChecked = false) {
   return listen(port, async (request, response) => {
-    const given = await change(request.url, await fromGateway(request), request);
+    const own = await fromGateway(request);
+    if (!isChecked && own.headers["content-type"]?.startsWith("text/html")) {
+      own.body = Buffer.from(own.body.toString().replaceAll(/ integrity="[^"]+"/g, ""));
+    }
+    const given = await change(request.url, own, request);
     if (given === null) {
       request.socket.destroy();
       return;

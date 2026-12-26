@@ -49,7 +49,7 @@ pub(crate) fn private_destination(host: &str) -> PrivateDestinationRow {
     }
 }
 
-fn passkey(member: Id) -> PasskeyRow {
+pub(crate) fn passkey(member: Id) -> PasskeyRow {
     PasskeyRow {
         member,
         user_handle: [1; 32],
@@ -746,6 +746,49 @@ fn the_instance_admin_is_no_adult() {
     });
 }
 
+/// D189: while there is no adult, what is for the adults is told to the instance admin, whose account has it in its list.
+/// The first adults have what is open then, and alone what is raised from then on.
+#[test]
+fn the_instance_admin_stands_in_for_the_first_adults() {
+    let mut store = for_admin("push-no-adult");
+    within(&mut store, |tables| {
+        tables.insert_passkey(&passkey(ella()))?;
+        let admin = vilicus_storage::AdministratorRow::new(ella(), noon());
+        tables.insert_administrator(&admin).map(drop)
+    });
+    let listed = |store: &mut CoreStore, account| {
+        let list = within(store, |tables| queue::list(tables, account));
+        let alerts = list.alerts.into_iter().map(|one| one.alert);
+        alerts.collect::<Vec<Alert>>()
+    };
+    let over: Alert = AdultsAlert::CertificateExpiring { not_after: noon() }.into();
+    raise(&mut store, security(1), noon());
+    raise(&mut store, over.clone(), noon());
+    raise(&mut store, OF_SECURITY, noon());
+    let push = told(&mut store, noon());
+    assert_eq!((push.recipient, push.alerts.len()), (ADMIN, 3));
+    assert_eq!(listed(&mut store, ella()).len(), 3);
+    let renewed = crate::alert::Over::Certificates { before: minute(1) };
+    within(&mut store, |tables| queue::end(tables, renewed, minute(1)));
+
+    let adult = AlertRecipient::Member(noe());
+    within(&mut store, |tables| {
+        tables.insert_passkey(&passkey(noe()))?;
+        tables.set_push_destination(&destination(adult, false))
+    });
+    // The instance admin has it already.
+    let push = told(&mut store, minute(2));
+    assert_eq!((push.recipient, push.alerts.len()), (adult, 1));
+    assert_eq!(listed(&mut store, noe()), [security(1)]);
+    assert!(is_quiet(&mut store, minute(3)));
+
+    raise(&mut store, security(2), minute(100));
+    assert_eq!(told(&mut store, minute(100)).recipient, adult);
+    assert!(is_quiet(&mut store, minute(101)));
+    assert_eq!(listed(&mut store, noe()), [security(2), security(1)]);
+    assert!(!listed(&mut store, ella()).contains(&security(2)));
+}
+
 /// Story 11.7: what is named is in force from the next look on, a push server there or not.
 #[test]
 fn what_is_named_is_let_through() {
@@ -1058,7 +1101,9 @@ fn a_destination_that_is_confirmed_stays_allowed() {
         // `core.db` may have answered already.
         let is_pending = polled.await.is_pending();
         // As `Stage::confirm` does it, after what the other asked of `core.db`.
-        let confirmed = core_db.confirm_push_destination(new.clone()).await;
+        let confirmed = core_db
+            .confirm_push_destination(new.clone(), Box::new(|_| Ok(())))
+            .await;
         confirmed.expect("stored");
         core.stage.tests().end(ADMIN, false);
         if is_pending {

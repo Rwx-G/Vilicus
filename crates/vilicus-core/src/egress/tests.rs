@@ -194,8 +194,27 @@ fn the_core_reaches_the_servers_of_its_destinations() {
             })
             .to_vec(),
     };
-    assert_eq!(last(), Some(expected));
-    // What was named is taken back.
+    assert_eq!(last(), Some(expected.clone()));
+    // A smaller range alone is told to the proxy too, and so is one that is taken back beside the same public servers.
+    let mut smaller = named.clone();
+    smaller[1].range = "10.0.0.7/32".to_owned();
+    let reach = egress.let_core_reach(&destinations, &smaller);
+    assert!(core.runtime.block_on(reach));
+    let mut private = expected.private;
+    private[1].range = "10.0.0.7/32".to_owned();
+    let given = last().expect("given");
+    assert_eq!(
+        (given.allow, given.private),
+        (expected.allow.clone(), private.clone())
+    );
+    assert!(
+        core.runtime
+            .block_on(egress.let_core_reach(&destinations, &smaller[..1]))
+    );
+    let given = last().expect("given");
+    assert_eq!(given.allow, expected.allow);
+    assert_eq!(given.private, private[..1]);
+    // Everything is taken back.
     assert!(core.runtime.block_on(egress.let_core_reach(&[], &[])));
     let last = last().expect("given");
     assert_eq!((last.allow, last.private), (vec![], vec![]));

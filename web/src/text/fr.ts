@@ -35,7 +35,7 @@ export const fr = {
   "setup.fingerprint.chrome":
     "Chrome en montre deux, en minuscules et sans deux-points. Prends celle du certificat, pas celle de la clé publique.",
   "setup.fingerprint.firefox": "Firefox la coupe\u202f: clique dessus pour la voir en entier.",
-  "setup.step.code": "Elle montre aussi un code de configuration. Tape-le ici.",
+  "setup.step.code": "Elle montre un code de configuration. Tape-le ici.",
   "setup.code": "Code de configuration",
   "setup.code.hint":
     "Les majuscules, les espaces et les tirets ne comptent pas. Le code sert une seule fois, et le serveur dit combien de temps il reste valable.",
@@ -73,10 +73,10 @@ export const fr = {
   "setup.admin_made.explanation":
     "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
   "setup.made.sign_in":
-    "Quand elle demande un nombre, reviens ici et connecte-toi. Cette page montre alors le nombre.",
+    "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet, et connecte-toi. La page montre alors le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation":
-    "Tu viens de créer cette clé d’accès\u202f: quelqu’un d’autre a peut-être mis la sienne à sa place. Ne continue pas cette configuration. Sur le serveur, «\u202fsudo vilicus status\u202f» dit quoi faire.",
+    "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place\u202f: ne continue pas cette configuration. Sur le serveur, «\u202fsudo vilicus status\u202f» dit quoi faire.",
   "setup.server": "Continue sur le serveur",
   "setup.server.explanation":
     "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que l’administrateur, c’est bien toi, et te donne le code de secours de l’administrateur\u202f: sans lui, rien ne remplace une clé d’accès perdue.",
@@ -342,15 +342,18 @@ export const fr = {
   "private.port.is": "Numéro de port\u202f: {port:text}",
   "private.range": "Plage d’adresses",
   "private.range.hint":
-    "L’adresse du serveur seule, comme 192.168.1.20/32. Ou la plus petite plage où elle reste quand elle change, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+    "L’adresse du serveur suivie de /32, comme 192.168.1.20/32. Si cette adresse change de temps en temps, la plus petite plage où elle reste, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
   "private.name_it": "Nommer ce serveur",
   "private.remove": "Retirer ce serveur",
   "private.back": "Revenir à la liste",
   "private.confirm.name":
     "Vilicus pourra joindre ce serveur, à une adresse de cette plage et sur ce port seulement. L’assistant et les plugins ne le pourront pas.",
   "private.confirm.remove":
-    "Vilicus ne joindra plus ce serveur. Si des notifications passent par lui, plus personne ne les reçoit.",
-  "private.confirm.told": "Chaque adulte du foyer est prévenu, et le journal d’audit le garde.",
+    "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
+  "private.confirm.replaces":
+    "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui\u202f:",
+  "private.confirm.told":
+    "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",

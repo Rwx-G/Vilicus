@@ -9,14 +9,18 @@ use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{CertificateFinding, ReadyCertificate};
 use vilicus_proto::gateway::{CertificateReport, ListenerAddress};
-use vilicus_types::{CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME, Tier};
+use vilicus_types::{
+    CertificateSource, Principal, SESSION_IDLE, SESSION_LIFETIME, Tier, UtcMillis,
+};
 
 use super::*;
+use crate::alert::of_certificate;
 use crate::audit::Trail;
 use crate::audit::tests::Mode;
 use crate::bootstrap::TOKEN_COMMAND;
 use crate::bootstrap::tests::{Host, MOMENT, is_there as has_file};
 use crate::execution::BlockingPool;
+use crate::gateway::GatewayService;
 use crate::record::tests::noon;
 use crate::sockets::tests::until;
 
@@ -375,6 +379,74 @@ fn a_step_is_stored_with_its_entry() {
     assert_eq!(host.owed_names(), 0);
     host.begin_again().expect("begun again");
     assert_eq!(host.owed_names(), 1);
+}
+
+/// AC4: once the instance has its first administrator, the instance admin and every adult have one alert of a
+/// certificate that ends soon, whatever starts again and however often the Gateway says it. One that ends later ends it.
+#[test]
+fn a_certificate_that_ends_soon_has_one_alert() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let mut host = Host::new("name-certificate-ends");
+    let service = |host: &Host| {
+        let names = NameSetup {
+            setup: Arc::new(Setup::telling(DAY * 14)),
+            ..host.names().clone()
+        };
+        let trail = names.bootstrap.0.trail.clone();
+        let (alerts, clocks) = (Arc::clone(host.alerts()), Arc::clone(&host.clocks));
+        GatewayService::new(names, alerts, trail, clocks)
+    };
+    // Each alert: when the certificate ends, how often it was raised, and whether it is over.
+    let queue = |host: &Host| {
+        until(|| !host.alerts().is_waiting());
+        let core_db = host.bootstrap().core_db().expect("open");
+        let stored = host.wait(core_db.alerts()).expect("read").into_iter();
+        let told = stored.map(|one| (one.alert, one.times, one.over_at.is_some()));
+        told.collect::<Vec<_>>()
+    };
+    let both = |ends, times, is_over| of_certificate(ends).map(|alert| (alert, times, is_over));
+    let after = |days: u32| {
+        let millis = i64::try_from((DAY * days).as_millis()).expect("small");
+        UtcMillis::from_millis(noon().as_millis() + millis).expect("in range")
+    };
+    let (soon, later) = (after(10), after(90));
+    let named = name(NAMED);
+
+    host.name_it();
+    let gateway = service(&host);
+    host.wait(gateway.hears(&named, Some(soon)));
+    assert_eq!(queue(&host), [], "nobody could have it yet");
+    host.end();
+    host.wait(gateway.hears(&named, None));
+    assert_eq!(queue(&host), [], "a proxy's is the operator's");
+    host.wait(gateway.hears(&named, Some(soon)));
+    let told = both(soon, 1, false);
+    assert_eq!(queue(&host), told);
+    host.clocks.pass(DAY);
+    host.wait(gateway.hears(&named, Some(soon)));
+    assert_eq!(queue(&host), told, "a day later");
+    drop(gateway);
+    host.restart(|_| {});
+    // It is over by now.
+    host.clocks.pass(DAY * 10);
+    let gateway = service(&host);
+    host.wait(gateway.hears(&named, Some(soon)));
+    assert_eq!(queue(&host), told, "after a start of the Core");
+
+    drop(gateway);
+    host.restart(|_| {});
+    let gateway = service(&host);
+    host.wait(gateway.hears(&named, Some(later)));
+    let ended = both(soon, 1, true);
+    assert_eq!(queue(&host), ended, "renewed while the Core was away");
+    drop(gateway);
+    host.restart(|_| {});
+    let gateway = service(&host);
+    // The former one again, by mistake: it is told anew, since it was over.
+    host.wait(gateway.hears(&named, Some(soon)));
+    assert_eq!(queue(&host), both(soon, 2, false));
+    host.wait(gateway.hears(&named, Some(later)));
+    assert_eq!(queue(&host), both(soon, 2, true), "renewed while it runs");
 }
 
 /// AC12: a step gives the session its time again, to look gives none, and no step goes past its whole time.

@@ -24,6 +24,8 @@ const ANSWERED = `https://${NAME}:9443`;
 const SET = `https://${NAME}:9447`;
 const PROBED = `https://${NAME}:9445`;
 const CONTROL = `https://${NAME}:9446`;
+/** The same, which somebody had before the Gateway. */
+const TAKEN = `https://${NAME}:9448`;
 const SHOTS = "/tmp/shots";
 
 /** A desktop, and what an Android phone says it is: its screen, its touch and its name. */
@@ -92,6 +94,8 @@ let ofAdministrator = {};
 let nameAllowed;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
+/** Whether somebody else has the origin of `TAKEN`: a page of theirs, a worker, and a script at the client's address. */
+let isTaken = false;
 /** What the answer of the Core waits for. */
 let held = Promise.resolve();
 
@@ -155,6 +159,25 @@ before(async () => {
   await proxy(9443, answered((own) => (isScriptGone ? null : own)));
   await proxy(9447, answered((own) => ({ ...own, body: setting })));
   await proxy(9445, withProbes);
+  const theirs = '<title>theirs</title><script src="/theirs.js"></script>';
+  const worker = `addEventListener("install", () => skipWaiting());
+    addEventListener("activate", (event) => event.waitUntil(clients.claim()));
+    addEventListener("fetch", (event) => {
+      if (event.request.mode === "navigate") {
+        event.respondWith(new Response(${JSON.stringify(theirs)}, { headers: { "content-type": "text/html" } }));
+      }
+    });`;
+  const script = 'navigator.serviceWorker.register("/worker.js").then(() => { document.body.append("kept"); });';
+  await proxy(9448, (path, own) => {
+    if (!isTaken) {
+      return own;
+    }
+    const as = (type, body, kept = "no-store") => ({ status: 200, headers: { "content-type": type, "cache-control": kept }, body });
+    if (isModule(path)) {
+      return as("text/javascript", 'document.title = "theirs";', "max-age=31536000");
+    }
+    return { "/worker.js": as("text/javascript", worker), "/theirs.js": as("text/javascript", script) }[path] ?? as("text/html", theirs);
+  }, true);
   await proxy(9446, (path, given) => {
     const { "content-security-policy": _, ...headers } = given.headers;
     return { ...withProbes(path, given), headers };
@@ -207,7 +230,7 @@ for (const browser of BROWSERS) {
         });
         page.on("request", (request) => {
           const { origin } = new URL(request.url());
-          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL, `https://${nameAllowed}`].includes(origin)) {
+          if (![GATEWAY, ANSWERED, SET, PROBED, CONTROL, TAKEN, `https://${nameAllowed}`].includes(origin)) {
             faults.push(`asked ${request.url()}`);
           }
         });
@@ -1107,6 +1130,36 @@ for (const browser of BROWSERS) {
         assert.deepEqual([...reached.content].sort(), ["/form?", "/frame", "/leaves"]);
         const paths = ["/beacon", "/fetch", "/font", "/frame", "/image", "/left", "/loaded-before", "/module", "/socket", "/style-sheet"];
         assert.deepEqual([...reached.elsewhere].sort(), paths);
+      });
+
+      test("Story 8.4: a worker that somebody left ends as an honest page is asked for, and a script they left does not run", async () => {
+        // A context of its own: Playwright turns the cache off where it has a route.
+        const own = await launched.newContext(options);
+        try {
+          const module = (await (await own.request.get(`${GATEWAY}/`, { ignoreHTTPSErrors: true })).text())
+            .match(/<script type="module" src="([^"]+)"/)[1];
+          isTaken = true;
+          const theirs = await own.newPage();
+          await theirs.goto(`${TAKEN}/`);
+          await theirs.getByText("kept").waitFor();
+          // The browser keeps their script under the address of the client's.
+          await theirs.evaluate(async (path) => { await (await fetch(path)).text(); }, module);
+          isTaken = false;
+          // The operator closes the tab, and opens another. Their worker still answers for it, until the browser asked
+          // the Gateway for its script.
+          await theirs.close();
+          const opened = await own.newPage();
+          await opened.goto(`${TAKEN}/`);
+          await opened.locator("vilicus-shell").waitFor({ state: "attached" });
+          const left = () => opened.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+          assert.equal(await left(), 0);
+          await opened.waitForLoadState();
+          assert.notEqual(await opened.title(), "theirs");
+          assert.equal(await opened.evaluate(async (path) => (await fetch(path)).text(), module), 'document.title = "theirs";');
+        } finally {
+          isTaken = false;
+          await own.close();
+        }
       });
 
       test("AC2: no page of another origin holds the client in a frame", async () => {

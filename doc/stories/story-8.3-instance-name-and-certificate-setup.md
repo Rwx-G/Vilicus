@@ -2,7 +2,7 @@
 title: 'Instance name and certificate setup'
 epic: 8
 story: 3
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-65, FR-4, D51, D76, E24, D113, D137, D138, DC-78, DC-79]
@@ -105,7 +105,7 @@ So that every passkey is bound to the name members will keep using.
 |---|---|
 | `vilicus-core`, `bootstrap/name` | The steps: the choice, the mark, the name, the end of the page at the address, and the way back |
 | `vilicus-core`, `bootstrap` | A step holds the setup and prolongs it; a mark is of its session |
-| `vilicus-core`, `gateway` | What the Gateway says it has for the name, for the page now and for the alert of AC4 later |
+| `vilicus-core`, `gateway` | What the Gateway says it has for the name, for the page and for the alert of AC4: `Setup::watch` says what is new of the end of the certificate, and `GatewayService::watch_the_end` raises and ends the alert |
 | `vilicus-storage`, `core_db` | The choice, beside the name |
 | `vilicus-gateway`, `certificate` | What is wrong with the pair the unit was given |
 | `vilicus-gateway`, `http`, `api`, `pages`, `server` | The mark under the chosen name, the setup at the name, the policy of its page, and HTTPS alone from the end of the bootstrap on |
@@ -117,13 +117,12 @@ So that every passkey is bound to the name members will keep using.
 
 | Story | What it needs |
 |---|---|
-| 8.1 and AC4 | The Gateway goes on telling the end of the certificate once a day, and `gateway::Setup::end_is_near` says once per certificate that it is within `certificate_alert_lead_time`. `GatewayService::listeners` writes that to the Core's log; the call of `Alerts::certificate_expiring` goes there. Once a renewed certificate is told, `Alerts::end(Over::Certificates { before })` with its end date goes there too, or the alert never says that it is over |
 | 8.4 | The page at the name says `setup.open` where the first administrator comes next. The routes of the setup are there until `Bootstrap` ended. The open point on `X-Forwarded-For` there comes from the review of this story |
 | 11.2 | `vilicus instance listen`, which the page names for a private network |
 
 ## Deviations
 
-- **AC4 is open.** The Core knows that the end is near and writes it to its log, and no alert goes out: that needs the notifications of Story 8.1. The page and `packaging/README.md` ask the operator to have the renewal run by itself.
+- **AC4, "every member":** every adult, which until epic 9 is everybody who has a passkey (D188, point 5). An alert goes out once somebody has a destination, which Stories 8.4 and 9.1 set; until then it waits in the queue and is in the log of the Core.
 - **AC2, "the certificate must validate":** it is the browser that says so, by reaching the name. One in which somebody went past a warning for that name says it of a wrong certificate too (R132).
 - **AC9, "either certificate source is validated":** the end is the end of this step, not of the whole setup, which goes on at the name.
 - **D177 and D180 are amended:** the setup listener stays beside a reverse proxy, a pair that cannot be served is borne while the setup is pending, and no answer holds a browser to HTTPS before the bootstrap ended.
@@ -144,7 +143,8 @@ All are in D186, Proposed. Those that somebody could want otherwise:
 
 ## Open points
 
-- AC4, above.
+- **AC4, a way back to a reverse proxy:** an alert that was raised for a certificate in a file stays as not over when the operator then changes to a proxy, since no later end is told. It says when that certificate ends, which stays true.
+- **AC4, a Gateway that lies** can end the alert with an end far away, or raise one for each end that it makes up. It can keep the household out in any case; D188 bounds what is pushed.
 - The naming options are those of E24; Android, Safari, real authenticators and a real public CA are still to run (E24-1).
 - Where a browser other than Chrome and Firefox shows a fingerprint is not on the page: it was not looked at.
 - An instance on a private network with addresses in 100.64.0.0/10 is not reached before Story 11.2, which the page says.

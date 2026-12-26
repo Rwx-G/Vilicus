@@ -109,8 +109,8 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
-  /** This page made the first passkey. */
-  private isMaker = false;
+  /** Root did not confirm yet that the administrator is the operator. */
+  private isUnconfirmed = false;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
@@ -208,6 +208,9 @@ class Shell extends Component {
    */
   private async viewNow(isByItself: boolean): Promise<InstanceView> {
     const instance = await read(routes.instance, isInstanceState);
+    if (instance.kind === "answered") {
+      this.isUnconfirmed = instance.answer.is_unconfirmed === true;
+    }
     const view = viewOf(instance);
     if (view === notSetUp) {
       const setup = setupView(await read(routes.setup, isSetupState));
@@ -259,7 +262,7 @@ class Shell extends Component {
   }
 
   private readonly signIn = (): Promise<void> => {
-    const viewOfIt = this.isMaker ? firstSignInView : signInView;
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
     return this.runSigning(async () => viewOfIt(await signIn()));
   };
 
@@ -283,10 +286,7 @@ class Shell extends Component {
     return this.showSetup(async () => (chosen ? named(chosen.name) : this.instance));
   };
 
-  private readonly administratorIsMade = (): Promise<void> => {
-    this.isMaker = true;
-    return this.showSetup(async () => administratorMade);
-  };
+  private readonly administratorIsMade = (): Promise<void> => this.showSetup(async () => administratorMade);
 
   private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
 
@@ -447,7 +447,6 @@ class Shell extends Component {
         <li>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></li>
         <li>${text("setup.made.sign_in")}</li>
       </ol>
-      <button type="button" @click=${this.runOffer}>${text("action.sign_in")}</button>
     `;
   }
 

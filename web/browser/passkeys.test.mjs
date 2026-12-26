@@ -865,6 +865,7 @@ for (const browser of BROWSERS) {
       await button("private.name_it").click();
       await title("confirm.waiting").waitFor();
       await page.getByText(text("private.confirm.name")).waitFor();
+      assert.equal(await page.getByText(text("private.confirm.replaces")).count(), 0);
       await shows("push.home.arpa").waitFor();
       await shows("10.0.0.0/24").waitFor();
       await page.getByText(textIn("en", "private.port.is", { port: "8443" })).waitFor();
@@ -880,10 +881,24 @@ for (const browser of BROWSERS) {
       await shows("push.home.arpa").waitFor();
       assert.equal(await entries("instance.name_private_destination"), names + 1);
 
+      // The same server with another range: the one it has now is shown beside it, and is replaced.
+      assert.equal(await page.getByText(text("private.confirm.replaces")).count(), 0);
+      await fill("push.home.arpa", "8443", "10.0.0.7/32");
+      await button("private.name_it").click();
+      await page.getByText(text("private.confirm.replaces")).waitFor();
+      await shows("10.0.0.7/32").waitFor();
+      await shows("10.0.0.0/24").waitFor();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("private.back").click();
+      await shows("10.0.0.7/32").waitFor();
+      assert.equal(await shows("10.0.0.0/24").count(), 0);
+
       await button("private.remove").click();
       await title("confirm.waiting").waitFor();
       await page.getByText(text("private.confirm.remove")).waitFor();
       await shows("push.home.arpa").waitFor();
+      await shows("10.0.0.7/32").waitFor();
       await button("action.confirm").click();
       await title("confirm.done").waitFor();
       await button("private.back").click();

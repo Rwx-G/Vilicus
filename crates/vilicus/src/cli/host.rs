@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use vilicus_core::host_cli::{
     AdminClient, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest, AuditFlaw,
-    KeyMemoryError, PromptError, SecretText, Server, Terminal, UtcMillis,
+    FINISH_COMMAND, KeyMemoryError, PromptError, SecretText, Server, Terminal, UtcMillis,
 };
 
 use vilicus_core::instance::InstanceError;
@@ -61,6 +61,12 @@ pub(crate) enum Failure {
     NoInstance(String),
     /// The administrator of this instance is not known to be its operator; what to do is said.
     NotYours(String),
+    /// The setup of this instance ended, and it has no administrator; what to do is said.
+    NoAdministrator(String),
+    /// The admin recovery code that the operator wrote down was not stored.
+    CodeIsVoid(Box<Failure>),
+    /// Whether it was is not known.
+    CodeInDoubt(Box<Failure>),
     /// The Gateway could not be started again.
     Gateway,
     /// It is not known whether another process does the same.
@@ -106,7 +112,21 @@ impl fmt::Display for Failure {
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
-            Self::NoInstance(why) | Self::NotYours(why) => formatter.write_str(why),
+            Self::NoInstance(why) | Self::NotYours(why) | Self::NoAdministrator(why) => {
+                formatter.write_str(why)
+            }
+            Self::CodeIsVoid(why) => write!(
+                formatter,
+                "THE CODE ON YOUR PAPER OPENS NOTHING: it was not stored. Destroy that paper, and clear this terminal. \
+                 Then run the command again, for another code.\n\nThe reason: {why}"
+            ),
+            Self::CodeInDoubt(why) => write!(
+                formatter,
+                "IT IS NOT KNOWN WHETHER THE CODE ON YOUR PAPER IS GOOD. Keep the paper, and run `sudo vilicus status`. \
+                 If it says that the admin recovery code comes next, that code opens nothing: destroy the paper, and run \
+                 `sudo {FINISH_COMMAND}` again. If it does not, the code is good. Clear this terminal in both cases.\n\n\
+                 The reason: {why}"
+            ),
             Self::Lock(error) => write!(
                 formatter,
                 "the lock {FINISH_LOCK} could not be taken: {error}. Nothing was changed. Only root may do this."

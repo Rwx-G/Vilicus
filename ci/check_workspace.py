@@ -46,7 +46,8 @@
 - Oracles (D153, Story 4.4): a cross-test oracle of an `[oracle.*]` table of ci/crate_graph.toml
   is a crate outside the workspace, with its own `[workspace]` table and Cargo.lock, every
   registry package of which is in the workspace's Cargo.lock at the same version and checksum,
-  since the oracle builds from vendor/; no workspace crate is it or depends on it, it takes nothing from git, and its path dependencies are workspace
+  since the oracle builds from vendor/, and which has the dependencies that the workspace crates in
+  it declare; no workspace crate is it or depends on it, it takes nothing from git, and its path dependencies are workspace
   crates of the nodes its table lists, or what they reach, none of which is or reaches a shipped
   crate.
 
@@ -950,6 +951,30 @@ def _stale_oracle_packages(where: str, oracle_lock: Path, workspace_lock: Path) 
     return violations
 
 
+def _outrun_oracle_packages(where: str, oracle_lock: Path, metadata: dict) -> list[str]:
+    """A `--frozen` build refuses a lockfile that has other dependencies of a workspace crate than its manifest: an
+    oracle's is refreshed when they change. Another workspace locks no dev-dependency of the crates it reaches, and an
+    optional one only where a feature takes it."""
+    declared: dict[str, tuple[set[str], set[str]]] = {}
+    for package in _members(metadata):
+        linked = [dep for dep in package["dependencies"] if dep.get("kind") != "dev"]
+        needed = {dep["name"] for dep in linked if not dep.get("optional")}
+        declared[package["name"]] = needed, {dep["name"] for dep in linked}
+    violations = []
+    for package in _locked_packages(oracle_lock):
+        if "source" in package or package["name"] not in declared:
+            continue
+        needed, possible = declared[package["name"]]
+        locked = {entry.split()[0] for entry in package.get("dependencies", [])}
+        for name in sorted((needed - locked) | (locked - possible)):
+            state = "lacks" if name in needed else "still has"
+            violations.append(
+                f"oracle: the Cargo.lock of {where} {state} {name} below {package['name']}; refresh it with a build of "
+                "the oracle that is not `--frozen`"
+            )
+    return violations
+
+
 def _dependency_versions(package: dict, by_name: dict[str, list[dict]]) -> dict[str, set[str]]:
     """The versions a lockfile's package depends on, by name. An entry gives the version only when
     the lockfile holds several of that name."""
@@ -1062,6 +1087,7 @@ def check_oracles(config: dict, metadata: dict) -> list[str]:
                 violations.append(f"oracle: {where} gives no reason for `unvendored`")
             check_lockfile = _stale_oracle_packages if unvendored is None else _unvendored_oracle_packages
             violations.extend(check_lockfile(where, directory / "Cargo.lock", workspace_root / "Cargo.lock"))
+            violations.extend(_outrun_oracle_packages(where, directory / "Cargo.lock", metadata))
         violations.extend(_independent_packages(where, table, manifest, workspace_root / "Cargo.lock"))
         for package in metadata["packages"]:
             if package["id"] not in metadata["workspace_members"]:

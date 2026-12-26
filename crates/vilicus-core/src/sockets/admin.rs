@@ -12,11 +12,11 @@ use std::sync::Arc;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SetupStatus, Suspension,
+    SetupStatus, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditCheckResult, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
@@ -285,7 +285,9 @@ impl AdminService {
         // matters. Its entry stays in `core.db` when the spool has no room for it.
         let is_result = matches!(
             request,
-            AdminRequest::AuditChecked { .. } | AdminRequest::AuditSinkDiffers { .. }
+            AdminRequest::AuditChecked { .. }
+                | AdminRequest::AuditSinkDiffers { .. }
+                | AdminRequest::AuditSinkHolds { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -430,7 +432,12 @@ impl AdminService {
                     last_seen_at: row.last_seen_at,
                 });
                 let losses = losses.collect();
-                Ok((AdminReply::AuditLossState { losses }, None))
+                let not_as_sent = core_db.audit_standing().await?.not_as_sent.map(told);
+                let reply = AdminReply::AuditLossState {
+                    losses,
+                    not_as_sent,
+                };
+                Ok((reply, None))
             }
             AdminRequest::AuditLossAcknowledge { marks } => {
                 let owed = self.trail.made(Event::Command {
@@ -444,7 +451,7 @@ impl AdminService {
                 let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
                 Ok((reply, Some(owed)))
             }
-            AdminRequest::AuditSinkDiffers { sequence } => {
+            AdminRequest::AuditSinkDiffers { log, sequence } => {
                 let differs = ErrorCode::from_static("audit.sink_differs");
                 let owed = self.trail.made(Event::Command {
                     audited,
@@ -452,9 +459,34 @@ impl AdminService {
                     outcome: AuditOutcome::Failed(differs),
                 })?;
                 // Unlike a note, a record is typed by nobody: a difference is how the log stands.
-                let found = AuditCheckResult::NotAsSent { sequence };
-                core_db.note_audit_check(Some(found), owed.clone()).await?;
+                let kept = core_db.note_audit_difference(log, sequence, owed.clone());
+                kept.await?;
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
+            }
+            AdminRequest::AuditSinkHolds { end, first, last } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let kept = core_db.note_audit_as_sent(end, (first, last), owed.clone());
+                let waits = kept.await?.map(told);
+                Ok((AdminReply::AuditSinkHeld { waits }, Some(owed)))
+            }
+            AdminRequest::AuditSinkAcknowledge { difference } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let shown = AuditDifferenceRow {
+                    found_at: difference.found_at,
+                    log: difference.log,
+                    sequence: difference.sequence,
+                };
+                let done = core_db.acknowledge_audit_difference(shown, owed.clone());
+                done.await?;
+                Ok((AdminReply::AuditSinkAcknowledged, Some(owed)))
             }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
@@ -491,11 +523,13 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
         AdminRequest::AuditLossState => ("audit.loss", Tier::Read, Ordinary),
-        AdminRequest::AuditLossAcknowledge { .. } => {
+        AdminRequest::AuditLossAcknowledge { .. } | AdminRequest::AuditSinkAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
-        AdminRequest::AuditSinkDiffers { .. } => ("audit.compare_sink", Tier::Read, Ordinary),
+        AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
+            ("audit.compare_sink", Tier::Read, Ordinary)
+        }
     };
     let action = ActionName::from_static(action);
     let audited = match request {
@@ -504,6 +538,14 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     };
     let audited = audited.ok()?;
     Some((audited, standing))
+}
+
+fn told(difference: AuditDifferenceRow) -> SinkDifference {
+    SinkDifference {
+        log: difference.log,
+        sequence: difference.sequence,
+        found_at: difference.found_at,
+    }
 }
 
 /// The security delays among `deadlines` that are not over.

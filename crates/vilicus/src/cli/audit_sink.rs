@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AuditAdminReply, AuditAdminRequest, AuditFinding, AuditReceipt,
-    ByteString, Id, SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, Server, SinkNote,
-    UtcMillis, is_sink_record,
+    ByteString, Id, SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, Server, SinkDifference,
+    SinkNote, UtcMillis, is_sink_record,
 };
 
 use super::HostCommand;
@@ -81,25 +81,41 @@ fn compare_sink(host: &mut dyn Host) -> Result<(), Failure> {
     }
     let (shown, unexplained) = (compared.shown(), compared.unexplained());
     if let Some(first) = compared.differing.first {
-        let sequence = first.place.position.sequence;
-        let kept = kept(host, AdminRequest::AuditSinkDiffers { sequence });
+        let AuditReceipt { log, position } = first.place;
+        let sequence = position.sequence;
+        let kept = kept(host, AdminRequest::AuditSinkDiffers { log, sequence });
         return Err(Failure::NotAsSent {
             found: compared.told(&first) + &unexplained + &shown,
             unkept: kept.err().map(Box::new),
         });
     }
-    // What the Core keeps is how the chain stands. Whether a hole has a reason is for the operator to say.
-    let whole = Some(AuditFinding::Whole { log, head });
     if unexplained.is_empty() {
         let shown = host.say(&(compared.whole() + &shown));
-        keep(host, whole)?;
-        return shown;
+        let end = AuditReceipt {
+            log,
+            position: head,
+        };
+        let waits = compared.hold(host, end)?;
+        shown?;
+        return waits.map_or(Ok(()), |waits| host.say(&still_differs(&waits)));
     }
-    let kept = keep(host, whole);
+    // What the Core keeps is how the chain stands. Whether a hole has a reason is for the operator to say.
+    let kept = keep(host, Some(AuditFinding::Whole { log, head }));
     Err(Failure::Unexplained {
         found: compared.unsure() + &unexplained + &shown,
         unkept: kept.err().map(Box::new),
     })
+}
+
+/// Said beside a file that holds: the Core does not forget what an earlier file showed for one that begins later or ends
+/// before.
+fn still_differs(waits: &SinkDifference) -> String {
+    format!(
+        "\nAN EARLIER COMPARISON, {}, FOUND THAT THE LOG IS NOT WHAT THE SINK WAS SENT, from entry {} on. This file says \
+         nothing of that entry, so the Core still holds it against the log. Compare the whole file, or say with \
+         `vilicus audit acknowledge` that you know why.\n",
+        waits.found_at, waits.sequence
+    )
 }
 
 /// The file at `path`, if it can be one.
@@ -374,6 +390,8 @@ struct Compared {
     is_recorded: bool,
     /// The last one that the Core knows was taken.
     last_taken: Option<Id>,
+    /// The earliest entry that a record names, of those that are in the log.
+    earliest: Option<u64>,
     /// The number of the last entry of the log.
     head: u64,
     /// The clock of the Core when it opened the last records.
@@ -406,6 +424,29 @@ impl Compared {
         }
         compared.trace.stood();
         Ok(compared)
+    }
+
+    /// Has the Core keep that the log, which ends at `end`, has every place. It gives an earlier difference that the file
+    /// says nothing of.
+    fn hold(
+        &self,
+        host: &mut dyn Host,
+        end: AuditReceipt,
+    ) -> Result<Option<SinkDifference>, Failure> {
+        let last = self.furthest.map(|one| one.place.position.sequence);
+        let request = AdminRequest::AuditSinkHolds {
+            end,
+            first: self.earliest.unwrap_or_default(),
+            last: last.unwrap_or_default(),
+        };
+        match host.ask(request) {
+            Ok(AdminReply::AuditSinkHeld { waits }) => Ok(waits),
+            Ok(_) => Err(Failure::NotKept(
+                None,
+                Box::new(Failure::OtherAnswer(Server::Core)),
+            )),
+            Err(unkept) => Err(Failure::NotKept(None, Box::new(unkept))),
+        }
     }
 
     /// How many entries the log has after the last place of the file.
@@ -498,6 +539,9 @@ impl Compared {
             if is_further(self.furthest) {
                 self.furthest = Some(one);
             }
+            self.earliest = self
+                .earliest
+                .map_or(Some(sequence), |before| Some(before.min(sequence)));
             if self.differing.first.is_none() && is_further(self.before) {
                 self.before = Some(one);
             }

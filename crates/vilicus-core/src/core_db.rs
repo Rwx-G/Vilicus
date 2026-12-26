@@ -37,8 +37,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
+    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
     PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
     WrapperCounterRow,
 };
@@ -690,6 +690,16 @@ fn remind_of_losses(
         }
     }
     Ok(alerts)
+}
+
+/// What is known of the audit log from its checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditStanding {
+    /// How the chain stood when it was last checked, and when; `None` before the first time.
+    pub check: Option<AuditCheckRow>,
+    /// The log is not what the remote audit sink was sent, however whole its chain is. It stays until a comparison finds
+    /// that place again, or root acknowledges it.
+    pub not_as_sent: Option<AuditDifferenceRow>,
 }
 
 /// The losses of one kind as root was last shown them, so that an acknowledgement covers these alone while others go on.
@@ -1468,15 +1478,105 @@ impl CoreDb {
         .await
     }
 
+    /// What is known of the audit log from its checks. For the health of the instance (Story 11.1).
+    pub async fn audit_standing(&self) -> Result<AuditStanding, CoreDbError> {
+        self.read(|tables| {
+            Ok(AuditStanding {
+                check: tables.audit_check()?,
+                not_as_sent: tables.audit_difference()?,
+            })
+        })
+        .await
+    }
+
+    /// Keeps that the log has not the place of entry `sequence` of `log`, which the remote audit sink was sent. The one
+    /// that is known stays, unless this one is earlier in the same log: the earliest says from where on the log is not
+    /// what it was. `owed` is kept with it, as with [`note_audit_check`](Self::note_audit_check).
+    pub(crate) async fn note_audit_difference(
+        &self,
+        log: Id,
+        sequence: u64,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let found_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                let known = tables.audit_difference()?;
+                if known.is_none_or(|known| known.log == log && sequence < known.sequence) {
+                    tables.set_audit_difference(&AuditDifferenceRow {
+                        found_at,
+                        log,
+                        sequence,
+                    })?;
+                }
+                keep_entry(tables, &owed)
+            })?)
+        })
+        .await
+    }
+
+    /// Keeps that the chain is whole up to `end`, and that the log has every place that a file of the sink names, from
+    /// entry `first` to entry `last`. A difference that is known in that part is over: the log is again what the sink was
+    /// sent. It gives one that the file says nothing of, and that stays.
+    pub(crate) async fn note_audit_as_sent(
+        &self,
+        end: AuditReceipt,
+        (first, last): (u64, u64),
+        owed: OwedEntry,
+    ) -> Result<Option<AuditDifferenceRow>, CoreDbError> {
+        self.run(move |keeper| {
+            let checked_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                tables.set_audit_check(&AuditCheckRow {
+                    checked_at,
+                    result: AuditCheckResult::Whole {
+                        log: end.log,
+                        sequence: end.position.sequence,
+                        hash: end.position.hash.0.to_vec(),
+                    },
+                })?;
+                let known = tables.audit_difference()?;
+                let is_over = |known: &AuditDifferenceRow| {
+                    known.log == end.log && (first..=last).contains(&known.sequence)
+                };
+                if known.as_ref().is_some_and(is_over) {
+                    tables.remove_audit_difference()?;
+                }
+                keep_entry(tables, &owed)?;
+                tables.audit_difference()
+            })?)
+        })
+        .await
+    }
+
+    /// The instance admin acknowledges `shown`, the difference with the sink that they saw, and nothing else that is known
+    /// by now. The caller has checked that it is root on the administration socket.
+    pub(crate) async fn acknowledge_audit_difference(
+        &self,
+        shown: AuditDifferenceRow,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let known = tables.audit_difference()?;
+                if known.ok_or(CoreDbError::NothingLost)? != shown {
+                    return Err(CoreDbError::LostAgain);
+                }
+                tables.remove_audit_difference()?;
+                Ok(keep_entry(tables, &owed)?)
+            })?;
+            log::line(format_args!(
+                "the instance admin acknowledged that the audit log has not entry {} as the audit sink was sent it",
+                shown.sequence
+            ));
+            Ok(())
+        })
+        .await
+    }
+
     /// The wall clock now.
     pub(crate) async fn now(&self) -> Result<UtcMillis, CoreDbError> {
         self.run(|keeper| Ok(keeper.clocks.read().wall)).await
-    }
-
-    /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
-    /// first time. For the health of the instance (Story 11.1).
-    pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {
-        self.read(|tables| tables.audit_check()).await
     }
 
     /// Starts a durable deadline. It is kept once this returns.

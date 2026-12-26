@@ -803,17 +803,37 @@ fn the_last_check_of_the_audit_chain_is_kept() {
             flaw: *flaw,
         },
     });
-    let not_as_sent = AuditCheckRow {
-        checked_at: at(9),
-        result: AuditCheckResult::NotAsSent { sequence: 6 },
-    };
-    for check in broken.chain([audit_check(5), not_as_sent]) {
+    for check in broken.chain([audit_check(5)]) {
         within(&mut store, |tables| tables.set_audit_check(&check));
         store.close().expect("closed");
         store = open_core(&dir, &KEY, seal()).expect("opened");
         let kept = within(&mut store, |tables| tables.audit_check());
         assert_eq!(kept, Some(check));
     }
+}
+
+/// Story 11.6: a difference with the audit sink stays beside the last check, until it is taken back.
+#[test]
+fn a_difference_with_the_audit_sink_is_kept_beside_the_check() {
+    let (dir, mut store) = created("core-audit-difference");
+    assert_eq!(within(&mut store, |tables| tables.audit_difference()), None);
+    let difference = |sequence| AuditDifferenceRow {
+        found_at: at(9),
+        log: subject(3),
+        sequence,
+    };
+    for sequence in [6, 0] {
+        within(&mut store, |tables| {
+            tables.set_audit_difference(&difference(sequence))?;
+            tables.set_audit_check(&audit_check(5))
+        });
+        store.close().expect("closed");
+        store = open_core(&dir, &KEY, seal()).expect("opened");
+        let kept = within(&mut store, |tables| tables.audit_difference());
+        assert_eq!(kept, Some(difference(sequence)));
+    }
+    within(&mut store, |tables| tables.remove_audit_difference());
+    assert_eq!(within(&mut store, |tables| tables.audit_difference()), None);
 }
 
 fn audit_loss(mark: u64) -> AuditLossRow {

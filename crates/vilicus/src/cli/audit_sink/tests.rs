@@ -58,6 +58,10 @@ struct Scripted {
     told: Vec<Option<AuditFinding>>,
     /// The entry of the first record that differs, as the Core was told.
     told_to_differ: Vec<u64>,
+    /// The earliest and the latest entry of a file that holds, as the Core was told.
+    told_to_hold: Vec<(u64, u64)>,
+    /// What an earlier comparison found.
+    waits: Option<SinkDifference>,
     now: UtcMillis,
     said: String,
 }
@@ -120,6 +124,8 @@ impl Scripted {
             batches: Vec::new(),
             told: Vec::new(),
             told_to_differ: Vec::new(),
+            told_to_hold: Vec::new(),
+            waits: None,
             now,
             said: String::new(),
         }
@@ -136,7 +142,7 @@ impl Scripted {
         let failure = compare_sink(self).expect_err("it differs");
         assert_eq!(failure.status(), 3);
         assert_eq!(self.told_to_differ, [sequence]);
-        assert!(self.told.is_empty(), "nor is it whole: {:?}", self.told);
+        assert!(self.told.is_empty() && self.told_to_hold.is_empty());
         assert!(self.said.is_empty(), "{}", self.said);
         failure.to_string()
     }
@@ -146,6 +152,7 @@ impl Scripted {
         let failure = compare_sink(self).expect_err("it needs an explanation");
         assert_eq!(failure.status(), 5);
         assert_eq!(self.told, [Some(self.finding)]);
+        assert!(self.told_to_hold.is_empty(), "of the chain alone");
         assert!(self.said.is_empty(), "{}", self.said);
         let told = failure.to_string();
         assert!(
@@ -158,7 +165,8 @@ impl Scripted {
 
     fn holds(&mut self) -> String {
         compare_sink(self).expect("it holds");
-        assert_eq!(self.told, [Some(self.finding)]);
+        assert!(self.told.is_empty() && self.told_to_differ.is_empty());
+        assert_eq!(self.told_to_hold.len(), 1);
         assert!(!self.said.contains("EXPLANATION"), "{}", self.said);
         self.said.clone()
     }
@@ -188,9 +196,19 @@ impl Host for Scripted {
                 self.told.push(finding);
                 Ok(AdminReply::AuditCheckKept)
             }
-            AdminRequest::AuditSinkDiffers { sequence } => {
+            AdminRequest::AuditSinkDiffers { log, sequence } => {
+                let of = |one: &&SinkNote| one.end.is_some_and(|end| end.log == log);
+                assert!(self.notes.values().find(of).is_some(), "a log of the file");
                 self.told_to_differ.push(sequence);
                 Ok(AdminReply::AuditCheckKept)
+            }
+            AdminRequest::AuditSinkHolds { end, first, last } => {
+                let AuditFinding::Whole { log, head } = self.finding else {
+                    panic!("it is not whole")
+                };
+                assert_eq!((end.log, end.position), (log, head));
+                self.told_to_hold.push((first, last));
+                Ok(AdminReply::AuditSinkHeld { waits: self.waits })
             }
             AdminRequest::OpenSinkRecords { goes_on, records } => {
                 self.batches.push((records.len(), goes_on));
@@ -266,6 +284,8 @@ fn a_log_that_has_every_place_holds() {
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
+    assert_eq!(host.told_to_hold, [(3, 9)]);
+    assert!(!said.contains("AN EARLIER COMPARISON"), "{said}");
     for no in ["not in the file", "do not open", "no record:"] {
         assert!(!said.contains(no), "{no}: {said}");
     }
@@ -525,6 +545,22 @@ fn a_file_that_ends_long_before_the_log_needs_an_explanation() {
     host.holds();
 }
 
+/// The Core holds what an earlier file showed against the log until a file has that place. The operator is told so.
+#[test]
+fn an_earlier_difference_is_told_beside_a_file_that_holds() {
+    let mut host = Scripted::of(&[note(1, 13, 7), note(2, 15, 7)], 20);
+    host.waits = Some(SinkDifference {
+        log: id(LOG),
+        sequence: 8,
+        found_at: UtcMillis::UNIX_EPOCH,
+    });
+    let said = host.holds();
+    assert_eq!(host.told_to_hold, [(13, 15)]);
+    for shown in ["AN EARLIER COMPARISON", "from entry 8 on"] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+}
+
 /// A quarter of an hour that one record missed, and records without a place before the first one, are nothing to explain.
 #[test]
 fn what_a_good_host_leaves_needs_no_explanation() {
@@ -613,6 +649,7 @@ fn a_long_file_is_compared_to_its_end() {
         .collect();
     let mut host = Scripted::of(&notes, last);
     host.holds();
+    assert_eq!(host.told_to_hold, [(1, count.into())]);
     assert_eq!(host.batches, [(SINK_BATCH_MAX, false), (1, true)]);
     *notes.last_mut().expect("one") = note(count, last, 6);
     let told = Scripted::of(&notes, last).differs(last);

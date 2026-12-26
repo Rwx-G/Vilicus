@@ -23,7 +23,7 @@ use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdministratorStatus, AuditLoss, ClockState, Fingerprint, OpenStep,
     OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
-    Suspension, TokenStatus,
+    SinkDifference, Suspension, TokenStatus,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -1312,6 +1312,7 @@ closed_types!(
     Suspension,
     PendingDelay,
     AuditLoss,
+    SinkDifference,
     OpenedSinkRecord,
     SetupStatus,
     PendingSetup,

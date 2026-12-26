@@ -10,7 +10,7 @@ pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, hard
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdministratorStatus, AuditLoss, ClockState, Fingerprint, OpenStep,
     OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
-    Suspension, TokenStatus,
+    SinkDifference, Suspension, TokenStatus,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,

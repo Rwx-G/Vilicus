@@ -84,6 +84,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_log", "SELECT * FROM audit_log"),
     ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
+    ("audit_difference", "SELECT * FROM audit_difference"),
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
     ("setup_choice", "SELECT * FROM setup_choice"),
@@ -199,11 +200,13 @@ const SCHEMA: &str = "
         log BLOB CHECK (length(log) = 16),
         hash BLOB,
         flaw TEXT,
-        is_not_as_sent INTEGER NOT NULL CHECK (is_not_as_sent IN (0, 1)),
-        CHECK (
-            (log IS NULL) = (hash IS NULL)
-            AND (log IS NOT NULL) + (flaw IS NOT NULL) + is_not_as_sent = 1
-        )
+        CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
+    ) STRICT;
+    CREATE TABLE audit_difference (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        found_at INTEGER NOT NULL,
+        log BLOB NOT NULL CHECK (length(log) = 16),
+        sequence INTEGER NOT NULL CHECK (sequence >= 0)
     ) STRICT;
     CREATE TABLE audit_loss (
         is_replaced INTEGER PRIMARY KEY CHECK (is_replaced IN (0, 1)),
@@ -519,11 +522,18 @@ pub enum AuditCheckResult {
         /// Why.
         flaw: AuditFlaw,
     },
-    /// The chain held, and had not a place that the remote audit sink was sent (Story 11.6).
-    NotAsSent {
-        /// The entry that the first record without its place names.
-        sequence: u64,
-    },
+}
+
+/// A place that the remote audit sink was sent and that the audit log had not (Story 11.6). A check of the chain sees
+/// nothing of it, so it stays beside what one finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditDifferenceRow {
+    /// When the Core was told, on the wall clock.
+    pub found_at: UtcMillis,
+    /// The log that the record names.
+    pub log: Id,
+    /// The number of the entry it names.
+    pub sequence: u64,
 }
 
 /// The losses of one kind of the audit log that nobody acknowledged yet.
@@ -2340,21 +2350,12 @@ impl CoreTables<'_> {
             AuditCheckResult::Broken { sequence, flaw } => {
                 (*sequence, None, None, Some(flaw.as_str()))
             }
-            AuditCheckResult::NotAsSent { sequence } => (*sequence, None, None, None),
         };
-        let is_not_as_sent = matches!(check.result, AuditCheckResult::NotAsSent { .. });
         let sequence = signed(sequence, malformed("audit_check", "sequence"))?;
         self.change(
-            "INSERT OR REPLACE INTO audit_check (id, checked_at, sequence, log, hash, flaw, is_not_as_sent)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                check.checked_at.as_millis(),
-                sequence,
-                log,
-                hash,
-                flaw,
-                is_not_as_sent
-            ],
+            "INSERT OR REPLACE INTO audit_check (id, checked_at, sequence, log, hash, flaw)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![check.checked_at.as_millis(), sequence, log, hash, flaw],
         )
         .map(drop)
     }
@@ -2384,14 +2385,51 @@ impl CoreTables<'_> {
                                 column("flaw"),
                             )?,
                         },
-                        // The table has no other row without any of them.
-                        (None, None, None) => AuditCheckResult::NotAsSent { sequence },
                         _ => return Err(column("flaw")),
                     },
                 })
             },
         )?;
         Ok(found.pop())
+    }
+
+    /// Stores `difference` in the place of the one there is.
+    pub fn set_audit_difference(&self, difference: &AuditDifferenceRow) -> Result<()> {
+        let sequence = signed(
+            difference.sequence,
+            malformed("audit_difference", "sequence"),
+        )?;
+        self.change(
+            "INSERT OR REPLACE INTO audit_difference (id, found_at, log, sequence) VALUES (1, ?1, ?2, ?3)",
+            rusqlite::params![
+                difference.found_at.as_millis(),
+                difference.log.to_bytes(),
+                sequence
+            ],
+        )
+        .map(drop)
+    }
+
+    /// The difference with the remote audit sink that nothing took back yet.
+    pub fn audit_difference(&self) -> Result<Option<AuditDifferenceRow>> {
+        let column = |column| malformed("audit_difference", column);
+        let mut found = self.rows(
+            "SELECT found_at, log, sequence FROM audit_difference",
+            [],
+            |row| {
+                Ok(AuditDifferenceRow {
+                    found_at: instant(row.get(0)?, column("found_at"))?,
+                    log: id_of(row.get(1)?, || column("log"))?,
+                    sequence: unsigned(row.get(2)?, column("sequence"))?,
+                })
+            },
+        )?;
+        Ok(found.pop())
+    }
+
+    /// Forgets the difference there is.
+    pub fn remove_audit_difference(&self) -> Result<()> {
+        self.change_one("DELETE FROM audit_difference", [])
     }
 }
 

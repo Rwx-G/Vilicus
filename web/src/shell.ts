@@ -394,7 +394,8 @@ class Shell extends Component {
   };
 
   protected override updated(): void {
-    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
+    const { offer } = this.instance;
+    followChanges(this.isConnected && this.isOfInstance && (offer === "sign_out" || offer === "finished"));
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 

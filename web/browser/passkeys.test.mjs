@@ -1053,6 +1053,57 @@ for (const browser of BROWSERS) {
       assert.deepEqual(faults, []);
     });
 
+    test("Story 11.9: the page of the way back has no clock notice, and asks the instance nothing", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
+      const noticeOf = (where) => where.locator("vilicus-clock-notice");
+      const jumped = (where) => noticeOf(where).getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const asked = [];
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/")) {
+          asked.push(pathname);
+        }
+      });
+      await open();
+      await enrol();
+      await signIn();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      await move(1);
+      await jumped(page).waitFor();
+      await jumped(other).waitFor();
+
+      // As the buttons of the browser lead there, without a load.
+      await page.evaluate(() => {
+        history.pushState(null, "", "/admin-recovery");
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await title("recovery.title").waitFor();
+      assert.equal(await noticeOf(page).count(), 0);
+      await until("the stream of another page", () => requests.streams().every((where) => where !== page));
+      asked.length = 0;
+      await move(-1);
+      await noticeOf(other).getByText(text("clock.restored")).waitFor();
+      assert.equal(await noticeOf(page).count(), 0);
+      assert.deepEqual(asked, []);
+
+      await page.reload();
+      await title("recovery.title").waitFor();
+      assert.equal(await noticeOf(page).count(), 0);
+      assert.deepEqual(asked, []);
+
+      // The clock is right again for the tests after this one. Firefox asks for a passkey in the page in front alone.
+      await other.close();
+      await page.bringToFront();
+      await page.goto(`${ORIGIN}/`);
+      await jumped(page).waitFor();
+      await button("clock.check").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
     test("Story 7.7: what became of a request whose answer was lost is told as it is", async () => {
       await loadWith(confirming);
       await open();

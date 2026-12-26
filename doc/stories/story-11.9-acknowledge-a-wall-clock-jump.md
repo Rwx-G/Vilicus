@@ -74,7 +74,7 @@ So that suspended security delays resume only after a human has seen the jump.
 | Criterion | Result | Test that can fail |
 |---|---|---|
 | AC1, the delays are suspended and expiries end | **Pass** (Story 5.2) | `an_adult_acknowledges_the_jump_they_were_shown`, and the tests of `deadlines` |
-| AC1, every adult is alerted and the member web shows it | **Pass** | `every_page_is_told_of_a_clock_jump`, the browser test "Story 11.9" |
+| AC1, every adult is alerted and the member web shows it | **Pass** | `every_page_is_told_of_a_clock_jump`, the browser tests "Story 11.9", of which one is that `/admin-recovery` shows nothing of it and asks nothing |
 | AC2, that suspension and no other, nor after another doubt | **Pass** | `what_was_not_shown_is_not_acknowledged` |
 | AC2, each delay takes its whole time | **Pass** | `whoever_gains_by_the_delay_gains_no_time`, `a_wrong_clock_that_was_acknowledged_is_a_new_jump_once_it_is_right` |
 | AC2, every adult is told and the audit log has it | **Pass** | `an_adult_acknowledges_the_jump_they_were_shown` |

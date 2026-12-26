@@ -167,10 +167,22 @@ fn restore_with(
             "Both keys open with the secret this host has. Nothing was changed: systemctl start vilicus.target\n",
         );
     }
-    host.confirm(&question(&restoration))?;
+    host.confirm(&question(
+        restoration.is_other_machine,
+        restoration.ends_a_secret,
+    ))?;
     start_key_memory()?;
     let left = restoration.left.clone();
-    let mut said = match restoration.run()? {
+    let said = outcome(restoration.run()?, &left);
+    host.say(&said).map_err(|failure| match failure {
+        Failure::Output(error) => Failure::OutputAfter("the keys were sealed again", error),
+        other => other,
+    })
+}
+
+/// What was done, and what in `left` the operator has to seal again.
+fn outcome(restored: Restored, left: &[PathBuf]) -> String {
+    let mut said = match restored {
         Restored::NothingToDo => String::new(),
         Restored::Sealed { without_copy } => {
             let copy = match without_copy {
@@ -188,25 +200,22 @@ fn restore_with(
     if !left.is_empty() {
         said.push_str(&format!(
             "This is still sealed under the secret of before, and does not open: {}. Seal it again from where you have it.\n",
-            listed(&left)
+            listed(left)
         ));
     }
-    host.say(&said).map_err(|failure| match failure {
-        Failure::Output(error) => Failure::OutputAfter("the keys were sealed again", error),
-        other => other,
-    })
+    said
 }
 
 /// What it does and what that means on this host, before anything is done.
-fn question(restoration: &Restoration<'_>) -> String {
+fn question(is_other_machine: bool, ends_a_secret: bool) -> String {
     let mut asked = String::from(
         "The copy of the secret of the host opens the keys that do not open here. They are sealed again, under the secret \
          this host has now, or a new one. The instance stays as it is.\n",
     );
-    if restoration.is_other_machine {
+    if is_other_machine {
         asked.push_str(TWICE);
     }
-    if restoration.ends_a_secret {
+    if ends_a_secret {
         asked.push_str(
             "systemd deletes the secret of before as it seals: what another service of this host sealed under it does not \
              open any more. To keep that, answer no, and put the machine id of before back.\n",
@@ -333,6 +342,42 @@ mod tests {
     }
 
     /// The texts lead to a section that is there, and the guide names the versions this was tried with.
+    #[test]
+    fn the_question_says_what_it_means_on_this_host_and_no_more() {
+        for is_other_machine in [false, true] {
+            for ends_a_secret in [false, true] {
+                let asked = question(is_other_machine, ends_a_secret);
+                assert_eq!(asked.contains(TWICE), is_other_machine, "{asked}");
+                assert_eq!(
+                    asked.contains("another service of this host sealed under it does not open"),
+                    ends_a_secret,
+                    "{asked}"
+                );
+                assert!(asked.ends_with("Seal the keys again?"), "{asked}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_stays_closed_and_a_copy_that_failed_are_said_once_the_keys_are_sealed() {
+        let sealed = |without_copy| Restored::Sealed { without_copy };
+        let whole = outcome(sealed(None), &[]);
+        assert!(whole.contains("The copy is now of that secret."), "{whole}");
+        assert!(!whole.contains("Seal it again"), "{whole}");
+        let left = [PathBuf::from("/a/store/vilicus.tls-key")];
+        let said = outcome(sealed(None), &left);
+        assert!(
+            said.contains("does not open: /a/store/vilicus.tls-key. Seal it again"),
+            "{said}"
+        );
+        let failed = outcome(sealed(Some("no space".to_owned())), &[]);
+        assert!(
+            failed.contains("No copy was made of that secret: no space."),
+            "{failed}"
+        );
+        assert!(!failed.contains("The copy is now"), "{failed}");
+    }
+
     #[test]
     fn the_guide_has_the_section_and_the_versions() {
         let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");

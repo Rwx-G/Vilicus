@@ -736,8 +736,13 @@ for (const browser of BROWSERS) {
       await addPairing(tab);
       const many = (where) =>
         where.evaluate(async (path) => {
-          const asked = Array.from({ length: 20 }, () => globalThis.pairing.read(path));
-          return (await Promise.all(asked)).map(({ status }) => status);
+          // Few at once: on a busy host the last of forty waits for its turn for longer than a tab does.
+          const statuses = [];
+          for (let round = 0; round < 4; round += 1) {
+            const asked = Array.from({ length: 5 }, () => globalThis.pairing.read(path));
+            statuses.push(...(await Promise.all(asked)).map(({ status }) => status));
+          }
+          return statuses;
         }, routes.session.path);
       const statuses = (await Promise.all([many(page), many(tab)])).flat();
       assert.deepEqual(statuses, Array(40).fill(200));

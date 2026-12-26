@@ -539,19 +539,13 @@ async function enrollFirstMember() {
   // The Core said that there is no member, so their key goes. That of a member whom another tab enrolled since stays.
   const isKept = () => page.evaluate(hasMemberKey);
   assert.equal(await isKept(), false);
-  await page.route(`**${routes.session.path}`, async (route) => {
-    const response = await route.fetch();
-    await page.evaluate(() => globalThis.theyWentOn());
-    await route.fulfill({ response });
-  }, { times: 1 });
+  await page.evaluate(anotherTabGoesOnFirst, routes.session.path);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
-  for (const begun = performance.now(); !(await isKept()); ) {
-    assert.ok(performance.now() - begun < 30_000);
-  }
-  await title("setup.finished").waitFor();
-  // What it does with the answer is over once it asked for its turn.
-  await page.evaluate(() => navigator.locks.request("vilicus-session", () => null));
+  await page.waitForFunction(() => globalThis.turnAfter !== undefined);
+  await page.evaluate(() => globalThis.turnAfter);
   assert.deepEqual(await page.evaluate(mineAgain), { owner: "member", isTheirs: true });
+  await page.goto(`${ORIGIN}/`);
+  await title("setup.finished").waitFor();
   await begin(false);
   await shoot("enroll-passphrase");
 
@@ -679,6 +673,29 @@ function anotherTabGoesOn() {
     globalThis.label = options.publicKey.user.name;
     await globalThis.theyWentOn();
     return made;
+  };
+}
+
+/**
+ * Runs in the page: the same, once the next answer of `path` is there and before the page has it. `turnAfter` is over when
+ * the page did what it does with that answer.
+ */
+function anotherTabGoesOnFirst(path) {
+  const { fetch } = globalThis;
+  const { request } = LockManager.prototype;
+  globalThis.fetch = async (asked, how) => {
+    const answer = await fetch(asked, how);
+    if (String(asked).split("?")[0] === path) {
+      globalThis.fetch = fetch;
+      await globalThis.theyWentOn();
+      LockManager.prototype.request = function next(...given) {
+        LockManager.prototype.request = request;
+        const turn = request.apply(this, given);
+        globalThis.turnAfter = turn.then(() => null);
+        return turn;
+      };
+    }
+    return answer;
   };
 }
 

@@ -113,10 +113,6 @@ The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.
 
 A recovery ends an enrollment that is under way, with its session: whoever had taken the role may have begun it, and it would make them the first member. The transaction that stores the intent looks at the administrator again, so that nobody is stored either when the recovery came while the keys were derived. The browser of a member can be the one the administrator comes back in: their keys are apart, and R166 is closed.
 
-## Choices made without the owner
-
-All are in D193, Proposed, each with what it gives up.
-
 ## Decision
 
-D193, **Proposed**. New risks R174 to R179, new threats T178 to T183.
+D193, accepted by the owner on 2026-12-26. New risks R174 to R179, new threats T178 to T183.

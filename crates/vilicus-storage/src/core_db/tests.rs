@@ -370,22 +370,37 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     let (_, mut store) = created("core-suspensions");
     let by = Acknowledger::Adult(subject(3));
     let first = within(&mut store, |tables| {
-        let first = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        let first = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
         assert_eq!(tables.open_suspension()?.map(|open| open.id), Some(first));
         Ok(first)
     });
     let twice: Result<SuspensionId> =
-        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, at(6)));
+        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, moved(6)));
     assert!(matches!(twice, Err(Error::AlreadySuspended)));
     within(&mut store, |tables| {
         assert!(tables.acknowledge(first, at(7), by)?);
         assert!(!tables.acknowledge(first, at(8), Acknowledger::InstanceAdmin)?);
         assert_eq!(tables.open_suspension()?, None);
-        tables.suspend(SuspensionCause::DelayDisagreement, at(9))?;
+        tables.suspend(SuspensionCause::DelayDisagreement, moved(9))?;
         let all = tables.suspensions()?;
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].acknowledged, Some((at(7), by)));
         assert_eq!(all[1].acknowledged, None);
+        let told: Vec<_> = all
+            .iter()
+            .map(|one| (one.suspended_at, one.moved))
+            .collect();
+        assert_eq!(told, [(at(5), moved(5)), (at(9), moved(9))]);
+        // It moves again, by nobody knows how much, and nothing else of the row changes.
+        let again = ClockMove {
+            before: None,
+            after: at(11),
+            is_measured: false,
+        };
+        tables.clock_moved(all[1].id, again)?;
+        let last = tables.open_suspension()?.expect("it lasts");
+        assert_eq!((last.suspended_at, last.moved), (at(9), again));
+        assert_eq!(tables.suspensions()?[0], all[0]);
         Ok(())
     });
 }
@@ -531,7 +546,7 @@ fn a_value_outside_its_closed_set_is_refused() {
     let (dir, mut store) = created("core-malformed");
     within(&mut store, |tables| {
         tables.insert_deadline(&veto(1))?;
-        tables.suspend(SuspensionCause::ClockJump, at(5))
+        tables.suspend(SuspensionCause::ClockJump, moved(5))
     });
     store.close().expect("closed");
     let connection = raw_connection(&dir.join(CORE_FILE_NAME));
@@ -598,7 +613,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
     let (dir, mut store) = created("core-splice");
     let path = dir.join(CORE_FILE_NAME);
     let kept = within(&mut store, |tables| {
-        let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        let id = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
         tables.set_wrapper_counter(WrapperCounterRow {
             confirmed: Some(1),
             intended: None,
@@ -859,6 +874,15 @@ fn a_loss_of_the_audit_log_is_kept_until_it_is_removed() {
 
 fn instance_name(text: &str) -> InstanceName {
     InstanceName::new(text).expect("a name")
+}
+
+/// A clock that went on by an hour to `number`, as was measured.
+fn moved(number: i64) -> ClockMove {
+    ClockMove {
+        before: Some(at(number - 3_600_000)),
+        after: at(number),
+        is_measured: true,
+    }
 }
 
 fn moment(number: u8) -> Moment {
@@ -1272,7 +1296,7 @@ fn who_acknowledged_a_suspension_is_kept() {
     let (_, mut store) = created("core-acknowledger");
     for by in [Acknowledger::InstanceAdmin, Acknowledger::Adult(subject(1))] {
         let kept = within(&mut store, |tables| {
-            let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+            let id = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
             assert!(tables.acknowledge(id, at(9), by)?);
             tables.suspensions()
         });

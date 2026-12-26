@@ -507,6 +507,12 @@ pub struct Suspension {
     pub cause: SuspensionCause,
     /// When it began, on the clock that was in doubt.
     pub since: UtcMillis,
+    /// What the clock showed before it moved, or would show without that; absent when the Core saw no such time.
+    pub before: Option<UtcMillis>,
+    /// What it showed after.
+    pub after: UtcMillis,
+    /// Whether the Core ran as it moved, and the difference of the two is how far.
+    pub is_measured: bool,
     /// Names the last time the clocks came in doubt, which a later one during the same suspension
     /// changes. For [`AdminRequest::ClockAcknowledge`], and for nobody to read.
     pub last_doubt: u64,
@@ -514,12 +520,18 @@ pub struct Suspension {
 
 impl Wire for Suspension {
     fn to_cbor(&self) -> Cbor {
-        wire::record([
+        let mut fields = vec![
             ("id", self.id.to_cbor()),
             ("cause", self.cause.to_cbor()),
             ("since", self.since.to_cbor()),
+            ("after", self.after.to_cbor()),
+            ("is_measured", self.is_measured.to_cbor()),
             ("last_doubt", self.last_doubt.to_cbor()),
-        ])
+        ];
+        if let Some(before) = self.before {
+            fields.push(("before", before.to_cbor()));
+        }
+        wire::record(fields)
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
@@ -528,6 +540,9 @@ impl Wire for Suspension {
             id: fields.required("id")?,
             cause: fields.required("cause")?,
             since: fields.required("since")?,
+            before: fields.optional("before")?,
+            after: fields.required("after")?,
+            is_measured: fields.required("is_measured")?,
             last_doubt: fields.required("last_doubt")?,
         };
         fields.finish()?;
@@ -693,6 +708,9 @@ mod tests {
             id: 3,
             cause: *cause,
             since: UtcMillis::UNIX_EPOCH,
+            before: (*cause == SuspensionCause::ClockJump).then_some(UtcMillis::UNIX_EPOCH),
+            after: UtcMillis::UNIX_EPOCH,
+            is_measured: *cause == SuspensionCause::ClockJump,
             last_doubt: 5,
         });
         let states = suspensions.map(Some).chain([None]).map(|suspension| {

@@ -77,8 +77,8 @@
 use std::time::Duration;
 
 use vilicus_storage::{
-    Acknowledger, ClockRow, CoreTables, DeadlineId, DeadlineRow, Moment, NewDeadline, Result,
-    SuspensionId,
+    Acknowledger, ClockMove, ClockRow, CoreTables, DeadlineId, DeadlineRow, Moment, NewDeadline,
+    Result, SuspensionId,
 };
 use vilicus_types::{
     ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
@@ -239,6 +239,30 @@ pub(crate) struct Turn {
     pub(crate) saved: Option<Duration>,
 }
 
+/// Why the clocks came in doubt, and how the wall clock moved.
+#[derive(Clone, Copy, Debug)]
+struct Doubt {
+    cause: SuspensionCause,
+    moved: ClockMove,
+}
+
+/// Both movements, the later one second. Those that were measured add up, so that a small one does not hide the one
+/// before it, and a clock that was put right again shows that it was.
+fn in_all(earlier: ClockMove, later: ClockMove) -> ClockMove {
+    let by = |moved: ClockMove| {
+        let before = moved.before.filter(|_| moved.is_measured)?;
+        Some(moved.after.as_millis() - before.as_millis())
+    };
+    let total = by(earlier).zip(by(later)).map(|(one, two)| one + two);
+    let measured = total
+        .and_then(|total| UtcMillis::from_millis(later.after.as_millis().checked_sub(total)?).ok());
+    ClockMove {
+        before: measured.or(earlier.before).or(later.before),
+        after: later.after,
+        is_measured: measured.is_some(),
+    }
+}
+
 /// What the Core knows of its clocks beside `core.db`. Nothing here changes for a transaction that
 /// was not committed.
 #[derive(Debug)]
@@ -253,7 +277,7 @@ pub(crate) struct Timekeeper {
     saved: Duration,
     /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
     /// committed: a failed write does not lose it.
-    doubt: Option<SuspensionCause>,
+    doubt: Option<Doubt>,
     /// Names the last doubt, for an acknowledgement to say which state it is about: a random number as this
     /// Core opened `core.db`, and one more at each doubt. A state shown before a restart is so not taken
     /// for one shown after it.
@@ -287,7 +311,14 @@ impl Timekeeper {
             resumed: now,
             trusted: now,
             saved: now.monotonic,
-            doubt: is_behind.then_some(SuspensionCause::ClockBehind),
+            doubt: is_behind.then_some(Doubt {
+                cause: SuspensionCause::ClockBehind,
+                moved: ClockMove {
+                    before: Some(row.wall_seen),
+                    after: now.wall,
+                    is_measured: false,
+                },
+            }),
             last_doubt: first_doubt,
         }
     }
@@ -298,7 +329,20 @@ impl Timekeeper {
         let elapsed = millis(now.monotonic.saturating_sub(self.trusted.monotonic));
         let drift = drift(now.wall, self.trusted.wall, elapsed);
         if drift > CLOCK_JUMP_THRESHOLD.as_millis() {
-            self.doubt.get_or_insert(SuspensionCause::ClockJump);
+            let expected = later(self.trusted.wall, elapsed);
+            let moved = ClockMove {
+                before: Some(expected),
+                after: now.wall,
+                is_measured: true,
+            };
+            let doubt = Doubt {
+                cause: SuspensionCause::ClockJump,
+                moved,
+            };
+            self.doubt = Some(self.doubt.map_or(doubt, |earlier| Doubt {
+                moved: in_all(earlier.moved, moved),
+                ..earlier
+            }));
             self.trusted = now;
             self.last_doubt = self.last_doubt.saturating_add(1);
         }
@@ -363,7 +407,14 @@ impl Timekeeper {
                 .any(|deadline| {
                     deadline.kind.is_security_delay() && disagrees(deadline, now.wall, uptime)
                 })
-                .then_some(SuspensionCause::DelayDisagreement)
+                .then_some(Doubt {
+                    cause: SuspensionCause::DelayDisagreement,
+                    moved: ClockMove {
+                        before: None,
+                        after: now.wall,
+                        is_measured: false,
+                    },
+                })
         };
         let doubt = match lasting {
             Some(_) => self.doubt,
@@ -373,9 +424,11 @@ impl Timekeeper {
             .iter()
             .any(|row| row.deadline.kind.is_security_delay());
         let suspended = lasting.is_some() || (doubt.is_some() && holds);
-        if let Some(cause) = doubt {
-            if suspended && lasting.is_none() {
-                tables.suspend(cause, now.wall)?;
+        if let Some(Doubt { cause, moved }) = doubt {
+            match lasting {
+                Some(row) => tables.clock_moved(row.id, in_all(row.moved, moved))?,
+                None if suspended => tables.suspend(cause, moved).map(drop)?,
+                None => {}
             }
             queue::raise(tables, &doubt_alert(cause, suspended), 1, now.wall)?;
         }
@@ -394,7 +447,7 @@ impl Timekeeper {
         }
         Ok(Turn {
             suspended,
-            doubt,
+            doubt: doubt.map(|doubt| doubt.cause),
             saved: saves.then_some(now.monotonic),
         })
     }

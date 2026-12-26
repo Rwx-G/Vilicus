@@ -834,3 +834,80 @@ fn a_time_is_counted_on_either_clock_over_restarts() {
         assert!(!has_lasted(since, now(wall), day + INSTANT));
     }
 }
+
+/// Story 11.9: a suspension says what the clock showed before and after. What was measured adds up over the movements
+/// during it.
+#[test]
+fn a_suspension_says_how_the_clock_moved() {
+    let mut host = Host::new("moved-measured");
+    host.veto();
+    host.pass(HOUR);
+    let before = host.clocks.read().wall;
+    host.clocks.move_wall(signed(5 * HOUR));
+    host.turn();
+    let told = |host: &mut Host| host.suspensions()[0].moved;
+    let first = ClockMove {
+        before: Some(before),
+        after: later(before, millis(5 * HOUR)),
+        is_measured: true,
+    };
+    assert_eq!(told(&mut host), first);
+    // A minute more hides nothing of the five hours.
+    host.pass(HOUR);
+    host.clocks.move_wall(signed(2 * MINUTE));
+    host.turn();
+    let after = host.clocks.read().wall;
+    let second = ClockMove {
+        before: Some(later(before, millis(HOUR))),
+        after,
+        is_measured: true,
+    };
+    assert_eq!(told(&mut host), second);
+    // It is put right, before anything of it could be written, in two steps.
+    host.clocks.move_wall(-signed(5 * HOUR));
+    host.time.observe(host.clocks.read());
+    host.clocks.move_wall(-signed(2 * MINUTE));
+    host.turn();
+    let right = host.clocks.read().wall;
+    assert_eq!(
+        (told(&mut host).before, told(&mut host).after),
+        (Some(right), right)
+    );
+    assert_eq!(host.suspensions().len(), 1);
+}
+
+/// A host that was off: nobody measured how far its clock moved, and nothing says that it was.
+#[test]
+fn how_far_a_clock_moved_while_the_host_was_off_is_not_told() {
+    let mut host = Host::new("moved-off");
+    host.veto();
+    host.pass(HOUR);
+    host.turn_with(true);
+    let last_seen = host.clocks.read().wall;
+    assert_eq!(
+        host.crash(HOUR, -signed(9 * HOUR)).doubt,
+        Some(SuspensionCause::ClockBehind)
+    );
+    let off = ClockMove {
+        before: Some(last_seen),
+        after: host.clocks.read().wall,
+        is_measured: false,
+    };
+    assert_eq!(host.suspensions()[0].moved, off);
+    // Nor in all, once it moves again.
+    host.clocks.move_wall(signed(8 * HOUR));
+    host.turn();
+    let after = host.clocks.read().wall;
+    assert_eq!(host.suspensions()[0].moved, ClockMove { after, ..off });
+
+    let mut host = Host::new("moved-unseen");
+    host.veto();
+    let cause = Some(SuspensionCause::DelayDisagreement);
+    assert_eq!(host.restart(2 * HOUR).doubt, cause);
+    let unseen = ClockMove {
+        before: None,
+        after: host.clocks.read().wall,
+        is_measured: false,
+    };
+    assert_eq!(host.suspensions()[0].moved, unseen);
+}

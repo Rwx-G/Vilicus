@@ -66,15 +66,41 @@ fn shown(state: &ClockState, suspension: &Suspension) -> String {
 The security delays are suspended: none of them ends until this is acknowledged.
   Cause: {cause}
   Since, on the clock in doubt: {}
-  The clock of this host now shows: {}
+{}  The clock of this host now shows: {}
 Pending security delays, with the ends they had:
 {}
 Check that this clock is right before you go on. Each delay then ends once the Core has run for its whole
 duration since it began, no earlier. Every adult is told that the instance admin acknowledged this.
 ",
         suspension.since,
+        moved(suspension),
         state.now,
         listed(&state.delays)
+    )
+}
+
+/// How the clock moved. How far is said only of what the Core measured.
+fn moved(suspension: &Suspension) -> String {
+    let Some(before) = suspension.before else {
+        return String::new();
+    };
+    let after = suspension.after;
+    if !suspension.is_measured {
+        return format!(
+            "  Before, it last showed: {before}\n  Then it showed: {after}\n  How far it moved is not known: \
+             the Core did not run all of that time.\n"
+        );
+    }
+    let millis = after.as_millis() - before.as_millis();
+    if millis.unsigned_abs() < 1000 {
+        return format!("  It moved, and was put back. It then showed: {after}\n");
+    }
+    let direction = if millis < 0 { "back" } else { "forward" };
+    let seconds = millis.unsigned_abs() / 1000;
+    let [days, hours, minutes] = [seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60];
+    format!(
+        "  It went from: {before}\n  to: {after}\n  That is {direction} by {days} d {hours} h {minutes} min {} s.\n",
+        seconds % 60
     )
 }
 
@@ -189,15 +215,53 @@ mod tests {
             .collect()
     }
 
+    fn suspension(cause: SuspensionCause) -> Suspension {
+        Suspension {
+            id: 41,
+            cause,
+            since: at(1_000),
+            before: None,
+            after: at(1_000),
+            is_measured: false,
+            last_doubt: 77,
+        }
+    }
+
+    /// Story 11.9: how far it moved is said of what was measured alone.
+    #[test]
+    fn the_operator_sees_how_the_clock_moved() {
+        let of = |before, after, is_measured| Suspension {
+            before,
+            after: at(after),
+            is_measured,
+            ..suspension(SuspensionCause::ClockJump)
+        };
+        let (early, late) = (1_000, 1_000 + 93_784_000);
+        let forward = moved(&of(Some(at(early)), late, true));
+        assert!(
+            forward.contains("forward by 1 d 2 h 3 min 4 s"),
+            "{forward}"
+        );
+        let back = moved(&of(Some(at(late)), early, true));
+        assert!(back.contains("back by 1 d 2 h 3 min 4 s"), "{back}");
+        let off = moved(&of(Some(at(late)), early, false));
+        for shown in [&forward, &back, &off] {
+            assert!(shown.contains(&at(early).to_string()), "{shown}");
+            assert!(shown.contains(&at(late).to_string()), "{shown}");
+        }
+        assert!(
+            off.contains("is not known") && !off.contains(" by "),
+            "{off}"
+        );
+        assert_eq!(moved(&of(None, late, false)), "");
+        let restored = moved(&of(Some(at(late)), late, true));
+        assert!(restored.contains("was put back"), "{restored}");
+    }
+
     fn state(cause: SuspensionCause) -> AdminReply {
         AdminReply::ClockState(ClockState {
             now: at(2_000),
-            suspension: Some(Suspension {
-                id: 41,
-                cause,
-                since: at(1_000),
-                last_doubt: 77,
-            }),
+            suspension: Some(suspension(cause)),
             delays: delays(5_000),
         })
     }

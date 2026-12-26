@@ -165,6 +165,12 @@ fn the_state_shows_what_the_operator_decides_on() {
     let suspension = state.suspension.expect("the clock jumped");
     assert_eq!(suspension.cause, SuspensionCause::ClockJump);
     assert_eq!(suspension.since, state.now);
+    let before = after(noon(), HOUR_MILLIS);
+    assert_eq!(
+        (suspension.before, suspension.after),
+        (Some(before), state.now)
+    );
+    assert!(suspension.is_measured);
     assert_eq!(state.delays, veto(after(noon(), day)));
 }
 

@@ -134,9 +134,13 @@ const SCHEMA: &str = "
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cause TEXT NOT NULL,
         suspended_at INTEGER NOT NULL,
+        clock_before INTEGER,
+        clock_after INTEGER NOT NULL,
+        is_measured INTEGER NOT NULL CHECK (is_measured IN (0, 1)),
         acknowledged_at INTEGER,
         acknowledged_by BLOB CHECK (length(acknowledged_by) IN (0, 16)),
-        CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL))
+        CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
+        CHECK (is_measured = 0 OR clock_before IS NOT NULL)
     ) STRICT;
     CREATE TABLE alerts (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -383,6 +387,17 @@ pub struct DeadlineRow {
     pub is_over: bool,
 }
 
+/// How the wall clock moved as it came in doubt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockMove {
+    /// What it showed before, or would show now if it had not moved. Unknown when the Core saw no such time.
+    pub before: Option<UtcMillis>,
+    /// What it showed then.
+    pub after: UtcMillis,
+    /// Whether the Core ran as it moved: only then the difference of the two is how far.
+    pub is_measured: bool,
+}
+
 /// A suspension of the security delays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuspensionRow {
@@ -392,6 +407,8 @@ pub struct SuspensionRow {
     pub cause: SuspensionCause,
     /// When, on the wall clock that was in doubt.
     pub suspended_at: UtcMillis,
+    /// How the clock moved, in all since then.
+    pub moved: ClockMove,
     /// When it was acknowledged and by whom; `None` while it lasts.
     pub acknowledged: Option<(UtcMillis, Acknowledger)>,
 }
@@ -1044,7 +1061,14 @@ fn deadline_of(row: &Row<'_>) -> Result<DeadlineRow> {
 
 fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
     let column = |column| malformed("suspensions", column);
-    let acknowledged = match (row.get(3)?, row.get(4)?) {
+    let before: Option<i64> = row.get(3)?;
+    let before = before.map(|before| instant(before, column("clock_before")));
+    let moved = ClockMove {
+        before: before.transpose()?,
+        after: instant(row.get(4)?, column("clock_after"))?,
+        is_measured: row.get(5)?,
+    };
+    let acknowledged = match (row.get(6)?, row.get(7)?) {
         (Some(at), Some(by)) => Some((
             instant(at, column("acknowledged_at"))?,
             match by {
@@ -1063,6 +1087,7 @@ fn suspension_of(row: &Row<'_>) -> Result<SuspensionRow> {
             column("cause"),
         )?,
         suspended_at: instant(row.get(2)?, column("suspended_at"))?,
+        moved,
         acknowledged,
     })
 }
@@ -1783,8 +1808,8 @@ impl CoreTables<'_> {
     /// Every suspension, by id: at most one of them is not acknowledged.
     pub fn suspensions(&self) -> Result<Vec<SuspensionRow>> {
         self.rows(
-            "SELECT id, cause, suspended_at, acknowledged_at, acknowledged_by \
-             FROM suspensions ORDER BY id",
+            "SELECT id, cause, suspended_at, clock_before, clock_after, is_measured, acknowledged_at, \
+             acknowledged_by FROM suspensions ORDER BY id",
             [],
             suspension_of,
         )
@@ -1796,16 +1821,35 @@ impl CoreTables<'_> {
         Ok(every.into_iter().find(|one| one.acknowledged.is_none()))
     }
 
-    /// Records a suspension; fails while one lasts.
-    pub fn suspend(&self, cause: SuspensionCause, at: UtcMillis) -> Result<SuspensionId> {
+    /// Records a suspension, from when the clock had `moved`; fails while one lasts.
+    pub fn suspend(&self, cause: SuspensionCause, moved: ClockMove) -> Result<SuspensionId> {
         if self.open_suspension()?.is_some() {
             return Err(Error::AlreadySuspended);
         }
         self.change_one(
-            "INSERT INTO suspensions (cause, suspended_at) VALUES (?1, ?2)",
-            rusqlite::params![cause.as_str(), at.as_millis()],
+            "INSERT INTO suspensions (cause, suspended_at, clock_before, clock_after, is_measured) \
+             VALUES (?1, ?3, ?2, ?3, ?4)",
+            rusqlite::params![
+                cause.as_str(),
+                moved.before.map(UtcMillis::as_millis),
+                moved.after.as_millis(),
+                moved.is_measured,
+            ],
         )?;
         Ok(SuspensionId(self.0.last_insert_rowid()))
+    }
+
+    /// Stores how the clock moved in all, once it did again during the suspension `id`; fails when there is none.
+    pub fn clock_moved(&self, id: SuspensionId, moved: ClockMove) -> Result<()> {
+        self.change_one(
+            "UPDATE suspensions SET clock_before = ?2, clock_after = ?3, is_measured = ?4 WHERE id = ?1",
+            rusqlite::params![
+                id.0,
+                moved.before.map(UtcMillis::as_millis),
+                moved.after.as_millis(),
+                moved.is_measured,
+            ],
+        )
     }
 
     /// Ends a suspension, acknowledged by `by`; false when it does not last.

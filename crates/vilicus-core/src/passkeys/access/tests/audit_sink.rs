@@ -6,7 +6,7 @@ use vilicus_proto::step_up::StepUpRequest;
 
 use super::private_destinations::Household;
 use super::*;
-use crate::alert::Alert;
+use crate::alert::{Alert, queue};
 use crate::audit_sink::{begin_removing, begin_setting, status};
 
 const HOST: &str = "sink.example.org";
@@ -90,6 +90,71 @@ fn a_sink_is_set_with_a_step_up() {
     home.confirm(&other.expect("asked")).expect("done");
     assert_eq!(home.port(), Some(8443));
     assert_eq!(home.alerts(), [set_alert(443), set_alert(8443)]);
+}
+
+/// Once the sink that takes nothing is replaced or removed, nobody is told of it any more.
+#[test]
+fn the_alert_of_a_sink_ends_with_it() {
+    let url = "https://sink.example.org/a";
+    for is_removed in [false, true] {
+        let home = Household::new("sink-alert");
+        home.confirm(&home.set(&home.admin, url).expect("asked"))
+            .expect("done");
+        let core_db = home.core.core_db.get().expect("open");
+        let raised = core_db.transaction(|tables, now| {
+            let host = InstanceName::new(HOST).expect("a name");
+            let unreached = AdultsAlert::AuditSinkUnreached { host, port: 443 };
+            queue::raise(tables, &unreached.into(), 1, now)
+        });
+        home.core.wait(raised).expect("raised");
+        let is_over = || {
+            let queued = home.core.wait(core_db.alerts()).expect("read");
+            let mut of_it = queued.iter().filter(|one| {
+                matches!(
+                    one.alert,
+                    Alert::EveryAdult(AdultsAlert::AuditSinkUnreached { .. })
+                )
+            });
+            of_it.next().expect("one").over_at.is_some()
+        };
+        assert!(!is_over());
+        let prompt = match is_removed {
+            true => home.remove(&home.admin, 443),
+            false => home.set(&home.admin, url),
+        };
+        home.confirm(&prompt.expect("asked")).expect("done");
+        assert!(is_over(), "removed: {is_removed}");
+    }
+}
+
+/// The adults hear at once that the sink is sent nothing any more, when the server it is on is taken back.
+#[test]
+fn a_server_taken_back_names_the_sink_that_is_on_it() {
+    for (sink, has_sink) in [
+        (None, false),
+        (Some("https://push.home.arpa:8443/a"), true),
+        (Some("https://push.home.arpa/a"), false),
+        (Some("https://other.home.arpa:8443/a"), false),
+    ] {
+        let home = Household::new("sink-taken-back");
+        home.name_push_server();
+        if let Some(url) = sink {
+            home.confirm(&home.set(&home.admin, url).expect("asked"))
+                .expect("done");
+        }
+        home.take_push_server_back();
+        let last = home.alerts().pop().expect("one");
+        let Alert::EveryAdult(AdultsAlert::PrivateDestinationRemoved { has_sink: told, .. }) = last
+        else {
+            panic!("{last:?}");
+        };
+        assert_eq!(told, has_sink, "{sink:?}");
+        assert_eq!(
+            last.to_string()
+                .contains("the remote audit sink, which is there"),
+            has_sink
+        );
+    }
 }
 
 /// What was signed for one address sets no other.

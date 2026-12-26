@@ -95,6 +95,16 @@ impl Household {
         self.core.step_up(&self.admin, &confirm(prompt, &self.soft))
     }
 
+    pub(super) fn name_push_server(&self) {
+        let prompt = self.ask(&self.admin, to_name(HOST, "10.0.0.0/24"));
+        self.confirm(&prompt.expect("asked")).expect("done");
+    }
+
+    pub(super) fn take_push_server_back(&self) {
+        let prompt = self.ask_back(&self.admin, HOST);
+        self.confirm(&prompt.expect("asked")).expect("done");
+    }
+
     /// Host and range of what is in force.
     fn in_force(&self) -> Vec<(String, String)> {
         let told = self.list(&self.admin).expect("told").destinations;
@@ -206,6 +216,7 @@ fn a_private_destination_is_taken_back_with_a_step_up() {
     let removed = AdultsAlert::PrivateDestinationRemoved {
         host: InstanceName::new(HOST).expect("a name"),
         port: 8443,
+        has_sink: false,
         at: noon(),
     };
     let named = named_alert("10.0.0.0/24", None);

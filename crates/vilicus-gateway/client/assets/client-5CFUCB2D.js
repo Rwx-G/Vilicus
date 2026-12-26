@@ -3126,6 +3126,14 @@ var ClockNotice = class extends Component {
     clearTimeout(this.next);
     this.gone.abort();
   }
+  /** A confirmation goes, finished or not, once another suspension came after the one that it is of. */
+  willUpdate() {
+    const suspended = this.told?.answer.suspended;
+    if (this.asked !== null && suspended !== void 0 && suspended.suspension !== this.asked.suspension) {
+      this.asked = null;
+      this.error = null;
+    }
+  }
   /** Where no answer comes, what is on the screen stays: the next notice has it read again. */
   async readIt() {
     const outcome = await readAgain(this.gone.signal, routes.clock, isClockStatus);
@@ -3151,7 +3159,7 @@ var ClockNotice = class extends Component {
     this.error = null;
     switch (outcome.kind) {
       case "answered":
-        this.asked = outcome.answer;
+        this.asked = { stepUp: outcome.answer, suspension };
         break;
       case "refused":
         this.error = errorTextKey(outcome.error);
@@ -3171,19 +3179,18 @@ var ClockNotice = class extends Component {
     await this.readIt();
   };
   render() {
-    if (this.asked !== null) {
-      return b2`<section>
-        <vilicus-confirm-clock .asked=${this.asked}></vilicus-confirm-clock>
-        <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
-      </section>`;
-    }
+    const { asked } = this;
     const suspended = this.told?.answer.suspended;
     return b2`
       <div role="status">
-        ${suspended === void 0 ? A : b2`<h2>${text("clock.title")}</h2>
+        ${suspended === void 0 || asked !== null ? A : b2`<h2>${text("clock.title")}</h2>
               <p>${text(causeOf(suspended))}</p>`}
       </div>
-      ${this.told === null || suspended === void 0 ? A : this.shown(this.told, suspended)}
+      ${asked === null ? A : b2`<section>
+            <vilicus-confirm-clock .asked=${asked.stepUp}></vilicus-confirm-clock>
+            <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+          </section>`}
+      ${this.told === null || suspended === void 0 || asked !== null ? A : this.shown(this.told, suspended)}
     `;
   }
   shown({ answer, at }, suspended) {

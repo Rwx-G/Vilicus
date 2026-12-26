@@ -57,6 +57,12 @@ interface Told {
   readonly at: number;
 }
 
+/** What an adult is asked to confirm, and of which suspension. */
+interface Asked {
+  readonly stepUp: StepUpPrompt;
+  readonly suspension: DelaysSuspended["suspension"];
+}
+
 function causeOf({ cause }: DelaysSuspended): TextKey {
   switch (cause) {
     case "clock_jump":
@@ -118,7 +124,7 @@ class ClockNotice extends Component {
   ];
 
   declare private told: Told | null;
-  declare private asked: StepUpPrompt | null;
+  declare private asked: Asked | null;
   declare private error: TextKey | null;
   declare private isTrying: boolean;
   private stopListening: (() => void) | undefined;
@@ -151,6 +157,15 @@ class ClockNotice extends Component {
     this.gone.abort();
   }
 
+  /** A confirmation goes, finished or not, once another suspension came after the one that it is of. */
+  protected override willUpdate(): void {
+    const suspended = this.told?.answer.suspended;
+    if (this.asked !== null && suspended !== undefined && suspended.suspension !== this.asked.suspension) {
+      this.asked = null;
+      this.error = null;
+    }
+  }
+
   /** Where no answer comes, what is on the screen stays: the next notice has it read again. */
   private async readIt(): Promise<void> {
     const outcome = await readAgain(this.gone.signal, routes.clock, isClockStatus);
@@ -178,7 +193,7 @@ class ClockNotice extends Component {
     this.error = null;
     switch (outcome.kind) {
       case "answered":
-        this.asked = outcome.answer;
+        this.asked = { stepUp: outcome.answer, suspension };
         break;
       case "refused":
         this.error = errorTextKey(outcome.error);
@@ -202,22 +217,23 @@ class ClockNotice extends Component {
   };
 
   protected override render(): TemplateResult {
-    if (this.asked !== null) {
-      return html`<section>
-        <vilicus-confirm-clock .asked=${this.asked}></vilicus-confirm-clock>
-        <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
-      </section>`;
-    }
+    const { asked } = this;
     const suspended = this.told?.answer.suspended;
     // What comes into a region that is there already is read out. The times are in none: they change.
     return html`
       <div role="status">
-        ${suspended === undefined
+        ${suspended === undefined || asked !== null
           ? nothing
           : html`<h2>${text("clock.title")}</h2>
               <p>${text(causeOf(suspended))}</p>`}
       </div>
-      ${this.told === null || suspended === undefined ? nothing : this.shown(this.told, suspended)}
+      ${asked === null
+        ? nothing
+        : html`<section>
+            <vilicus-confirm-clock .asked=${asked.stepUp}></vilicus-confirm-clock>
+            <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+          </section>`}
+      ${this.told === null || suspended === undefined || asked !== null ? nothing : this.shown(this.told, suspended)}
     `;
   }
 

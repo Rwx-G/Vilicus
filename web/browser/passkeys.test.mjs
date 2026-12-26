@@ -1041,10 +1041,13 @@ for (const browser of BROWSERS) {
       assert.equal(done, `${ACTION} Done`);
       assert.deepEqual(more, []);
 
-      // It is there as soon as the client is opened. The clock is right again for the tests after this one.
+      // It is there as soon as the client is opened, and takes the place of a confirmation that is done. The clock is
+      // right again for the tests after this one.
       for (const days of [1, -1]) {
         await move(newMember(), days);
-        await page.reload();
+        if (days === 1) {
+          await page.reload();
+        }
         await notice.waitFor();
         await button("clock.check").click();
         await button("action.confirm").click();

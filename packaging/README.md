@@ -716,12 +716,12 @@ is never told as well: a chain that was not checked for two weeks is something t
 
 The Gateway says to the Core every few seconds that it takes clients, and what it has as the certificate of the instance. When
 the Core hears nothing for 20 seconds, `vilicus status` says that the Gateway does not serve, although systemd has it as active;
-systemd ends a Gateway that hangs after half a minute and starts it again. After a start of the Core or of the Gateway it can take
-some seconds until the first word: run the command again.
+systemd ends a Gateway that hangs after half a minute and starts it again. In the first seconds after a start of the Core it
+says that it did not hear the Gateway yet, which is nothing to see to.
 
-**"NOBODY CAN UNLOCK"** stands first when `wrappers.db`, which has the wrapped keys of the members, is missing or is not a file
-the Core wrote. Make no new one and delete nothing: put back the data directory of a backup, whole, or the file alone if it is
-the one that belongs to this `core.db`.
+**"NOBODY CAN UNLOCK"** stands first when `wrappers.db`, which has the wrapped keys of the members, is missing, is not a file the
+Core wrote, or is older than the one `core.db` knows. Make no new one and delete nothing: copy the data directory away, then put
+back the files of one backup together. `wrappers.db` alone helps only when it is the latest one: an older one is refused.
 
 - **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
   a code waits, and how many members there are. A script that needs a code makes one: `vilicus bootstrap token`.

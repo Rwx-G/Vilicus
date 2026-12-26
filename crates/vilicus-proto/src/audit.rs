@@ -3,9 +3,9 @@
 //! (spine AD-55).
 //!
 //! An entry has no field for a value: what the action was given is there as one hash, and whom or what it
-//! was about as opaque identifiers. The one exception is an [`AuditDestination`], a server on the household's own network
-//! that the instance admin let the Core reach: it is of no member, and nobody could say afterwards what a hash of it
-//! stood for (D189). The writer stores the canonical encoding of an [`AuditRecord`] and
+//! was about as opaque identifiers. The one exception is an [`AuditDestination`], a server that the instance admin
+//! let the Core reach: it is of no member, and nobody could say afterwards what a hash of it
+//! stood for (D189, D192). The writer stores the canonical encoding of an [`AuditRecord`] and
 //! hashes those bytes into its chain; another kind of record, or another request, is another variant.
 //!
 //! No request changes or removes an entry. An answer [`AuditReply::Recorded`] means that the entry is on
@@ -20,6 +20,7 @@ use vilicus_types::{
     RetryClass, SHA256_LEN, Taint, Tier, UtcMillis,
 };
 
+use crate::audit_sink::batch;
 use crate::message::{Message, Request, RequestBody};
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
@@ -148,14 +149,14 @@ impl Wire for AuditIdentifiers {
     }
 }
 
-/// The server that a private destination names, for the entry of its naming and of its removal.
+/// The server of a private destination or of the remote audit sink, for the entry of its naming and of its removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditDestination {
     /// Its DNS name.
     pub host: InstanceName,
     /// The port.
     pub port: u16,
-    /// The range its addresses must fall in: its first address and its length. A removal has none.
+    /// The range its addresses must fall in: its first address and its length. A removal has none, nor has a sink.
     pub range: Option<(IpAddr, u8)>,
 }
 
@@ -224,8 +225,11 @@ pub struct AuditEntry {
     pub identifiers: AuditIdentifiers,
     /// What stands for its parameters.
     pub parameters: ParametersHash,
-    /// The private destination it named or took back, which no other action has.
+    /// The private destination or the audit sink it named or took back, which no other action has.
     pub destination: Option<AuditDestination>,
+    /// For the acknowledgement of a clock jump by an adult, whether a delay that was held up is for a change of their
+    /// own.
+    pub own_delay: Option<bool>,
     /// The taint it was decided under.
     pub taint: Taint,
     /// How it ended.
@@ -269,6 +273,9 @@ impl Wire for AuditEntry {
         if let Some(destination) = &self.destination {
             fields.push(("destination", destination.to_cbor()));
         }
+        if let Some(own_delay) = self.own_delay {
+            fields.push(("own_delay", own_delay.to_cbor()));
+        }
         wire::record(fields)
     }
 
@@ -287,6 +294,7 @@ impl Wire for AuditEntry {
             identifiers: fields.required("identifiers")?,
             parameters: fields.required("parameters")?,
             destination: fields.optional("destination")?,
+            own_delay: fields.optional("own_delay")?,
             taint: fields.required("taint")?,
             outcome: fields.required("outcome")?,
         };
@@ -429,7 +437,10 @@ impl Wire for AuditRequest {
 /// A peer that sends a higher one is refused here, before anything has to be written of it.
 pub const AUDIT_SEQUENCE_MAX: u64 = i64::MAX as u64;
 
-fn sequence(fields: &mut Fields<'_>, type_name: &'static str) -> Result<u64, DecodeError> {
+pub(crate) fn sequence(
+    fields: &mut Fields<'_>,
+    type_name: &'static str,
+) -> Result<u64, DecodeError> {
     let sequence = fields.required("sequence")?;
     if sequence > AUDIT_SEQUENCE_MAX {
         return Err(DecodeError::Invalid {
@@ -663,18 +674,21 @@ impl Wire for AuditCheckStep {
 }
 
 /// What root asks of the writer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditAdminRequest {
     /// Say which log is open and where it ends.
     Status,
     /// Check the chain, for a bounded time.
     Check(AuditCheckStep),
+    /// Say which of these places the log has, at most
+    /// [`SINK_BATCH_MAX`](crate::audit_sink::SINK_BATCH_MAX): those the remote audit sink was sent.
+    Has(Vec<AuditPosition>),
 }
 
 impl RequestBody for AuditAdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::Check(_) => false,
+            Self::Status | Self::Check(_) | Self::Has(_) => false,
         }
     }
 }
@@ -695,6 +709,7 @@ impl Wire for AuditAdminRequest {
         match self {
             Self::Status => Cbor::from("status"),
             Self::Check(step) => wire::tagged("check", step.to_cbor()),
+            Self::Has(places) => wire::tagged("has", places.to_cbor()),
         }
     }
 
@@ -704,13 +719,17 @@ impl Wire for AuditAdminRequest {
         match read.name {
             "status" => read.no_payload(TYPE).map(|()| Self::Status),
             "check" => AuditCheckStep::from_cbor(read.payload(TYPE)?).map(Self::Check),
+            "has" => {
+                let places = Vec::from_cbor(read.payload(TYPE)?)?;
+                batch(places, TYPE).map(Self::Has)
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
 }
 
 /// The writer's answer to root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditAdminReply {
     /// The log is open.
     Status {
@@ -723,6 +742,13 @@ pub enum AuditAdminReply {
     CheckedTo(AuditPosition),
     /// The check ended, with this.
     Found(AuditFinding),
+    /// Which places the log has.
+    Has {
+        /// The log that was looked at.
+        log: Id,
+        /// Whether it has each of the places, in their order: its hash covers every record up to it.
+        has: Vec<bool>,
+    },
 }
 
 impl Wire for AuditAdminReply {
@@ -734,6 +760,10 @@ impl Wire for AuditAdminReply {
             ),
             Self::CheckedTo(place) => wire::tagged("checked_to", place.to_cbor()),
             Self::Found(finding) => wire::tagged("found", finding.to_cbor()),
+            Self::Has { log, has } => wire::tagged(
+                "has",
+                wire::record([("log", log.to_cbor()), ("has", has.to_cbor())]),
+            ),
         }
     }
 
@@ -752,6 +782,12 @@ impl Wire for AuditAdminReply {
             }
             "checked_to" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::CheckedTo),
             "found" => AuditFinding::from_cbor(read.payload(TYPE)?).map(Self::Found),
+            "has" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, "AuditAdminReply.has")?;
+                let (log, has) = (fields.required("log")?, fields.required("has")?);
+                fields.finish()?;
+                Ok(Self::Has { log, has })
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -830,6 +866,7 @@ impl ClientFacingError for AuditError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit_sink::SINK_BATCH_MAX;
     use crate::canonical::CanonicalBytes;
     use crate::wire::tests::with_entries;
     use crate::wire::{decode, encode};
@@ -852,6 +889,7 @@ mod tests {
             identifiers: AuditIdentifiers::new(vec![id(6), id(7)]).expect("two"),
             parameters: ParametersHash([0xab; SHA256_LEN]),
             destination: Some(destination("fd00::/8")),
+            own_delay: Some(true),
             taint: Taint::External,
             outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
         }
@@ -925,6 +963,7 @@ mod tests {
             capability_token: None,
             identifiers: AuditIdentifiers::default(),
             destination: None,
+            own_delay: None,
             ..entry()
         };
         for one in [entry(), bare] {
@@ -968,6 +1007,15 @@ mod tests {
             round_trips(&AuditAdminRequest::Check(step).message(id(9)));
         }
         round_trips(&AuditAdminReply::CheckedTo(position()));
+        for count in [0, 2, SINK_BATCH_MAX] {
+            round_trips(&AuditAdminRequest::Has(vec![position(); count]).message(id(9)));
+        }
+        let too_many = AuditAdminRequest::Has(vec![position(); SINK_BATCH_MAX + 1]);
+        assert!(AuditAdminRequest::from_cbor(&too_many.to_cbor()).is_err());
+        round_trips(&AuditAdminReply::Has {
+            log: id(1),
+            has: vec![true, false],
+        });
         let broken = AuditFlaw::ALL.iter().map(|flaw| AuditFinding::Broken {
             sequence: 7,
             flaw: *flaw,
@@ -1056,6 +1104,7 @@ mod tests {
             "identifiers",
             "parameters",
             "destination",
+            "own_delay",
             "taint",
             "outcome",
         ];
@@ -1072,6 +1121,7 @@ mod tests {
             ("action", Cbor::from("Buy a present")),
             ("identifiers", Cbor::Array(vec![Cbor::from("a present")])),
             ("destination", Cbor::from("a present")),
+            ("own_delay", Cbor::from("a present")),
             ("outcome", wire::tagged("refused", Cbor::from("Not today"))),
             ("outcome", wire::tagged("done", Cbor::from("a.b"))),
         ] {

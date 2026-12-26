@@ -94,6 +94,9 @@ export type ErrorCode =
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
+  | "check.not_awaited"
+  | "check.of_member"
+  | "check.passkey_copied"
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
@@ -118,6 +121,11 @@ export type ErrorCode =
   | "private_destination.range"
   | "private_destination.too_many"
   | "private_destination.unknown"
+  | "audit_sink.url"
+  | "audit_sink.unknown"
+  | "clock.not_suspended"
+  | "clock.moved_again"
+  | "clock.not_theirs"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -166,6 +174,9 @@ export type ErrorMessageKey =
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
+  | "error.check.not_awaited"
+  | "error.check.of_member"
+  | "error.check.passkey_copied"
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
@@ -190,6 +201,11 @@ export type ErrorMessageKey =
   | "error.private_destination.range"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
+  | "error.audit_sink.url"
+  | "error.audit_sink.unknown"
+  | "error.clock.not_suspended"
+  | "error.clock.moved_again"
+  | "error.clock.not_theirs"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -401,7 +417,7 @@ export interface DeviceNonce {
 
 /** What the administrator does at the server. */
 export interface ServerStep {
-  /** The number of this session, which the server asks for. Absent until the server waits for it. */
+  /** The number of this session. Absent until the server waits for one of a session (D196). */
   readonly number?: string;
   /** Whether there is an admin recovery code, which works until the server has made the next one. */
   readonly has_code: boolean;
@@ -411,10 +427,17 @@ export interface ServerStep {
 export type SetupStep =
   /** The administrator goes on at the server, which makes the admin recovery code. */
   | { readonly kind: "server"; readonly value: ServerStep }
+  /** The command at the server looks whether the administrator signed in with this browser, and ends there. */
+  | { readonly kind: "signed_in" }
   /** Where Vilicus alerts the administrator when no page is open. */
   | { readonly kind: "destination" }
   /** The secret that opens the backups. */
   | { readonly kind: "backup_secret" }
+  /**
+   * After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+   * is to be. It takes nothing from them meanwhile.
+   */
+  | { readonly kind: "destination_again" }
   /** The first member of the household. */
   | { readonly kind: "first_member" };
 
@@ -468,6 +491,23 @@ export interface Login {
   readonly assertion: PasskeyAssertion;
   /** What the device gave. */
   readonly device: DeviceProof;
+}
+
+/** That the passkey is that of the administrator. */
+export interface CheckNumber {
+  /** What the command at the host asks for. */
+  readonly number: string;
+}
+
+/**
+ * A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+ * (D196). It opens no session.
+ */
+export interface PasskeyCheck {
+  /** The token of the challenge. */
+  readonly token: Base64Url;
+  /** What the passkey gave for it. */
+  readonly assertion: PasskeyAssertion;
 }
 
 /** The id of a session, for the device that signed for the one it had before. */
@@ -630,6 +670,95 @@ export interface DestinationToRemove {
   readonly port: Uint16;
 }
 
+/** The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there. */
+export interface SinkInForce {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** When it was set. */
+  readonly set_at: Timestamp;
+  /** When it last took a record; absent when it took none yet. */
+  readonly taken_at?: Timestamp;
+  /** Since when it takes none, while it does not. */
+  readonly failing_since?: Timestamp;
+}
+
+/** Whether the instance has a remote audit sink. */
+export interface SinkStatus {
+  /** The one it has. */
+  readonly sink?: SinkInForce;
+}
+
+/** A remote audit sink that is to be set, in the place of the one there is. */
+export interface SinkToSet {
+  /** Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path. */
+  readonly url: string;
+}
+
+/** The remote audit sink that is to be removed. */
+export interface SinkToRemove {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+}
+
+export type SuspensionCause =
+  | "clock_jump"
+  | "clock_behind"
+  | "delay_disagreement";
+
+export type DeadlineKind =
+  | "adult_veto"
+  | "recovery_wait"
+  | "recovery_cap"
+  | "request_expiry"
+  | "unlock_window";
+
+/** A suspension of the security delays, as an adult is shown it: none of them ends before it is acknowledged. */
+export interface DelaysSuspended {
+  /** What names it, for its acknowledgement. */
+  readonly suspension: Uint64;
+  /** Names the last time the clocks came in doubt, for the same. */
+  readonly last_doubt: Uint64;
+  /** Why. */
+  readonly cause: SuspensionCause;
+  /** When it began, on the clock that was in doubt. */
+  readonly since: Timestamp;
+  /**
+   * What the clock of the server showed before it moved, or would show without that. Absent when the server saw
+   * no such time.
+   */
+  readonly before?: Timestamp;
+  /** What it showed after. */
+  readonly after: Timestamp;
+  /** Whether the difference of the two was measured. When it was not, how far the clock moved is not known. */
+  readonly is_measured: boolean;
+  /** The delays that are held up, by what each is for. */
+  readonly delays: ReadonlyArray<DeadlineKind>;
+  /** Whether one of them is for a change that the member themselves asked for. */
+  readonly is_own: boolean;
+  /** Whether the member may acknowledge it. Somebody whose account is being recovered may not. */
+  readonly may_acknowledge: boolean;
+}
+
+/** Whether the server trusts its clock. */
+export interface ClockStatus {
+  /** What the clock of the server shows. */
+  readonly now: Timestamp;
+  /** The suspension that lasts. */
+  readonly suspended?: DelaysSuspended;
+}
+
+/** The suspension that an adult acknowledges, as they were shown it. */
+export interface ClockToAcknowledge {
+  /** What names it. */
+  readonly suspension: Uint64;
+  /** The last time the clocks came in doubt, which came with it. */
+  readonly last_doubt: Uint64;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -707,6 +836,13 @@ export const routes = {
   deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  checkChallenge: { method: "POST", path: "/api/v1/check/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  checkPasskey: { method: "POST", path: "/api/v1/check", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
   /**
@@ -728,6 +864,11 @@ export const routes = {
    * takes, and nothing is kept before its reference came back.
    */
   testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
@@ -755,6 +896,19 @@ export const routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The remote audit sink, for the instance admin. */
+  auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** Whether the server trusts its clock, or an adult has to look at it. */
+  clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -790,6 +944,11 @@ export interface Calls {
   readonly recover: Call<NewAdministrator>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  readonly checkPasskey: Call<PasskeyCheck>;
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
   /**
@@ -812,6 +971,15 @@ export interface Calls {
   readonly namePrivateDestination: Call<DestinationToName>;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: Call<DestinationToRemove>;
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  readonly setAuditSink: Call<SinkToSet>;
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  readonly removeAuditSink: Call<SinkToRemove>;
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  readonly acknowledgeClock: Call<ClockToAcknowledge>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -859,6 +1027,13 @@ export interface Answers {
   readonly deviceNonce: DeviceNonce;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: LoggedIn;
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  readonly checkChallenge: LoginChallenge;
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  readonly checkPasskey: CheckNumber;
   /** Who is logged in. It does not make the session last longer. */
   readonly session: SessionState;
   /**
@@ -880,6 +1055,11 @@ export interface Answers {
    * takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: DestinationNext;
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  readonly testDestinationAgain: DestinationNext;
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   readonly confirmDestination: SessionState;
   /**
@@ -907,6 +1087,19 @@ export interface Answers {
   readonly namePrivateDestination: StepUpPrompt;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: StepUpPrompt;
+  /** The remote audit sink, for the instance admin. */
+  readonly auditSink: SinkStatus;
+  /**
+   * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+   * admin confirmed it.
+   */
+  readonly setAuditSink: StepUpPrompt;
+  /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
+  readonly removeAuditSink: StepUpPrompt;
+  /** Whether the server trusts its clock, or an adult has to look at it. */
+  readonly clock: ClockStatus;
+  /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
+  readonly acknowledgeClock: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.

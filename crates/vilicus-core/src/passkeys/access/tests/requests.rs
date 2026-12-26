@@ -117,11 +117,13 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
 }
 
 pub(super) const STATE: &str = "/api/v1/session";
+pub(super) const CLOCK: &str = "/api/v1/clock";
 const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 /// This one too.
 const BACKUP_SECRET: &str = "/api/v1/admin/setup/backup-secret";
 const REPLACE_CODE: &str = "/api/v1/admin/recovery-code/replace";
+const TEST_AGAIN: &str = "/api/v1/admin/destination/again";
 pub(super) const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 const NO_TICKET: ContentTicket = ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]);
@@ -157,7 +159,7 @@ impl Page {
 
     /// Its next request for `path`, which has no body.
     pub(crate) fn get(&mut self, path: &str) -> SignedRequest {
-        let method = if [CHALLENGE, BACKUP_SECRET, REPLACE_CODE].contains(&path) {
+        let method = if [CHALLENGE, BACKUP_SECRET, REPLACE_CODE, TEST_AGAIN].contains(&path) {
             "POST"
         } else {
             "GET"
@@ -869,9 +871,19 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.name == "removePrivateDestination" => {
                 Some(page.post(route.path, &sample::destination_to_remove()))
             }
+            Method::Post if route.name == "setAuditSink" => {
+                Some(page.post(route.path, &sample::sink_to_set()))
+            }
+            Method::Post if route.name == "removeAuditSink" => {
+                Some(page.post(route.path, &sample::sink_to_remove()))
+            }
+            Method::Post if route.name == "acknowledgeClock" => {
+                Some(page.post(route.path, &sample::clock_to_acknowledge()))
+            }
             Method::Post if route.name == "testDestination" => {
                 Some(page.post(route.path, &sample::push_destination()))
             }
+            Method::Post if route.path == TEST_AGAIN => Some(page.get(TEST_AGAIN)),
             Method::Post if route.name == "confirmDestination" => {
                 Some(page.post(route.path, &sample::typed_reference()))
             }

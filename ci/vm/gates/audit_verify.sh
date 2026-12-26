@@ -179,7 +179,7 @@ is "with an entry for what was shown and one for the acknowledgement" "$(entries
 wait_for "the journal of the Core has it" said $core 'the instance admin acknowledged that the audit log lost its end: it had 5 entries, and then [78], times=2'
 starts
 # shellcheck disable=SC2086
-at_a_terminal "it is acknowledged once" 1 expect "no loss of the audit log that waits to be acknowledged" $of_root
+at_a_terminal "it is acknowledged once" 1 expect "nothing about the audit log that waits to be acknowledged" $of_root
 ends_lost "the acknowledged loss is told no more" 3
 
 # --- D178: a new log, which root permits, waits for the acknowledgement as well, and is said to be what to expect.
@@ -207,4 +207,4 @@ at_a_terminal "both are acknowledged" 0 expect "The audit log has not the last e
   expect "Another audit log took the place of the last one" expect "that explains the new log, and not the lost end" \
   expect "Type yes to go on: " send 'yes\n' expect "Acknowledged." $of_root
 # shellcheck disable=SC2086
-at_a_terminal "once as well" 1 expect "no loss of the audit log that waits to be acknowledged" $of_root
+at_a_terminal "once as well" 1 expect "nothing about the audit log that waits to be acknowledged" $of_root

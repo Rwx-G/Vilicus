@@ -9,16 +9,24 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, OpenStep, PasskeyStatus, PendingDelay, PendingSetup,
-    SetupPage, SetupStatus, Suspension, TokenStatus, WrongCodes,
+    AuditLoss, ClockState, Fingerprint, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
+    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
-    AuditFinding, AuditHash, AuditPosition,
+    AuditFinding, AuditHash, AuditPosition, AuditReceipt,
+};
+#[cfg(any(test, feature = "testing"))]
+pub use vilicus_proto::audit_sink::SinkRecord;
+pub use vilicus_proto::audit_sink::{
+    SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
 pub use vilicus_proto::client::{RetypedGroups, ShownSecret};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::one_time_token::OneTimeToken;
+pub use vilicus_proto::wire::ByteString;
+#[cfg(any(test, feature = "testing"))]
+pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
     AuditFlaw, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, MessageKey, RetryClass,
     SuspensionCause, UtcMillis,

@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
@@ -49,6 +49,10 @@ kinds!(
     AuditCheck,
     AuditLossState,
     AuditLossAcknowledge,
+    SinkRecords,
+    SinkDiffers,
+    SinkHolds,
+    SinkAcknowledge,
     InstanceCreation,
     Unlock,
     Lock,
@@ -63,9 +67,14 @@ kinds!(
     BootstrapRestart,
     FinishBegin,
     FinishNumber,
+    FinishPassOver,
+    FinishRefused,
+    FinishSignedIn,
+    FinishWithoutSignIn,
     FinishCopied,
     Recover,
     AdminRecovery,
+    PasskeyCheck,
     SetupStep,
     RequestRefusal,
     SessionProof,
@@ -92,6 +101,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
             Some(AdminRequest::FinishNumber { .. }) => Kind::FinishNumber,
+            Some(AdminRequest::FinishPassOver) => Kind::FinishPassOver,
+            Some(AdminRequest::FinishRefused) => Kind::FinishRefused,
+            Some(AdminRequest::FinishSignedIn) => Kind::FinishSignedIn,
+            Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -99,6 +112,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
             Some(AdminRequest::AuditLossState) => Kind::AuditLossState,
             Some(AdminRequest::AuditLossAcknowledge { .. }) => Kind::AuditLossAcknowledge,
+            Some(AdminRequest::OpenSinkRecords { .. }) => Kind::SinkRecords,
+            Some(AdminRequest::AuditSinkDiffers { .. }) => Kind::SinkDiffers,
+            Some(AdminRequest::AuditSinkHolds { .. }) => Kind::SinkHolds,
+            Some(AdminRequest::AuditSinkAcknowledge { .. }) => Kind::SinkAcknowledge,
             None => Kind::InstanceCreation,
         },
         Recorded::Authentication { how, .. } => match how {
@@ -111,6 +128,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::PasskeyAdded => Kind::PasskeyAdded,
             Authentication::Setup => Kind::Setup,
             Authentication::AdminRecovery => Kind::AdminRecovery,
+            Authentication::PasskeyCheck => Kind::PasskeyCheck,
             Authentication::Request => Kind::RequestRefusal,
             Authentication::SessionProof => Kind::SessionProof,
             Authentication::DeviceAdded => Kind::DeviceAdded,
@@ -208,7 +226,10 @@ impl Core {
             }
             Kind::ClockAcknowledge => {
                 let core_db = self.instance.execution.core_db_opening();
-                let veto = StartDeadline::AdultVeto { change: ella() };
+                let veto = StartDeadline::AdultVeto {
+                    change: ella(),
+                    by: ella(),
+                };
                 let started = core_db.get().expect("open").start_deadline(veto);
                 self.wait(started).expect("started");
                 self.clocks.move_wall(48 * 60 * 60 * 1000);
@@ -248,6 +269,48 @@ impl Core {
                 self.wait(self.admin.answer(acknowledge)).expect("done");
                 "audit.acknowledge"
             }
+            Kind::SinkRecords => {
+                let request = AdminRequest::OpenSinkRecords {
+                    goes_on: false,
+                    records: Vec::new(),
+                };
+                self.wait(self.admin.answer(request)).expect("answered");
+                "audit.open_sink_records"
+            }
+            Kind::SinkDiffers => {
+                let AuditReceipt { log, position } = end_of_a_log(4);
+                let sequence = position.sequence;
+                let told = AdminRequest::AuditSinkDiffers { log, sequence };
+                self.wait(self.admin.answer(told)).expect("kept");
+                "audit.compare_sink"
+            }
+            Kind::SinkHolds => {
+                let end = end_of_a_log(4);
+                let (first, last) = (1, 4);
+                let told = AdminRequest::AuditSinkHolds { end, first, last };
+                self.wait(self.admin.answer(told)).expect("kept");
+                "audit.compare_sink"
+            }
+            Kind::SinkAcknowledge => {
+                let AuditReceipt { log, position } = end_of_a_log(4);
+                let sequence = position.sequence;
+                self.wait(
+                    self.admin
+                        .answer(AdminRequest::AuditSinkDiffers { log, sequence }),
+                )
+                .expect("kept");
+                let state = self.wait(self.admin.answer(AdminRequest::AuditLossState));
+                let Ok(AdminReply::AuditLossState { not_as_sent, .. }) = state else {
+                    panic!("{state:?}")
+                };
+                let difference = not_as_sent.expect("one");
+                self.instance.writer.wait_for(2);
+                self.instance.writer.forget("audit.compare_sink");
+                self.instance.writer.forget("audit.loss");
+                let known = AdminRequest::AuditSinkAcknowledge { difference };
+                self.wait(self.admin.answer(known)).expect("done");
+                "audit.acknowledge"
+            }
             Kind::InstanceCreation => {
                 self.instance.execution.send_core_entries();
                 "instance.create"
@@ -283,6 +346,9 @@ impl Core {
                 self.wait(trail.authenticated(None, how, done));
                 "administrator.open_recovery"
             }
+            Kind::PasskeyCheck => {
+                self.authenticate(Authentication::PasskeyCheck, "administrator.check_passkey")
+            }
             Kind::Recover => {
                 let secret = Some(secret_text("x"));
                 let asked = self.admin.answer_to(AdminRequest::Recover, secret);
@@ -315,6 +381,26 @@ impl Core {
                 let asked = self.admin.answer(AdminRequest::FinishNumber { number });
                 self.wait(asked).expect_err("not begun");
                 "administrator.code"
+            }
+            Kind::FinishPassOver => {
+                let asked = self.admin.answer(AdminRequest::FinishPassOver);
+                self.wait(asked).expect_err("not begun");
+                "administrator.pass_over_check"
+            }
+            Kind::FinishRefused => {
+                let asked = self.admin.answer(AdminRequest::FinishRefused);
+                self.wait(asked).expect("noted");
+                "administrator.check_refused"
+            }
+            Kind::FinishWithoutSignIn => {
+                let asked = self.admin.answer(AdminRequest::FinishWithoutSignIn);
+                self.wait(asked).expect_err("nothing waits");
+                "administrator.pass_over_sign_in"
+            }
+            Kind::FinishSignedIn => {
+                let asked = self.admin.answer(AdminRequest::FinishSignedIn);
+                self.wait(asked).expect_err("not begun");
+                "administrator.signed_in"
             }
             Kind::FinishCopied => {
                 let groups = vilicus_proto::client::RetypedGroups { groups: Vec::new() };
@@ -397,6 +483,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::PasskeyAdded
             | Kind::Setup
             | Kind::AdminRecovery
+            | Kind::PasskeyCheck
             | Kind::SetupStep
             | Kind::RequestRefusal
             | Kind::SessionProof
@@ -410,6 +497,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::BootstrapRestart
             | Kind::FinishBegin
             | Kind::FinishNumber
+            | Kind::FinishPassOver
+            | Kind::FinishRefused
+            | Kind::FinishSignedIn
+            | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
             | Kind::ClockState
@@ -417,6 +508,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AuditCheck
             | Kind::AuditLossState
             | Kind::AuditLossAcknowledge
+            | Kind::SinkRecords
+            | Kind::SinkDiffers
+            | Kind::SinkHolds
+            | Kind::SinkAcknowledge
             | Kind::InstanceCreation
             | Kind::Intrusion => Principal::Cli,
         };
@@ -543,6 +638,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         identifiers: AuditIdentifiers::new(vec![done.changes[0].id]).expect("one"),
         parameters: hash_of(entry.id, &parameters),
         destination: None,
+        own_delay: None,
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };

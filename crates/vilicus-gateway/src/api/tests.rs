@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, BY_ITSELF, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
-    LoginChallenge, LogoutScope, Made, Method as RouteMethod, NamedDestinations, NewPasskey,
-    RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, StepUpPrompt,
-    StepUpResult,
+    Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
+    InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod,
+    NamedDestinations, NewPasskey, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark,
+    SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -643,6 +643,10 @@ fn a_reply_to_another_request_is_none() {
             token: ByteString(Vec::new()),
             nonce: ByteString(Vec::new()),
         }),
+        GatewayReply::CheckChallenge(crate::test_support::login_challenge()),
+        GatewayReply::PasskeyChecked(CheckNumber {
+            number: "004217".to_owned(),
+        }),
         GatewayReply::ProofChallenge(LoginChallenge {
             token: ByteString(Vec::new()),
             challenge: ByteString(Vec::new()),
@@ -659,7 +663,12 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::PrivateDestinations(NamedDestinations {
             destinations: Vec::new(),
         }),
-        // Of two routes, which ask for the confirmation of what they were given.
+        GatewayReply::AuditSink(SinkStatus { sink: None }),
+        GatewayReply::Clock(ClockStatus {
+            now: vilicus_types::UtcMillis::UNIX_EPOCH,
+            suspended: None,
+        }),
+        // Of several routes, which ask for the confirmation of what they were given.
         GatewayReply::ToConfirm(StepUpPrompt {
             request_id: ByteString(Vec::new()),
             request: ByteString(Vec::new()),

@@ -35,7 +35,7 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, Id, Language, UtcMillis};
+use vilicus_types::{CertificateSource, DeadlineKind, Id, Language, SuspensionCause, UtcMillis};
 
 use crate::wire::ByteString;
 
@@ -487,6 +487,25 @@ client_type! {
 }
 
 client_type! {
+    /// A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+    /// (D196). It opens no session.
+    PasskeyCheck {
+        /// The token of the challenge.
+        token: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
+    }
+}
+
+client_type! {
+    /// That the passkey is that of the administrator.
+    CheckNumber {
+        /// What the command at the host asks for.
+        number: String,
+    }
+}
+
+client_type! {
     /// Who is logged in.
     SessionState {
         /// The member.
@@ -503,10 +522,15 @@ client_type! {
     SetupStep [
         /// The administrator goes on at the server, which makes the admin recovery code.
         Server(ServerStep) => "server",
+        /// The command at the server looks whether the administrator signed in with this browser, and ends there.
+        SignedIn => "signed_in",
         /// Where Vilicus alerts the administrator when no page is open.
         Destination => "destination",
         /// The secret that opens the backups.
         BackupSecret => "backup_secret",
+        /// After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+        /// is to be. It takes nothing from them meanwhile.
+        DestinationAgain => "destination_again",
         /// The first member of the household.
         FirstMember => "first_member",
     ]
@@ -515,7 +539,7 @@ client_type! {
 client_type! {
     /// What the administrator does at the server.
     ServerStep {
-        /// The number of this session, which the server asks for. Absent until the server waits for it.
+        /// The number of this session. Absent until the server waits for one of a session (D196).
         number: Option<String>,
         /// Whether there is an admin recovery code, which works until the server has made the next one.
         has_code: bool,
@@ -712,6 +736,95 @@ client_type! {
     NamedDestinations {
         /// They are in the order they were named.
         destinations: Vec<NamedDestination>,
+    }
+}
+
+client_type! {
+    /// A remote audit sink that is to be set, in the place of the one there is.
+    SinkToSet {
+        /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.
+        url: String,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is to be removed.
+    SinkToRemove {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there.
+    SinkInForce {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// When it was set.
+        set_at: UtcMillis,
+        /// When it last took a record; absent when it took none yet.
+        taken_at: Option<UtcMillis>,
+        /// Since when it takes none, while it does not.
+        failing_since: Option<UtcMillis>,
+    }
+}
+
+client_type! {
+    /// Whether the instance has a remote audit sink.
+    SinkStatus {
+        /// The one it has.
+        sink: Option<SinkInForce>,
+    }
+}
+
+client_type! {
+    /// A suspension of the security delays, as an adult is shown it: none of them ends before it is acknowledged.
+    DelaysSuspended {
+        /// What names it, for its acknowledgement.
+        suspension: u64,
+        /// Names the last time the clocks came in doubt, for the same.
+        last_doubt: u64,
+        /// Why.
+        cause: SuspensionCause,
+        /// When it began, on the clock that was in doubt.
+        since: UtcMillis,
+        /// What the clock of the server showed before it moved, or would show without that. Absent when the server saw
+        /// no such time.
+        before: Option<UtcMillis>,
+        /// What it showed after.
+        after: UtcMillis,
+        /// Whether the difference of the two was measured. When it was not, how far the clock moved is not known.
+        is_measured: bool,
+        /// The delays that are held up, by what each is for.
+        delays: Vec<DeadlineKind>,
+        /// Whether one of them is for a change that the member themselves asked for.
+        is_own: bool,
+        /// Whether the member may acknowledge it. Somebody whose account is being recovered may not.
+        may_acknowledge: bool,
+    }
+}
+
+client_type! {
+    /// Whether the server trusts its clock.
+    ClockStatus {
+        /// What the clock of the server shows.
+        now: UtcMillis,
+        /// The suspension that lasts.
+        suspended: Option<DelaysSuspended>,
+    }
+}
+
+client_type! {
+    /// The suspension that an adult acknowledges, as they were shown it.
+    ClockToAcknowledge {
+        /// What names it.
+        suspension: u64,
+        /// The last time the clocks came in doubt, which came with it.
+        last_doubt: u64,
     }
 }
 

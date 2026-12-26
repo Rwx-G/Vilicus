@@ -20,6 +20,7 @@ So that nobody, including someone with shell access or a write to the data direc
 **Given** a pending addition recorded by Story 9.5
 **When** the delay starts
 **Then** it is a durable deadline of 24 hours (PRD assumption) that survives restarts and completes only when wall clock and accumulated uptime agree
+**And** it is started with the adult who asked for the addition (`StartDeadline::AdultVeto`, `by`), so that an acknowledgement of a clock jump by them says so (D194)
 **And** while an adult has had no working out-of-browser destination for 24 hours, the delay runs to its maximum (FR-56)
 
 **AC2 (FR-8, D34)**

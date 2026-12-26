@@ -16,12 +16,12 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R192 (with gaps) | Revision 2 |
-| [`threat-model.md`](threat-model.md) | Threats T1 to T171 (with gaps) against adversaries A1 to A20 | Revision 2 |
+| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R197 (with gaps) | Revision 2 |
+| [`threat-model.md`](threat-model.md) | Threats T1 to T199 (with gaps) against adversaries A1 to A20 | Revision 2 |
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D191 | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D196 | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -41,6 +41,7 @@ Terms are used with one meaning across all documents.
 | **Member** | A person with an account and a personal partition. Adults and children are both members |
 | **Instance admin** | The role that manages the system (plugins, exposure, updates, backups); cannot add a member alone (see D34). Holds no data key. Regains control with the **admin recovery code**, printed only on the host console at bootstrap and redeemed only at the host CLI (`vilicus admin recover`, see D101), which gives the **admin enrollment token**: it lets one browser store the new passkey (see D191) |
 | **Partition** | A unit of key isolation, of one of three kinds: one **personal partition** per member, one **household partition** shared by the members, and one **home partition** per instance (see D53) |
+| **Remote audit sink** | A server outside the host, set by the instance admin, that keeps a sealed record of where the audit log ended each quarter of an hour, so that a log which root cut or wrote again is found by comparison (see D192) |
 | **Core** | The only component that holds keys, but for the audit key, which the audit writer holds, and for `vilicus instance create`, a command of root that makes the instance key and the audit key, then ends (D170). Identity, policy, bus, registry, migrations, and the internal MCP endpoint used by its own AI processes only (see D49) |
 | **Gateway** | The exposed, low-trust process that serves the front end and relays traffic. Holds no keys |
 | **Units helper** | `vilicus-units`, a small executable of root that systemd starts for one question: it tells the Core which cgroup a unit has, and the egress proxy and the audit writer which the Core has, and starts or stops AI process and plugin instances for the Core (D166, D168, D171) |
@@ -93,6 +94,7 @@ Terms are used with one meaning across all documents.
 | **Segmented answer** | An output built from the household context plus the requesting member's context, and from nothing in another member's personal partition |
 | **Enrollment token** | A one-time secret printed by the CLI that lets a member complete an enrollment or re-enrollment in a browser; `vilicus member reenroll` issues one for a lost passkey, after a rename or after a restore, with that member's own passphrase (see D77) |
 | **Security delay** | A waiting period that gives people time to object: the adult veto and the recovery wait with its cap. It ends only when the wall clock and the accumulated uptime agree, and a doubt on the clocks suspends it until an acknowledgement; an expiry (a request, an unlock window) is not one (see D165) |
+| **Suspension of the security delays** | From a doubt on the clocks to its acknowledgement: no security delay ends meanwhile, and none ends early for it (see D165, D194). Not a member suspension |
 | **Member suspension** | `vilicus member suspend`: revokes a member's sessions, devices, channel bindings and unlock window and blocks login, keeping keys and data, with no household key rotation (see D77); a member may suspend their own account with their own passphrase (see D101); lifting it follows D87 |
 | **Unlock window** | The period, chosen by a member at unlock, during which their partition stays unlocked: it starts at unlock and ends at the unlock time plus the chosen duration, whatever the web sessions do; extending it needs the passphrase (see D113) |
 | **Model connector** | The component through which an AI process calls a model provider: remote (by API, or through the Claude subscription connector, see D97) or local through the local model runtime |

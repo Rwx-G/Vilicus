@@ -105,7 +105,10 @@ impl Host {
     }
 
     fn veto(&mut self) -> DeadlineId {
-        self.start(StartDeadline::AdultVeto { change: ella() })
+        self.start(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        })
     }
 
     fn recovery(&mut self) -> RecoveryDeadlines {
@@ -149,7 +152,7 @@ impl Host {
         let open = self
             .within(|_, tables, _| tables.open_suspension())
             .expect("a suspension");
-        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, by)));
+        assert!(self.within(|time, tables, now| time.acknowledge(tables, now, open.id, by, false)));
         self.time.acknowledged(self.clocks.read());
     }
 }
@@ -161,7 +164,10 @@ fn each_deadline_lasts_what_its_kind_says() {
     let member = ella();
     for (start, kind, lasts) in [
         (
-            StartDeadline::AdultVeto { change: member },
+            StartDeadline::AdultVeto {
+                change: member,
+                by: member,
+            },
             DeadlineKind::AdultVeto,
             ADULT_VETO_DELAY,
         ),
@@ -212,7 +218,10 @@ fn an_unlock_window_has_bounds() {
 fn a_deadline_is_started_once_and_an_unlock_window_is_replaced() {
     let mut host = Host::new("deadline-once");
     let veto = host.veto();
-    let again = StartDeadline::AdultVeto { change: ella() };
+    let again = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     assert_eq!(
         host.within(|time, tables, now| time.start(tables, now, again)),
         None
@@ -395,7 +404,7 @@ fn the_instance_admin_lets_a_held_recovery_go_on() {
     let (_, by) = host.suspensions()[0].acknowledged.expect("acknowledged");
     assert_eq!(by, Acknowledger::InstanceAdmin);
     let alerts = host.within(|_, tables, _| queue::all(tables));
-    let told = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+    let told = Alert::from(AdultsAlert::SuspensionAcknowledged { by, is_own: false });
     assert_eq!(alerts.last().map(|last| &last.alert), Some(&told));
 
     let now = host.clocks.read().wall;
@@ -728,7 +737,7 @@ fn an_acknowledgement_names_its_suspension() {
     host.clocks.move_wall(signed(HOUR));
     host.turn();
     let by = Acknowledger::InstanceAdmin;
-    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, by));
+    let refused = host.within(|time, tables, now| time.acknowledge(tables, now, first, by, false));
     assert!(!refused);
     assert!(host.turn().suspended);
 }
@@ -738,7 +747,10 @@ fn an_acknowledgement_names_its_suspension() {
 #[test]
 fn an_older_core_db_brings_back_a_cancelled_deadline() {
     let mut host = Host::new("rollback");
-    let over = host.start(StartDeadline::AdultVeto { change: noe() });
+    let over = host.start(StartDeadline::AdultVeto {
+        change: noe(),
+        by: noe(),
+    });
     host.pass(ADULT_VETO_DELAY);
     let veto = host.veto();
     host.pass(HOUR);
@@ -777,4 +789,199 @@ fn an_older_core_db_brings_back_a_cancelled_deadline() {
     assert!(!host.is_over(veto));
     host.pass(INSTANT);
     assert!(host.is_over(veto));
+}
+
+/// Story 11.9: something lasted once either clock says so, and neither a clock that is moved nor a restart begins the
+/// count again.
+#[test]
+fn a_time_is_counted_on_either_clock_over_restarts() {
+    let day = 24 * HOUR;
+    let mut host = Host::new("lasted");
+    let moment = |host: &mut Host| host.within(|_, tables, now| tables.moment(now.wall));
+    host.pass(3 * HOUR);
+    host.turn_with(true);
+    let since = moment(&mut host);
+    // Twelve hours, after each of which the Core crashes and starts again on a clock that shows `since`.
+    for _ in 0..12 {
+        host.pass(HOUR);
+        host.turn_with(true);
+        host.crash(Duration::ZERO, -signed(HOUR));
+    }
+    let now = moment(&mut host);
+    assert_eq!(
+        (now.wall, now.uptime - since.uptime),
+        (since.wall, millis(day / 2))
+    );
+    assert!(!has_lasted(since, now, day));
+    host.pass(day / 2 - INSTANT);
+    host.turn_with(true);
+    let now = Moment {
+        wall: since.wall,
+        ..moment(&mut host)
+    };
+    assert!(!has_lasted(since, now, day));
+    host.pass(INSTANT);
+    host.turn_with(true);
+    let now = Moment {
+        wall: since.wall,
+        ..moment(&mut host)
+    };
+    assert!(has_lasted(since, now, day), "by the uptime alone");
+    // By the wall clock alone, in either direction.
+    for wall in [later(since.wall, millis(day)), noon()] {
+        let from = if wall == noon() {
+            later(noon(), millis(day))
+        } else {
+            since.wall
+        };
+        let since = Moment {
+            wall: from,
+            ..since
+        };
+        let now = |wall| Moment {
+            wall,
+            uptime: since.uptime,
+        };
+        assert!(has_lasted(since, now(wall), day));
+        assert!(!has_lasted(since, now(wall), day + INSTANT));
+    }
+}
+
+/// Story 11.9: a suspension that lasts takes in what happened to the clock while the Core was stopped, which nobody
+/// measured. The adults are told of a long stop, once.
+#[test]
+fn a_stop_during_a_suspension_is_not_told_as_measured() {
+    let further = Some(SuspensionCause::DelayDisagreement);
+    for (off, moved, doubt) in [
+        (MINUTE, 0, None),
+        (HOUR, 0, None),
+        (HOUR + INSTANT, 0, further),
+        (MINUTE, signed(100 * HOUR), further),
+        (MINUTE, -signed(HOUR), Some(SuspensionCause::ClockBehind)),
+    ] {
+        let mut host = Host::new("moved-during");
+        host.veto();
+        host.pass(HOUR);
+        let before = host.clocks.read().wall;
+        host.clocks.move_wall(-signed(5 * HOUR));
+        assert_eq!(host.turn().doubt, Some(SuspensionCause::ClockJump));
+        assert!(host.suspensions()[0].moved.is_measured);
+        let raised = |host: &mut Host| -> u32 {
+            let queued = host.within(|_, tables, _| tables.alerts());
+            queued.iter().map(|one| one.times).sum()
+        };
+        let told = raised(&mut host);
+        let turn = host.crash(off, moved);
+        assert_eq!((turn.suspended, turn.doubt), (true, doubt));
+        assert_eq!(raised(&mut host) - told, u32::from(doubt.is_some()));
+        let unknown = ClockMove {
+            before: Some(before),
+            after: host.clocks.read().wall,
+            is_measured: false,
+        };
+        assert_eq!(host.suspensions()[0].moved, unknown, "{off:?} {moved}");
+        assert_eq!(host.pass(MINUTE).doubt, None, "once");
+        assert_eq!(host.suspensions()[0].moved, unknown);
+        // Nor in all, once it moves again.
+        host.clocks.move_wall(signed(5 * HOUR));
+        host.turn();
+        let after = host.clocks.read().wall;
+        assert_eq!(host.suspensions()[0].moved, ClockMove { after, ..unknown });
+        assert_eq!(host.suspensions().len(), 1);
+    }
+}
+
+/// A movement seen before the first turn after a stop hides neither that stop nor itself.
+#[test]
+fn a_jump_right_after_a_stop_is_not_told_as_measured() {
+    let mut host = Host::new("moved-after-stop");
+    host.veto();
+    host.clocks.move_wall(signed(5 * HOUR));
+    host.turn();
+    host.clocks.restart_after(MINUTE);
+    (host.store, host.time) = resumed(&host.directory, &host.clocks);
+    host.clocks.move_wall(signed(3 * HOUR));
+    assert_eq!(host.turn().doubt, Some(SuspensionCause::ClockJump));
+    let moved = host.suspensions()[0].moved;
+    assert_eq!(
+        (moved.after, moved.is_measured),
+        (host.clocks.read().wall, false)
+    );
+}
+
+/// Story 11.9: a suspension says what the clock showed before and after. What was measured adds up over the movements
+/// during it.
+#[test]
+fn a_suspension_says_how_the_clock_moved() {
+    let mut host = Host::new("moved-measured");
+    host.veto();
+    host.pass(HOUR);
+    let before = host.clocks.read().wall;
+    host.clocks.move_wall(signed(5 * HOUR));
+    host.turn();
+    let told = |host: &mut Host| host.suspensions()[0].moved;
+    let first = ClockMove {
+        before: Some(before),
+        after: later(before, millis(5 * HOUR)),
+        is_measured: true,
+    };
+    assert_eq!(told(&mut host), first);
+    // A minute more hides nothing of the five hours.
+    host.pass(HOUR);
+    host.clocks.move_wall(signed(2 * MINUTE));
+    host.turn();
+    let after = host.clocks.read().wall;
+    let second = ClockMove {
+        before: Some(later(before, millis(HOUR))),
+        after,
+        is_measured: true,
+    };
+    assert_eq!(told(&mut host), second);
+    // It is put right, before anything of it could be written, in two steps.
+    host.clocks.move_wall(-signed(5 * HOUR));
+    host.time.observe(host.clocks.read());
+    host.clocks.move_wall(-signed(2 * MINUTE));
+    host.turn();
+    let right = host.clocks.read().wall;
+    assert_eq!(
+        (told(&mut host).before, told(&mut host).after),
+        (Some(right), right)
+    );
+    assert_eq!(host.suspensions().len(), 1);
+}
+
+/// A host that was off: nobody measured how far its clock moved, and nothing says that it was.
+#[test]
+fn how_far_a_clock_moved_while_the_host_was_off_is_not_told() {
+    let mut host = Host::new("moved-off");
+    host.veto();
+    host.pass(HOUR);
+    host.turn_with(true);
+    let last_seen = host.clocks.read().wall;
+    assert_eq!(
+        host.crash(HOUR, -signed(9 * HOUR)).doubt,
+        Some(SuspensionCause::ClockBehind)
+    );
+    let off = ClockMove {
+        before: Some(last_seen),
+        after: host.clocks.read().wall,
+        is_measured: false,
+    };
+    assert_eq!(host.suspensions()[0].moved, off);
+    // Nor in all, once it moves again.
+    host.clocks.move_wall(signed(8 * HOUR));
+    host.turn();
+    let after = host.clocks.read().wall;
+    assert_eq!(host.suspensions()[0].moved, ClockMove { after, ..off });
+
+    let mut host = Host::new("moved-unseen");
+    host.veto();
+    let cause = Some(SuspensionCause::DelayDisagreement);
+    assert_eq!(host.restart(2 * HOUR).doubt, cause);
+    let unseen = ClockMove {
+        before: None,
+        after: host.clocks.read().wall,
+        is_measured: false,
+    };
+    assert_eq!(host.suspensions()[0].moved, unseen);
 }

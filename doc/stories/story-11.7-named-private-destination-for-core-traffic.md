@@ -64,7 +64,7 @@ So that a push server, backup target or audit sink on the household's network wo
 
 **The proxy** already knew private destinations (Story 5.5). It now notes whom it refused and why, for the Core to ask (`EgressRequest::Refusals`). Requests that are wrong in themselves are no refusals in that sense.
 
-**The page** is `<vilicus-private-destinations>` in `web/src/private-destinations.ts`: the list, a form, and the two confirmations, which show the parts of what is signed. No address of the client leads to it yet (Open points).
+**The page** is `<vilicus-private-destinations>` in `web/src/private-destinations.ts`: the list, a form, and the two confirmations, which show the parts of what is signed. Its address is `/private-destinations`, since Story 11.6.
 
 **For Story 8.4**, `Access::recipient` says whose destination an account sets, and `Access::destinations` leads to the test and the receipt of the stage, which runs after the sockets listen (`a_destination_is_given_by_whoever_serves_a_member`). `process.rs` joins the two; no test covers that line yet.
 
@@ -78,8 +78,8 @@ So that a push server, backup target or audit sink on the household's network wo
 
 ## Open points
 
-- **Nobody can open the page in the shipped product**, since nobody can sign in before Story 8.4. What the browser does is proved with the testbed: its own page shows the element to an account that the testbed makes the instance admin. Story 8.4 gives it an address, and has the step of the setup that names a server at home (D189, point 7).
-- **The shipped Core, the shipped proxy and a private server together** were not run, for the same reason. The gate that Story 8.4 needs for the first destination covers this too.
+- **The page** has its address since Story 11.6, for an instance admin whose setup is done. The step of the setup that names a server at home has it too (Story 8.4).
+- **The shipped Core, the shipped proxy and a private server together** run in the gate `ci/vm/gates/administrator.sh`, with a push server (Story 8.4) and with a remote audit sink (Story 11.6).
 - **The list of alerts** that shows which destination it was is of Story 9.1. Until then the alert is stored and pushed, and no page shows it.
 - **Without a push destination of their own**, an adult gets no push: the alert waits for them (Story 9.1).
 
@@ -87,7 +87,7 @@ So that a push server, backup target or audit sink on the household's network wo
 
 | Criterion | Result | Test that can fail |
 |---|---|---|
-| AC1, named with a step-up | **Pass** in the Core and in the browsers of the testbed; no page of the product leads there | `a_private_destination_is_named_with_a_step_up`, `a_confirmation_is_for_the_destination_that_was_shown`, `private_destinations_are_for_the_instance_admin_alone`, `what_was_confirmed_is_looked_at_again`, the browser test "Story 11.7, AC1" |
+| AC1, named with a step-up | **Pass** in the Core and in the browsers | `a_private_destination_is_named_with_a_step_up`, `a_confirmation_is_for_the_destination_that_was_shown`, `private_destinations_are_for_the_instance_admin_alone`, `what_was_confirmed_is_looked_at_again`, the browser test "Story 11.7, AC1" |
 | AC1, given to the proxy | **Pass** | `what_is_named_is_let_through`, `the_core_reaches_the_servers_of_its_destinations` |
 | AC1, alert and audit entry | **Pass** | `a_private_destination_is_named_with_a_step_up`, `a_destination_named_again_is_another_alert`, `the_instance_admin_is_no_adult`, `the_instance_admin_stands_in_for_the_first_adults` |
 | AC1, what is refused | **Pass** | `what_cannot_be_reached_is_not_named`, `a_range_is_one_of_a_private_network_in_its_one_text` |

@@ -50,7 +50,10 @@ impl Admitted {
 /// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        SessionRequest::State | SessionRequest::Changes => (Need::Proof, false),
+        // The page looks at the clock by itself, on every page.
+        SessionRequest::State | SessionRequest::Changes | SessionRequest::Clock => {
+            (Need::Proof, false)
+        }
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
@@ -59,12 +62,17 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         SessionRequest::BeginBackupSecret
         | SessionRequest::ReplaceRecoveryCode
         | SessionRequest::TestDestination(_)
+        | SessionRequest::TestDestinationAgain
         | SessionRequest::ConfirmDestination(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
         | SessionRequest::NameDestination(_)
-        | SessionRequest::RemoveDestination(_) => (Need::Proof, true),
+        | SessionRequest::RemoveDestination(_)
+        | SessionRequest::AuditSink
+        | SessionRequest::SetAuditSink(_)
+        | SessionRequest::RemoveAuditSink(_)
+        | SessionRequest::AcknowledgeClock(_) => (Need::Proof, true),
     }
 }
 
@@ -269,6 +277,22 @@ impl Access {
         made.await
             .map(drop)
             .map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// The clock of the server moves by `millis`, while the change `change` that the adult `by` asked for waits.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn move_clock_for_tests(
+        &self,
+        change: Id,
+        by: Id,
+        millis: i64,
+    ) -> Result<(), ApiError> {
+        let core_db = self.core_db()?;
+        let veto = crate::deadlines::StartDeadline::AdultVeto { change, by };
+        let started = core_db.start_deadline(veto).await;
+        started.map_err(|_| ApiError::StorageUnavailable)?;
+        let moved = core_db.move_wall_for_tests(millis).await;
+        moved.map_err(|_| ApiError::StorageUnavailable)
     }
 
     /// Every member who is signed in has to show again that it is them, for the tests that cannot wait for it.

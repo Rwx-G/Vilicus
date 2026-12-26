@@ -27,7 +27,7 @@ use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -37,9 +37,10 @@ use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
-    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PrivateDestinationRow,
-    PushDestinationRow, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
+    Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
+    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying, Moment,
+    PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
+    WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -48,9 +49,10 @@ use vilicus_types::{
 use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
+use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
-    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
+    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength, has_lasted,
 };
 use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
@@ -58,6 +60,7 @@ use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 use crate::push::destinations::Along;
 use crate::push::{self, Push, Reached, Sent};
+use crate::suspension::Part;
 
 mod opening;
 mod spool;
@@ -350,6 +353,8 @@ pub enum CoreDbError {
     /// The clocks came in doubt again, or the Core was restarted, since the state that was to be
     /// acknowledged.
     DoubtedAgain,
+    /// Their account is being recovered, or is of no adult, or what they were shown of their own delays has changed.
+    NotTheirs,
     /// No loss of the audit log waits to be acknowledged.
     NothingLost,
     /// The audit log lost entries again since the loss that was to be acknowledged was shown, and the Core does not
@@ -379,6 +384,7 @@ impl fmt::Display for CoreDbError {
             Self::DoubtedAgain => {
                 "the clocks came in doubt again, or the Core was restarted, since they were shown"
             }
+            Self::NotTheirs => "it is not theirs to acknowledge as it was shown",
             Self::NothingLost => "no loss of the audit log waits to be acknowledged",
             Self::LostAgain => "the audit log lost entries again since its loss was shown",
             Self::Delivery(refused) => {
@@ -610,7 +616,7 @@ impl Loss {
 
     /// What waits to be acknowledged once this one, seen at `now`, joins `kept`, those of its kind. `mark` names it. Of
     /// several the numbers of the largest are kept: a small one would hide it.
-    fn joins(self, kept: Option<AuditLossRow>, mark: u64, now: UtcMillis) -> AuditLossRow {
+    fn joins(self, kept: Option<AuditLossRow>, mark: u64, now: Moment) -> AuditLossRow {
         let largest = match kept.as_ref().map(Self::of) {
             Some(kept) if self.size() < kept.size() => kept,
             _ => self,
@@ -628,9 +634,9 @@ impl Loss {
             entries_before,
             entries_now,
             times: kept.map_or(0, |kept| kept.times).saturating_add(1),
-            first_seen_at: kept.map_or(now, |kept| kept.first_seen_at),
-            last_seen_at: now,
-            told_at: kept.map_or(now, |kept| kept.told_at),
+            first_seen_at: kept.map_or(now.wall, |kept| kept.first_seen_at),
+            last_seen_at: now.wall,
+            told: kept.map_or(now, |kept| kept.told),
             told_times: kept.map_or(0, |kept| kept.told_times),
         }
     }
@@ -648,26 +654,26 @@ fn waiting_with(
 
 /// Tells the instance admin of `loss` if they were not yet, if there was one more since for [`FURTHER_LOSS_TOLD`], or if
 /// they were [`LOSS_TOLD_AGAIN`] ago. It gives the row as it is then, and the alert.
-/// After a clock that was wrong the time from the last one says nothing, whichever way it was: it is told, and counts
-/// from now on.
+///
+/// Either clock says so ([`has_lasted`]). After a wall clock that was wrong the time from the last one says nothing,
+/// whichever way it was: it is told, and counts from now on.
 fn told_of_loss(
     tables: &CoreTables<'_>,
     loss: AuditLossRow,
-    now: UtcMillis,
+    now: Moment,
 ) -> Result<(AuditLossRow, Option<Alert>), vilicus_storage::Error> {
-    let since = Duration::from_millis(now.as_millis().abs_diff(loss.told_at.as_millis()));
     let is_due = match loss.told_times {
         0 => true,
-        told if told < loss.times => since >= FURTHER_LOSS_TOLD,
-        _ => since >= LOSS_TOLD_AGAIN,
+        told if told < loss.times => has_lasted(loss.told, now, FURTHER_LOSS_TOLD),
+        _ => has_lasted(loss.told, now, LOSS_TOLD_AGAIN),
     };
     if !is_due {
         return Ok((loss, None));
     }
     let alert = Loss::of(&loss).alert(loss.times);
-    queue::raise(tables, &alert, 1, now)?;
+    queue::raise(tables, &alert, 1, now.wall)?;
     let told = AuditLossRow {
-        told_at: now,
+        told: now,
         told_times: loss.times,
         ..loss
     };
@@ -678,7 +684,7 @@ fn told_of_loss(
 /// for the log of the operator once they are committed.
 fn remind_of_losses(
     tables: &CoreTables<'_>,
-    now: UtcMillis,
+    now: Moment,
 ) -> Result<Vec<Alert>, vilicus_storage::Error> {
     let mut alerts = Vec::new();
     for loss in tables.audit_losses()? {
@@ -688,6 +694,16 @@ fn remind_of_losses(
         }
     }
     Ok(alerts)
+}
+
+/// What is known of the audit log from its checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditStanding {
+    /// How the chain stood when it was last checked, and when; `None` before the first time.
+    pub check: Option<AuditCheckRow>,
+    /// The log is not what the remote audit sink was sent, however whole its chain is. It stays until a comparison finds
+    /// that place again, or root acknowledges it.
+    pub not_as_sent: Option<AuditDifferenceRow>,
 }
 
 /// The losses of one kind as root was last shown them, so that an acknowledgement covers these alone while others go on.
@@ -740,6 +756,7 @@ struct Keeper {
     clocks: Arc<dyn Clocks>,
     alerts: Arc<Alerts>,
     suspended: Arc<AtomicBool>,
+    clock_news: Arc<AtomicU64>,
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
     spool: Spool,
@@ -782,6 +799,7 @@ impl Keeper {
             clocks,
             alerts,
             suspended,
+            clock_news: Arc::default(),
             is_failing: false,
             spool,
             audit_end: AuditEnd::default(),
@@ -816,7 +834,7 @@ impl Keeper {
         let (turn, reminders) = alerts.drain(|waiting, over| {
             store.transaction(|tables| {
                 queue::take(tables, waiting, over, now.wall)?;
-                let reminders = remind_of_losses(tables, now.wall)?;
+                let reminders = remind_of_losses(tables, time.moment(now))?;
                 let turn = time.turn(tables, now, must_save)?;
                 if turn.suspended {
                     // Before the commit, which may fail.
@@ -830,6 +848,9 @@ impl Keeper {
         })?;
         self.time.committed(turn);
         self.suspended.store(turn.suspended, Ordering::SeqCst);
+        if turn.doubt.is_some() {
+            self.clock_news.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(alert) = turn.alert() {
             log::line(format_args!("{alert}"));
         }
@@ -875,24 +896,26 @@ impl Keeper {
         id: SuspensionId,
         last_doubt: u64,
         by: Acknowledger,
-        owed: &OwedEntry,
+        is_own: bool,
+        with: impl FnOnce(&CoreTables<'_>) -> Result<(), CoreDbError>,
     ) -> Result<(), CoreDbError> {
         // A doubt nobody was told of is written first. The clocks are acknowledged as this turn read them:
         // a movement after it is a doubt of its own.
         let now = self.try_turn(false)?;
         let Self { store, time, .. } = self;
         store.transaction(|tables| {
-            if !time.acknowledge(tables, now, id, by)? {
+            if !time.acknowledge(tables, now, id, by, is_own)? {
                 return Err(CoreDbError::NotSuspended);
             }
             if time.last_doubt() != last_doubt {
                 return Err(CoreDbError::DoubtedAgain);
             }
-            Ok(keep_entry(tables, owed)?)
+            with(tables)
         })?;
         self.time.acknowledged(now);
         self.suspended.store(false, Ordering::SeqCst);
-        let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by });
+        self.clock_news.fetch_add(1, Ordering::SeqCst);
+        let alert = Alert::from(AdultsAlert::SuspensionAcknowledged { by, is_own });
         log::line(format_args!("{alert}"));
         Ok(())
     }
@@ -951,7 +974,7 @@ impl Keeper {
         &mut self,
         work: impl FnOnce(&CoreTables<'_>, &AuditEnd) -> Result<Vec<Loss>, vilicus_storage::Error>,
     ) -> Result<(), CoreDbError> {
-        let now = self.clocks.read().wall;
+        let now = self.time.moment(self.clocks.read());
         let last_end = &self.audit_end;
         let losses = self.store.transaction(|tables| {
             let mut losses = Vec::new();
@@ -988,7 +1011,7 @@ impl Keeper {
     /// Whether losses that were not shown go on waiting: those since the ones that `marks` name, and those of a kind
     /// that they do not name. The former take the place of what was shown, and are told.
     fn acknowledge_losses(&mut self, marks: &[u64], owed: &OwedEntry) -> Result<bool, CoreDbError> {
-        let now = self.clocks.read().wall;
+        let now = self.time.moment(self.clocks.read());
         let shown = &self.shown_losses;
         let (acknowledged, is_lost_again) = self.store.transaction(|tables| {
             let waiting = tables.audit_losses()?;
@@ -1088,7 +1111,9 @@ pub struct CoreDb {
     /// Held from the intent of a write of `wrappers.db` to its end, and by a cross-check.
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
+    clock_news: Arc<AtomicU64>,
     audit_end: AuditEnd,
+    sink_seal: Seal,
 }
 
 impl CoreDb {
@@ -1111,12 +1136,18 @@ impl CoreDb {
         let spool_key = instance.audit_spool_key();
         let spool_key = spool_key.map_err(CoreDbUnavailable::NoInstanceKey)?;
         let spool = Spool::new(paths.data.clone(), spool_key, spool);
+        let sink_seal = Seal::under(
+            instance
+                .audit_sink_key()
+                .map_err(CoreDbUnavailable::NoInstanceKey)?,
+        );
         let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
         let of_keeper = (Arc::clone(&alerts), Arc::clone(&suspended));
         let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
         let audit_end = keeper.audit_end.clone();
+        let clock_news = Arc::clone(&keeper.clock_news);
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         threads
             .spawn("core-db".to_owned(), move || {
@@ -1147,7 +1178,9 @@ impl CoreDb {
             begun_within,
             wrapper_writes: Arc::default(),
             suspended,
+            clock_news,
             audit_end,
+            sink_seal,
         })
     }
 
@@ -1281,8 +1314,7 @@ impl CoreDb {
 
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
     /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt, or the Core was restarted, since. The caller has
-    /// checked who that is: an adult who confirmed this very acknowledgement with a step-up (Story 11.9), or root on
-    /// the administration socket (Story 5.6). No delay ends earlier for it
+    /// checked who that is: root on the administration socket (Story 5.6). No delay ends earlier for it
     /// ([`deadlines`](crate::deadlines)). It gives every deadline as it then stands; `None` when they
     /// could not be read, which takes nothing back. `owed`, the audit entry that says it was done, is kept
     /// with it: the caller has it recorded, then says so ([`entry_recorded`](Self::entry_recorded)).
@@ -1294,10 +1326,71 @@ impl CoreDb {
         owed: OwedEntry,
     ) -> Result<Option<Vec<Deadline>>, CoreDbError> {
         self.run(move |keeper| {
-            keeper.acknowledge(id, last_doubt, by, &owed)?;
+            keeper.acknowledge(id, last_doubt, by, false, |tables| {
+                Ok(keep_entry(tables, &owed)?)
+            })?;
             Ok(keeper.deadlines().ok())
         })
         .await
+    }
+
+    /// The same for the adult `member`, who confirmed it with a step-up that has an entry of its own. They were shown
+    /// whether one of the delays `is_own`: refused when that, or whether they may, is another by then.
+    pub(crate) async fn acknowledge_as_adult(
+        &self,
+        id: SuspensionId,
+        last_doubt: u64,
+        member: Id,
+        is_own: bool,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let by = Acknowledger::Adult(member);
+            keeper.acknowledge(id, last_doubt, by, is_own, |tables| {
+                let part = Part::of(tables, member)?;
+                if part
+                    == (Part {
+                        may_acknowledge: true,
+                        is_own,
+                    })
+                {
+                    Ok(())
+                } else {
+                    Err(CoreDbError::NotTheirs)
+                }
+            })
+        })
+        .await
+    }
+
+    /// The clocks as they stand now, and what `member` has to do with a suspension.
+    pub(crate) async fn clock_state_for(
+        &self,
+        member: Id,
+    ) -> Result<(ClockState, Part), CoreDbError> {
+        self.run(move |keeper| {
+            let state = keeper.clock_state()?;
+            let part = keeper
+                .store
+                .transaction(|tables| Part::of(tables, member))?;
+            Ok((state, part))
+        })
+        .await
+    }
+
+    /// The wall clock of the host moves by `millis`, as this Core sees it, for the tests that cannot set that of theirs.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn move_wall_for_tests(&self, millis: i64) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let from = Arc::clone(&keeper.clocks);
+            keeper.clocks = Arc::new(crate::clock::testing::Moved { from, millis });
+            Ok(())
+        })
+        .await
+    }
+
+    /// A number that is another once a suspension began, changed or ended while this Core runs.
+    pub(crate) fn clock_news(&self) -> u64 {
+        self.clock_news.load(Ordering::SeqCst)
     }
 
     /// The audit entries of the changes made here that the audit log is not known to have, the oldest first,
@@ -1361,6 +1454,24 @@ impl CoreDb {
             Ok(Some(AuditReceipt { log, position }))
         })
         .await
+    }
+
+    /// The last place the audit writer gave since the Core runs, which it has on disk.
+    pub(crate) fn last_audit_end(&self) -> Option<AuditReceipt> {
+        self.audit_end.get()
+    }
+
+    /// The same, or the last place known from before.
+    pub(crate) async fn audit_end_now(&self) -> Result<Option<AuditReceipt>, CoreDbError> {
+        match self.last_audit_end() {
+            Some(end) => Ok(Some(end)),
+            None => self.audit_end().await,
+        }
+    }
+
+    /// What seals the records for the remote audit sink.
+    pub(crate) fn sink_seal(&self) -> &Seal {
+        &self.sink_seal
     }
 
     /// Has `end`, the last place the audit writer acknowledged, kept with a commit that is made anyway: that of
@@ -1441,10 +1552,105 @@ impl CoreDb {
         .await
     }
 
-    /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
-    /// first time. For the health of the instance (Story 11.1).
-    pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {
-        self.read(|tables| tables.audit_check()).await
+    /// What is known of the audit log from its checks. For the health of the instance (Story 11.1).
+    pub async fn audit_standing(&self) -> Result<AuditStanding, CoreDbError> {
+        self.read(|tables| {
+            Ok(AuditStanding {
+                check: tables.audit_check()?,
+                not_as_sent: tables.audit_difference()?,
+            })
+        })
+        .await
+    }
+
+    /// Keeps that the log has not the place of entry `sequence` of `log`, which the remote audit sink was sent. The one
+    /// that is known stays, unless this one is earlier in the same log: the earliest says from where on the log is not
+    /// what it was. `owed` is kept with it, as with [`note_audit_check`](Self::note_audit_check).
+    pub(crate) async fn note_audit_difference(
+        &self,
+        log: Id,
+        sequence: u64,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let found_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                let known = tables.audit_difference()?;
+                if known.is_none_or(|known| known.log == log && sequence < known.sequence) {
+                    tables.set_audit_difference(&AuditDifferenceRow {
+                        found_at,
+                        log,
+                        sequence,
+                    })?;
+                }
+                keep_entry(tables, &owed)
+            })?)
+        })
+        .await
+    }
+
+    /// Keeps that the chain is whole up to `end`, and that the log has every place that a file of the sink names, from
+    /// entry `first` to entry `last`. A difference that is known in that part is over: the log is again what the sink was
+    /// sent. It gives one that the file says nothing of, and that stays.
+    pub(crate) async fn note_audit_as_sent(
+        &self,
+        end: AuditReceipt,
+        (first, last): (u64, u64),
+        owed: OwedEntry,
+    ) -> Result<Option<AuditDifferenceRow>, CoreDbError> {
+        self.run(move |keeper| {
+            let checked_at = keeper.clocks.read().wall;
+            Ok(keeper.store.transaction(|tables| {
+                tables.set_audit_check(&AuditCheckRow {
+                    checked_at,
+                    result: AuditCheckResult::Whole {
+                        log: end.log,
+                        sequence: end.position.sequence,
+                        hash: end.position.hash.0.to_vec(),
+                    },
+                })?;
+                let known = tables.audit_difference()?;
+                let is_over = |known: &AuditDifferenceRow| {
+                    known.log == end.log && (first..=last).contains(&known.sequence)
+                };
+                if known.as_ref().is_some_and(is_over) {
+                    tables.remove_audit_difference()?;
+                }
+                keep_entry(tables, &owed)?;
+                tables.audit_difference()
+            })?)
+        })
+        .await
+    }
+
+    /// The instance admin acknowledges `shown`, the difference with the sink that they saw, and nothing else that is known
+    /// by now. The caller has checked that it is root on the administration socket.
+    pub(crate) async fn acknowledge_audit_difference(
+        &self,
+        shown: AuditDifferenceRow,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                let known = tables.audit_difference()?;
+                if known.ok_or(CoreDbError::NothingLost)? != shown {
+                    return Err(CoreDbError::LostAgain);
+                }
+                tables.remove_audit_difference()?;
+                Ok(keep_entry(tables, &owed)?)
+            })?;
+            log::line(format_args!(
+                "the instance admin acknowledged that the audit log has not entry {} as the audit sink was sent it",
+                shown.sequence
+            ));
+            Ok(())
+        })
+        .await
+    }
+
+    /// The wall clock now.
+    pub(crate) async fn now(&self) -> Result<UtcMillis, CoreDbError> {
+        self.run(|keeper| Ok(keeper.clocks.read().wall)).await
     }
 
     /// Starts a durable deadline. It is kept once this returns.
@@ -1596,8 +1802,8 @@ impl CoreDb {
             .await
     }
 
-    /// Runs `work` on the private destinations and on who the instance admin is, in one transaction, at the time it is.
-    pub(crate) async fn private_destinations<T: Send + 'static>(
+    /// Runs `work` in one transaction, at the time it is.
+    pub(crate) async fn transaction<T: Send + 'static>(
         &self,
         work: impl FnOnce(&CoreTables<'_>, UtcMillis) -> Result<T, vilicus_storage::Error>
         + Send
@@ -1616,6 +1822,11 @@ impl CoreDb {
     ) -> Result<(Vec<PushDestinationRow>, Vec<PrivateDestinationRow>), CoreDbError> {
         self.read(|tables| Ok((tables.push_destinations()?, tables.private_destinations()?)))
             .await
+    }
+
+    /// The remote audit sink, if there is one.
+    pub(crate) async fn audit_sink(&self) -> Result<Option<AuditSinkRow>, CoreDbError> {
+        self.read(|tables| tables.audit_sink()).await
     }
 
     /// The alerts for the account `member`, for a client of theirs. That of the instance admin has those to the instance

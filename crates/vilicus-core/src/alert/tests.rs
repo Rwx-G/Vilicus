@@ -66,10 +66,12 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrappersRefused.into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::Adult(ella()),
+            is_own: true,
         }
         .into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         }
         .into(),
         AdultsAlert::WrappersMissing.into(),
@@ -88,10 +90,37 @@ fn samples() -> Vec<Alert> {
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
+        AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
+        InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
+            has_sink: false,
             at: noon(),
+        }
+        .into(),
+        AdultsAlert::PrivateDestinationRemoved {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 443,
+            has_sink: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkSet {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkRemoved {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 8443,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkUnreached {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
         }
         .into(),
         InstanceAdminAlert::NewerThanCode {
@@ -296,6 +325,7 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced { .. }
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
             )

@@ -183,6 +183,12 @@ client_errors! {
         PasskeyChanged: "passkey.changed", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
+        /// The passkey is that of the administrator, and no command at the host waits for its number.
+        CheckNotAwaited: "check.not_awaited", NotRetryable;
+        /// The passkey given to the check signed, and is that of a member, not of the administrator.
+        CheckOfMember: "check.of_member", NotRetryable;
+        /// The passkey is that of the administrator, and its counter did not go up: there may be a copy of it.
+        CheckPasskeyCopied: "check.passkey_copied", NotRetryable;
         /// The registration is over, or was ended before.
         RegistrationExpired: "registration.expired", NotRetryable;
         /// The passkey cannot be registered. Which check refused it is in the audit log.
@@ -232,6 +238,16 @@ client_errors! {
         DestinationsFull: "private_destination.too_many", NotRetryable;
         /// There is no such private destination.
         DestinationUnknown: "private_destination.unknown", NotRetryable;
+        /// The address of a remote audit sink is not one the server takes.
+        SinkUrlRefused: "audit_sink.url", NotRetryable;
+        /// There is no such remote audit sink.
+        SinkUnknown: "audit_sink.unknown", NotRetryable;
+        /// The security delays are not suspended: there is nothing to acknowledge.
+        ClockNotSuspended: "clock.not_suspended", NotRetryable;
+        /// The clock moved again, or the server was restarted, since the suspension was shown.
+        ClockMovedAgain: "clock.moved_again", NotRetryable;
+        /// It is for another adult to acknowledge: the account of this one is being recovered.
+        ClockNotTheirs: "clock.not_theirs", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

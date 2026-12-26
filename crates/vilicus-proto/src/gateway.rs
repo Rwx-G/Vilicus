@@ -11,12 +11,13 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
-    NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName, RecoveryStep,
-    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference, base64url,
-    from_base64url,
+    CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
+    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login,
+    LoginChallenge, LogoutScope, NamedDestinations, NewAdministrator, NewName, NewPasskey,
+    PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -95,6 +96,10 @@ pub enum GatewayRequest {
     DeviceNonce(Id),
     /// A login, which opens a session.
     Login(Login),
+    /// A challenge for the check of the administrator's passkey. The Core keeps nothing of it.
+    CheckChallenge,
+    /// That passkey, which gives a number and no session (D196).
+    CheckPasskey(PasskeyCheck),
     /// A request of a session. There is no other way to make one, so none is made without what its device signed.
     InSession {
         /// The request as it came.
@@ -146,6 +151,8 @@ pub enum SessionRequest {
     ReplaceRecoveryCode,
     /// A test notification to where the administrator wants to be alerted.
     TestDestination(PushDestination),
+    /// One to where they are alerted already, after they came back.
+    TestDestinationAgain,
     /// That it arrived.
     ConfirmDestination(TypedReference),
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
@@ -157,6 +164,16 @@ pub enum SessionRequest {
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
     RemoveDestination(DestinationToRemove),
+    /// The remote audit sink, for the instance admin.
+    AuditSink,
+    /// The setting of one, which waits for its confirmation then.
+    SetAuditSink(SinkToSet),
+    /// The removal of it, which waits in the same way.
+    RemoveAuditSink(SinkToRemove),
+    /// Whether the clock is trusted, for an adult.
+    Clock,
+    /// Asks to confirm that a clock jump is acknowledged.
+    AcknowledgeClock(ClockToAcknowledge),
 }
 
 impl RequestBody for SessionRequest {
@@ -168,13 +185,19 @@ impl RequestBody for SessionRequest {
             | Self::ProofChallenge
             | Self::BeginBackupSecret
             | Self::ReplaceRecoveryCode
+            | Self::TestDestinationAgain
             | Self::ExternalContent(_)
-            | Self::PrivateDestinations => false,
+            | Self::PrivateDestinations
+            | Self::Clock
+            | Self::AuditSink => false,
             Self::Prove(_)
             | Self::Logout(_)
             | Self::StepUp(_)
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
+            | Self::SetAuditSink(_)
+            | Self::AcknowledgeClock(_)
+            | Self::RemoveAuditSink(_)
             | Self::ConfirmBackupSecret(_)
             | Self::TestDestination(_)
             | Self::ConfirmDestination(_) => true,
@@ -198,11 +221,17 @@ impl Wire for SessionRequest {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
             Self::TestDestination(given) => wire::tagged("test_destination", given.to_cbor()),
+            Self::TestDestinationAgain => Cbor::from("test_destination_again"),
             Self::ConfirmDestination(typed) => wire::tagged("confirm_destination", typed.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
             Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
+            Self::AuditSink => Cbor::from("audit_sink"),
+            Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
+            Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
+            Self::Clock => Cbor::from("clock"),
+            Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
         }
     }
 
@@ -225,6 +254,7 @@ impl Wire for SessionRequest {
             "test_destination" => {
                 PushDestination::from_cbor(read.payload(TYPE)?).map(Self::TestDestination)
             }
+            "test_destination_again" => read.no_payload(TYPE).map(|()| Self::TestDestinationAgain),
             "confirm_destination" => {
                 TypedReference::from_cbor(read.payload(TYPE)?).map(Self::ConfirmDestination)
             }
@@ -235,6 +265,15 @@ impl Wire for SessionRequest {
             }
             "remove_destination" => {
                 DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
+            }
+            "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
+            "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
+            "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
+            "acknowledge_clock" => {
+                ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
+            }
+            "remove_audit_sink" => {
+                SinkToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveAuditSink)
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -300,6 +339,7 @@ impl RequestBody for GatewayRequest {
             | Self::BeginAdministrator(_)
             | Self::BeginRecovery(_)
             | Self::LoginChallenge
+            | Self::CheckChallenge
             | Self::DeviceNonce(_)
             | Self::Changes { .. }
             | Self::FramedContent { .. } => false,
@@ -309,7 +349,8 @@ impl RequestBody for GatewayRequest {
             | Self::MakeAdministrator { .. }
             | Self::OpenRecovery(_)
             | Self::Recover { .. }
-            | Self::Login(_) => true,
+            | Self::Login(_)
+            | Self::CheckPasskey(_) => true,
             Self::InSession { request, .. } => request.writes(),
         }
     }
@@ -359,6 +400,8 @@ impl Wire for GatewayRequest {
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
             Self::LoginChallenge => Cbor::from("login_challenge"),
+            Self::CheckChallenge => Cbor::from("check_challenge"),
+            Self::CheckPasskey(check) => wire::tagged("check_passkey", check.to_cbor()),
             Self::Login(login) => wire::tagged("login", login.to_cbor()),
             Self::DeviceNonce(device) => wire::tagged("device_nonce", device.to_cbor()),
             Self::InSession { signed, request } => wire::tagged(
@@ -457,6 +500,8 @@ impl Wire for GatewayRequest {
                 fields.finish().map(|()| request)
             }
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
+            "check_challenge" => read.no_payload(TYPE).map(|()| Self::CheckChallenge),
+            "check_passkey" => PasskeyCheck::from_cbor(read.payload(TYPE)?).map(Self::CheckPasskey),
             "login" => Login::from_cbor(read.payload(TYPE)?).map(Self::Login),
             "device_nonce" => Id::from_cbor(read.payload(TYPE)?).map(Self::DeviceNonce),
             "in_session" => {
@@ -595,6 +640,10 @@ pub enum GatewayReply {
     Recovered(RecoveryStep),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
+    /// To [`GatewayRequest::CheckChallenge`].
+    CheckChallenge(LoginChallenge),
+    /// To [`GatewayRequest::CheckPasskey`].
+    PasskeyChecked(CheckNumber),
     /// To [`GatewayRequest::DeviceNonce`].
     DeviceNonce(DeviceNonce),
     /// To [`GatewayRequest::Login`]: the session is open.
@@ -629,6 +678,10 @@ pub enum GatewayReply {
     ExternalContent(ExternalContent),
     /// To [`SessionRequest::PrivateDestinations`].
     PrivateDestinations(NamedDestinations),
+    /// To [`SessionRequest::AuditSink`].
+    AuditSink(SinkStatus),
+    /// To [`SessionRequest::Clock`].
+    Clock(ClockStatus),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -723,6 +776,8 @@ impl GatewayReply {
             | Self::AdministratorBegun(_)
             | Self::RecoveryBegun(_)
             | Self::LoginChallenge(_)
+            | Self::CheckChallenge(_)
+            | Self::PasskeyChecked(_)
             | Self::DeviceNonce(_)
             | Self::Session(_)
             | Self::SessionId(_)
@@ -736,6 +791,8 @@ impl GatewayReply {
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
+            | Self::AuditSink(_)
+            | Self::Clock(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -760,6 +817,8 @@ impl Wire for GatewayReply {
             Self::Recovered(step) => wire::tagged("recovered", step.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
+            Self::CheckChallenge(given) => wire::tagged("check_challenge", given.to_cbor()),
+            Self::PasskeyChecked(number) => wire::tagged("passkey_checked", number.to_cbor()),
             Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
             Self::ProofChallenge(given) => wire::tagged("proof_challenge", given.to_cbor()),
             Self::Proven(state) => wire::tagged("proven", state.to_cbor()),
@@ -778,6 +837,8 @@ impl Wire for GatewayReply {
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
             }
+            Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
+            Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -799,6 +860,8 @@ impl Wire for GatewayReply {
             "recovered" => RecoveryStep::from_cbor(payload).map(Self::Recovered),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
+            "check_challenge" => LoginChallenge::from_cbor(payload).map(Self::CheckChallenge),
+            "passkey_checked" => CheckNumber::from_cbor(payload).map(Self::PasskeyChecked),
             "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
             "proof_challenge" => LoginChallenge::from_cbor(payload).map(Self::ProofChallenge),
             "proven" => SessionState::from_cbor(payload).map(Self::Proven),
@@ -817,6 +880,8 @@ impl Wire for GatewayReply {
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
+            "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
+            "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -1010,8 +1075,11 @@ impl Wire for TemporaryCertificate {
 mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
+    use vilicus_types::{DeadlineKind, SuspensionCause};
+
     use crate::client::{
-        Changed, ChangedRecord, NamedDestination, ServerStep, SetupName, SetupStep, sample,
+        Changed, ChangedRecord, DelaysSuspended, NamedDestination, ServerStep, SetupName,
+        SetupStep, SinkInForce, sample,
     };
     use crate::wire::{ByteString, decode, encode};
 
@@ -1081,6 +1149,8 @@ mod tests {
             },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
+            GatewayRequest::CheckChallenge,
+            GatewayRequest::CheckPasskey(sample::passkey_check()),
             GatewayRequest::DeviceNonce(sample::id()),
             GatewayRequest::Changes { open: Vec::new() },
             GatewayRequest::Changes {
@@ -1104,11 +1174,17 @@ mod tests {
             SessionRequest::ReplaceRecoveryCode,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::TestDestination(sample::push_destination()),
+            SessionRequest::TestDestinationAgain,
             SessionRequest::ConfirmDestination(sample::typed_reference()),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
+            SessionRequest::AuditSink,
+            SessionRequest::Clock,
+            SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
+            SessionRequest::SetAuditSink(sample::sink_to_set()),
+            SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
         .map(|request| GatewayRequest::InSession {
             signed: SignedRequest {
@@ -1127,6 +1203,7 @@ mod tests {
                 | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::BeginRecovery(_)
                 | GatewayRequest::LoginChallenge
+                | GatewayRequest::CheckChallenge
                 | GatewayRequest::DeviceNonce(_)
                 | GatewayRequest::Changes { .. }
                 | GatewayRequest::FramedContent { .. } => false,
@@ -1136,7 +1213,8 @@ mod tests {
                 | GatewayRequest::MakeAdministrator { .. }
                 | GatewayRequest::OpenRecovery(_)
                 | GatewayRequest::Recover { .. }
-                | GatewayRequest::Login(_) => true,
+                | GatewayRequest::Login(_)
+                | GatewayRequest::CheckPasskey(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
                     | SessionRequest::SessionId
@@ -1144,8 +1222,11 @@ mod tests {
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
-                    | SessionRequest::PrivateDestinations => false,
+                    | SessionRequest::PrivateDestinations
+                    | SessionRequest::Clock
+                    | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
                     | SessionRequest::ConfirmBackupSecret(_)
@@ -1153,7 +1234,10 @@ mod tests {
                     | SessionRequest::ConfirmDestination(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
-                    | SessionRequest::RemoveDestination(_) => true,
+                    | SessionRequest::RemoveDestination(_)
+                    | SessionRequest::SetAuditSink(_)
+                    | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
             assert_eq!(request.writes(), writes);
@@ -1293,6 +1377,7 @@ mod tests {
             }))),
             GatewayReply::Session(in_setup(SetupStep::Destination)),
             GatewayReply::Session(in_setup(SetupStep::BackupSecret)),
+            GatewayReply::Session(in_setup(SetupStep::DestinationAgain)),
             GatewayReply::BackupSecretKept(in_setup(SetupStep::FirstMember)),
             GatewayReply::SecretShown(sample::shown_secret()),
             GatewayReply::DestinationKept(in_setup(SetupStep::BackupSecret)),
@@ -1340,6 +1425,10 @@ mod tests {
             GatewayReply::RecoveryBegun(sample::new_passkey()),
             GatewayReply::Recovered(RecoveryStep::Recovered),
             GatewayReply::LoginChallenge(challenge.clone()),
+            GatewayReply::CheckChallenge(challenge.clone()),
+            GatewayReply::PasskeyChecked(CheckNumber {
+                number: "004217".to_owned(),
+            }),
             GatewayReply::DeviceNonce(DeviceNonce {
                 token: ByteString(vec![1; 24]),
                 nonce: ByteString(vec![2; 32]),
@@ -1386,6 +1475,35 @@ mod tests {
                     range: "10.0.0.0/24".to_owned(),
                     named_at: UtcMillis::UNIX_EPOCH,
                 }],
+            }),
+            GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::Clock(ClockStatus {
+                now: UtcMillis::UNIX_EPOCH,
+                suspended: None,
+            }),
+            GatewayReply::Clock(ClockStatus {
+                now: UtcMillis::UNIX_EPOCH,
+                suspended: Some(DelaysSuspended {
+                    suspension: 1,
+                    last_doubt: 1 << 62,
+                    cause: SuspensionCause::ClockJump,
+                    since: UtcMillis::UNIX_EPOCH,
+                    before: Some(UtcMillis::UNIX_EPOCH),
+                    after: UtcMillis::UNIX_EPOCH,
+                    is_measured: true,
+                    delays: DeadlineKind::ALL.to_vec(),
+                    is_own: true,
+                    may_acknowledge: false,
+                }),
+            }),
+            GatewayReply::AuditSink(SinkStatus {
+                sink: Some(SinkInForce {
+                    host: "sink.example.org".to_owned(),
+                    port: 443,
+                    set_at: UtcMillis::UNIX_EPOCH,
+                    taken_at: Some(UtcMillis::UNIX_EPOCH),
+                    failing_since: None,
+                }),
             }),
             GatewayReply::ToConfirm(StepUpPrompt {
                 request_id: ByteString(vec![6; 16]),

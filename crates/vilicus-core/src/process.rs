@@ -58,7 +58,8 @@
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key of the pool any more, the files close, and the actions in
 //! progress append their audit entries, and those that wait in memory are sent, all within
-//! [`CLOSE_BOUND`]. `core.db` then takes the last alerts, saves the uptime and closes. The threads left,
+//! [`CLOSE_BOUND`]. `core.db` then takes the last alerts, saves the uptime and closes. Beside that, in what is left of
+//! that time, the remote audit sink is sent where the log ends ([`crate::audit_sink`]). The threads left,
 //! its own among them, have [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!
 //! When every thread that may use a database is joined and no job runs, the process returns from `main`.
@@ -92,16 +93,18 @@ use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Over};
 use crate::audit::Trail;
+use crate::audit_sink::sender::{Pace, Sender, ThroughProxy};
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
 use crate::bootstrap::name::NameSetup;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
-use crate::egress::EgressProxy;
+use crate::egress::{CONTROL_SOCKET, EgressProxy};
 use crate::execution::Execution;
 use crate::gateway::{self, GatewayService, Setup};
 use crate::handlers::Handlers;
+use crate::https::Servers;
 use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::passkeys::access::Access;
@@ -574,17 +577,11 @@ fn serve(
             runtime.spawn(names.clone().begin());
         }
         // Without a runtime directory there is no systemd, which makes the proxy's.
-        let egress = sockets.as_ref().map(|_| {
-            EgressProxy::watch(
-                runtime.handle(),
-                Arc::clone(execution.alerts()),
-                execution.trail().clone(),
-                sockets_stop.clone(),
-            )
-        });
-        let egress = egress.transpose().map_err(StartError::Runtime)?;
-        if let Some(egress) = egress {
-            let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
+        if sockets.is_some() {
+            let proxy = CONTROL_SOCKET.into();
+            let (proxy, servers) = reach_out(runtime, &execution, proxy, &sockets_stop)
+                .map_err(StartError::Runtime)?;
+            let servers = PushServers::through(proxy, servers);
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
             runtime.spawn(stage.run());
@@ -604,6 +601,48 @@ fn serve(
     until_ended(runtime, &execution, started)?;
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// Watches the egress proxy that listens at `proxy`, and has the remote audit sink sent its records through it. The way
+/// outlasts `sockets_stop`: it is closed once the last record is away, which goes after the last audit entries.
+fn reach_out(
+    runtime: &Runtime,
+    execution: &Execution,
+    proxy: PathBuf,
+    sockets_stop: &Stop,
+) -> io::Result<(Arc<EgressProxy>, Arc<Servers>)> {
+    let way_stop = Stop::default();
+    let proxy = Arc::new(EgressProxy::watch(
+        proxy,
+        runtime.handle(),
+        Arc::clone(execution.alerts()),
+        execution.trail().clone(),
+        sockets_stop.clone(),
+        way_stop.clone(),
+    )?);
+    let servers = Arc::new(Servers::of_host()?);
+    let sender = Arc::new(Sender::new(
+        ThroughProxy {
+            proxy: Arc::clone(&proxy),
+            servers: Arc::clone(&servers),
+        },
+        execution.core_db_opening(),
+        Arc::new(HostClocks::default()),
+        Pace::CORE,
+        sockets_stop.clone(),
+    ));
+    // Waited for as an action is, so that `core.db` is still open when the sender looks at the stop which sink there is.
+    let running = execution.trail().begin();
+    let sending = Arc::clone(&sender).run();
+    runtime.spawn(async move {
+        sending.await;
+        drop(running);
+    });
+    execution.do_last(async move {
+        sender.last().await;
+        way_stop.begin();
+    });
+    Ok((proxy, servers))
 }
 
 /// Runs `work` and then the orderly end of `execution`, whatever `work` returned: a thread that may use a

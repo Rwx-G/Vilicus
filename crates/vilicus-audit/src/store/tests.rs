@@ -67,6 +67,7 @@ pub(crate) fn entry(last: u8) -> AuditEntry {
         identifiers: AuditIdentifiers::default(),
         parameters: ParametersHash([3; 32]),
         destination: None,
+        own_delay: None,
         taint: Taint::Trusted,
         outcome: AuditOutcome::Done,
     }
@@ -269,6 +270,89 @@ fn a_log_says_whether_it_has_a_place_it_gave() {
 
     let mut keyless = Store::new(directory, None);
     assert_eq!(compare(&mut keyless, None), Err(AuditError::NoKey));
+}
+
+/// Story 11.6: root learns which of many places the log has, and of which log.
+#[test]
+fn root_learns_which_places_a_log_has() {
+    let (_, mut store) = begun("has");
+    let (opening, start) = status(&mut store).expect("open");
+    let first = append(&mut store, 1).expect("recorded");
+    let second = append(&mut store, 2).expect("recorded");
+    let other = AuditPosition {
+        hash: second.hash,
+        ..first
+    };
+    let ahead = AuditPosition {
+        sequence: 3,
+        ..second
+    };
+    let store = Mutex::new(store);
+    let asked = |places: &[AuditPosition]| {
+        let asked = AuditAdminRequest::Has(places.to_vec());
+        let Message::Request(request) = asked.message(id(9)) else {
+            panic!("no request")
+        };
+        Store::administer(&store, request)
+    };
+    let expected = AuditAdminReply::Has {
+        log: opening.log,
+        has: vec![true, false, true, false, true],
+    };
+    assert_eq!(asked(&[start, other, first, ahead, second]), Ok(expected));
+    held(&store).close();
+    assert_eq!(asked(&[first]), Err(AuditError::NotRecorded));
+}
+
+/// Story 11.6, AC3: whoever has the audit key writes another chain that is whole, of the same log and as long, and only
+/// the places that the sink was sent before tell: those up to the change are still there, and none after it.
+#[test]
+fn a_log_rewritten_under_its_key_has_not_the_places_it_gave() {
+    let (directory, opening, places) = closed_with("rewritten", 6);
+    let mut records = verified_records(&directory);
+    let AuditRecord::Entry(changed) = &mut records[4] else {
+        panic!("an entry")
+    };
+    changed.outcome = AuditOutcome::Refused(vilicus_types::ErrorCode::from_static("test.other"));
+
+    let forged = super::tests::directory("forged");
+    let keys = keys(7);
+    let encoded = |record: &AuditRecord| CanonicalBytes::encode(record).expect("encoded");
+    let first = encoded(&records[0]);
+    let chain = Box::new(Chain(keys.chain.clone()));
+    let mut log = create_audit(
+        &forged,
+        &keys.database,
+        chain,
+        opening.log,
+        first.as_bytes(),
+    )
+    .expect("begun");
+    for record in &records[1..] {
+        let AuditRecord::Entry(entry) = record else {
+            panic!("an entry")
+        };
+        let content = encoded(record);
+        log.append(entry.id, content.as_bytes()).expect("added");
+    }
+    log.close().expect("closed");
+    fs::rename(
+        forged.join(AUDIT_FILE_NAME),
+        directory.join(AUDIT_FILE_NAME),
+    )
+    .expect("put in its place");
+
+    let store = store(&directory);
+    let Ok(AuditFinding::Whole { log, head }) = check_chain(&store, None) else {
+        panic!("nothing in the file tells")
+    };
+    assert_eq!((log, head.sequence), (opening.log, 6));
+    let Message::Request(request) = AuditAdminRequest::Has(places).message(id(9)) else {
+        panic!("no request")
+    };
+    let answer = Store::administer(&store, request);
+    let has = vec![true, true, true, true, false, false, false];
+    assert_eq!(answer, Ok(AuditAdminReply::Has { log, has }));
 }
 
 /// The files are looked at before anything is said of them, also when no place was given: the pages that this
@@ -509,7 +593,7 @@ fn check_chain(
         match Store::check_chain(store, step, AT_ONCE)? {
             AuditAdminReply::CheckedTo(place) => step.after = Some(place),
             AuditAdminReply::Found(finding) => return Ok(finding),
-            other @ AuditAdminReply::Status { .. } => panic!("{other:?}"),
+            other => panic!("{other:?}"),
         }
     }
 }

@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::{AdminCodeHash, NewAdminCode, admit_derivation};
-use vilicus_proto::admin::TokenStatus;
+use vilicus_proto::admin::{OpenStep, TokenStatus};
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
+use vilicus_proto::audit_sink::SinkNote;
 use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
+use vilicus_proto::wire::ByteString;
 use vilicus_storage::AdministratorRow;
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
@@ -31,7 +33,7 @@ use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
-use crate::record::tests_call::ella;
+use crate::record::tests_call::{ella, noe};
 use crate::sockets::Peer;
 use crate::sockets::tests::runtime;
 
@@ -123,6 +125,7 @@ impl Core {
         let alerts = self.runtime.block_on(self.db().alerts()).expect("read");
         let expected = Alert::from(AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         });
         alerts
             .iter()
@@ -152,7 +155,10 @@ fn the_state_shows_what_the_operator_decides_on() {
     };
     assert_eq!(core.state(), quiet);
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     // Not a security delay: nobody has to know of it to acknowledge.
     core.start(StartDeadline::RequestExpiry { request: ella() });
     let day = i64::try_from(ADULT_VETO_DELAY.as_millis()).expect("a day");
@@ -165,6 +171,12 @@ fn the_state_shows_what_the_operator_decides_on() {
     let suspension = state.suspension.expect("the clock jumped");
     assert_eq!(suspension.cause, SuspensionCause::ClockJump);
     assert_eq!(suspension.since, state.now);
+    let before = after(noon(), HOUR_MILLIS);
+    assert_eq!(
+        (suspension.before, suspension.after),
+        (Some(before), state.now)
+    );
+    assert!(suspension.is_measured);
     assert_eq!(state.delays, veto(after(noon(), day)));
 }
 
@@ -173,7 +185,10 @@ fn the_state_shows_what_the_operator_decides_on() {
 #[test]
 fn an_acknowledgement_shows_the_end_the_delay_then_has() {
     let core = Core::new("admin-acknowledge");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.pass(HOUR);
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let suspension = core.state().suspension.expect("the clock jumped");
@@ -201,7 +216,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
     let core = Core::new("admin-another");
     assert_eq!(core.acknowledge(1), Err(AdminRefused::NotSuspended));
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let state = core.state();
     let shown = state.suspension.expect("the clock jumped");
@@ -224,7 +242,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
 #[test]
 fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
     let core = Core::new("admin-moved-again");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let shown = core.state().suspension.expect("the clock jumped");
     let as_shown = AdminRequest::ClockAcknowledge {
@@ -262,6 +283,22 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             },
             AdminRequest::AuditLossState,
             AdminRequest::AuditLossAcknowledge { marks: vec![1] },
+            AdminRequest::OpenSinkRecords {
+                goes_on: true,
+                records: vec![],
+            },
+            AdminRequest::AuditSinkDiffers {
+                log: ella(),
+                sequence: 1,
+            },
+            AdminRequest::AuditSinkHolds {
+                end: end_of_a_log(4),
+                first: 1,
+                last: 4,
+            },
+            AdminRequest::AuditSinkAcknowledge {
+                difference: difference(1),
+            },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -270,6 +307,47 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
 }
 
 // The audit entry of a command (Story 6.2, AC3 and AC5)
+
+/// Story 11.6: the Core opens what it sealed, says nothing of the rest, and has one entry of it, however long the file.
+#[test]
+fn the_records_of_the_sink_are_opened_for_root() {
+    let core = Core::new("admin-sink");
+    let end = Some(end_of_a_log(4));
+    let note = SinkNote {
+        record: ella(),
+        taken: Some(noe()),
+        at: noon(),
+        end,
+    };
+    let record = core.db().sink_seal().record(&note).expect("made");
+    let mut other = record.clone();
+    let last = other.last_mut().expect("bytes");
+    *last ^= 1;
+    let records = vec![
+        ByteString(Vec::new()),
+        ByteString(other),
+        ByteString(record),
+    ];
+    let expected = AdminReply::SinkRecordsOpened {
+        opened: vec![OpenedSinkRecord { number: 2, note }],
+        last_taken: None,
+        now: noon(),
+    };
+    let before = core.entries().len();
+    for goes_on in [false, true, true] {
+        let records = records.clone();
+        let opened = core.answer(AdminRequest::OpenSinkRecords { goes_on, records });
+        assert_eq!(opened.as_ref(), Ok(&expected));
+    }
+    assert_eq!(core.entries().len(), before + 1);
+    let entries = core.entries();
+    let entry = entries.last().expect("one");
+    assert_eq!(entry.action.as_str(), "audit.open_sink_records");
+    assert_eq!(
+        (entry.tier, &entry.outcome),
+        (Tier::Read, &AuditOutcome::Done)
+    );
+}
 
 impl Core {
     /// Every entry but those of the commands that only show the state.
@@ -286,7 +364,10 @@ impl Core {
 
     fn suspended(label: &str) -> (Self, Suspension) {
         let core = Self::new(label);
-        core.start(StartDeadline::AdultVeto { change: ella() });
+        core.start(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        });
         core.clocks.move_wall(48 * HOUR_MILLIS);
         let shown = core.state().suspension.expect("the clock jumped");
         core.writer.forget("clock.state");
@@ -502,8 +583,16 @@ impl Core {
 
     /// What the Core says of the chain.
     fn chain(&self) -> Option<(UtcMillis, AuditCheckResult)> {
-        let kept = self.runtime.block_on(self.db().audit_check());
-        kept.expect("read").map(|row| (row.checked_at, row.result))
+        let kept = self.runtime.block_on(self.db().audit_standing());
+        let check = kept.expect("read").check;
+        check.map(|row| (row.checked_at, row.result))
+    }
+
+    /// The entry and the time of what the Core holds against the log.
+    fn not_as_sent(&self) -> Option<(u64, UtcMillis)> {
+        let kept = self.runtime.block_on(self.db().audit_standing());
+        let difference = kept.expect("read").not_as_sent;
+        difference.map(|row| (row.sequence, row.found_at))
     }
 }
 
@@ -573,6 +662,119 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
     assert_eq!(core.writer.entries().len(), 9);
 }
 
+/// What root was shown of the difference at entry `sequence` of the log of [`end_of_a_log`].
+fn difference(sequence: u64) -> SinkDifference {
+    SinkDifference {
+        log: end_of_a_log(4).log,
+        sequence,
+        found_at: noon(),
+    }
+}
+
+fn differs(sequence: u64) -> AdminRequest {
+    let SinkDifference { log, sequence, .. } = difference(sequence);
+    AdminRequest::AuditSinkDiffers { log, sequence }
+}
+
+/// Story 11.6: what a comparison with the sink found has its entry, and stays whatever the chain is found to be after it,
+/// also when the log takes no entry now.
+#[test]
+fn a_check_of_the_chain_takes_no_difference_with_the_sink_back() {
+    let core = Core::new("admin-sink-differs");
+    let request = differs(4);
+    assert_eq!(core.answer(request.clone()), Ok(AdminReply::AuditCheckKept));
+    let entry = core.writer.entries().pop().expect("an entry");
+    assert_eq!(entry.action.as_str(), "audit.compare_sink");
+    assert_eq!(entry.parameters, hash_of(entry.id, &request));
+    let failed = ErrorCode::from_static("audit.sink_differs");
+    assert_eq!(entry.outcome, AuditOutcome::Failed(failed));
+    assert_eq!((core.not_as_sent(), core.owed()), (Some((4, noon())), 0));
+
+    core.clocks.pass(HOUR);
+    let flaw = AuditFlaw::Hash;
+    for finding in [
+        Some(whole(7)),
+        None,
+        Some(AuditFinding::Broken { sequence: 1, flaw }),
+    ] {
+        assert_eq!(core.checked(finding), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.not_as_sent(), Some((4, noon())), "{finding:?}");
+    }
+    // The earliest of the log says from where on it is another. What is found after it adds nothing.
+    let of_another_log = AdminRequest::AuditSinkDiffers {
+        log: noe(),
+        sequence: 1,
+    };
+    for later in [differs(4), differs(9), of_another_log] {
+        assert_eq!(core.answer(later), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.not_as_sent(), Some((4, noon())));
+    }
+    core.writer.set(Mode::Refuses(AuditError::Damaged));
+    assert_eq!(core.answer(differs(3)), Err(AdminRefused::DoneUnrecorded));
+    let later = after(noon(), HOUR_MILLIS);
+    assert_eq!(core.not_as_sent(), Some((3, later)));
+}
+
+/// Only a file that has the place again takes the difference back: neither one that ends before it nor one that begins
+/// after it, nor the same place of another log.
+#[test]
+fn a_difference_with_the_sink_ends_with_its_place() {
+    let core = Core::new("admin-sink-holds");
+    assert_eq!(core.answer(differs(4)), Ok(AdminReply::AuditCheckKept));
+    let end = end_of_a_log(9);
+    let of_another_log = AuditReceipt { log: noe(), ..end };
+    for (end, first, last, stays) in [
+        (end, 1, 3, true),
+        (end, 5, 9, true),
+        (of_another_log, 1, 9, true),
+        (end, 4, 4, false),
+    ] {
+        let request = AdminRequest::AuditSinkHolds { end, first, last };
+        let waits = stays.then(|| difference(4));
+        let answer = core.answer(request.clone());
+        assert_eq!(answer, Ok(AdminReply::AuditSinkHeld { waits }));
+        assert_eq!(core.not_as_sent().is_some(), stays, "{first} to {last}");
+        let is_whole = AuditCheckResult::Whole {
+            log: end.log,
+            sequence: 9,
+            hash: end.position.hash.0.to_vec(),
+        };
+        assert_eq!(core.chain(), Some((noon(), is_whole)));
+        let entry = core.writer.entries().pop().expect("an entry");
+        assert_eq!(entry.action.as_str(), "audit.compare_sink");
+        assert_eq!(entry.parameters, hash_of(entry.id, &request));
+        assert_eq!(entry.outcome, AuditOutcome::Done);
+    }
+}
+
+/// Root sees the difference and acknowledges that one alone, with an entry.
+#[test]
+fn a_difference_with_the_sink_is_acknowledged_with_its_entry() {
+    let core = Core::new("admin-sink-known");
+    let known = |sequence| {
+        let difference = difference(sequence);
+        core.answer(AdminRequest::AuditSinkAcknowledge { difference })
+    };
+    assert_eq!(known(4), Err(AdminRefused::NothingLost));
+    assert_eq!(core.answer(differs(4)), Ok(AdminReply::AuditCheckKept));
+    let shown = core.answer(AdminRequest::AuditLossState);
+    let state = AdminReply::AuditLossState {
+        losses: Vec::new(),
+        not_as_sent: Some(difference(4)),
+    };
+    assert_eq!(shown, Ok(state));
+    assert_eq!(known(5), Err(AdminRefused::LostAgain));
+    assert_eq!(core.not_as_sent(), Some((4, noon())));
+    assert_eq!(known(4), Ok(AdminReply::AuditSinkAcknowledged));
+    assert_eq!(core.not_as_sent(), None);
+    let entry = core.writer.entries().pop().expect("an entry");
+    assert_eq!(entry.action.as_str(), "audit.acknowledge");
+    assert_eq!(
+        (entry.tier, entry.outcome),
+        (Tier::HumanOnly, AuditOutcome::Done)
+    );
+}
+
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool
 /// until a log takes them, and in `core.db` once the spool has no room for one.
 #[test]
@@ -591,11 +793,14 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
         assert_eq!(core.chain(), Some((noon(), kept)));
         assert_eq!(core.owed(), owed, "{sequence}");
     }
+    let differs = core.answer(differs(9));
+    assert_eq!(differs, Err(AdminRefused::DoneUnrecorded));
+    assert_eq!((core.not_as_sent(), core.owed()), (Some((9, noon())), 3));
     core.writer.set(Mode::Records);
     let sending = core
         .runtime
         .spawn(core.service.trail.clone().send_core_entries());
-    let entries = core.writer.wait_for(7);
+    let entries = core.writer.wait_for(8);
     let checks = entries
         .iter()
         .filter(|entry| entry.action.as_str() == "audit.verify");
@@ -627,7 +832,7 @@ impl Core {
 
     fn loss(&self) -> Option<AuditLoss> {
         match self.answer(AdminRequest::AuditLossState) {
-            Ok(AdminReply::AuditLossState { mut losses }) => {
+            Ok(AdminReply::AuditLossState { mut losses, .. }) => {
                 assert!(losses.len() <= 1, "{losses:?}");
                 losses.pop()
             }
@@ -708,9 +913,9 @@ fn a_loss_is_not_acknowledged_without_a_record() {
     core.writer.set(Mode::Records);
     assert_eq!(core.loss().map(|loss| loss.mark), Some(mark));
 
-    let mut core = Core::new("admin-loss-unrecorded");
+    // This writer answers. A short wait would take it for one that is away on a busy host.
+    let core = Core::new("admin-loss-unrecorded");
     core.lose(9, 4);
-    core.wait_no_longer_than(SPOOLING);
     let mark = core.loss().expect("lost").mark;
     core.writer.set(Mode::Refuses(AuditError::NotRecorded));
     let done = core.acknowledge_loss(mark);
@@ -874,13 +1079,25 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         backup_key: None,
         recovered_at: None,
         replacing_at: None,
+        destination_again_at: None,
+        check_passed_over_at: None,
+        sign_in_due_at: None,
+        sign_in_passed_over_at: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;
         tables.set_recovery_code(&hash.to_bytes(), noon())?;
+        tables.set_sign_in_due(noon())?;
         tables.end_bootstrap(noon())
     });
     core.runtime.block_on(stored).expect("stored");
+    // D196: the step ends by a session of theirs, and not by being asked about.
+    let signed_in = core.answer(AdminRequest::FinishSignedIn);
+    assert_eq!(signed_in, Ok(AdminReply::SignedIn(false)));
+    let SetupStatus::Done(status) = core.setup() else {
+        panic!("it has an administrator");
+    };
+    assert_eq!(status.open, Some(OpenStep::SignIn));
     let (_, other) = NewAdminCode::generate()
         .and_then(|new| new.show(<[u8]>::to_vec))
         .expect("shown");

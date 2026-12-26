@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use tokio::runtime::Runtime;
+use vilicus_proto::egress::{Destination, EgressRequest};
+use vilicus_storage::AuditSinkRow;
 use vilicus_types::{ModuleName, Partition};
 
 use super::*;
@@ -17,6 +19,7 @@ use crate::core_db::Opening;
 use crate::core_db::tests::{new_paths, utc};
 use crate::core_db::{self, BesideNewCoreDb};
 use crate::deadlines::StartDeadline;
+use crate::egress::tests::{proxy, right};
 use crate::execution::threads::tests::Destructor;
 use crate::keys::tests::key_memory;
 use crate::record::tests::{noon, scratch_dir};
@@ -742,7 +745,10 @@ fn the_loop_ends_the_deadlines_that_are_over() {
     ));
     let core_db = execution.core_db().expect("open");
     assert!(execution.clock_trust().is_trusted());
-    let veto = StartDeadline::AdultVeto { change: ella() };
+    let veto = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     runtime
         .block_on(core_db.start_deadline(veto))
         .expect("started");
@@ -770,4 +776,84 @@ fn the_loop_ends_the_deadlines_that_are_over() {
             .await;
     });
     assert_eq!(execution.threads_left(), 0);
+}
+
+/// Story 11.6: at the stop the sink that there is then is sent a last record, and only then the way to the network is
+/// closed. The sender looks every few seconds, so a sink set just before it is known to the stop alone; the proxy is given
+/// it, and the connection to the proxy ends after that.
+#[test]
+fn the_last_record_goes_before_the_way_to_the_network_ends() {
+    let (directory, paths) = installed("reach-out");
+    let only_mine = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(&directory, only_mine).expect("set");
+    let socket = directory.join("control.sock");
+    let asked = proxy(&socket, right);
+    let (runtime, execution) = started();
+    let clocks = Arc::new(SetClocks::at(noon()));
+    execution.open_core_db(&paths, clocks).expect("opened");
+    let stop = Stop::default();
+    let _way = reach_out(&runtime, &execution, socket, &stop).expect("a thread");
+    let allowed = |request| match request {
+        EgressRequest::Configure(rules) => Some(rules.callers[0].allow.clone()),
+        _ => None,
+    };
+    let first = asked.recv_timeout(Duration::from_secs(20)).expect("asked");
+    assert_eq!(allowed(first), Some(vec![]));
+    let set = execution
+        .core_db()
+        .expect("open")
+        .transaction(|tables, now| {
+            tables.set_audit_sink(&AuditSinkRow {
+                host: "sink.example.org".to_owned(),
+                port: 8443,
+                path: "/a".to_owned(),
+                set_at: now,
+                taken: None,
+                failing_since: None,
+                is_told: false,
+            })
+        });
+    runtime.block_on(set).expect("set");
+    // The stop waits for the last look at `core.db`, as for an action.
+    assert_eq!(execution.trail().actions().count(), 1);
+    stop.begin();
+    runtime.block_on(execution.stop(CLOSE_BOUND));
+    let sink = Destination {
+        host: "sink.example.org".to_owned(),
+        port: 8443,
+    };
+    let given: Vec<_> = asked.try_iter().filter_map(allowed).collect();
+    assert_eq!(given, [vec![sink]]);
+}
+
+/// Story 11.6: what is done last is done after the last audit entries were sent, and what does not end keeps the end of
+/// the Core no longer than its bound. The key of the records is gone then, whether there was a sink or not.
+#[test]
+fn what_is_done_last_does_not_hold_the_end() {
+    for hangs in [false, true] {
+        let (directory, paths) = installed("last-work");
+        let (runtime, execution) = started();
+        let (did, done) = mpsc::channel();
+        let ended = until_ended(runtime, &execution, |runtime| {
+            let stop = Stop::default();
+            let sockets = prepare_it(runtime, &execution, &paths, &optional(&directory), &stop)?;
+            execution.do_last(async move {
+                did.send(()).expect("the test waits");
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
+            });
+            Ok(sockets)
+        });
+        ended.expect("no thread is left");
+        done.try_recv().expect("it was done");
+        let core_db = execution.core_db().expect("it was open");
+        let note = vilicus_proto::audit_sink::SinkNote {
+            record: crate::record::tests_call::ella(),
+            taken: None,
+            at: noon(),
+            end: None,
+        };
+        assert_eq!(core_db.sink_seal().record(&note), None);
+    }
 }

@@ -12,12 +12,12 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, PendingSetup, SetupStatus,
-    Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
+    SetupStatus, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditCheckResult, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
@@ -64,8 +64,12 @@ pub(crate) enum AdminRefused {
     NoSecret,
     /// The setup is not being finished: nobody began, or the Core was started again since.
     FinishNotBegun,
-    /// No browser that is signed in shows that number.
+    /// Nothing that counts shows that number.
     OtherNumber,
+    /// The check refused the passkey of the operator, as they say, and is not passed over in this run of the command.
+    CheckRefused,
+    /// Somebody is signed in as the administrator, so root does not go on without their sign-in.
+    SomebodySignedIn,
     /// What was typed is not what the code has there. Nothing is stored, and the code still waits.
     CodeNotCopied,
     /// No code could be made, or what stands for it. The one that was shown is good for nothing.
@@ -103,6 +107,7 @@ impl From<CannotFinish> for AdminRefused {
             CannotFinish::HasCode => Self::HasAdminCode,
             CannotFinish::NotBegun => Self::FinishNotBegun,
             CannotFinish::OtherNumber => Self::OtherNumber,
+            CannotFinish::CheckRefused => Self::CheckRefused,
             CannotFinish::NotCopied => Self::CodeNotCopied,
             CannotFinish::NoCode => Self::NoAdminCode,
         }
@@ -155,6 +160,8 @@ impl ClientFacingError for AdminRefused {
             Self::NoSecret => "admin.no_secret",
             Self::FinishNotBegun => "admin.finish_not_begun",
             Self::OtherNumber => "admin.other_number",
+            Self::CheckRefused => "admin.check_refused",
+            Self::SomebodySignedIn => "admin.somebody_signed_in",
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
             Self::NotRecorded => "admin.not_recorded",
@@ -181,6 +188,8 @@ impl ClientFacingError for AdminRefused {
             Self::NoSecret => "error.admin.no_secret",
             Self::FinishNotBegun => "error.admin.finish_not_begun",
             Self::OtherNumber => "error.admin.other_number",
+            Self::CheckRefused => "error.admin.check_refused",
+            Self::SomebodySignedIn => "error.admin.somebody_signed_in",
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
             Self::NotRecorded => "error.admin.not_recorded",
@@ -209,6 +218,8 @@ impl ClientFacingError for AdminRefused {
             | Self::NoSecret
             | Self::FinishNotBegun
             | Self::OtherNumber
+            | Self::CheckRefused
+            | Self::SomebodySignedIn
             | Self::CodeNotCopied
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
@@ -269,8 +280,11 @@ impl AdminService {
         secret: Option<SecretText>,
     ) -> Result<AdminReply, AdminRefused> {
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
         let answered = self.run(request, secret, &audited, standing).await;
         let outcome = match answered {
+            // The comparison has its entry.
+            Ok((reply, None)) if goes_on => return Ok(reply),
             Ok((reply, Some(owed))) => {
                 let kept = match self.trail.append(&owed, standing).await {
                     Ok(kept) => kept,
@@ -328,7 +342,13 @@ impl AdminService {
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
         // matters. Its entry stays in `core.db` when the spool has no room for it.
-        if !matches!(request, AdminRequest::AuditChecked { .. }) {
+        let is_result = matches!(
+            request,
+            AdminRequest::AuditChecked { .. }
+                | AdminRequest::AuditSinkDiffers { .. }
+                | AdminRequest::AuditSinkHolds { .. }
+        );
+        if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
         }
         match request {
@@ -379,6 +399,42 @@ impl AdminService {
                 let code = self.names.access.admin_code(&number)?;
                 Ok((AdminReply::AdminCode(code), None))
             }
+            AdminRequest::FinishPassOver => {
+                self.names.access.pass_over_check()?;
+                Ok((AdminReply::CheckPassedOver, None))
+            }
+            AdminRequest::FinishRefused => {
+                self.names.access.check_was_refused();
+                Ok((AdminReply::CheckClosed, None))
+            }
+            AdminRequest::FinishSignedIn => {
+                if !self.names.access.is_signed_in().await? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let has_ended = access.end_sign_in(false, owed.clone()).await?;
+                Ok((AdminReply::SignedIn(true), has_ended.then_some(owed)))
+            }
+            AdminRequest::FinishWithoutSignIn => {
+                // Going on would give the role to whoever that is.
+                if self.names.access.is_signed_in().await? {
+                    return Err(AdminRefused::SomebodySignedIn);
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let has_ended = access.end_sign_in(true, owed.clone()).await?;
+                let ended = has_ended.then_some((AdminReply::SignInPassedOver, Some(owed)));
+                ended.ok_or(AdminRefused::FinishNotBegun)
+            }
             AdminRequest::FinishCopied { groups } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
@@ -411,6 +467,9 @@ impl AdminService {
                         id: row.id.as_i64(),
                         cause: row.cause,
                         since: row.suspended_at,
+                        before: row.moved.before,
+                        after: row.moved.after,
+                        is_measured: row.moved.is_measured,
                         last_doubt,
                     }),
                     delays: pending(&state.deadlines),
@@ -484,7 +543,12 @@ impl AdminService {
                     last_seen_at: row.last_seen_at,
                 });
                 let losses = losses.collect();
-                Ok((AdminReply::AuditLossState { losses }, None))
+                let not_as_sent = core_db.audit_standing().await?.not_as_sent.map(told);
+                let reply = AdminReply::AuditLossState {
+                    losses,
+                    not_as_sent,
+                };
+                Ok((reply, None))
             }
             AdminRequest::AuditLossAcknowledge { marks } => {
                 let owed = self.trail.made(Event::Command {
@@ -497,6 +561,59 @@ impl AdminService {
                     .await?;
                 let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
                 Ok((reply, Some(owed)))
+            }
+            AdminRequest::AuditSinkDiffers { log, sequence } => {
+                let differs = ErrorCode::from_static("audit.sink_differs");
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Failed(differs),
+                })?;
+                // Unlike a note, a record is typed by nobody: a difference is how the log stands.
+                let kept = core_db.note_audit_difference(log, sequence, owed.clone());
+                kept.await?;
+                Ok((AdminReply::AuditCheckKept, Some(owed)))
+            }
+            AdminRequest::AuditSinkHolds { end, first, last } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let kept = core_db.note_audit_as_sent(end, (first, last), owed.clone());
+                let waits = kept.await?.map(told);
+                Ok((AdminReply::AuditSinkHeld { waits }, Some(owed)))
+            }
+            AdminRequest::AuditSinkAcknowledge { difference } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let shown = AuditDifferenceRow {
+                    found_at: difference.found_at,
+                    log: difference.log,
+                    sequence: difference.sequence,
+                };
+                let done = core_db.acknowledge_audit_difference(shown, owed.clone());
+                done.await?;
+                Ok((AdminReply::AuditSinkAcknowledged, Some(owed)))
+            }
+            AdminRequest::OpenSinkRecords { records, .. } => {
+                let seal = core_db.sink_seal();
+                let opened = (0..).zip(&records).filter_map(|(number, record)| {
+                    let note = seal.open(&record.0)?;
+                    Some(OpenedSinkRecord { number, note })
+                });
+                let opened = opened.collect();
+                let sink = core_db.audit_sink().await?;
+                let last_taken = sink.and_then(|sink| sink.taken).map(|(record, _)| record);
+                let reply = AdminReply::SinkRecordsOpened {
+                    opened,
+                    last_taken,
+                    now: core_db.now().await?,
+                };
+                Ok((reply, None))
             }
         }
     }
@@ -530,14 +647,26 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishNumber { .. } => ("administrator.code", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishPassOver => {
+            ("administrator.pass_over_check", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::FinishRefused => ("administrator.check_refused", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishSignedIn => ("administrator.signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishWithoutSignIn => {
+            ("administrator.pass_over_sign_in", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
         AdminRequest::AuditLossState => ("audit.loss", Tier::Read, Ordinary),
-        AdminRequest::AuditLossAcknowledge { .. } => {
+        AdminRequest::AuditLossAcknowledge { .. } | AdminRequest::AuditSinkAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
+        AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
+            ("audit.compare_sink", Tier::Read, Ordinary)
         }
     };
     let action = ActionName::from_static(action);
@@ -547,6 +676,14 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     };
     let audited = audited.ok()?;
     Some((audited, standing))
+}
+
+fn told(difference: AuditDifferenceRow) -> SinkDifference {
+    SinkDifference {
+        log: difference.log,
+        sequence: difference.sequence,
+        found_at: difference.found_at,
+    }
 }
 
 /// The security delays among `deadlines` that are not over.
@@ -588,7 +725,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 21] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 23] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -596,6 +733,8 @@ pub(super) const ALL_REFUSED: [AdminRefused; 21] = [
     AdminRefused::HasAdminCode,
     AdminRefused::FinishNotBegun,
     AdminRefused::OtherNumber,
+    AdminRefused::CheckRefused,
+    AdminRefused::SomebodySignedIn,
     AdminRefused::CodeNotCopied,
     AdminRefused::NoAdminCode,
     AdminRefused::CoreDbNotOpen,

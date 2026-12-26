@@ -148,6 +148,23 @@ pub mod testing {
         }
     }
 
+    /// Other clocks, whose wall clock was moved.
+    pub(crate) struct Moved {
+        /// What they are made of.
+        pub(crate) from: std::sync::Arc<dyn Clocks>,
+        /// How far, forward or back.
+        pub(crate) millis: i64,
+    }
+
+    impl Clocks for Moved {
+        fn read(&self) -> ClockReading {
+            let mut reading = self.from.read();
+            let wall = reading.wall.as_millis() + self.millis;
+            reading.wall = UtcMillis::from_millis(wall).expect("a time");
+            reading
+        }
+    }
+
     impl Clocks for SetClocks {
         fn read(&self) -> ClockReading {
             *self.0.lock().unwrap_or_else(PoisonError::into_inner)

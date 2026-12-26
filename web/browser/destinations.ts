@@ -1,7 +1,6 @@
 /**
- * The client with the element that names the private destinations (Story 11.7) in the place of its page: no route of the
- * product leads there before the instance admin can sign in as one (Story 8.4). The tests serve this module in the
- * place of the client's.
+ * The client with the element that names the private destinations (Story 11.7) alone, for an instance admin whose
+ * setup is not done. The tests serve this module in the place of the client's.
  */
 import "../src/main.ts";
 import "../src/private-destinations.ts";

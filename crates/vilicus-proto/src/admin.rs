@@ -3,15 +3,16 @@
 
 use core::fmt;
 
-use vilicus_types::{DeadlineKind, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
+use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
 
-use crate::audit::AuditFinding;
+use crate::audit::{AuditFinding, AuditReceipt, sequence};
+use crate::audit_sink::{SinkNote, batch};
 use crate::client::{RetypedGroups, ShownSecret};
 use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
 use crate::value::Cbor;
-use crate::wire::{self, DecodeError, Fields, Wire};
+use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
 /// A command of the CLI, or one step of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,16 @@ pub enum AdminRequest {
         /// Its digits.
         number: String,
     },
+    /// The passkey of the administrator cannot be checked in another window: the number of a browser that is signed in
+    /// is taken from now on (D196).
+    FinishPassOver,
+    /// The operator says that the page of the check refused their passkey: it is not passed over in this run (D196).
+    FinishRefused,
+    /// Whether the administrator signed in since [`Self::FinishBegin`], with a key of a browser that is paired with them.
+    /// If they did, the setup waits for that no more.
+    FinishSignedIn,
+    /// Go on without that sign-in, while nobody is signed in as the administrator.
+    FinishWithoutSignIn,
     /// The operator wrote the code down. It is good from then on.
     FinishCopied {
         /// The groups that were asked for.
@@ -62,21 +73,63 @@ pub enum AdminRequest {
         /// The [`AuditLoss::mark`] of each. What the log lost since is not acknowledged by it.
         marks: Vec<u64>,
     },
+    /// Open these records from the copy of the remote audit sink, at most
+    /// [`SINK_BATCH_MAX`](crate::audit_sink::SINK_BATCH_MAX): the Core alone has the key.
+    OpenSinkRecords {
+        /// Whether this goes on with a comparison whose first request has its entry in the audit log. Without it a long
+        /// file would fill the log, where nobody can remove anything.
+        goes_on: bool,
+        /// Each as it was sent, or anything else.
+        records: Vec<ByteString>,
+    },
+    /// The comparison with the remote audit sink found that the log is not what the sink was sent, though its chain
+    /// holds.
+    AuditSinkDiffers {
+        /// The log that the first record without its place names.
+        log: Id,
+        /// The entry it names.
+        sequence: u64,
+    },
+    /// The comparison with the remote audit sink found every place in the log, and nothing in the file that needs an
+    /// explanation.
+    AuditSinkHolds {
+        /// The log, whose chain is whole, and its last entry.
+        end: AuditReceipt,
+        /// The earliest entry that a record of the file names.
+        first: u64,
+        /// The latest.
+        last: u64,
+    },
+    /// The instance admin knows of this difference with the remote audit sink.
+    AuditSinkAcknowledge {
+        /// As they were shown it. One that was found since is not acknowledged by it.
+        difference: SinkDifference,
+    },
 }
 
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::ClockState | Self::AuditLossState => false,
+            Self::Status
+            | Self::ClockState
+            | Self::AuditLossState
+            | Self::OpenSinkRecords { .. } => false,
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
+            | Self::FinishPassOver
+            | Self::FinishRefused
+            | Self::FinishSignedIn
+            | Self::FinishWithoutSignIn
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
-            | Self::AuditLossAcknowledge { .. } => true,
+            | Self::AuditLossAcknowledge { .. }
+            | Self::AuditSinkDiffers { .. }
+            | Self::AuditSinkHolds { .. }
+            | Self::AuditSinkAcknowledge { .. } => true,
         }
     }
 
@@ -96,6 +149,10 @@ impl Wire for AdminRequest {
                 "finish_number",
                 wire::record([("number", number.to_cbor())]),
             ),
+            Self::FinishPassOver => Cbor::from("finish_pass_over"),
+            Self::FinishRefused => Cbor::from("finish_refused"),
+            Self::FinishSignedIn => Cbor::from("finish_signed_in"),
+            Self::FinishWithoutSignIn => Cbor::from("finish_without_sign_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
             Self::ClockState => Cbor::from("clock_state"),
@@ -118,6 +175,28 @@ impl Wire for AdminRequest {
                 "audit_loss_acknowledge",
                 wire::record([("marks", marks.to_cbor())]),
             ),
+            Self::OpenSinkRecords { goes_on, records } => wire::tagged(
+                "open_sink_records",
+                wire::record([
+                    ("goes_on", goes_on.to_cbor()),
+                    ("records", records.to_cbor()),
+                ]),
+            ),
+            Self::AuditSinkDiffers { log, sequence } => wire::tagged(
+                "audit_sink_differs",
+                wire::record([("log", log.to_cbor()), ("sequence", sequence.to_cbor())]),
+            ),
+            Self::AuditSinkHolds { end, first, last } => wire::tagged(
+                "audit_sink_holds",
+                wire::record([
+                    ("end", end.to_cbor()),
+                    ("first", first.to_cbor()),
+                    ("last", last.to_cbor()),
+                ]),
+            ),
+            Self::AuditSinkAcknowledge { difference } => {
+                wire::tagged("audit_sink_acknowledge", difference.to_cbor())
+            }
         }
     }
 
@@ -135,6 +214,10 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::FinishNumber { number })
             }
+            "finish_pass_over" => read.no_payload(TYPE).map(|()| Self::FinishPassOver),
+            "finish_refused" => read.no_payload(TYPE).map(|()| Self::FinishRefused),
+            "finish_signed_in" => read.no_payload(TYPE).map(|()| Self::FinishSignedIn),
+            "finish_without_sign_in" => read.no_payload(TYPE).map(|()| Self::FinishWithoutSignIn),
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
@@ -161,6 +244,32 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::AuditLossAcknowledge { marks })
             }
+            "open_sink_records" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let goes_on = fields.required("goes_on")?;
+                let records = batch(fields.required("records")?, TYPE)?;
+                fields.finish()?;
+                Ok(Self::OpenSinkRecords { goes_on, records })
+            }
+            "audit_sink_differs" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let log = fields.required("log")?;
+                let sequence = sequence(&mut fields, TYPE)?;
+                fields.finish()?;
+                Ok(Self::AuditSinkDiffers { log, sequence })
+            }
+            "audit_sink_holds" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::AuditSinkHolds {
+                    end: fields.required("end")?,
+                    first: fields.required("first")?,
+                    last: fields.required("last")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
+            "audit_sink_acknowledge" => SinkDifference::from_cbor(read.payload(TYPE)?)
+                .map(|difference| Self::AuditSinkAcknowledge { difference }),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -180,6 +289,14 @@ pub enum AdminReply {
     FinishBegun,
     /// To [`AdminRequest::FinishNumber`]: the one message that carries the code, to root on this host.
     AdminCode(ShownSecret),
+    /// To [`AdminRequest::FinishPassOver`].
+    CheckPassedOver,
+    /// To [`AdminRequest::FinishRefused`].
+    CheckClosed,
+    /// To [`AdminRequest::FinishWithoutSignIn`].
+    SignInPassedOver,
+    /// To [`AdminRequest::FinishSignedIn`]: whether they did.
+    SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
     /// To [`AdminRequest::Recover`]: the code is right, and the token waits.
@@ -200,12 +317,91 @@ pub enum AdminReply {
     AuditLossState {
         /// One at most for each kind; none when no loss waits to be acknowledged.
         losses: Vec<AuditLoss>,
+        /// The log is not what the remote audit sink was sent.
+        not_as_sent: Option<SinkDifference>,
     },
     /// To [`AdminRequest::AuditLossAcknowledge`]: it is done.
     AuditLossAcknowledged {
         /// A loss that was not shown waits for an acknowledgement of its own.
         is_lost_again: bool,
     },
+    /// To [`AdminRequest::AuditSinkHolds`]: it is kept.
+    AuditSinkHeld {
+        /// A difference that was found before, and that this file says nothing of.
+        waits: Option<SinkDifference>,
+    },
+    /// To [`AdminRequest::AuditSinkAcknowledge`]: it is done.
+    AuditSinkAcknowledged,
+    /// To [`AdminRequest::OpenSinkRecords`].
+    SinkRecordsOpened {
+        /// What the records say that this instance made, each with the number it had in the request, from 0.
+        opened: Vec<OpenedSinkRecord>,
+        /// The last record that the sink said it took.
+        last_taken: Option<Id>,
+        /// The wall clock of the Core.
+        now: UtcMillis,
+    },
+}
+
+/// A place that the remote audit sink was sent and that the audit log had not when it was compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkDifference {
+    /// The log that the record names.
+    pub log: Id,
+    /// The number of the entry it names.
+    pub sequence: u64,
+    /// When the Core was told.
+    pub found_at: UtcMillis,
+}
+
+impl Wire for SinkDifference {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("log", self.log.to_cbor()),
+            ("sequence", self.sequence.to_cbor()),
+            ("found_at", self.found_at.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "SinkDifference";
+        let mut fields = Fields::open(value, TYPE)?;
+        let difference = Self {
+            log: fields.required("log")?,
+            sequence: sequence(&mut fields, TYPE)?,
+            found_at: fields.required("found_at")?,
+        };
+        fields.finish()?;
+        Ok(difference)
+    }
+}
+
+/// A record that opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedSinkRecord {
+    /// Its number in the request, from 0.
+    pub number: u16,
+    /// What it says.
+    pub note: SinkNote,
+}
+
+impl Wire for OpenedSinkRecord {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("number", self.number.to_cbor()),
+            ("note", self.note.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "OpenedSinkRecord")?;
+        let one = Self {
+            number: fields.required("number")?,
+            note: fields.required("note")?,
+        };
+        fields.finish()?;
+        Ok(one)
+    }
 }
 
 impl Wire for AdminReply {
@@ -216,6 +412,10 @@ impl Wire for AdminReply {
             Self::BootstrapRestarted => Cbor::from("bootstrap_restarted"),
             Self::FinishBegun => Cbor::from("finish_begun"),
             Self::AdminCode(code) => wire::tagged("admin_code", code.to_cbor()),
+            Self::CheckPassedOver => Cbor::from("check_passed_over"),
+            Self::CheckClosed => Cbor::from("check_closed"),
+            Self::SignInPassedOver => Cbor::from("sign_in_passed_over"),
+            Self::SignedIn(is_signed_in) => wire::tagged("signed_in", is_signed_in.to_cbor()),
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
@@ -225,14 +425,38 @@ impl Wire for AdminReply {
                 wire::tagged("clock_acknowledged", wire::record(delays))
             }
             Self::AuditCheckKept => Cbor::from("audit_check_kept"),
-            Self::AuditLossState { losses } => wire::tagged(
-                "audit_loss_state",
-                wire::record([("losses", losses.to_cbor())]),
-            ),
+            Self::AuditLossState {
+                losses,
+                not_as_sent,
+            } => {
+                let not_as_sent = not_as_sent.map(|one| ("not_as_sent", one.to_cbor()));
+                let losses = [("losses", losses.to_cbor())];
+                wire::tagged(
+                    "audit_loss_state",
+                    wire::record(losses.into_iter().chain(not_as_sent)),
+                )
+            }
+            Self::AuditSinkHeld { waits } => {
+                let waits = waits.map(|one| ("waits", one.to_cbor()));
+                wire::tagged("audit_sink_held", wire::record(waits))
+            }
+            Self::AuditSinkAcknowledged => Cbor::from("audit_sink_acknowledged"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
             ),
+            Self::SinkRecordsOpened {
+                opened,
+                last_taken,
+                now,
+            } => {
+                let last_taken = last_taken.map(|last| ("last_taken", last.to_cbor()));
+                let opened = [("opened", opened.to_cbor()), ("now", now.to_cbor())];
+                wire::tagged(
+                    "sink_records_opened",
+                    wire::record(opened.into_iter().chain(last_taken)),
+                )
+            }
         }
     }
 
@@ -247,6 +471,10 @@ impl Wire for AdminReply {
             "bootstrap_restarted" => read.no_payload(TYPE).map(|()| Self::BootstrapRestarted),
             "finish_begun" => read.no_payload(TYPE).map(|()| Self::FinishBegun),
             "admin_code" => ShownSecret::from_cbor(read.payload(TYPE)?).map(Self::AdminCode),
+            "check_passed_over" => read.no_payload(TYPE).map(|()| Self::CheckPassedOver),
+            "check_closed" => read.no_payload(TYPE).map(|()| Self::CheckClosed),
+            "sign_in_passed_over" => read.no_payload(TYPE).map(|()| Self::SignInPassedOver),
+            "signed_in" => bool::from_cbor(read.payload(TYPE)?).map(Self::SignedIn),
             "admin_code_kept" => read.no_payload(TYPE).map(|()| Self::AdminCodeKept),
             "admin_token" => AdminToken::from_cbor(read.payload(TYPE)?).map(Self::AdminToken),
             "admin_code_refused" => {
@@ -256,15 +484,37 @@ impl Wire for AdminReply {
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let losses = fields.required("losses")?;
+                let reply = Self::AuditLossState {
+                    losses: fields.required("losses")?,
+                    not_as_sent: fields.optional("not_as_sent")?,
+                };
                 fields.finish()?;
-                Ok(Self::AuditLossState { losses })
+                Ok(reply)
+            }
+            "audit_sink_held" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let waits = fields.optional("waits")?;
+                fields.finish()?;
+                Ok(Self::AuditSinkHeld { waits })
+            }
+            "audit_sink_acknowledged" => {
+                read.no_payload(TYPE).map(|()| Self::AuditSinkAcknowledged)
             }
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let is_lost_again = fields.required("is_lost_again")?;
                 fields.finish()?;
                 Ok(Self::AuditLossAcknowledged { is_lost_again })
+            }
+            "sink_records_opened" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let reply = Self::SinkRecordsOpened {
+                    opened: fields.required("opened")?,
+                    last_taken: fields.optional("last_taken")?,
+                    now: fields.required("now")?,
+                };
+                fields.finish()?;
+                Ok(reply)
             }
             "clock_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -447,6 +697,21 @@ pub struct AdministratorStatus {
     pub recovered_at: Option<UtcMillis>,
     /// When they asked for another code, until it is made. The one before is good until then.
     pub replacing_at: Option<UtcMillis>,
+    /// When they came back with their recovery code, until they confirmed again where they are alerted.
+    pub destination_again_at: Option<UtcMillis>,
+    /// When their recovery code was made without their passkey having been checked, until the next one is (D196).
+    pub check_passed_over_at: Option<UtcMillis>,
+    /// When the operator last said that the page of the check refused their passkey, since the Core started and until a
+    /// check succeeded.
+    pub check_refused_at: Option<UtcMillis>,
+    /// When the check of the run that goes on last refused a passkey. Anybody who reaches the instance can cause that.
+    pub check_refusal_seen_at: Option<UtcMillis>,
+    /// Since when their sign-in with their own browser is awaited, which the last run ends with (D196).
+    pub sign_in_due_at: Option<UtcMillis>,
+    /// When root went on without that sign-in, until the next code.
+    pub sign_in_passed_over_at: Option<UtcMillis>,
+    /// Whether somebody is signed in as the administrator now.
+    pub is_signed_in: bool,
     /// The admin token that was made since the Core started, if no passkey came of it.
     pub token: Option<AdminTokenStatus>,
 }
@@ -464,12 +729,33 @@ impl Wire for AdministratorStatus {
         let recovered_at = recovered_at.map(|at| ("recovered_at", at.to_cbor()));
         let replacing_at = self.replacing_at.as_ref();
         let replacing_at = replacing_at.map(|at| ("replacing_at", at.to_cbor()));
+        let destination_again_at = self.destination_again_at.as_ref();
+        let destination_again_at =
+            destination_again_at.map(|at| ("destination_again_at", at.to_cbor()));
+        let passed_over_at = self.check_passed_over_at.as_ref();
+        let passed_over_at = passed_over_at.map(|at| ("check_passed_over_at", at.to_cbor()));
+        let refused_at = self.check_refused_at.as_ref();
+        let refused_at = refused_at.map(|at| ("check_refused_at", at.to_cbor()));
+        let seen_at = self.check_refusal_seen_at.as_ref();
+        let seen_at = seen_at.map(|at| ("check_refusal_seen_at", at.to_cbor()));
+        let sign_in_due_at = self.sign_in_due_at.as_ref();
+        let sign_in_due_at = sign_in_due_at.map(|at| ("sign_in_due_at", at.to_cbor()));
+        let without_at = self.sign_in_passed_over_at.as_ref();
+        let without_at = without_at.map(|at| ("sign_in_passed_over_at", at.to_cbor()));
+        let signed_in = [("is_signed_in", self.is_signed_in.to_cbor())];
         let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
         let when_there = open
             .into_iter()
             .chain(name)
             .chain(recovered_at)
             .chain(replacing_at)
+            .chain(destination_again_at)
+            .chain(passed_over_at)
+            .chain(refused_at)
+            .chain(seen_at)
+            .chain(sign_in_due_at)
+            .chain(without_at)
+            .chain(signed_in)
             .chain(token);
         wire::record(fields.into_iter().chain(when_there))
     }
@@ -484,6 +770,13 @@ impl Wire for AdministratorStatus {
             passkeys: fields.required("passkeys")?,
             recovered_at: fields.optional("recovered_at")?,
             replacing_at: fields.optional("replacing_at")?,
+            destination_again_at: fields.optional("destination_again_at")?,
+            check_passed_over_at: fields.optional("check_passed_over_at")?,
+            check_refused_at: fields.optional("check_refused_at")?,
+            check_refusal_seen_at: fields.optional("check_refusal_seen_at")?,
+            sign_in_due_at: fields.optional("sign_in_due_at")?,
+            sign_in_passed_over_at: fields.optional("sign_in_passed_over_at")?,
+            is_signed_in: fields.required("is_signed_in")?,
             token: fields.optional("token")?,
         };
         fields.finish()?;
@@ -496,18 +789,25 @@ impl Wire for AdministratorStatus {
 pub enum OpenStep {
     /// The admin recovery code, which root has made at the host.
     RecoveryCode,
+    /// The sign-in of the administrator with their own browser, which the command at the host waits for (D196).
+    SignIn,
     /// The out-of-browser destination, in the browser.
     Destination,
     /// The backup secret, in the browser.
     BackupSecret,
+    /// After a recovery, the destination there is, or another, in the browser. It is the last one, since a server that is
+    /// away can keep it open for days.
+    DestinationAgain,
 }
 
 impl Wire for OpenStep {
     fn to_cbor(&self) -> Cbor {
         Cbor::from(match self {
             Self::RecoveryCode => "recovery_code",
+            Self::SignIn => "sign_in",
             Self::Destination => "destination",
             Self::BackupSecret => "backup_secret",
+            Self::DestinationAgain => "destination_again",
         })
     }
 
@@ -516,8 +816,10 @@ impl Wire for OpenStep {
         let read = wire::variant(value, TYPE)?;
         let step = match read.name {
             "recovery_code" => Self::RecoveryCode,
+            "sign_in" => Self::SignIn,
             "destination" => Self::Destination,
             "backup_secret" => Self::BackupSecret,
+            "destination_again" => Self::DestinationAgain,
             _ => return Err(read.unknown(TYPE)),
         };
         read.no_payload(TYPE).map(|()| step)
@@ -747,6 +1049,12 @@ pub struct Suspension {
     pub cause: SuspensionCause,
     /// When it began, on the clock that was in doubt.
     pub since: UtcMillis,
+    /// What the clock showed before it moved, or would show without that; absent when the Core saw no such time.
+    pub before: Option<UtcMillis>,
+    /// What it showed after.
+    pub after: UtcMillis,
+    /// Whether the Core ran as it moved, and the difference of the two is how far.
+    pub is_measured: bool,
     /// Names the last time the clocks came in doubt, which a later one during the same suspension
     /// changes. For [`AdminRequest::ClockAcknowledge`], and for nobody to read.
     pub last_doubt: u64,
@@ -754,12 +1062,18 @@ pub struct Suspension {
 
 impl Wire for Suspension {
     fn to_cbor(&self) -> Cbor {
-        wire::record([
+        let mut fields = vec![
             ("id", self.id.to_cbor()),
             ("cause", self.cause.to_cbor()),
             ("since", self.since.to_cbor()),
+            ("after", self.after.to_cbor()),
+            ("is_measured", self.is_measured.to_cbor()),
             ("last_doubt", self.last_doubt.to_cbor()),
-        ])
+        ];
+        if let Some(before) = self.before {
+            fields.push(("before", before.to_cbor()));
+        }
+        wire::record(fields)
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
@@ -768,6 +1082,9 @@ impl Wire for Suspension {
             id: fields.required("id")?,
             cause: fields.required("cause")?,
             since: fields.required("since")?,
+            before: fields.optional("before")?,
+            after: fields.required("after")?,
+            is_measured: fields.required("is_measured")?,
             last_doubt: fields.required("last_doubt")?,
         };
         fields.finish()?;
@@ -859,8 +1176,18 @@ impl Wire for AuditLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::{AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditHash, AuditPosition};
+    use crate::audit_sink::SINK_BATCH_MAX;
     use crate::client::sample;
     use crate::wire::{decode, encode};
+
+    fn difference() -> SinkDifference {
+        SinkDifference {
+            log: Id::new_v7(UtcMillis::UNIX_EPOCH, [6; 10]).expect("an id"),
+            sequence: 7,
+            found_at: UtcMillis::UNIX_EPOCH,
+        }
+    }
 
     fn delays() -> Vec<PendingDelay> {
         let ends_at = UtcMillis::from_millis(1_700_000_000_000).expect("in range");
@@ -902,12 +1229,50 @@ mod tests {
                 },
                 true,
             ),
+            (AdminRequest::FinishPassOver, true),
+            (AdminRequest::FinishRefused, true),
+            (AdminRequest::FinishSignedIn, true),
+            (AdminRequest::FinishWithoutSignIn, true),
             (AdminRequest::Recover, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
             (
                 AdminRequest::AuditLossAcknowledge { marks: vec![6, 7] },
+                true,
+            ),
+            (
+                AdminRequest::OpenSinkRecords {
+                    goes_on: true,
+                    records: vec![ByteString(vec![1; 500]); SINK_BATCH_MAX],
+                },
+                false,
+            ),
+            (
+                AdminRequest::AuditSinkDiffers {
+                    log: difference().log,
+                    sequence: 7,
+                },
+                true,
+            ),
+            (
+                AdminRequest::AuditSinkHolds {
+                    end: AuditReceipt {
+                        log: difference().log,
+                        position: AuditPosition {
+                            sequence: 9,
+                            hash: AuditHash([1; AUDIT_HASH_LEN]),
+                        },
+                    },
+                    first: 3,
+                    last: 8,
+                },
+                true,
+            ),
+            (
+                AdminRequest::AuditSinkAcknowledge {
+                    difference: difference(),
+                },
                 true,
             ),
         ]
@@ -933,11 +1298,43 @@ mod tests {
     }
 
     #[test]
+    fn a_request_has_no_more_records_than_it_may() {
+        let request = AdminRequest::OpenSinkRecords {
+            goes_on: false,
+            records: vec![ByteString(Vec::new()); SINK_BATCH_MAX + 1],
+        };
+        assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
+        let sequence = AUDIT_SEQUENCE_MAX + 1;
+        let difference = SinkDifference {
+            sequence,
+            ..difference()
+        };
+        for request in [
+            AdminRequest::AuditSinkDiffers {
+                log: difference.log,
+                sequence,
+            },
+            AdminRequest::AuditSinkAcknowledge { difference },
+        ] {
+            assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
+        }
+    }
+
+    #[test]
     fn every_reply_round_trips() {
+        let note = SinkNote {
+            record: Id::new_v7(UtcMillis::UNIX_EPOCH, [4; 10]).expect("an id"),
+            taken: None,
+            at: UtcMillis::UNIX_EPOCH,
+            end: None,
+        };
         let suspensions = SuspensionCause::ALL.iter().map(|cause| Suspension {
             id: 3,
             cause: *cause,
             since: UtcMillis::UNIX_EPOCH,
+            before: (*cause == SuspensionCause::ClockJump).then_some(UtcMillis::UNIX_EPOCH),
+            after: UtcMillis::UNIX_EPOCH,
+            is_measured: *cause == SuspensionCause::ClockJump,
             last_doubt: 5,
         });
         let states = suspensions.map(Some).chain([None]).map(|suspension| {
@@ -960,7 +1357,15 @@ mod tests {
         };
         let kept = [
             AdminReply::AuditCheckKept,
-            AdminReply::AuditLossState { losses: Vec::new() },
+            AdminReply::AuditLossState {
+                losses: Vec::new(),
+                not_as_sent: None,
+            },
+            AdminReply::AuditSinkHeld { waits: None },
+            AdminReply::AuditSinkHeld {
+                waits: Some(difference()),
+            },
+            AdminReply::AuditSinkAcknowledged,
             AdminReply::AuditLossState {
                 losses: vec![
                     loss,
@@ -970,12 +1375,23 @@ mod tests {
                         ..loss
                     },
                 ],
+                not_as_sent: Some(difference()),
             },
             AdminReply::AuditLossAcknowledged {
                 is_lost_again: false,
             },
             AdminReply::AuditLossAcknowledged {
                 is_lost_again: true,
+            },
+            AdminReply::SinkRecordsOpened {
+                opened: Vec::new(),
+                last_taken: None,
+                now: UtcMillis::UNIX_EPOCH,
+            },
+            AdminReply::SinkRecordsOpened {
+                opened: vec![OpenedSinkRecord { number: 3, note }],
+                last_taken: Some(note.record),
+                now: UtcMillis::UNIX_EPOCH,
             },
         ];
         let page = SetupPage {
@@ -1008,8 +1424,10 @@ mod tests {
         let open = [
             None,
             Some(OpenStep::RecoveryCode),
+            Some(OpenStep::SignIn),
             Some(OpenStep::Destination),
             Some(OpenStep::BackupSecret),
+            Some(OpenStep::DestinationAgain),
         ];
         let administrators = open.into_iter().map(|open| AdministratorStatus {
             made_at: UtcMillis::UNIX_EPOCH,
@@ -1024,12 +1442,21 @@ mod tests {
                 .to_vec(),
             recovered_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             replacing_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            destination_again_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_passed_over_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_refused_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_refusal_seen_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            sign_in_due_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            sign_in_passed_over_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            is_signed_in: open.is_some(),
             token: open.map(|step| AdminTokenStatus {
                 made_at: UtcMillis::UNIX_EPOCH,
                 state: match step {
                     OpenStep::RecoveryCode => AdminTokenState::Waiting,
                     OpenStep::Destination => AdminTokenState::InUse,
-                    OpenStep::BackupSecret => AdminTokenState::Over,
+                    OpenStep::SignIn | OpenStep::BackupSecret | OpenStep::DestinationAgain => {
+                        AdminTokenState::Over
+                    }
                 },
             }),
         });
@@ -1054,6 +1481,11 @@ mod tests {
                 AdminReply::FinishBegun,
                 AdminReply::AdminCode(sample::shown_secret()),
                 AdminReply::AdminCodeKept,
+                AdminReply::CheckPassedOver,
+                AdminReply::CheckClosed,
+                AdminReply::SignInPassedOver,
+                AdminReply::SignedIn(true),
+                AdminReply::SignedIn(false),
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

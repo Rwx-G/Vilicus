@@ -35,6 +35,7 @@ So that I can see after the fact what was done on my behalf and on the household
 **Given** a running instance
 **When** the member opens the audit view
 **Then** the current head hash is shown for information only
+**And** this is AC5 of Story 11.6 too: the view also says whether there is a remote audit sink, and since when it takes nothing if it does not, but not where it is
 
 **Dependencies:**
 - Story 6.2 (Core audit append path)

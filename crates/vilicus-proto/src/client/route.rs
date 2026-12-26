@@ -7,12 +7,13 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, ClientJson, DestinationNext, DestinationToName, DestinationToRemove,
-    DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
-    NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName,
+    ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
+    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
+    NewAdministrator, NewName, NewPasskey, PasskeyCheck, PushDestination, ReachedName,
     RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    to_json,
+    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -690,6 +691,24 @@ client_routes! {
         answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
     }
 
+    /// Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it.
+    checkChallenge {
+        method: Post,
+        path: "check/challenge",
+        reads: GatewayRequest::CheckChallenge,
+        answer: CheckChallenge(LoginChallenge),
+    }
+
+    /// Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+    /// same whether the command runs or not.
+    checkPasskey {
+        method: Post,
+        path: "check",
+        changes: PasskeyCheck => GatewayRequest::CheckPasskey,
+        sample: crate::client::sample::passkey_check(),
+        answer: PasskeyChecked(CheckNumber),
+    }
+
     /// Who is logged in. It does not make the session last longer.
     session {
         method: Get,
@@ -746,6 +765,16 @@ client_routes! {
         scope: in_session,
         changes: PushDestination => SessionRequest::TestDestination,
         sample: crate::client::sample::push_destination(),
+        answer: DestinationTaken(DestinationNext),
+    }
+
+    /// Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+    /// still theirs. Nothing is confirmed first, since nothing would change.
+    testDestinationAgain {
+        method: Post,
+        path: "admin/destination/again",
+        scope: in_session,
+        reads: SessionRequest::TestDestinationAgain,
         answer: DestinationTaken(DestinationNext),
     }
 
@@ -836,6 +865,55 @@ client_routes! {
         scope: in_session,
         changes: DestinationToRemove => SessionRequest::RemoveDestination,
         sample: crate::client::sample::destination_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The remote audit sink, for the instance admin.
+    auditSink {
+        method: Get,
+        path: "audit-sink",
+        scope: in_session,
+        reads: SessionRequest::AuditSink,
+        answer: AuditSink(SinkStatus),
+    }
+
+    /// Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+    /// admin confirmed it.
+    setAuditSink {
+        method: Post,
+        path: "audit-sink/set",
+        scope: in_session,
+        changes: SinkToSet => SessionRequest::SetAuditSink,
+        sample: crate::client::sample::sink_to_set(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it.
+    removeAuditSink {
+        method: Post,
+        path: "audit-sink/remove",
+        scope: in_session,
+        changes: SinkToRemove => SessionRequest::RemoveAuditSink,
+        sample: crate::client::sample::sink_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Whether the server trusts its clock, or an adult has to look at it.
+    clock {
+        method: Get,
+        path: "clock",
+        scope: in_session,
+        reads: SessionRequest::Clock,
+        answer: Clock(ClockStatus),
+    }
+
+    /// Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it.
+    acknowledgeClock {
+        method: Post,
+        path: "clock/acknowledge",
+        scope: in_session,
+        changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
+        sample: crate::client::sample::clock_to_acknowledge(),
         answer: ToConfirm(StepUpPrompt),
     }
 
@@ -1115,7 +1193,14 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
+        const OF_ANYBODY: [&str; 6] = [
+            "instance",
+            "loginChallenge",
+            "deviceNonce",
+            "login",
+            "checkChallenge",
+            "checkPasskey",
+        ];
         // For anybody too, under a name that is not that of the instance yet.
         const AT_CHOSEN_NAME: [&str; 1] = ["setupMark"];
         const IN_SETUP: [&str; 6] = [

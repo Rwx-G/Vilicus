@@ -34,7 +34,7 @@
 //! the administrator is, the end of the bootstrap and the audit entry are in its transaction (D185, D190): without a
 //! paired device a passkey opens no session. The other two calls store nothing before that.
 //!
-//! What the instance needs after that is in [`finishing`].
+//! What the instance needs after that is in [`finishing`], and how the passkey is checked without a login in `checking`.
 //!
 //! # What the audit log has
 //!
@@ -89,6 +89,7 @@ use crate::push::destinations::Destinations;
 use finishing::Finishing;
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
+mod checking;
 mod devices;
 pub(crate) mod finishing;
 pub(crate) mod recovery;
@@ -235,6 +236,8 @@ enum Counted {
     Recoveries,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
+    /// The checks of the administrator's passkey, for the same reason. They take no room from the logins.
+    Checks,
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
     /// Everything else a member tries.
@@ -309,6 +312,8 @@ struct State {
     requests: Requests,
     tickets: Tickets,
     streams: Streams,
+    /// The [news](CoreDb::clock_news) of the clock that the streams were told of.
+    clock_news: u64,
     registering: VecDeque<Begun>,
     finishing: Finishing,
     redemption: Redemption,
@@ -528,6 +533,7 @@ impl Access {
                 requests: Requests::default(),
                 tickets: Tickets::default(),
                 streams: Streams::default(),
+                clock_news: 0,
                 registering: VecDeque::new(),
                 finishing: Finishing::default(),
                 redemption: Redemption::default(),
@@ -815,6 +821,7 @@ impl Access {
         let now = self.now();
         let of = match (how, failed.member) {
             (Authentication::Login, _) => Counted::Logins,
+            (Authentication::PasskeyCheck, _) => Counted::Checks,
             (Authentication::AdminRecovery, _) => Counted::Recoveries,
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),
@@ -1273,7 +1280,8 @@ impl Access {
             }
             _ => None,
         };
-        let row = PasskeyRow {
+        let credential = passkey.credential_id.clone();
+        let row = move |registered_at| PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,
             credential_id: passkey.credential_id,
@@ -1281,11 +1289,10 @@ impl Access {
             sign_count: passkey.sign_count,
             backup_eligible: passkey.backup_eligible,
             backed_up: passkey.backed_up,
-            registered_at: at,
+            registered_at,
             signed_in_at: None,
         };
         let mut known = self.known().await.map_err(Failed::new)?;
-        let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
         let of_setup = first.clone();
@@ -1304,11 +1311,13 @@ impl Access {
                         return Ok(Err(ApiError::SetupSessionEnded));
                     }
                     Some((By::Recovery(session), with)) => {
+                        let row = row(tables.moment(at)?);
                         return access.recovered(tables, *session, &row, with, at);
                     }
                     None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
                     _ => {}
                 }
+                let row = row(tables.moment(at)?);
                 // One handle for one member: two first registrations at once drew two.
                 let is_apart = |held: &PasskeyRow| {
                     (held.member == row.member) != (held.user_handle == row.user_handle)

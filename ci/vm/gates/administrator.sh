@@ -9,6 +9,7 @@ gateway=vilicus-gateway.service
 net=vilicus-gate
 name=home.example.org
 push=push.example.org
+sink=sink.example.org
 work=$(mktemp -d)
 cleanup() {
   reset_units
@@ -33,6 +34,7 @@ certificate() {
 }
 certificate $name
 certificate $push
+certificate $sink
 sudo install -m 0644 "$work/authority.crt" /usr/local/share/ca-certificates/vilicus-gate.crt
 sudo update-ca-certificates >/dev/null
 
@@ -45,7 +47,7 @@ sudo ip link set vgate0 up
 sudo ip netns exec $net ip link set lo up
 sudo ip netns exec $net ip addr add $server/24 dev vgate1
 sudo ip netns exec $net ip link set vgate1 up
-echo "{\"$push\": [\"$server\"]}" >"$work/zone.json"
+echo "{\"$push\": [\"$server\"], \"$sink\": [\"$server\"]}" >"$work/zone.json"
 echo "nameserver $server" >"$work/resolv.conf"
 sudo install -m 0644 "$work/resolv.conf" "$opt/resolv.conf"
 sudo systemd-run --quiet --unit=vilicus-gate-network ip netns exec $net "$opt/python3" "$opt/administrator_browser.py" \
@@ -123,14 +125,14 @@ root_runs "without a terminal" 1 bootstrap finish
 shows "no terminal"
 
 # --- AC5 and AC11: at a terminal of root, with a Gateway that was started again
-number="python3 $here/administrator_browser.py $work/browser $setup $authority number"
+browser_of="python3 $here/administrator_browser.py $work/browser $setup $authority"
 group="python3 $here/administrator_browser.py group"
 finish="-- /usr/bin/vilicus bootstrap finish"
 before=$(main_pid $gateway)
 since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" \
-  answer "/usr/bin/vilicus bootstrap finish </dev/null >$work/second 2>&1; true" answer "$number" \
+  answer "/usr/bin/vilicus bootstrap finish </dev/null >$work/second 2>&1; true" answer "$browser_of check" \
   expect "admin recovery code" expect "Press Enter" send '\x03' $finish) || failed "finish, cut short: $shown"
 echo "$shown" | grep -vE '([0-9A-Z]{5}-)+[0-9A-Z]{5}'
 left=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
@@ -141,21 +143,48 @@ shown=$(cat "$work/second")
 shows "the setup is being finished, or the administrator brought back, at another terminal"
 root_runs "vilicus status, after the command was cut short" 0 status
 shows "sudo vilicus bootstrap finish"
-# Root finishes at the terminal: the code that is good from then on is in `kept`.
+# Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
+# signs in at the end; or, with `unchecked`, root has the check passed over and types the number of a session; or, with
+# `cut`, the command ends before that sign-in.
 finishes() {
-  shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" answer "$number" \
+  local check=(answer "$browser_of check") ends='exited 0'
+  local last=(expect "One thing is left" expect "Press Enter once" answer "$browser_of enter" expect "good from now on")
+  if [ "${1:-}" = unchecked ]; then
+    check=(send '\n' expect "in whatever words? Type yes or no: " send 'no\n' expect "IS ALSO WHAT YOU SEE" expect "NO PAGE OF VILICUS" \
+      expect "type: nobody checked" expect ": " send 'nobody checked that this passkey is mine\n' \
+      expect "The number, or Enter" answer "$browser_of number")
+    last=(expect "good from now on")
+  elif [ "${1:-}" = cut ]; then
+    last=(expect "One thing is left" expect "Press Enter once" send '\x03') ends='(killed|exited [1-9])'
+  fi
+  shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" "${check[@]}" \
     expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
-    expect "Read group" answer "$group" expect "good from now on" $finish) || failed "finish: $shown"
-  echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
+    expect "Read group" answer "$group" "${last[@]}" $finish) || failed "finish: $shown"
+  echo "$shown" | grep -qE "^-- $ends.*, echo on$" || failed "finish: it did not end as it should"
   kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
 }
-finishes
+finishes cut
 test "$kept" != "$left" || failed "the code of the command that was cut short came again"
 echo "ok: the admin recovery code was made, and it is another one"
 for one in "$left" "$kept"; do
   is "the code is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done
+
+# --- D196: the sign-in at the end is awaited, whatever happens meanwhile, and the command run again asks for it alone
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "DID NOT SIGN IN YET"
+root_runs "vilicus status" 0 status
+shows "sudo vilicus bootstrap finish"
+gets "the administrator signs in" 200 '"kind":"signed_in"' sign-in
+gets "and can do nothing before the server saw it" 404 not_found signed GET /api/v1/private-destinations
+shown=$(sudo python3 "$here/pty_driver.py" expect "Press Enter once" send 'no\n' \
+  expect "SOMEBODY IS SIGNED IN AS THE ADMINISTRATOR" $finish) || failed "a sign-in that is not the operator's: $shown"
+echo "ok: a sign-in that is not the operator's leads to the recovery alone"
+shown=$(sudo python3 "$here/pty_driver.py" expect "One thing is left" expect "Press Enter once" send '\n' \
+  expect "can go on, in the browser" $finish) || failed "the last step: $shown"
+echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "the last step: it did not end well"
+echo "ok: the command run again asked for the sign-in alone"
 root_runs "it is made once" 1 bootstrap finish
 
 # --- AC3 and AC7: the notifications, by the shipped Core and the shipped egress proxy
@@ -168,7 +197,11 @@ gets "it is to be named" 200 request_id signed POST /api/v1/private-destinations
 gets "it is named" 200 done confirm "${came#* }"
 gets "a test goes there" 200 typed signed POST /api/v1/admin/destination "$destination"
 wait_for "the notification" said vilicus-gate-network '^pushed /vilicus-gate-7f3k9q2m5x8c1v4b6n0z '
-reference=$(journal_of vilicus-gate-network | sed -n 's/^pushed .*(\([0-9A-Z]*\))$/\1/p' | tail -1)
+# Of a test. An alert about security has a reference too, and says that it is one.
+references() { journal_of vilicus-gate-network | sed -n 's/^pushed .* demande ton attention\. (\([0-9A-Z]*\))$/\1/p'; }
+last_reference() { references | tail -1; }
+has_tests() { test "$(references | wc -l)" = "$1"; }
+reference=$(last_reference)
 gets "another reference confirms nothing" 400 push.reference signed POST /api/v1/admin/destination/confirm '{"reference":"22222222"}'
 gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
 
@@ -194,7 +227,10 @@ root_runs "root alone makes none" 1 bootstrap finish
 gets "they confirm it" 200 done confirm "${came#* }"
 root_runs "vilicus status" 0 status
 shows "THE ADMIN RECOVERY CODE IS TO BE REPLACED"
-finishes
+gets "a passkey that is checked while nothing asks for it gives no number" 409 check.not_awaited check
+finishes unchecked
+root_runs "vilicus status, after the check was passed over" 0 status
+shows "NOBODY CHECKED THAT THE PASSKEY OF THE ADMINISTRATOR IS THEIRS"
 test "$kept" != "$former" || failed "the same code came again"
 echo "ok: another admin recovery code was made"
 
@@ -226,11 +262,20 @@ gets "the new one signs in" 200 '"kind":"server"' sign-in
 gets "and can do nothing before root checked it" 404 not_found signed GET /api/v1/private-destinations
 root_runs "vilicus status" 0 status
 shows "sudo vilicus bootstrap finish"
-number="python3 $here/administrator_browser.py $others number"
+browser_of="python3 $here/administrator_browser.py $others"
 spent=$kept
 finishes
-gets "the administrator is back" 200 '"kind":"first_member"' signed GET /api/v1/session
+gets "the administrator is back" 200 '"kind":"destination_again"' signed GET /api/v1/session
 gets "with what is theirs" 200 "$push" signed GET /api/v1/private-destinations
+root_runs "vilicus status" 0 status
+shows "DID NOT CONFIRM YET WHERE THEY ARE ALERTED"
+is "their passkey was checked this time" "$(echo "$shown" | grep -c "NOBODY CHECKED" || true)" 0
+gets "a test goes where they are alerted" 200 typed signed POST /api/v1/admin/destination/again
+wait_for "the second test" has_tests 2
+reference=$(last_reference)
+gets "it still reaches them" 200 '"kind":"first_member"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
+root_runs "vilicus status" 0 status
+shows "This instance is set up."
 printf '%s\n' "$former" "$spent" "$kept" "$token" >"$work/secrets"
 # Which programs wrote one of them. sudo writes the arguments it is given, and the search above gave it a code.
 who=$(sudo journalctl --no-pager -o short --since "$since" | grep -F -f "$work/secrets" | awk '{ sub(/\[.*/, "", $5); print $5 }' | sort -u | grep -vx sudo || true)
@@ -243,3 +288,46 @@ sudo systemctl restart vilicus.target
 wait_for "the name answers" answers
 gets "the administrator signs in after a restart" 200 '"kind":"first_member"' sign-in
 unit_holds $gateway
+
+# --- Story 11.6: a sink at home, with the receiver of the package behind a web server. The administrator names and sets it
+records=$work/records.txt
+secret_path=/gate-4k8s1w6t0r9z3h5d
+echo "$secret_path" >"$work/path.txt"
+sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /usr/share/doc/vilicus/examples/audit-sink.py \
+  "$records" 8080 "$work/path.txt"
+sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
+  front "$work/$sink.chain" "$work/$sink.key" 8443 8080
+wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+since=$(date '+%Y-%m-%d %H:%M:%S')
+kept() { sudo cat "$records" 2>/dev/null | wc -l; }
+has_more_than() { test "$(kept)" -gt "$1"; }
+gets "there is no sink yet" 200 '{}' signed GET /api/v1/audit-sink
+gets "the server of the sink is to be named" 200 request_id signed POST /api/v1/private-destinations/name \
+  "{\"host\":\"$sink\",\"port\":8443,\"range\":\"10.213.0.0/24\"}"
+gets "it is named" 200 done confirm "${came#* }"
+gets "the sink is to be set" 200 request_id signed POST /api/v1/audit-sink/set "{\"url\":\"https://$sink:8443$secret_path\"}"
+gets "it is set" 200 done confirm "${came#* }"
+wait_for "a record arrives" has_more_than 0
+took() { does signed GET /api/v1/audit-sink && echo "$came" | grep -q '"taken_at"'; }
+wait_for "the page says so" took
+
+# The stop of the whole of Vilicus sends the last record, and the next start another one.
+before=$(kept)
+sudo systemctl stop vilicus.target
+is "the stop left one more record" "$(kept)" $((before + 1))
+sudo systemctl start vilicus.target
+wait_for "the start sends one" has_more_than $((before + 1))
+wait_for "the name answers" answers
+
+# Root compares a copy of the file.
+compares() {
+  sudo cp "$records" "$work/copy.txt"
+  "$@"
+  at_a_terminal "vilicus audit compare-sink, $what" "$status" expect "on this host" send "$work/copy.txt\n" expect "$text" \
+    -- /usr/bin/vilicus audit compare-sink
+}
+what="over the whole file" status=0 text="every place that the sink was sent" compares true
+# The first: that of the stop is named by none after it.
+what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
+is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
+root_runs "the audit log is whole" 0 audit verify

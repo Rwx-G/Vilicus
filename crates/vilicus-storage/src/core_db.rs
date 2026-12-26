@@ -5,8 +5,8 @@
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
 //! acknowledged, the id of the log that has the others, what the last check of its chain found, which
 //! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
-//! it, whether its bootstrap ended, who administers it, the passkeys and the device keys of its members, and where the
-//! notifications of each recipient are pushed.
+//! it, whether its bootstrap ended, who administers it, its members by the name they chose, their passkeys and device
+//! keys, the account that is being stored, and where the notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -69,6 +69,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// administrator (D185), as without the row of who that is it would be nobody (D190). An older device key may be one that
 /// was removed since (D184). An older destination would have the alerts pushed where nobody reads them any more (D188).
 /// With an older private destination the Core would reach a host of the household that was taken back since (D189).
+/// An older intent of an enrolment would be finished again, with the passkey and the device it was made with (D193).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -87,6 +88,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("setup_choice", "SELECT * FROM setup_choice"),
     ("bootstrap", "SELECT * FROM bootstrap"),
     ("administrator", "SELECT * FROM administrator"),
+    ("members", "SELECT * FROM members"),
+    ("enrolment_intent", "SELECT * FROM enrolment_intent"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
@@ -233,6 +236,32 @@ const SCHEMA: &str = "
         destination_at INTEGER,
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL))
+    ) STRICT;
+    CREATE TABLE members (
+        seq INTEGER PRIMARY KEY,
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        enrolled_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE enrolment_intent (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        name TEXT NOT NULL,
+        language TEXT NOT NULL,
+        enrolled_at INTEGER NOT NULL,
+        user_handle BLOB NOT NULL CHECK (length(user_handle) = 32),
+        credential_id BLOB NOT NULL,
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL CHECK (sign_count BETWEEN 0 AND 4294967295),
+        backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
+        backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
+        device BLOB NOT NULL CHECK (length(device) = 16),
+        device_key BLOB NOT NULL CHECK (length(device_key) = 65),
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        topic TEXT NOT NULL,
+        token TEXT
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -573,6 +602,86 @@ pub struct DeviceRow {
     pub public_key: [u8; 65],
     /// When it was paired, on the wall clock.
     pub registered_at: UtcMillis,
+}
+
+/// A member of the household (Story 9.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberRow {
+    /// Their id, which no other row has.
+    pub id: Id,
+    /// The name the others know them by.
+    pub name: String,
+    /// The language they chose.
+    pub language: Language,
+    /// When they were enrolled, on the wall clock.
+    pub enrolled_at: UtcMillis,
+}
+
+/// A whole account that is to be stored once `wrappers.db` has its keys (D193). It holds nothing that opens a key.
+///
+/// Its rows are of one member and of one moment, so only what tells them apart is stored:
+/// [`EnrolmentIntentRow::new`] makes the others the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrolmentIntentRow {
+    member: MemberRow,
+    passkey: PasskeyRow,
+    device: DeviceRow,
+    destination: PushDestinationRow,
+}
+
+impl EnrolmentIntentRow {
+    /// The account of `member`, with their first passkey, the device they are paired with, and where their
+    /// notifications go. Whose these are, since when and in which language is taken from `member`.
+    pub fn new(
+        member: MemberRow,
+        passkey: PasskeyRow,
+        device: DeviceRow,
+        destination: PushDestinationRow,
+    ) -> Self {
+        let (id, at, language) = (member.id, member.enrolled_at, member.language);
+        Self {
+            member,
+            passkey: PasskeyRow {
+                member: id,
+                registered_at: at,
+                signed_in_at: None,
+                ..passkey
+            },
+            device: DeviceRow {
+                member: id,
+                registered_at: at,
+                ..device
+            },
+            destination: PushDestinationRow {
+                recipient: AlertRecipient::Member(id),
+                is_second: false,
+                language,
+                confirmed_at: at,
+                failing_since: None,
+                ..destination
+            },
+        }
+    }
+
+    /// The member.
+    pub fn member(&self) -> &MemberRow {
+        &self.member
+    }
+
+    /// Their passkey.
+    pub fn passkey(&self) -> &PasskeyRow {
+        &self.passkey
+    }
+
+    /// Their device.
+    pub fn device(&self) -> &DeviceRow {
+        &self.device
+    }
+
+    /// Where their notifications go.
+    pub fn destination(&self) -> &PushDestinationRow {
+        &self.destination
+    }
 }
 
 /// What the operator chose for the instance in its setup (Story 8.3).
@@ -1125,6 +1234,68 @@ fn device_of(row: &Row<'_>) -> Result<DeviceRow> {
     })
 }
 
+/// The member in the first columns of a row of `table`: id, name, language and when they were enrolled.
+fn household_member_of(row: &Row<'_>, table: &'static str) -> Result<MemberRow> {
+    let column = |column| malformed(table, column);
+    Ok(MemberRow {
+        id: id_of(row.get(0)?, || column("id"))?,
+        name: row.get(1)?,
+        language: member_of(
+            Language::ALL,
+            Language::as_str,
+            &row.get::<_, String>(2)?,
+            column("language"),
+        )?,
+        enrolled_at: instant(row.get(3)?, column("enrolled_at"))?,
+    })
+}
+
+fn enrolment_intent_of(row: &Row<'_>) -> Result<EnrolmentIntentRow> {
+    let column = |column| malformed("enrolment_intent", column);
+    let member = household_member_of(row, "enrolment_intent")?;
+    let (id, at, language) = (member.id, member.enrolled_at, member.language);
+    let passkey = PasskeyRow {
+        member: id,
+        user_handle: row
+            .get::<_, Vec<u8>>(4)?
+            .try_into()
+            .map_err(|_| column("user_handle"))?,
+        credential_id: row.get(5)?,
+        public_key: row.get(6)?,
+        sign_count: row.get(7)?,
+        backup_eligible: row.get(8)?,
+        backed_up: row.get(9)?,
+        registered_at: at,
+        signed_in_at: None,
+    };
+    let device = DeviceRow {
+        id: id_of(row.get(10)?, || column("device"))?,
+        member: id,
+        public_key: row
+            .get::<_, Vec<u8>>(11)?
+            .try_into()
+            .map_err(|_| column("device_key"))?,
+        registered_at: at,
+    };
+    let destination = PushDestinationRow {
+        recipient: AlertRecipient::Member(id),
+        is_second: false,
+        host: row.get(12)?,
+        port: row.get(13)?,
+        topic: row.get(14)?,
+        token: row.get::<_, Option<String>>(15)?.map(WipedText::new),
+        language,
+        confirmed_at: at,
+        failing_since: None,
+    };
+    Ok(EnrolmentIntentRow::new(
+        member,
+        passkey,
+        device,
+        destination,
+    ))
+}
+
 fn setup_choice_of(row: &Row<'_>) -> Result<SetupChoiceRow> {
     let column = |column| malformed("setup_choice", column);
     let confirmed_at: Option<i64> = row.get(2)?;
@@ -1403,6 +1574,85 @@ impl CoreTables<'_> {
             ],
         )?;
         Ok(true)
+    }
+
+    /// Every member of the household, in the order they were enrolled.
+    pub fn members(&self) -> Result<Vec<MemberRow>> {
+        self.rows(
+            "SELECT id, name, language, enrolled_at FROM members ORDER BY seq",
+            [],
+            |row| household_member_of(row, "members"),
+        )
+    }
+
+    /// Stores a member; false when one has that id.
+    pub fn insert_member(&self, member: &MemberRow) -> Result<bool> {
+        if self.members()?.iter().any(|row| row.id == member.id) {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO members (id, name, language, enrolled_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                member.id.to_bytes(),
+                member.name,
+                member.language.as_str(),
+                member.enrolled_at.as_millis(),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// The account that is to be stored once `wrappers.db` has its keys, if one is.
+    pub fn enrolment_intent(&self) -> Result<Option<EnrolmentIntentRow>> {
+        let rows = self.rows(
+            "SELECT id, name, language, enrolled_at, user_handle, credential_id, public_key, sign_count, \
+             backup_eligible, backed_up, device, device_key, host, port, topic, token FROM enrolment_intent",
+            [],
+            enrolment_intent_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores the account that is to be stored; false when there is one already.
+    pub fn insert_enrolment_intent(&self, intent: &EnrolmentIntentRow) -> Result<bool> {
+        if self.enrolment_intent()?.is_some() {
+            return Ok(false);
+        }
+        let EnrolmentIntentRow {
+            member,
+            passkey,
+            device,
+            destination,
+        } = intent;
+        self.change_one(
+            "INSERT INTO enrolment_intent (one, id, name, language, enrolled_at, user_handle, credential_id, \
+             public_key, sign_count, backup_eligible, backed_up, device, device_key, host, port, topic, token) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            rusqlite::params![
+                member.id.to_bytes(),
+                member.name,
+                member.language.as_str(),
+                member.enrolled_at.as_millis(),
+                passkey.user_handle,
+                passkey.credential_id,
+                passkey.public_key,
+                passkey.sign_count,
+                passkey.backup_eligible,
+                passkey.backed_up,
+                device.id.to_bytes(),
+                device.public_key,
+                destination.host,
+                destination.port,
+                destination.topic,
+                destination.token.as_deref(),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Forgets the account that was to be stored; fails when there is none.
+    pub fn remove_enrolment_intent(&self) -> Result<()> {
+        self.change_one("DELETE FROM enrolment_intent WHERE one = 1", [])
     }
 
     /// Stores what an assertion says of the passkey of that credential id; fails when none has it.
@@ -2026,6 +2276,14 @@ impl CoreTables<'_> {
             rusqlite::params![member.to_bytes(), version],
         )
         .map(drop)
+    }
+
+    /// Forgets the household key version of `member`, who was never given that key; fails when none is stored.
+    pub fn remove_household_key_version(&self, member: Id) -> Result<()> {
+        self.change_one(
+            "DELETE FROM household_key_versions WHERE member = ?1",
+            [member.to_bytes()],
+        )
     }
 
     /// Stores that `member` confirmed the household key version `version`, unless a later one is

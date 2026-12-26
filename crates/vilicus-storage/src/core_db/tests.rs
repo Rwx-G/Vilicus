@@ -646,6 +646,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_setup_choice(&instance_name("two.example.org"), CertificateSource::Files)?;
         tables.end_bootstrap(at(9))?;
         assert!(tables.insert_administrator(&administrator(1))?);
+        assert!(tables.insert_member(&member(1))?);
+        assert!(tables.insert_enrolment_intent(&enrolment_intent(2))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         tables.set_push_destination(&push_destination(2))?;
@@ -908,6 +910,105 @@ fn the_instance_has_one_administrator() {
     let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     let kept = within(&mut store, |tables| tables.administrator());
     assert_eq!(kept, Some(expected));
+}
+
+fn member(number: u8) -> MemberRow {
+    MemberRow {
+        id: subject(number),
+        name: format!("Member {number}"),
+        language: Language::French,
+        enrolled_at: at(i64::from(number)),
+    }
+}
+
+/// An account whose passkey, device and destination say another member, another moment and another language.
+fn enrolment_intent(number: u8) -> EnrolmentIntentRow {
+    EnrolmentIntentRow::new(
+        member(number),
+        passkey(number + 1),
+        device(number + 1),
+        PushDestinationRow {
+            language: Language::English,
+            ..push_destination(number + 1)
+        },
+    )
+}
+
+/// Story 9.1: a member is kept as they were stored, under an id that no other has.
+#[test]
+fn the_members_are_kept() {
+    let (dir, mut store) = created("core-members");
+    within(&mut store, |tables| {
+        assert_eq!(tables.members()?, []);
+        assert!(tables.insert_member(&member(1))?);
+        assert!(tables.insert_member(&member(2))?);
+        let same_id = MemberRow {
+            id: member(1).id,
+            ..member(3)
+        };
+        assert!(!tables.insert_member(&same_id)?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let kept = within(&mut store, |tables| tables.members());
+    assert_eq!(kept, [member(1), member(2)]);
+}
+
+/// Story 9.1: one account waits to be stored at a time, everything of it is of its member, and it is read back as it
+/// was stored.
+#[test]
+fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {
+    let (dir, mut store) = created("core-intent");
+    let intent = enrolment_intent(1);
+    let destination = intent.destination();
+    assert_eq!(intent.passkey().member, subject(1));
+    assert_eq!(intent.device().member, subject(1));
+    assert_eq!(
+        destination.recipient,
+        AlertRecipient::Member(intent.member().id)
+    );
+    assert_eq!(destination.language, intent.member().language);
+    let times = [
+        intent.passkey().registered_at,
+        intent.device().registered_at,
+        destination.confirmed_at,
+    ];
+    assert_eq!(times, [at(1); 3]);
+    within(&mut store, |tables| {
+        assert_eq!(tables.enrolment_intent()?, None);
+        assert!(tables.insert_enrolment_intent(&intent)?);
+        assert!(!tables.insert_enrolment_intent(&enrolment_intent(4))?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let kept = within(&mut store, |tables| tables.enrolment_intent());
+    assert_eq!(kept, Some(intent));
+    within(&mut store, |tables| {
+        tables.remove_enrolment_intent()?;
+        assert_eq!(tables.enrolment_intent()?, None);
+        Ok(())
+    });
+    let twice: Result<()> = store.transaction(|tables| tables.remove_enrolment_intent());
+    assert!(matches!(twice, Err(Error::CoreDbMixed)), "{twice:?}");
+}
+
+/// Story 9.1: the version of a member who never had the household key is forgotten, and no other.
+#[test]
+fn the_household_key_version_of_one_member_is_forgotten() {
+    let (_dir, mut store) = created("core-version-forgotten");
+    within(&mut store, |tables| {
+        tables.replace_household_key_version(subject(1), 1)?;
+        tables.replace_household_key_version(subject(2), 1)?;
+        tables.remove_household_key_version(subject(1))?;
+        assert_eq!(tables.household_key_version(subject(1))?, None);
+        assert_eq!(tables.household_key_version(subject(2))?, Some(1));
+        Ok(())
+    });
+    let none: Result<()> =
+        store.transaction(|tables| tables.remove_household_key_version(subject(1)));
+    assert!(matches!(none, Err(Error::CoreDbMixed)), "{none:?}");
 }
 
 /// Story 7.6: the one name of the instance is kept, and another takes its place.

@@ -612,6 +612,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_check(&audit_check(1))?;
         tables.set_audit_watch(&audit_watch(1))?;
         tables.set_audit_difference(&audit_difference(1))?;
+        tables.set_counter_finding("one", at(1))?;
         tables.set_audit_loss(&audit_loss(1))?;
         tables.set_instance_name(&instance_name("one.example.org"))?;
         assert!(tables.insert_passkey(&passkey(1))?);
@@ -645,6 +646,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_check(&audit_check(2))?;
         tables.set_audit_watch(&audit_watch(2))?;
         tables.set_audit_difference(&audit_difference(2))?;
+        tables.set_counter_finding("one", at(2))?;
         tables.set_audit_loss(&audit_loss(2))?;
         tables.set_instance_name(&instance_name("two.example.org"))?;
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
@@ -866,6 +868,18 @@ fn a_difference_with_the_audit_sink_is_kept_beside_the_check() {
     }
     within(&mut store, |tables| tables.remove_audit_difference());
     assert_eq!(within(&mut store, |tables| tables.audit_difference()), None);
+}
+
+#[test]
+fn each_counter_finding_is_kept_with_its_last_time() {
+    let (_dir, mut store) = created("core-counter-findings");
+    within(&mut store, |tables| {
+        tables.set_counter_finding("two", at(1))?;
+        tables.set_counter_finding("one", at(2))?;
+        tables.set_counter_finding("two", at(3))
+    });
+    let kept = within(&mut store, |tables| tables.counter_findings());
+    assert_eq!(kept, [("one".to_owned(), at(2)), ("two".to_owned(), at(3))]);
 }
 
 fn audit_difference(sequence: u64) -> AuditDifferenceRow {

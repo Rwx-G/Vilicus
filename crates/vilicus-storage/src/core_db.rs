@@ -87,6 +87,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_check", "SELECT * FROM audit_check"),
     ("audit_watch", "SELECT * FROM audit_watch"),
     ("audit_difference", "SELECT * FROM audit_difference"),
+    ("counter_findings", "SELECT * FROM counter_findings"),
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
     ("setup_choice", "SELECT * FROM setup_choice"),
@@ -168,6 +169,10 @@ const SCHEMA: &str = "
         confirmed INTEGER CHECK (confirmed >= 0),
         intended INTEGER CHECK (intended >= 0)
     ) STRICT;
+    CREATE TABLE counter_findings (
+        finding TEXT PRIMARY KEY NOT NULL,
+        found_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE rows_mac (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         mac BLOB NOT NULL
@@ -2310,6 +2315,27 @@ impl CoreTables<'_> {
                 stored(counter.confirmed, "confirmed")?,
                 stored(counter.intended, "intended")?,
             ],
+        )
+    }
+
+    /// Notes that a comparison of the counter found `finding`, a word of the Core's, at `found_at`. The last time of each
+    /// is kept.
+    pub fn set_counter_finding(&self, finding: &str, found_at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "INSERT OR REPLACE INTO counter_findings (finding, found_at) VALUES (?1, ?2)",
+            rusqlite::params![finding, found_at.as_millis()],
+        )
+    }
+
+    /// What such comparisons found, each with the last time.
+    pub fn counter_findings(&self) -> Result<Vec<(String, UtcMillis)>> {
+        self.rows(
+            "SELECT finding, found_at FROM counter_findings ORDER BY finding",
+            [],
+            |row| {
+                let found_at = instant(row.get(1)?, malformed("counter_findings", "found_at"))?;
+                Ok((row.get(0)?, found_at))
+            },
         )
     }
 

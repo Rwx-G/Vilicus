@@ -95,9 +95,20 @@ impl<T> fmt::Display for ActionError<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refusal) => write!(formatter, "{refusal}"),
-            Self::Unaudited { error, .. } => write!(
+            Self::Unaudited {
+                outcome: Ok(_),
+                error,
+            } => write!(
                 formatter,
-                "the action ended, and its audit entry is not known to be recorded: {error}"
+                "the action was done, and is not to be asked for again. Its audit entry is not known to be recorded, \
+                 and may be all the same: {error}"
+            ),
+            Self::Unaudited {
+                outcome: Err(refusal),
+                error,
+            } => write!(
+                formatter,
+                "the action was not done: {refusal}. Its audit entry is not known to be recorded: {error}"
             ),
             Self::Unknown => formatter.write_str("nobody knows how the action ended"),
         }

@@ -1653,7 +1653,7 @@ fn an_action_asked_again_has_the_entry_of_the_first_recorded() {
 }
 
 /// AC5: an entry that is not recorded comes with the outcome of its call, which says whether a write is
-/// committed: the error itself does not claim it.
+/// committed, and so does what is said of it.
 #[test]
 fn an_unaudited_action_gives_its_outcome() {
     let unaudited = |label: &str, title: &str| {
@@ -1665,8 +1665,15 @@ fn an_unaudited_action_gives_its_outcome() {
             .runtime
             .block_on(instance.act(&writers, "add", title))
             .expect_err("not audited");
-        assert!(!error.to_string().contains("committed"), "{error}");
+        let said = error.to_string();
         let kept = instance.runtime.block_on(titles(&writers, "tasks"));
+        // Whoever reads it knows whether to ask again.
+        assert_eq!(said.contains("was not done"), kept.is_empty(), "{said}");
+        assert_eq!(
+            said.contains("not to be asked for again"),
+            !kept.is_empty(),
+            "{said}"
+        );
         match error {
             ActionError::Unaudited { outcome, error } => {
                 assert_eq!(error, Unrecorded::Refused(AuditError::NotRecorded));

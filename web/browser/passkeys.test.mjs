@@ -1081,16 +1081,41 @@ for (const browser of BROWSERS) {
       await move(1);
       await jumped(page).waitFor();
       await jumped(other).waitFor();
+      // As the buttons of the browser lead there, without a load.
+      const goTo = (path) =>
+        page.evaluate((path) => {
+          history.pushState(null, "", path);
+          dispatchEvent(new PopStateEvent("popstate"));
+        }, path);
+
+      // What the page was about to read as it was left is not read any more: each tab has two readings in the queue,
+      // behind the lock that is held here.
+      await page.evaluate(() => {
+        void navigator.locks.request("vilicus-session", () => new Promise((resolve) => (globalThis.release = resolve)));
+      });
+      await move(1);
+      const waiting = () =>
+        page.evaluate(async () => {
+          const { held, pending } = await navigator.locks.query();
+          return [...held, ...pending].filter(({ name }) => name === "vilicus-session").length;
+        });
+      await until("the readings of both tabs", async () => (await waiting()) >= 5);
+      await goTo("/check");
+      await title("check.title").waitFor();
+      asked.length = 0;
+      await page.evaluate(() => globalThis.release());
+      await noticeOf(other).getByText(textIn("en", "clock.days", { days: 2 }), { exact: false }).waitFor();
+      await until("the end of the queue", async () => (await waiting()) === 0);
+      assert.deepEqual(asked, []);
+      await move(-1);
+      await page.goto(`${ORIGIN}/`);
+      await jumped(page).waitFor();
 
       for (const [path, name, days, told] of [
         ["/admin-recovery", "recovery.title", -1, "clock.restored"],
         ["/check", "check.title", 1, "clock.cause.clock_jump.ahead"],
       ]) {
-        // As the buttons of the browser lead there, without a load.
-        await page.evaluate((path) => {
-          history.pushState(null, "", path);
-          dispatchEvent(new PopStateEvent("popstate"));
-        }, path);
+        await goTo(path);
         await title(name).waitFor();
         assert.equal(await noticeOf(page).count(), 0);
         await until("the stream of another page", () => requests.streams().every((where) => where !== page));

@@ -6249,6 +6249,8 @@ var Shell = class extends Component {
   next;
   stopListening;
   gone = new AbortController();
+  /** Ends what the page reads by itself once it is one that has nothing of the instance. */
+  elsewhere = new AbortController();
   constructor() {
     super();
     this.page = pageAt(location.pathname);
@@ -6356,7 +6358,8 @@ var Shell = class extends Component {
       return;
     }
     const { signings } = this;
-    const view = sessionView(await this.readSessionAgain());
+    const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
+    const view = sessionView(await readAgain(signal, routes.session, isSessionState));
     if (signings === this.signings && view.again === "when_seen") {
       await this.present(view);
     }
@@ -6458,6 +6461,10 @@ var Shell = class extends Component {
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
   arrive = async () => {
     this.page = pageAt(location.pathname);
+    if (!this.isOfInstance) {
+      this.elsewhere.abort();
+      this.elsewhere = new AbortController();
+    }
     this.endSilence();
     this.wake();
     await this.updateComplete;

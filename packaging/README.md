@@ -91,18 +91,19 @@ From the passkey on there is no setup code any more, and nobody can go on with t
 Nothing replaces the passkey before the admin recovery code exists, so make the code at once. `vilicus bootstrap finish`:
 
 - **starts the Gateway again,** so that one that was taken over while the passkey was made is gone;
-- **has you close every tab of Vilicus, sign in in a new one, and type the number that it shows.** Each session has another
-  number. A tab from before may be from a Gateway that was taken over, and could show you the number of somebody else.
-  Type what you see there, and nothing that a message or a person gave you;
+- **has you close every tab of Vilicus, open a new one, reload it, sign in, and type the number that it shows.** Each session
+  has another number. A tab from before may be from a Gateway that was taken over, and could show you the number of
+  somebody else, and so could a page that the browser kept, which a reload gets past. Use the button of the browser, with
+  the Shift key held if there is one. Type what you see there, and nothing that a message or a person gave you;
 - **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
   output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
 - **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
   the device you sit at. Clear it and close the window; the command does not do that for you.
 
 What it does not find: a Gateway that was taken over again after its restart, and one that left a page or a service
-worker in your browser before it, which can stay there after you closed its tabs. Either can show you a number that is
-not yours, and you would approve a passkey of somebody else. The Gateway and your browser also see the backup secret as
-it is shown. That is why the setup is done soon, in one go.
+worker in your browser before it. The new tab and the reload end some of what can be left there, and not all. Either can
+show you a number that is not yours, and you would approve a passkey of somebody else. The Gateway and your browser also
+see the backup secret as it is shown. That is why the setup is done soon, in one go.
 
 Without a terminal it does nothing, and says so. A second one that runs at the same time is refused. When it is cut short at any
 point, run it again: nothing is stored before its last question, and a code that you wrote down until then is good for nothing.
@@ -143,8 +144,9 @@ You need the paper with the admin recovery code, root at a terminal of the host,
 
 If you can, take a browser, or a profile of one, that never opened this instance. A Gateway that was taken over once can have left a
 false page in a browser it served, and a new start of the Gateway does not take that away: such a page could take the token, and then
-show you the number of somebody else. If you have a single browser, use it, and close every tab of Vilicus first. Take none that a
-member of the household uses: they would have to pair it again.
+show you the number of somebody else. If you have a single browser, use it, close every tab of Vilicus first, and reload the page
+once it is open. That ends some of what can be left there, and not all. Take none that a member of the household uses: they
+would have to pair it again.
 
 ```
 sudo vilicus admin recover

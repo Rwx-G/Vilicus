@@ -79,6 +79,7 @@ So that a lost admin passkey or a rename never locks the instance, without the c
 | `vilicus-core`, `passkeys/access/finishing` | The replacement of the code |
 | `vilicus`, `cli/admin_recover` and `cli/finish` | The command, and what `vilicus status` and `vilicus bootstrap finish` say |
 | `web/`, `admin-recovery`, `recovery`, `replace-code` | The page, and the replacement |
+| `web/`, `workers` | The client ends every service worker of its origin as it starts, and the page and both commands ask for a reload in the new tab: what the review of Story 8.4 left for R157 |
 
 ## Deviations
 

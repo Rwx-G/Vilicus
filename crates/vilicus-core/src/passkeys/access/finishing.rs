@@ -229,10 +229,12 @@ impl Access {
             return Ok(enrolling);
         }
         let (step, account) = {
-            let known = self.known().await?;
+            let known = self.settled_again().await?;
             let own = known.administrator.as_ref();
             let own = own.filter(|own| own.member == member);
-            let step = own.map(|own| (open_step(own), known.members.is_empty()));
+            // The browser forgets the key of a member once it hears that there is none.
+            let has_no_member = known.members.is_empty() && !known.is_unsettled;
+            let step = own.map(|own| (open_step(own), has_no_member));
             (step, own.is_none().then(|| self.account_of(&known, member)))
         };
         let setup = match step {

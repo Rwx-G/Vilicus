@@ -3,7 +3,7 @@
 
 use vilicus_proto::client::{
     Account, DestinationNext, EnrollmentStep, NewMember, NewPassphrase, PushDestination, ROUTES,
-    ShownSecret, sample,
+    SetupStep, ShownSecret, sample,
 };
 use vilicus_storage::{Partition, WrapperCounterRow};
 use vilicus_types::{Language, UNLOCK_WINDOW_DEFAULT};
@@ -188,6 +188,13 @@ impl Wizard {
     ) -> T {
         let core_db = self.core().core_db.get().expect("open");
         self.core().wait(core_db.passkeys(read)).expect("read")
+    }
+
+    /// What the administrator is told that the setup waits for.
+    fn setup_of(&self, admin: &SessionSecret) -> Option<SetupStep> {
+        let by = self.core().admitted(admin).expect("lasts");
+        let state = self.core().access.state_in(by.handle, by.member);
+        self.core().wait(state).expect("told").setup
     }
 
     fn members(&self) -> Vec<MemberRow> {
@@ -586,15 +593,43 @@ fn keys_that_cannot_be_read_settle_nothing() {
     let admin = wizard.made.login();
     let refused = wizard.begin(&admin, ella_by_name()).map(drop);
     assert_eq!(refused, Err(ApiError::StorageUnavailable));
+    // The page would have the browser forget the key of a member who may be there.
+    assert_eq!(wizard.setup_of(&admin), None);
     assert!(wizard.members().is_empty());
     assert!(wizard.read(|tables| Ok(tables.enrollment_intent()?.is_some())));
 
+    assert_eq!(wizard.setup_of(&admin), None);
     std::fs::write(&path, whole).expect("written");
     // It is looked at again as somebody is to be enrolled, and they are there.
     let refused = wizard.begin(&admin, ella_by_name()).map(drop);
     assert_eq!(refused, Err(ApiError::NotFound));
     wizard.login(&ella).expect("signed in");
     wizard.has_all_of(&ella);
+}
+
+/// Nobody is stored for an administrator who has a step to do again: whoever takes the instance back meanwhile would find
+/// a household that they did not found.
+#[test]
+fn nobody_is_enrolled_for_an_administrator_who_is_not_confirmed() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-confirmed");
+    let ella = wizard.nearly(2);
+    let by = wizard.core().admitted(&ella.session).expect("lasts");
+    let recipient = AlertRecipient::Member(ella.member);
+    let destinations = wizard.core().access.destinations();
+    let row = destinations.confirm_unstored(recipient, false, &wizard.made.reference());
+    let mut state = wizard.core().access.state();
+    state.enrolling.confirmed_for_tests(row.expect("confirmed"));
+    drop(state);
+    let (intent, ..) = wizard.core().access.whole(&by, noon()).expect("whole");
+
+    let other = Made::new("enroll-unconfirmed");
+    let stored = other
+        .core()
+        .wait(other.core().access.intend(intent.clone()));
+    assert_eq!(stored, Err(ApiError::NotFound));
+    let stored = wizard.core().wait(wizard.core().access.intend(intent));
+    assert_eq!(stored, Ok(Some(0)));
 }
 
 /// AC5: the administrator and the member have an account each in the same browser, and neither passkey opens the

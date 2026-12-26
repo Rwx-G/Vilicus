@@ -367,14 +367,19 @@ impl Access {
         }))
     }
 
+    /// What the file has. An account that waits to be stored is looked at again: what kept `wrappers.db` from being read
+    /// may be over.
+    pub(super) async fn settled_again(&self) -> Result<MappedMutexGuard<'_, Known>, ApiError> {
+        if self.known().await?.is_unsettled {
+            *self.0.known.lock().await = None;
+        }
+        self.known().await
+    }
+
     /// Whether the first member is enrolled now, by the administrator `member`: the setup waits for it. To anybody else,
     /// and once there is a household, there is no such thing.
     async fn is_first_member_due(&self, member: Id) -> Result<(), ApiError> {
-        if self.known().await?.is_unsettled {
-            // It is looked at again: what kept it from being read may be over.
-            *self.0.known.lock().await = None;
-        }
-        let known = self.known().await?;
+        let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(ApiError::StorageUnavailable);
         }
@@ -806,6 +811,11 @@ impl Access {
     ) -> Result<Option<u64>, ApiError> {
         let member = intent.member().id;
         let stored = self.core_db()?.passkeys(move |tables| {
+            // The keys were derived meanwhile, and the administrator may have lost the instance to whoever recovers it.
+            let own = tables.administrator()?;
+            if own.is_none_or(|own| open_step(&own).is_some()) {
+                return Ok(Err(ApiError::NotFound));
+            }
             // The server may have been taken off the list of the private ones since the test.
             let named = tables.private_destinations()?;
             if let Err(refused) = push::check(intent.destination(), &named) {

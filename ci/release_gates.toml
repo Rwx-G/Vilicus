@@ -11,6 +11,8 @@
 #            which lies in ../files/ci/gates/ of the guest beside packaging/ (ci/vm/README.md)
 #   timeout  optional, whole seconds the command may run (DEFAULT_GATE_TIMEOUT of
 #            ci/release_gates.py otherwise); a gate that runs longer fails, and later gates run
+#   without_tpm  optional, true for a gate that runs a second time in a guest without a TPM, since what it checks is
+#            another there
 #
 # A gate without a target, with another target or with any other key fails the runner before any
 # gate runs. Package gates run before the testbed artefact is copied into the guest.
@@ -42,6 +44,7 @@ command = 'bash ../files/ci/gates/package.sh'
 target = "package"
 checks = "a purge erases the household, its keys and the users of the package once that was confirmed twice at a terminal, and nothing else of the host; without a terminal, at any other answer and beside a link, a mount or a process it erases nothing, and the instance can be used again"
 timeout = 900
+without_tpm = true
 command = 'bash ../files/ci/gates/purge.sh'
 
 [gate.testbed-executables-start]
@@ -194,6 +197,7 @@ command = 'bash ../files/ci/gates/administrator.sh'
 target = "package"
 checks = "on a host without a TPM no start and no command has systemd delete the secret of the host under another machine id, the copy is made once, and the keys are sealed again from it on a yes alone"
 timeout = 900
+without_tpm = true
 command = 'bash ../files/ci/gates/host_secret.sh'
 
 # Story 12.7, AC10. In a view of the mounts of its own.

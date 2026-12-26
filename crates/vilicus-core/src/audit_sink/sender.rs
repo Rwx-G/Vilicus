@@ -19,7 +19,7 @@ use vilicus_crypto::os_random;
 use vilicus_proto::audit::AuditReceipt;
 use vilicus_proto::audit_sink::{SINK_RECORD_EVERY, SinkNote};
 use vilicus_proto::egress::Destination;
-use vilicus_storage::{AuditSinkRow, CoreTables};
+use vilicus_storage::{AuditSinkRow, CoreTables, PrivateDestinationRow};
 use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::alert::{AdultsAlert, Alert, Over, queue};
@@ -67,8 +67,13 @@ impl Pace {
 
 /// The way to the sink.
 pub(crate) trait Way: Send + Sync + 'static {
-    /// Has the Core reach `sink` beside what else it may, and no other sink. False when that is not so within a while.
-    fn allow(&self, sink: Option<Destination>) -> impl Future<Output = bool> + Send;
+    /// Has the Core reach `sink` beside what else it may, and no other sink, with the private destinations that are
+    /// `named` now, if that is known. False when that is not so within a while.
+    fn allow(
+        &self,
+        sink: Option<Destination>,
+        named: Option<&[PrivateDestinationRow]>,
+    ) -> impl Future<Output = bool> + Send;
 
     /// Sends `request` to `sink`, as [`Servers::ask`] does.
     fn ask(
@@ -85,8 +90,12 @@ pub(crate) struct ThroughProxy {
 }
 
 impl Way for ThroughProxy {
-    async fn allow(&self, sink: Option<Destination>) -> bool {
-        self.proxy.let_core_reach_sink(sink).await
+    async fn allow(
+        &self,
+        sink: Option<Destination>,
+        named: Option<&[PrivateDestinationRow]>,
+    ) -> bool {
+        self.proxy.let_core_reach_sink(sink, named).await
     }
 
     async fn ask(&self, sink: &Destination, request: &[u8]) -> Result<Option<u16>, Failure> {
@@ -161,8 +170,10 @@ impl<W: Way> Sender<W> {
         };
         let turn = self.sink_of(core_db).await;
         let sink = turn.as_ref().map(|turn| destination(&turn.sink));
+        // Read after the sink, so that what was named before it was set is there.
+        let named = core_db.reach().await.ok().map(|(_, named)| named);
         // Where it cannot be, the sending fails, and is tried again as after any other failure.
-        self.way.allow(sink).await;
+        self.way.allow(sink, named.as_deref()).await;
         let started = Instant::now();
         if let Some(turn) = turn.filter(|turn| turn.next <= started) {
             self.deliver(core_db, turn, started).await;
@@ -252,7 +263,7 @@ impl<W: Way> Sender<W> {
         };
         // `core.db` may be closed.
         turn.end = core_db.last_audit_end().or(turn.end);
-        self.way.allow(Some(destination(&turn.sink))).await;
+        self.way.allow(Some(destination(&turn.sink)), None).await;
         if let Err(why) = self.send(core_db, &turn).await {
             log::line(format_args!(
                 "audit sink: it took no record of the stop: {why}"

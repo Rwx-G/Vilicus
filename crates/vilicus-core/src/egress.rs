@@ -162,9 +162,20 @@ impl EgressProxy {
     }
 
     /// Lets the Core reach `sink`, the remote audit sink, and none other that was one, beside what else it may. A sink
-    /// that is named as private is reached as that.
-    pub(crate) async fn let_core_reach_sink(&self, sink: Option<Destination>) -> bool {
-        self.change_reach(|reach| reach.sink = sink).await
+    /// that is `named` as private is reached as that; without `named`, what was named last stays. Both come at once, or
+    /// the first record to a sink at home would find the proxy still closed to it.
+    pub(crate) async fn let_core_reach_sink(
+        &self,
+        sink: Option<Destination>,
+        named: Option<&[PrivateDestinationRow]>,
+    ) -> bool {
+        self.change_reach(|reach| {
+            reach.sink = sink;
+            if let Some(named) = named {
+                reach.private = private_of(named);
+            }
+        })
+        .await
     }
 
     async fn change_reach(&self, change: impl FnOnce(&mut Reach)) -> bool {
@@ -185,6 +196,8 @@ impl EgressProxy {
                 |named: &PrivateDestination| named.host == one.host && named.port == one.port;
             private.iter().any(is_that)
         };
+        // The push destinations were read before what is private now.
+        allow.retain(|one| !is_named(one));
         let sink = reach.sink.clone();
         allow.extend(sink.filter(|sink| !is_named(sink) && !reach.allow.contains(sink)));
         self.rules.send_if_modified(|rules| {
@@ -218,12 +231,16 @@ fn reachable(
             allow.push(public);
         }
     }
+    (allow, private_of(named))
+}
+
+fn private_of(named: &[PrivateDestinationRow]) -> Vec<PrivateDestination> {
     let private = named.iter().map(|one| PrivateDestination {
         host: one.host.clone(),
         port: one.port,
         range: one.range.clone(),
     });
-    (allow, private.collect())
+    private.collect()
 }
 
 /// The rules of a Core that just started: its own socket, from which nothing may be reached yet.

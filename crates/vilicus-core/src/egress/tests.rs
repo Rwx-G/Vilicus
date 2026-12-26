@@ -240,7 +240,7 @@ fn the_core_reaches_its_audit_sink_beside_the_rest() {
         rules.callers[0].allow.clone()
     };
     let wait = |sink| {
-        let reach = egress.let_core_reach_sink(sink);
+        let reach = egress.let_core_reach_sink(sink, None);
         assert!(core.runtime.block_on(reach));
     };
     let sink = at("sink.example.org");
@@ -262,6 +262,28 @@ fn the_core_reaches_its_audit_sink_beside_the_rest() {
     assert_eq!(allowed(), [of_push.clone(), sink]);
     wait(None);
     assert_eq!(allowed(), [of_push]);
+}
+
+/// A sink that was named private just before is private with the rules that allow it, and no rule says a thing twice.
+#[test]
+fn a_sink_and_what_is_private_come_into_force_at_once() {
+    let core = Core::new();
+    let _asked = proxy(&core.socket, right);
+    let egress = core.watch(BOUNDS);
+    let push = destination(AlertRecipient::InstanceAdmin, false);
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &[]);
+    assert!(core.runtime.block_on(reach));
+    let sink = Destination {
+        host: "sink.example.org".to_owned(),
+        port: 443,
+    };
+    let named = [&sink.host, &push.host].map(|host| private_destination(host));
+    let reach = egress.let_core_reach_sink(Some(sink), Some(&named));
+    assert!(core.runtime.block_on(reach));
+    let rules = egress.in_force.borrow().clone().expect("in force");
+    let private = rules.callers[0].private.iter().map(|one| &one.host);
+    assert!(private.eq(named.iter().map(|one| &one.host)));
+    assert!(rules.callers[0].allow.is_empty(), "{rules:?}");
 }
 
 /// The wait between two checks is the assumption of `doc/architecture.md` section 17.

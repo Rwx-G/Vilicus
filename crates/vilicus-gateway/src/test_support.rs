@@ -444,7 +444,7 @@ impl FakeCore {
                             groups: vec![1],
                         })
                     }
-                    SessionRequest::TestDestination(_) => {
+                    SessionRequest::TestDestination(_) | SessionRequest::TestDestinationAgain => {
                         GatewayReply::DestinationTaken(DestinationNext::Typed)
                     }
                     SessionRequest::ConfirmDestination(_) => {

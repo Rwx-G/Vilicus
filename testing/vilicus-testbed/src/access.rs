@@ -141,6 +141,10 @@ enum Asked {
     },
     /// The notifications that the phone of the administrator shows, by their topics.
     Pushed {},
+    /// The push server of the administrator is away from now on, or is there again.
+    PushServer {
+        is_away: bool,
+    },
 }
 
 struct Test {
@@ -318,6 +322,11 @@ impl Test {
             Asked::Recover { code } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 said(host.recover(&code).await)
+            }
+            Asked::PushServer { is_away } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                host.phone().set_away(is_away);
+                json!("done")
             }
             Asked::Pushed {} => {
                 let host = self.host.as_ref().expect("an instance to set up");

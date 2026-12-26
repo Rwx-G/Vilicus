@@ -168,7 +168,10 @@ gets "it is to be named" 200 request_id signed POST /api/v1/private-destinations
 gets "it is named" 200 done confirm "${came#* }"
 gets "a test goes there" 200 typed signed POST /api/v1/admin/destination "$destination"
 wait_for "the notification" said vilicus-gate-network '^pushed /vilicus-gate-7f3k9q2m5x8c1v4b6n0z '
-reference=$(journal_of vilicus-gate-network | sed -n 's/^pushed .*(\([0-9A-Z]*\))$/\1/p' | tail -1)
+references() { journal_of vilicus-gate-network | sed -n 's/^pushed .*(\([0-9A-Z]*\))$/\1/p'; }
+last_reference() { references | tail -1; }
+has_tests() { test "$(references | wc -l)" = "$1"; }
+reference=$(last_reference)
 gets "another reference confirms nothing" 400 push.reference signed POST /api/v1/admin/destination/confirm '{"reference":"22222222"}'
 gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
 
@@ -229,8 +232,16 @@ shows "sudo vilicus bootstrap finish"
 number="python3 $here/administrator_browser.py $others number"
 spent=$kept
 finishes
-gets "the administrator is back" 200 '"kind":"first_member"' signed GET /api/v1/session
+gets "the administrator is back" 200 '"kind":"destination_again"' signed GET /api/v1/session
 gets "with what is theirs" 200 "$push" signed GET /api/v1/private-destinations
+root_runs "vilicus status" 0 status
+shows "DID NOT CONFIRM YET WHERE THEY ARE ALERTED"
+gets "a test goes where they are alerted" 200 typed signed POST /api/v1/admin/destination/again
+wait_for "the second test" has_tests 2
+reference=$(last_reference)
+gets "it still reaches them" 200 '"kind":"first_member"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
+root_runs "vilicus status" 0 status
+shows "This instance is set up."
 printf '%s\n' "$former" "$spent" "$kept" "$token" >"$work/secrets"
 # Which programs wrote one of them. sudo writes the arguments it is given, and the search above gave it a code.
 who=$(sudo journalctl --no-pager -o short --since "$since" | grep -F -f "$work/secrets" | awk '{ sub(/\[.*/, "", $5); print $5 }' | sort -u | grep -vx sudo || true)

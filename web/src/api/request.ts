@@ -352,6 +352,7 @@ const STEP_KINDS = {
   server: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null,
 } satisfies Record<SetupStep["kind"], null>;
 

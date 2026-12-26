@@ -27,9 +27,9 @@ pub(crate) const FINISH: HostCommand = HostCommand {
 /// How often the operator types a number that no browser shows before the command takes it that theirs shows none.
 const TRIES: usize = 3;
 
-/// What a recovery leaves as it was, to whoever lost the device they were alerted on.
-const LOST_PHONE: &str = "\nIf the phone you lost got your alerts, it still gets them, and you do not. Choose another \
-     place now, in that browser: \"Change where Vilicus alerts you\".\n";
+/// What is left of a recovery: whoever came back may have lost the device they were alerted on.
+const ALERTS_AGAIN: &str = "\nOne step is left, in that browser: your alerts still go where they went, which may be the \
+     phone you lost. Send a test there, or choose another place. Until you did, `sudo vilicus status` says so.\n";
 
 /// What the operator does when another one is the administrator, or their passkey is lost before there is a code.
 /// `name` is the one the instance had.
@@ -168,7 +168,11 @@ Vilicus starts its Gateway again now, and every browser is signed out."
             "The setup goes on in the browser, where you are signed in.",
         )
     };
-    let alerts = if came_back { LOST_PHONE } else { "" };
+    let alerts = if came_back && administrator.destination_again_at.is_some() {
+        ALERTS_AGAIN
+    } else {
+        ""
+    };
     let said = host.say(&format!(
         "The admin recovery code is good from now on, and is not shown again. {before}Keep the paper where you keep \
          papers that matter, away from this host. If you lose your passkey, this command takes the code, on this \
@@ -346,17 +350,27 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
              sudo {RECOVER_COMMAND}\n"
         );
     }
-    let if_lost = format!(
-        "If you lost that passkey, or the data of the browser you use it in, come back with the admin recovery code:\n  \
-         sudo {RECOVER_COMMAND}\n"
-    );
-    let since = time_since(administrator.made_at, administrator.now);
     let place = administrator
         .name
         .as_ref()
         .map_or("the page of this instance".to_owned(), |name| {
             format!("{}/", name.origin())
         });
+    let if_lost = format!(
+        "If you lost that passkey, or the data of the browser you use it in, come back with the admin recovery code:\n  \
+         sudo {RECOVER_COMMAND}\n"
+    );
+    if let (Some(at), Some(OpenStep::DestinationAgain)) =
+        (administrator.destination_again_at, administrator.open)
+    {
+        let at = host.local_time(at);
+        return format!(
+            "THE ADMINISTRATOR CAME BACK {at}, AND DID NOT CONFIRM YET WHERE THEY ARE ALERTED. The alerts go where they \
+             went before, which may be the device that was lost. All else works.\n\n{passkeys}{compare}\n{token}\n\
+             Next: a test of that place, or another one. Sign in at {place} and go on there.\n\n{if_lost}"
+        );
+    }
+    let since = time_since(administrator.made_at, administrator.now);
     let open = match administrator.open {
         None => {
             return format!("This instance is set up.\n\n{passkeys}{compare}\n{token}\n{if_lost}");
@@ -367,7 +381,7 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
              If the passkey is not yours, or is lost already, set up a new instance. {}",
             begin_anew(administrator.name.as_ref())
         ),
-        Some(OpenStep::Destination) => format!(
+        Some(OpenStep::Destination | OpenStep::DestinationAgain) => format!(
             "Next: where Vilicus alerts you when no page is open. Sign in at {place} and go on there.\n"
         ),
         Some(OpenStep::BackupSecret) => {

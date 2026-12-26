@@ -1035,6 +1035,7 @@ for (const browser of BROWSERS) {
             { kind: "server", value: { number: "012345" } },
             { kind: "destination" },
             { kind: "backup_secret" },
+            { kind: "destination_again" },
             { kind: "first_member" },
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );

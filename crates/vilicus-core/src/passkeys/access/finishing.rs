@@ -5,6 +5,10 @@
 //! The admin recovery code, the out-of-browser destination, the backup secret. What is done is in `core.db`
 //! ([`open_step`]), so a step is open until it is done whole, whatever is lost meanwhile, and none is left out.
 //!
+//! After a recovery the destination is confirmed once more, by a test of the one there is or of another (D196): it may be
+//! on the device that was lost. That step takes nothing from the administrator, whose alerts go where they went meanwhile,
+//! since the server there can be away for days. It is the last one, so that it holds up no other.
+//!
 //! # The code, and who the administrator is
 //!
 //! A Gateway that was taken over as the passkey was made could have stored one of its own. So root has the Gateway
@@ -31,7 +35,7 @@ use vilicus_proto::client::{
 };
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
-use vilicus_storage::WipedText;
+use vilicus_storage::{PushDestinationRow, WipedText};
 
 use super::*;
 use crate::audit::Audited;
@@ -212,6 +216,8 @@ pub(crate) fn open_step(administrator: &AdministratorRow) -> Option<OpenStep> {
         Some(OpenStep::Destination)
     } else if administrator.backup_key.is_none() {
         Some(OpenStep::BackupSecret)
+    } else if administrator.destination_again_at.is_some() {
+        Some(OpenStep::DestinationAgain)
     } else {
         None
     }
@@ -269,6 +275,7 @@ impl Access {
             }
             Some((Some(OpenStep::Destination), _)) => Some(SetupStep::Destination),
             Some((Some(OpenStep::BackupSecret), _)) => Some(SetupStep::BackupSecret),
+            Some((Some(OpenStep::DestinationAgain), _)) => Some(SetupStep::DestinationAgain),
             Some((None, _)) => Some(SetupStep::FirstMember),
         };
         Ok(SessionState {
@@ -313,6 +320,7 @@ impl Access {
                     .collect(),
                 recovered_at: administrator.recovered_at,
                 replacing_at: administrator.replacing_at,
+                destination_again_at: administrator.destination_again_at,
                 token,
             }),
         )
@@ -524,6 +532,27 @@ impl Access {
         push::check(&new.into(), &named).map_err(told_of_destination)?;
         let prompt = self.begin_step_up(by, ChangeDestination(given), destinations.clone());
         prompt.await.map(DestinationNext::Confirmed)
+    }
+
+    /// Has a test sent to where the administrator in the session `by` was let into is alerted, once they came back. It
+    /// changes nothing, so nothing is confirmed before it.
+    pub(crate) async fn test_destination_again(
+        &self,
+        by: &Admitted,
+    ) -> Result<DestinationNext, ApiError> {
+        self.is_due(by.member, OpenStep::DestinationAgain).await?;
+        let read = self
+            .core_db()?
+            .passkeys(|tables| tables.push_destinations());
+        let found = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+        let is_theirs = |row: &PushDestinationRow| {
+            row.recipient == AlertRecipient::InstanceAdmin && !row.is_second
+        };
+        let theirs = found.into_iter().find(is_theirs);
+        let theirs = theirs.ok_or(ApiError::NotFound)?;
+        let sent = self.destinations().test(theirs.into());
+        sent.await.map_err(told_of)?;
+        Ok(DestinationNext::Typed)
     }
 
     /// Keeps the destination whose test shows what the administrator `typed`, in place of the one they had, with its

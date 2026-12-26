@@ -43,6 +43,13 @@ function stepView(step: SetupStep, proofMinutes: number): InstanceView {
     case "backup_secret":
       // What is on paper by halves does not go when the page is seen again.
       return { title: "setup.secret", explanation: "setup.secret.explanation", again: "never", offer: "setup_secret" };
+    case "destination_again":
+      return {
+        title: "setup.destination_again",
+        explanation: "setup.destination_again.explanation",
+        again: "never",
+        offer: "destination_again",
+      };
     case "first_member":
       return {
         title: "setup.finished",

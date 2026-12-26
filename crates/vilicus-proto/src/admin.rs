@@ -447,6 +447,8 @@ pub struct AdministratorStatus {
     pub recovered_at: Option<UtcMillis>,
     /// When they asked for another code, until it is made. The one before is good until then.
     pub replacing_at: Option<UtcMillis>,
+    /// When they came back with their recovery code, until they confirmed again where they are alerted.
+    pub destination_again_at: Option<UtcMillis>,
     /// The admin token that was made since the Core started, if no passkey came of it.
     pub token: Option<AdminTokenStatus>,
 }
@@ -464,12 +466,16 @@ impl Wire for AdministratorStatus {
         let recovered_at = recovered_at.map(|at| ("recovered_at", at.to_cbor()));
         let replacing_at = self.replacing_at.as_ref();
         let replacing_at = replacing_at.map(|at| ("replacing_at", at.to_cbor()));
+        let destination_again_at = self.destination_again_at.as_ref();
+        let destination_again_at =
+            destination_again_at.map(|at| ("destination_again_at", at.to_cbor()));
         let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
         let when_there = open
             .into_iter()
             .chain(name)
             .chain(recovered_at)
             .chain(replacing_at)
+            .chain(destination_again_at)
             .chain(token);
         wire::record(fields.into_iter().chain(when_there))
     }
@@ -484,6 +490,7 @@ impl Wire for AdministratorStatus {
             passkeys: fields.required("passkeys")?,
             recovered_at: fields.optional("recovered_at")?,
             replacing_at: fields.optional("replacing_at")?,
+            destination_again_at: fields.optional("destination_again_at")?,
             token: fields.optional("token")?,
         };
         fields.finish()?;
@@ -500,6 +507,9 @@ pub enum OpenStep {
     Destination,
     /// The backup secret, in the browser.
     BackupSecret,
+    /// After a recovery, the destination there is, or another, in the browser. It is the last one, since a server that is
+    /// away can keep it open for days.
+    DestinationAgain,
 }
 
 impl Wire for OpenStep {
@@ -508,6 +518,7 @@ impl Wire for OpenStep {
             Self::RecoveryCode => "recovery_code",
             Self::Destination => "destination",
             Self::BackupSecret => "backup_secret",
+            Self::DestinationAgain => "destination_again",
         })
     }
 
@@ -518,6 +529,7 @@ impl Wire for OpenStep {
             "recovery_code" => Self::RecoveryCode,
             "destination" => Self::Destination,
             "backup_secret" => Self::BackupSecret,
+            "destination_again" => Self::DestinationAgain,
             _ => return Err(read.unknown(TYPE)),
         };
         read.no_payload(TYPE).map(|()| step)
@@ -1010,6 +1022,7 @@ mod tests {
             Some(OpenStep::RecoveryCode),
             Some(OpenStep::Destination),
             Some(OpenStep::BackupSecret),
+            Some(OpenStep::DestinationAgain),
         ];
         let administrators = open.into_iter().map(|open| AdministratorStatus {
             made_at: UtcMillis::UNIX_EPOCH,
@@ -1024,12 +1037,13 @@ mod tests {
                 .to_vec(),
             recovered_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             replacing_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            destination_again_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             token: open.map(|step| AdminTokenStatus {
                 made_at: UtcMillis::UNIX_EPOCH,
                 state: match step {
                     OpenStep::RecoveryCode => AdminTokenState::Waiting,
                     OpenStep::Destination => AdminTokenState::InUse,
-                    OpenStep::BackupSecret => AdminTokenState::Over,
+                    OpenStep::BackupSecret | OpenStep::DestinationAgain => AdminTokenState::Over,
                 },
             }),
         });

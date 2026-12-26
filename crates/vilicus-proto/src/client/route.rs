@@ -749,6 +749,16 @@ client_routes! {
         answer: DestinationTaken(DestinationNext),
     }
 
+    /// Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+    /// still theirs. Nothing is confirmed first, since nothing would change.
+    testDestinationAgain {
+        method: Post,
+        path: "admin/destination/again",
+        scope: in_session,
+        reads: SessionRequest::TestDestinationAgain,
+        answer: DestinationTaken(DestinationNext),
+    }
+
     /// Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else.
     confirmDestination {
         method: Post,

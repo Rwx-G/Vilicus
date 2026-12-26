@@ -73,6 +73,8 @@ const button = (key) => page.getByRole("button", { name: text(key), exact: true 
 const says = (key) => page.getByRole("status").getByText(text(key), { exact: true }).waitFor();
 /** The admin recovery code, once root has one. */
 let recoveryCode;
+/** Where the administrator is alerted. */
+let alertedAt;
 let shots = 0;
 const shoot = (name) => {
   shots += 1;
@@ -135,6 +137,13 @@ async function arrivedAt(topic, count) {
   assert.equal(pushed.length, count);
   assert.equal(pushed.at(-1).topic, topic);
   return pushed.at(-1).text.match(/\((\w{8})\)$/)[1];
+}
+
+/** The reference of the last test that came to `topic`. An alert that comes meanwhile has none. */
+async function referenceAt(topic) {
+  const tests = (await host({ pushed: {} })).filter((one) => /\(\w{8}\)$/.test(one.text));
+  assert.equal(tests.at(-1).topic, topic);
+  return tests.at(-1).text.match(/\((\w{8})\)$/)[1];
 }
 
 /** What the page of another browser shows first. */
@@ -281,6 +290,7 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await reference.fill(await arrivedAt(other_topic, 3));
   await button("alerts.check").click();
   await title("setup.finished").waitFor();
+  alertedAt = other_topic;
 
   // AC5: the admin recovery code went to root alone, and nothing of either is in the log.
   const log = String(await host({ audited: {} }));
@@ -299,7 +309,7 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
 });
 
 /** Root runs `vilicus bootstrap finish`, and the administrator signs in for it. The next admin recovery code. */
-async function finishAtTheHost() {
+async function finishAtTheHost(then = "setup.finished") {
   assert.equal(await host({ finish_begin: {} }), "done");
   await title("session.signed_out").waitFor(BY_ITSELF);
   await button("action.sign_in").click();
@@ -307,7 +317,7 @@ async function finishAtTheHost() {
   const { secret, groups } = await host({ finish_number: { number: await page.locator(".number").textContent() } });
   const typed = groups.map((group) => secret.split("-")[group - 1]);
   assert.equal(await host({ finish_copied: { groups: typed } }), "done");
-  await title("setup.finished").waitFor(BY_ITSELF);
+  await title(then).waitFor(BY_ITSELF);
   return secret;
 }
 
@@ -332,6 +342,34 @@ test(`Story 8.5, AC6: the administrator and root replace the recovery code, in $
   recoveryCode = next;
   assert.deepEqual(faults, []);
 });
+
+/** D196: the administrator who came back says whether their alerts still reach them. */
+async function confirmAgain() {
+  const reference = page.getByRole("textbox", { name: text("alerts.reference"), exact: true });
+  await shoot("again");
+  // The server there is away: the page says so, and nothing else waits for it.
+  assert.equal(await host({ push_server: { is_away: true } }), "done");
+  await button("alerts.there.send").click();
+  await says("error.push.not_sent");
+  await button("replace.open").click();
+  await title("replace.title").waitFor();
+  await button("replace.keep").click();
+  await title("setup.destination_again").waitFor();
+  assert.equal(await host({ push_server: { is_away: false } }), "done");
+  // Another place is offered, and the way back from it.
+  await button("alerts.there.other").click();
+  await page.getByRole("radio", { name: text("alerts.server.app"), exact: true }).waitFor();
+  await button("alerts.back").click();
+  await button("alerts.there.send").click();
+  await reference.waitFor();
+  await page.getByText(text("alerts.there.nothing"), { exact: true }).waitFor();
+  await shoot("again-sent");
+  // The page is loaded again while they look for the phone.
+  await page.reload();
+  await reference.fill(await referenceAt(alertedAt));
+  await button("alerts.check").click();
+  await title("setup.finished").waitFor();
+}
 
 test(`Story 8.5: an administrator who lost their passkey comes back, in ${browser?.name}`, async () => {
   const sent = [];
@@ -418,7 +456,8 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   await title("setup.server").waitFor();
   await says("recovery.server.explanation");
   assert.equal(await button("replace.open").count(), 0);
-  const next = await finishAtTheHost();
+  const next = await finishAtTheHost("setup.destination_again");
+  await confirmAgain();
   assert.notEqual(next, recoveryCode);
   const log = String(await host({ audited: {} }));
   for (const action of ["administrator.recover", "administrator.open_recovery", "administrator.recovered", "administrator.replace_code"]) {

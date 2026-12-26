@@ -128,6 +128,16 @@ export const en = {
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
+  "setup.destination_again": "Do your alerts still reach you?",
+  "setup.destination_again.explanation":
+    "You came back with the admin recovery code. Vilicus still alerts you where it did before, perhaps on a phone you lost. Check that place, or choose another one. You can use everything else meanwhile.",
+  "setup.destination_again.else": "Or first",
+  "alerts.there": "The place where your alerts go now",
+  "alerts.there.explanation": "Vilicus sends a test there. If it reaches you, type what it shows.",
+  "alerts.there.send": "Send a test there",
+  "alerts.there.other": "Choose another place",
+  "alerts.there.nothing":
+    "The phone may be lost, or its push server may be away. Go back to try again, or to choose another place. You can also do this later: Vilicus keeps trying to alert you at the place there is.",
   "setup.secret": "Write down the backup secret",
   "setup.secret.explanation":
     "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",

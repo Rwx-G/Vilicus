@@ -647,6 +647,11 @@ var routes = {
    * takes, and nothing is kept before its reference came back.
    */
   testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
@@ -1079,6 +1084,7 @@ var STEP_KINDS = {
   server: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null
 };
 function isSetupStep(value) {
@@ -1535,6 +1541,14 @@ var en = {
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
+  "setup.destination_again": "Do your alerts still reach you?",
+  "setup.destination_again.explanation": "You came back with the admin recovery code. Vilicus still alerts you where it did before, perhaps on a phone you lost. Check that place, or choose another one. You can use everything else meanwhile.",
+  "setup.destination_again.else": "Or first",
+  "alerts.there": "The place where your alerts go now",
+  "alerts.there.explanation": "Vilicus sends a test there. If it reaches you, type what it shows.",
+  "alerts.there.send": "Send a test there",
+  "alerts.there.other": "Choose another place",
+  "alerts.there.nothing": "The phone may be lost, or its push server may be away. Go back to try again, or to choose another place. You can also do this later: Vilicus keeps trying to alert you at the place there is.",
   "setup.secret": "Write down the backup secret",
   "setup.secret.explanation": "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",
   "setup.secret.paper": "Have pen and paper ready. Vilicus shows the secret once, and asks for parts of it afterwards.",
@@ -1945,6 +1959,14 @@ var fr = {
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation": "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
+  "setup.destination_again": "Tes alertes t’arrivent-elles toujours ?",
+  "setup.destination_again.explanation": "Le code de secours de l’administrateur t’a permis de revenir. Vilicus t’alerte toujours au même endroit qu’avant, peut-être sur un téléphone que tu as perdu. Vérifie cet endroit, ou choisis-en un autre. En attendant, tu peux te servir de tout le reste.",
+  "setup.destination_again.else": "Ou d’abord",
+  "alerts.there": "L’endroit où vont tes alertes",
+  "alerts.there.explanation": "Vilicus y envoie un test. S’il t’arrive, tape ce qu’il montre.",
+  "alerts.there.send": "Y envoyer un test",
+  "alerts.there.other": "Choisir un autre endroit",
+  "alerts.there.nothing": "Le téléphone est peut-être perdu, ou son serveur de notifications ne répond pas. Reviens en arrière pour réessayer ou choisir un autre endroit. Tu peux aussi le faire plus tard : d’ici là, Vilicus continue d’essayer de t’alerter à l’endroit actuel.",
   "setup.secret": "Note le secret de sauvegarde",
   "setup.secret.explanation": "Les sauvegardes de Vilicus sont chiffrées. Si le serveur est perdu, seul ce secret les ouvre : garde-le ailleurs que sur le serveur.",
   "setup.secret.paper": "Prépare de quoi écrire sur papier. Vilicus montre le secret une seule fois, puis t’en demande des morceaux.",
@@ -2594,6 +2616,13 @@ function stepView(step, proofMinutes) {
       };
     case "backup_secret":
       return { title: "setup.secret", explanation: "setup.secret.explanation", again: "never", offer: "setup_secret" };
+    case "destination_again":
+      return {
+        title: "setup.destination_again",
+        explanation: "setup.destination_again.explanation",
+        again: "never",
+        offer: "destination_again"
+      };
     case "first_member":
       return {
         title: "setup.finished",
@@ -4106,6 +4135,8 @@ var HOST = "ntfy.sh";
 var PORT = 443;
 var TOPIC = "vilicus-topic";
 var SENT = "vilicus-test-sent";
+var ELSEWHERE = "";
+var THERE = "there";
 function keptTopic() {
   const kept2 = sessionStorage.getItem(TOPIC);
   if (kept2 !== null) {
@@ -4142,6 +4173,8 @@ var ConfirmDestination = class extends Confirm {
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 var SetupDestination = class extends Component {
   static properties = {
+    isAgain: { attribute: false },
+    isElsewhere: { state: true },
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
@@ -4153,6 +4186,8 @@ var SetupDestination = class extends Component {
   topic;
   constructor() {
     super();
+    this.isAgain = false;
+    this.isElsewhere = sessionStorage.getItem(SENT) === ELSEWHERE;
     this.topic = keptTopic();
     this.isSent = sessionStorage.getItem(SENT) !== null;
     this.asked = null;
@@ -4183,12 +4218,18 @@ var SetupDestination = class extends Component {
   }
   sendTest = async (submit) => {
     submit.preventDefault();
+    await this.test(() => change(routes.testDestination, this.place(), isDestinationNext));
+  };
+  sendThere = async () => {
+    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+  };
+  async test(send) {
     if (this.isTrying) {
       return;
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.testDestination, this.place(), isDestinationNext);
+    const outcome = await send();
     this.isTrying = false;
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
@@ -4204,9 +4245,9 @@ var SetupDestination = class extends Component {
       return;
     }
     this.error = alertsErrorKey(outcome);
-  };
+  }
   testWent = async () => {
-    sessionStorage.setItem(SENT, "");
+    sessionStorage.setItem(SENT, this.asksWhere() ? THERE : ELSEWHERE);
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
@@ -4217,6 +4258,12 @@ var SetupDestination = class extends Component {
     this.isNaming = false;
     this.isSent = false;
     this.error = null;
+    this.isElsewhere = false;
+    await this.showFrom("h2");
+  };
+  chooseAnother = async () => {
+    this.error = null;
+    this.isElsewhere = true;
     await this.showFrom("h2");
   };
   nameServers = () => {
@@ -4270,9 +4317,23 @@ var SetupDestination = class extends Component {
       `;
     }
     return b2`
-      ${this.isSent ? this.received() : this.given()}
+      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
       <div class="said" role="status">${this.said()}</div>
       ${this.isSent ? this.nothingCame() : A}
+    `;
+  }
+  asksWhere() {
+    return this.isAgain && !this.isElsewhere;
+  }
+  /** The place there is, for who came back. */
+  there() {
+    return b2`
+      <h2 tabindex="-1">${text("alerts.there")}</h2>
+      <p>${text("alerts.there.explanation")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
+        ${text("alerts.there.other")}
+      </button>
     `;
   }
   given() {
@@ -4299,6 +4360,7 @@ var SetupDestination = class extends Component {
         ${this.server === "home" ? this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
+      ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
     `;
   }
   onPhone(isOwn) {
@@ -4358,7 +4420,7 @@ var SetupDestination = class extends Component {
   nothingCame() {
     return b2`
       <h2>${text("alerts.nothing")}</h2>
-      <p>${text("alerts.nothing.explanation")}</p>
+      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
       <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
     `;
   }
@@ -4977,6 +5039,13 @@ var Shell = class extends Component {
       case "setup_destination":
         return b2`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
+      case "destination_again":
+        return b2`
+          <vilicus-setup-destination .isAgain=${true} @kept=${this.tryAgain}></vilicus-setup-destination>
+          <h2>${text("setup.destination_again.else")}</h2>
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
       case "change_destination":

@@ -454,6 +454,13 @@ class Shell extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
+      case "destination_again":
+        return html`
+          <vilicus-setup-destination .isAgain=${true} @kept=${this.tryAgain}></vilicus-setup-destination>
+          <h2>${text("setup.destination_again.else")}</h2>
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
+          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+        `;
       case "change_destination":
         return html`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>

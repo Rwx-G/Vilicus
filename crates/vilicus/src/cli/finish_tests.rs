@@ -172,6 +172,7 @@ pub(in crate::cli) fn administrator(open: Option<OpenStep>) -> AdministratorStat
         }],
         recovered_at: None,
         replacing_at: None,
+        destination_again_at: None,
         token: None,
     }
 }
@@ -504,6 +505,7 @@ fn a_time_is_told_in_its_largest_unit() {
 fn an_administrator_who_came_back_is_told_of_that() {
     let came_back = || AdministratorStatus {
         recovered_at: Some(at(5_000)),
+        destination_again_at: Some(at(5_000)),
         ..administrator(Some(OpenStep::RecoveryCode))
     };
     let said = status(&mut Scripted::new(&[], []), &came_back());
@@ -534,12 +536,41 @@ fn an_administrator_who_came_back_is_told_of_that() {
     let mut host = Scripted::new(&typed, [status_of(came_back()), begun, code(), kept]);
     finish(&mut host).expect("finished");
     assert!(host.said().contains("destroy its paper"), "{}", host.said());
-    // A recovery leaves the alerts where they went, which may be what was lost. The page names the button like that.
-    let button = "Change where Vilicus alerts you";
-    assert!(host.said().contains(button), "{}", host.said());
-    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/text/en.ts");
-    let page = std::fs::read_to_string(page).expect("the texts of the page");
-    assert!(page.contains(&format!("\"alerts.change\": \"{button}\"")));
+    // A recovery leaves the alerts where they went, which may be what was lost.
+    let left = "One step is left";
+    assert!(host.said().contains(left), "{}", host.said());
+    let without_alerts = AdministratorStatus {
+        destination_again_at: None,
+        ..came_back()
+    };
+    let begun = Ok(AdminReply::FinishBegun);
+    let kept = Ok(AdminReply::AdminCodeKept);
+    let answers = [status_of(without_alerts), begun, code(), kept];
+    let mut host = Scripted::new(&typed, answers);
+    finish(&mut host).expect("finished");
+    assert!(!host.said().contains(left), "{}", host.said());
+}
+
+/// D196: an administrator who came back is asked where they are alerted, and `vilicus status` says it until they did it.
+#[test]
+fn the_status_says_that_the_alerts_are_not_confirmed_again() {
+    let again = AdministratorStatus {
+        destination_again_at: Some(at(5_000)),
+        ..administrator(Some(OpenStep::DestinationAgain))
+    };
+    let said = status(&mut Scripted::new(&[], []), &again);
+    assert!(
+        said.starts_with("THE ADMINISTRATOR CAME BACK <5000>"),
+        "{said}"
+    );
+    for words in [
+        "DID NOT CONFIRM YET WHERE THEY ARE ALERTED",
+        "https://home.example.org/",
+        "sudo vilicus admin recover",
+    ] {
+        assert!(said.contains(words), "no {words} in {said}");
+    }
+    assert!(!said.contains("purge"), "{said}");
 }
 
 /// Story 8.5, AC6: a code that is to be replaced works still, which is said wherever it is not replaced yet.

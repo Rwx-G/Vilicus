@@ -136,6 +136,16 @@ export const fr = {
   "alerts.change.explanation":
     "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
   "alerts.keep": "Ne rien changer",
+  "setup.destination_again": "Tes alertes t’arrivent-elles toujours\u202f?",
+  "setup.destination_again.explanation":
+    "Le code de secours de l’administrateur t’a permis de revenir. Vilicus t’alerte toujours au même endroit qu’avant, peut-être sur un téléphone que tu as perdu. Vérifie cet endroit, ou choisis-en un autre. En attendant, tu peux te servir de tout le reste.",
+  "setup.destination_again.else": "Ou d’abord",
+  "alerts.there": "L’endroit où vont tes alertes",
+  "alerts.there.explanation": "Vilicus y envoie un test. S’il t’arrive, tape ce qu’il montre.",
+  "alerts.there.send": "Y envoyer un test",
+  "alerts.there.other": "Choisir un autre endroit",
+  "alerts.there.nothing":
+    "Le téléphone est peut-être perdu, ou son serveur de notifications ne répond pas. Reviens en arrière pour réessayer ou choisir un autre endroit. Tu peux aussi le faire plus tard\u202f: d’ici là, Vilicus continue d’essayer de t’alerter à l’endroit actuel.",
   "setup.secret": "Note le secret de sauvegarde",
   "setup.secret.explanation":
     "Les sauvegardes de Vilicus sont chiffrées. Si le serveur est perdu, seul ce secret les ouvre\u202f: garde-le ailleurs que sur le serveur.",

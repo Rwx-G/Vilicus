@@ -248,6 +248,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
     [{ kind: "server", value: { number: "004217", has_code: true } }, "setup.number", "setup_server", "by_itself"],
     [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
+    [{ kind: "destination_again" }, "setup.destination_again", "destination_again", "never"],
     [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
     [undefined, "session.signed_in", "sign_out", "when_seen"],
   ];

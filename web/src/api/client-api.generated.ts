@@ -415,6 +415,11 @@ export type SetupStep =
   | { readonly kind: "destination" }
   /** The secret that opens the backups. */
   | { readonly kind: "backup_secret" }
+  /**
+   * After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+   * is to be. It takes nothing from them meanwhile.
+   */
+  | { readonly kind: "destination_again" }
   /** The first member of the household. */
   | { readonly kind: "first_member" };
 
@@ -728,6 +733,11 @@ export const routes = {
    * takes, and nothing is kept before its reference came back.
    */
   testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
@@ -880,6 +890,11 @@ export interface Answers {
    * takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: DestinationNext;
+  /**
+   * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+   * still theirs. Nothing is confirmed first, since nothing would change.
+   */
+  readonly testDestinationAgain: DestinationNext;
   /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
   readonly confirmDestination: SessionState;
   /**

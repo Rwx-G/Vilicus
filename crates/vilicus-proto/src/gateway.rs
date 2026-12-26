@@ -146,6 +146,8 @@ pub enum SessionRequest {
     ReplaceRecoveryCode,
     /// A test notification to where the administrator wants to be alerted.
     TestDestination(PushDestination),
+    /// One to where they are alerted already, after they came back.
+    TestDestinationAgain,
     /// That it arrived.
     ConfirmDestination(TypedReference),
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
@@ -168,6 +170,7 @@ impl RequestBody for SessionRequest {
             | Self::ProofChallenge
             | Self::BeginBackupSecret
             | Self::ReplaceRecoveryCode
+            | Self::TestDestinationAgain
             | Self::ExternalContent(_)
             | Self::PrivateDestinations => false,
             Self::Prove(_)
@@ -198,6 +201,7 @@ impl Wire for SessionRequest {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
             Self::TestDestination(given) => wire::tagged("test_destination", given.to_cbor()),
+            Self::TestDestinationAgain => Cbor::from("test_destination_again"),
             Self::ConfirmDestination(typed) => wire::tagged("confirm_destination", typed.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
             Self::PrivateDestinations => Cbor::from("private_destinations"),
@@ -225,6 +229,7 @@ impl Wire for SessionRequest {
             "test_destination" => {
                 PushDestination::from_cbor(read.payload(TYPE)?).map(Self::TestDestination)
             }
+            "test_destination_again" => read.no_payload(TYPE).map(|()| Self::TestDestinationAgain),
             "confirm_destination" => {
                 TypedReference::from_cbor(read.payload(TYPE)?).map(Self::ConfirmDestination)
             }
@@ -1104,6 +1109,7 @@ mod tests {
             SessionRequest::ReplaceRecoveryCode,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::TestDestination(sample::push_destination()),
+            SessionRequest::TestDestinationAgain,
             SessionRequest::ConfirmDestination(sample::typed_reference()),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
@@ -1144,6 +1150,7 @@ mod tests {
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations => false,
                     SessionRequest::Prove(_)
@@ -1293,6 +1300,7 @@ mod tests {
             }))),
             GatewayReply::Session(in_setup(SetupStep::Destination)),
             GatewayReply::Session(in_setup(SetupStep::BackupSecret)),
+            GatewayReply::Session(in_setup(SetupStep::DestinationAgain)),
             GatewayReply::BackupSecretKept(in_setup(SetupStep::FirstMember)),
             GatewayReply::SecretShown(sample::shown_secret()),
             GatewayReply::DestinationKept(in_setup(SetupStep::BackupSecret)),

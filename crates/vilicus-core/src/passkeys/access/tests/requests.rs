@@ -872,6 +872,7 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.name == "testDestination" => {
                 Some(page.post(route.path, &sample::push_destination()))
             }
+            Method::Post if route.name == "testDestinationAgain" => Some(page.get(route.path)),
             Method::Post if route.name == "confirmDestination" => {
                 Some(page.post(route.path, &sample::typed_reference()))
             }

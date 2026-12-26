@@ -78,7 +78,11 @@ impl Made {
         }
     }
 
-    fn test(&self, secret: &SessionSecret, topic: &str) -> Result<DestinationNext, ApiError> {
+    pub(super) fn test(
+        &self,
+        secret: &SessionSecret,
+        topic: &str,
+    ) -> Result<DestinationNext, ApiError> {
         let by = self.core().admitted(secret)?;
         let given = PushDestination {
             topic: topic.to_owned(),
@@ -89,14 +93,14 @@ impl Made {
     }
 
     /// The reference of the last notification.
-    fn reference(&self) -> String {
+    pub(super) fn reference(&self) -> String {
         let pushed = self.phone.pushed();
         let text = &pushed.last().expect("a notification").text;
         let (_, end) = text.split_once('(').expect("a reference");
         end.trim_end_matches(')').to_owned()
     }
 
-    fn type_reference(
+    pub(super) fn type_reference(
         &self,
         secret: &SessionSecret,
         typed: &str,
@@ -110,11 +114,16 @@ impl Made {
     }
 
     /// The topics of the destinations that are stored.
-    fn topics(&self) -> Vec<String> {
+    pub(super) fn topics(&self) -> Vec<String> {
         let core_db = self.core().core_db.get().expect("open");
         let rows = core_db.passkeys(|tables| tables.push_destinations());
         let rows = self.core().wait(rows).expect("read");
         rows.into_iter().map(|row| row.topic).collect()
+    }
+
+    /// What the phone of the administrator is.
+    pub(super) fn phone(&self) -> &PushServer {
+        &self.phone
     }
 
     pub(super) fn core(&self) -> &Core {
@@ -175,6 +184,14 @@ impl Made {
         assert!(sent == DestinationNext::Typed);
         self.type_reference(secret, &self.reference())
             .expect("confirmed");
+    }
+
+    /// Does what is left of the setup once there is a code.
+    pub(super) fn set_up(&self, secret: &SessionSecret) {
+        self.confirm_destination(secret);
+        let shown = self.backup_secret(secret).expect("shown");
+        self.keep_backup_secret(secret, &copied(&shown))
+            .expect("kept");
     }
 
     pub(super) fn backup_secret(&self, secret: &SessionSecret) -> Result<ShownSecret, ApiError> {

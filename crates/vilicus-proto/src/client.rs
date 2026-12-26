@@ -507,6 +507,9 @@ client_type! {
         Destination => "destination",
         /// The secret that opens the backups.
         BackupSecret => "backup_secret",
+        /// After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+        /// is to be. It takes nothing from them meanwhile.
+        DestinationAgain => "destination_again",
         /// The first member of the household.
         FirstMember => "first_member",
     ]

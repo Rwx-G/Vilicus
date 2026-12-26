@@ -6,7 +6,7 @@ use std::task::Poll;
 
 use vilicus_crypto::NewAdminCode;
 use vilicus_proto::admin::{AdminTokenState, AdministratorStatus, OpenStep, WrongCodes};
-use vilicus_proto::client::RecoveryStep;
+use vilicus_proto::client::{DestinationNext, RecoveryStep, SetupStep};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SESSION_SECRET_LEN;
 use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
@@ -878,4 +878,134 @@ fn a_code_is_replaced_for_nobody_else() {
         begin(&core.login_on(&device, &soft)),
         Err(ApiError::NotFound)
     );
+}
+
+/// What a test of where they are alerted already came to.
+fn test_again(administrator: &Made, secret: &SessionSecret) -> Result<DestinationNext, ApiError> {
+    let core = administrator.core();
+    let by = core.admitted(secret)?;
+    core.wait(core.access.test_destination_again(&by))
+}
+
+/// D196: who came back says whether their alerts still reach them, by a test of that very place. Until then they are
+/// alerted there, and have all that is theirs.
+#[test]
+fn whoever_came_back_confirms_where_they_are_alerted() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-alerts");
+    let secret = administrator.login();
+    administrator.set_up(&secret);
+    assert_eq!(administrator.status().open, None);
+    // To who did not come back there is no such step.
+    assert_eq!(
+        test_again(&administrator, &secret).err(),
+        Some(ApiError::NotFound)
+    );
+
+    let (soft, device) = administrator.come_back(&code, 2);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let secret = administrator.login();
+    // Not before root checked them.
+    assert_eq!(
+        test_again(&administrator, &secret).err(),
+        Some(ApiError::NotFound)
+    );
+    let (secret, _) = administrator.finish();
+    assert!(administrator.step(&secret) == Some(SetupStep::DestinationAgain));
+    let status = administrator.status();
+    assert_eq!(status.open, Some(OpenStep::DestinationAgain));
+    assert!(status.destination_again_at.is_some());
+    assert_eq!(administrator.topics(), ["a-topic"]);
+    // It holds up nothing of theirs.
+    let core = administrator.core();
+    let by = core.admitted(&secret).expect("in");
+    assert_eq!(core.wait(core.access.is_checked(&by)), Ok(()));
+    core.wait(core.access.begin_to_replace_code(&by))
+        .expect("asked");
+
+    // The server is away: the step stays, and so do the alerts.
+    administrator.phone().set_away(true);
+    assert_eq!(
+        test_again(&administrator, &secret).err(),
+        Some(ApiError::PushNotSent)
+    );
+    assert_eq!(
+        administrator.status().open,
+        Some(OpenStep::DestinationAgain)
+    );
+    administrator.phone().set_away(false);
+
+    assert!(test_again(&administrator, &secret).expect("sent") == DestinationNext::Typed);
+    assert_eq!(
+        administrator.status().open,
+        Some(OpenStep::DestinationAgain)
+    );
+    let wrong = administrator.type_reference(&secret, "22222222");
+    assert_eq!(wrong.err(), Some(ApiError::PushReferenceRefused));
+    let state = administrator.type_reference(&secret, &administrator.reference());
+    assert!(state.expect("kept").setup == Some(SetupStep::FirstMember));
+    let status = administrator.status();
+    assert_eq!((status.open, status.destination_again_at), (None, None));
+    assert_eq!(administrator.topics(), ["a-topic"]);
+}
+
+/// D196: another place does as well. It is a change like any other, so the new passkey confirms it first.
+#[test]
+fn whoever_came_back_is_alerted_elsewhere_with_a_step_up() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-alerts-elsewhere");
+    let secret = administrator.login();
+    administrator.set_up(&secret);
+    let (soft, device) = administrator.come_back(&code, 2);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let (secret, _) = administrator.finish();
+    let Ok(DestinationNext::Confirmed(prompt)) = administrator.test(&secret, "b-topic") else {
+        panic!("it is confirmed first");
+    };
+    let core = administrator.core();
+    core.step_up(&secret, &confirm(&prompt, &administrator.soft))
+        .expect("confirmed");
+    assert_eq!(
+        administrator.status().open,
+        Some(OpenStep::DestinationAgain)
+    );
+    let state = administrator.type_reference(&secret, &administrator.reference());
+    assert!(state.expect("kept").setup == Some(SetupStep::FirstMember));
+    assert_eq!(administrator.topics(), ["b-topic"]);
+}
+
+/// D196: a recovery before there was a destination leaves the step of the setup as it was, and one before the backup
+/// secret does not hold it up.
+#[test]
+fn a_recovery_in_the_setup_leaves_its_order() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-alerts-setup");
+    let (soft, device) = administrator.come_back(&code, 2);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let (secret, code) = administrator.finish();
+    assert!(administrator.step(&secret) == Some(SetupStep::Destination));
+    administrator.confirm_destination(&secret);
+    let (soft, device) = administrator.come_back(&code, 3);
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    let (secret, _) = administrator.finish();
+    assert!(administrator.step(&secret) == Some(SetupStep::BackupSecret));
+    let shown = administrator.backup_secret(&secret).expect("shown");
+    let state = administrator.keep_backup_secret(&secret, &copied(&shown));
+    assert!(state.expect("kept").setup == Some(SetupStep::DestinationAgain));
 }

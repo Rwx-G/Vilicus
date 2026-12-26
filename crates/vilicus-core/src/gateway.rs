@@ -459,6 +459,7 @@ impl GatewayService {
             | SessionRequest::ReplaceRecoveryCode
             | SessionRequest::ConfirmBackupSecret(_)
             | SessionRequest::TestDestination(_)
+            | SessionRequest::TestDestinationAgain
             | SessionRequest::ConfirmDestination(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::NameDestination(_)
@@ -540,6 +541,10 @@ impl GatewayService {
             }
             SessionRequest::TestDestination(given) => self
                 .to_its_end(async move { access.test_destination(&by, given).await })
+                .await
+                .map(GatewayReply::DestinationTaken),
+            SessionRequest::TestDestinationAgain => self
+                .to_its_end(async move { access.test_destination_again(&by).await })
                 .await
                 .map(GatewayReply::DestinationTaken),
             SessionRequest::ConfirmDestination(typed) => self

@@ -13,7 +13,9 @@ use vilicus_core::host_cli::{
     FINISH_COMMAND, KeyMemoryError, PromptError, SecretText, Server, Terminal, UtcMillis,
 };
 
-use vilicus_core::instance::InstanceError;
+use vilicus_core::instance::{InstanceError, RestoreError};
+
+pub(super) use super::host_secret::Told;
 
 use super::date;
 use super::systemctl::{self, Systemctl};
@@ -72,6 +74,8 @@ pub(crate) enum Failure {
     Nothing(&'static str),
     /// No instance was made.
     Instance(InstanceError),
+    /// No key was sealed again.
+    Restore(RestoreError),
     /// No instance was made, for this reason and with this to do.
     NoInstance(String),
     /// The administrator of this instance is not known to be its operator; what to do is said.
@@ -133,6 +137,11 @@ impl fmt::Display for Failure {
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
+            Self::Restore(error) => write!(
+                formatter,
+                "{error}. The keys that are in place are as they were, or open already: run the command again once the \
+                 reason is gone."
+            ),
             Self::NoInstance(why)
             | Self::NotYours(why)
             | Self::NotRecovered(why)
@@ -255,6 +264,12 @@ impl From<InstanceError> for Failure {
     }
 }
 
+impl From<RestoreError> for Failure {
+    fn from(error: RestoreError) -> Self {
+        Self::Restore(error)
+    }
+}
+
 impl From<KeyMemoryError> for Failure {
     fn from(error: KeyMemoryError) -> Self {
         Self::Process(error)
@@ -265,6 +280,9 @@ impl From<KeyMemoryError> for Failure {
 pub(crate) trait Host {
     /// Shows `text` to the operator, on standard output.
     fn say(&mut self, text: &str) -> Result<(), Failure>;
+
+    /// What this host has of the secret its keys are sealed under, without the Core.
+    fn host_secret(&mut self) -> Told;
 
     /// Asks the operator to confirm at the terminal, where `question` is shown with all it depends on; [`Failure::Declined`] for any answer but one.
     fn confirm(&mut self, question: &str) -> Result<(), Failure>;
@@ -340,6 +358,10 @@ impl Session {
 }
 
 impl Host for Session {
+    fn host_secret(&mut self) -> Told {
+        super::host_secret::told()
+    }
+
     fn say(&mut self, text: &str) -> Result<(), Failure> {
         let mut output = io::stdout();
         output

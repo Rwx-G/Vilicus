@@ -8,7 +8,8 @@ use vilicus_core::host_cli::{
 
 use super::HostCommand;
 use super::finish;
-use super::host::{Failure, Host};
+use super::host::{Failure, Host, NOT_ROOT};
+use super::host_secret;
 
 pub(crate) const STATUS: HostCommand = HostCommand {
     noun: "status",
@@ -32,16 +33,34 @@ pub(crate) const RESTART: HostCommand = HostCommand {
 };
 
 fn status(host: &mut dyn Host) -> Result<(), Failure> {
-    let AdminReply::Status(status) = host.ask(AdminRequest::Status)? else {
+    let answer = match host.ask(AdminRequest::Status) {
+        // Whoever may not ask the Core may not read the keys either.
+        Err(failure) if failure.status() == NOT_ROOT => return Err(failure),
+        answer => answer,
+    };
+    let of_the_secret = host_secret::text(&host.host_secret());
+    let answer = match answer {
+        Ok(answer) => answer,
+        // A Core without its key does not run, and this is why.
+        Err(failure) => {
+            host.say(&of_the_secret)?;
+            return Err(failure);
+        }
+    };
+    let AdminReply::Status(status) = answer else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
-    let said = match status {
+    let mut said = match status {
         SetupStatus::Done(administrator) => finish::status(host, &administrator),
         SetupStatus::Closed => format!("{}\n", finish::without_administrator()),
         SetupStatus::Pending(setup) => {
             format!("This instance is not set up yet.\n\n{}", steps(&setup))
         }
     };
+    if !of_the_secret.is_empty() {
+        said.push('\n');
+        said.push_str(&of_the_secret);
+    }
     host.say(&said)
 }
 
@@ -153,9 +172,11 @@ mod tests {
     use std::io::ErrorKind;
 
     use vilicus_core::host_cli::{
-        AuditAdminReply, AuditAdminRequest, Fingerprint, InstanceName, ListenerAddress,
+        AskError, AuditAdminReply, AuditAdminRequest, Fingerprint, InstanceName, ListenerAddress,
         OneTimeToken, SecretText, SetupPage, UtcMillis,
     };
+
+    use super::super::host_secret::{Copied, Judged, Told};
 
     use super::*;
 
@@ -166,6 +187,7 @@ mod tests {
         said: String,
         /// Standard output takes nothing.
         is_full: bool,
+        secret: Told,
     }
 
     fn scripted(answer: AdminReply) -> Scripted {
@@ -174,10 +196,19 @@ mod tests {
             asked: None,
             said: String::new(),
             is_full: false,
+            secret: Told {
+                judged: Judged::Unused,
+                closed: Vec::new(),
+                copy: Copied::None,
+            },
         }
     }
 
     impl Host for Scripted {
+        fn host_secret(&mut self) -> Told {
+            self.secret.clone()
+        }
+
         fn say(&mut self, text: &str) -> Result<(), Failure> {
             if self.is_full {
                 return Err(Failure::Output(ErrorKind::StorageFull.into()));
@@ -212,7 +243,9 @@ mod tests {
 
         fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
             self.asked = Some(request);
-            Ok(self.answer.take().expect("one question"))
+            self.answer
+                .take()
+                .ok_or_else(|| Failure::Asked(Server::Core, AskError::NoAnswer))
         }
 
         fn ask_audit_writer(&mut self, _: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {
@@ -230,6 +263,20 @@ mod tests {
 
     fn setup_token() -> OneTimeToken {
         OneTimeToken::from_bytes([0x5a; 16])
+    }
+
+    /// Story 12.7, AC6: a Core without its key does not run, and the status says why all the same.
+    #[test]
+    fn the_status_tells_of_the_secret_of_the_host_without_the_core() {
+        let mut host = scripted(AdminReply::Status(SetupStatus::Closed));
+        host.secret.judged = Judged::Gone;
+        status(&mut host).expect("told");
+        let with_a_core = std::mem::take(&mut host.said);
+        // The Core answers nobody any more.
+        assert!(status(&mut host).is_err());
+        for said in [with_a_core, host.said] {
+            assert!(said.contains("credential.secret is gone"), "{said}");
+        }
     }
 
     fn waiting(seconds_left: u64) -> TokenStatus {

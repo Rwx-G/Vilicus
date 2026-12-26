@@ -25,6 +25,8 @@ pub(super) struct Program<'a> {
     /// How long it may take.
     pub(super) bound: Duration,
     pub(super) words: Words,
+    /// The variables it gets beside the one every program does, none of which holds a secret.
+    pub(super) variables: &'a [(&'a str, &'a Path)],
 }
 
 impl Program<'_> {
@@ -42,6 +44,7 @@ impl Program<'_> {
             .env_clear()
             // systemd's own: nothing below an error.
             .env("SYSTEMD_LOG_LEVEL", "err")
+            .envs(self.variables.iter().copied())
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -119,6 +122,7 @@ pub(super) mod tests {
                 path,
                 bound: Duration::from_secs(30),
                 words: Words::Shown,
+                variables: &[("NAMED", Path::new("/a/file"))],
             };
             program.run(&[], &mut |_| Ok(()), &mut |output| {
                 output.read_to_string(&mut said).map(drop)
@@ -128,6 +132,9 @@ pub(super) mod tests {
         .expect("run");
         let names = said.lines().filter_map(|line| line.split('=').next());
         let given: Vec<_> = names.filter(|name| !OF_THE_SHELL.contains(name)).collect();
-        assert_eq!(given, ["SYSTEMD_LOG_LEVEL"]);
+        assert_eq!(given.len(), 2, "{said}");
+        for name in ["SYSTEMD_LOG_LEVEL", "NAMED"] {
+            assert!(given.contains(&name), "{said}");
+        }
     }
 }

@@ -217,6 +217,12 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
 
   // AC7: another destination is confirmed with the passkey first, and takes the place once its test arrived.
   await button("alerts.change").click();
+  // A server at home is to be named first, and the page leads there and back.
+  await page.getByRole("radio", { name: text("alerts.server.home"), exact: true }).check();
+  await shoot("destination-home");
+  await button("alerts.home.name").click();
+  await page.getByRole("heading", { name: text("private.title"), exact: true }).waitFor();
+  await button("alerts.back").click();
   await page.getByRole("radio", { name: text("alerts.server.own"), exact: true }).check();
   await page.getByRole("textbox", { name: text("alerts.host"), exact: true }).fill("push.example.org");
   await page.getByRole("textbox", { name: text("alerts.token"), exact: true }).fill("tk_1");

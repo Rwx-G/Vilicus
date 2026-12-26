@@ -17,9 +17,9 @@ pub(crate) const ASSETS: &[Asset] = &[
         bytes: include_bytes!("assets/client-BGEBIOPN.css"),
     },
     Asset {
-        path: "/assets/client-NVMV3YPR.js",
+        path: "/assets/client-P5ILMMGE.js",
         content_type: "text/javascript; charset=utf-8",
-        bytes: include_bytes!("assets/client-NVMV3YPR.js"),
+        bytes: include_bytes!("assets/client-P5ILMMGE.js"),
     },
     Asset {
         path: "/assets/icon-MIBFA6RL.svg",

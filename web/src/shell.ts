@@ -457,7 +457,7 @@ class Shell extends Component {
       ${this.instance.number === undefined
         ? html`<p>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></p>`
         : html`<p>${text("setup.number.not_asked")}</p>`}
-      <button type="button" @click=${this.signOut}>${text("action.sign_out")}</button>
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }
 

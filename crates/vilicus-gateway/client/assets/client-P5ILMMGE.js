@@ -1363,6 +1363,10 @@ var controls = i`
     margin: 0 0 0.75rem;
     hyphens: auto;
   }
+  /* It is as short as a title, and read as one. */
+  label {
+    hyphens: manual;
+  }
   .quiet {
     color: var(--quiet);
   }
@@ -1480,11 +1484,13 @@ var en = {
   "alerts.server.explanation": "It carries them from Vilicus to your phone. It sees when Vilicus alerts you, and not what about.",
   "alerts.server.app": "ntfy.sh, the server of the app",
   "alerts.server.app.explanation": "A server on the internet: it also learns the address of your internet connection. Nothing to install at home.",
-  "alerts.server.own": "A server of my own, the better choice if you have one",
-  "alerts.server.own.explanation": "It has to understand what ntfy understands, over HTTPS with TLS 1.3.",
+  "alerts.server.home": "A server of my own, at home",
+  "alerts.server.own": "A server of my own, on the internet",
+  "alerts.server.own.explanation": "A server of your own is the better choice if you have one. It has to understand what ntfy understands, over HTTPS with TLS 1.3.",
   "alerts.host": "Name of the server",
   "alerts.token": "Access token, if the server asks for one",
-  "alerts.home": "Is it on the network of the household? Then name it first, or Vilicus does not reach it.",
+  "alerts.home": "Name your server first",
+  "alerts.home.explanation": "Vilicus reaches nothing on your own network but the servers you name. If you did it already, go on.",
   "alerts.home.name": "Name a server on my network",
   "alerts.send": "Send a test",
   "alerts.trying": "One moment. This can take half a minute.",
@@ -1660,7 +1666,7 @@ var en = {
   "private.port.hint": "443 for most servers. The address of the server says if it is another one.",
   "private.port.is": "Port {port:text}",
   "private.range": "Range of addresses",
-  "private.range.hint": "The smallest one the address of the server is in, such as 192.168.1.0/24, or 192.168.1.20/32 for that address alone. If the name leads anywhere else, Vilicus does not connect.",
+  "private.range.hint": "The address of the server alone, such as 192.168.1.20/32. Or the smallest range it stays in when it changes, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
   "private.name_it": "Name this server",
   "private.remove": "Remove this server",
   "private.back": "Back to the list",
@@ -1762,7 +1768,7 @@ var en = {
   "error.push.token": "This is not an access token. Copy it again, without spaces.",
   "error.push.guessable": "Somebody could guess this topic. Reload this page to get another one.",
   "error.push.too_many": "Vilicus sent many tests in the last hour. Wait a while, then send another.",
-  "error.push.not_sent": "The server did not take the test. Check its name, and whether it is on the network of the household. Then send another.",
+  "error.push.not_sent": "The test did not go out. The name of the server may be wrong, or its certificate. A server at home has to be named first. Or Vilicus has just started. Check this, then send another.",
   "error.push.over": "This test is over. Send another one.",
   "error.push.reference": "These are not the letters and digits of the last test. Look at the newest notification.",
   "error.private_destination.host": "This is not the name of a server. Write a name such as push.home.arpa, without https:// and not an address.",
@@ -1851,11 +1857,13 @@ var fr = {
   "alerts.server.explanation": "Il les porte de Vilicus à ton téléphone. Il voit quand Vilicus t’alerte, et pas à propos de quoi.",
   "alerts.server.app": "ntfy.sh, le serveur de l’application",
   "alerts.server.app.explanation": "Un serveur sur internet : il apprend aussi l’adresse de ta connexion à internet. Rien à installer chez toi.",
-  "alerts.server.own": "Un serveur à moi, le meilleur choix si tu en as un",
-  "alerts.server.own.explanation": "Il doit comprendre ce que comprend ntfy, en HTTPS avec TLS 1.3.",
+  "alerts.server.home": "Un serveur à moi, à la maison",
+  "alerts.server.own": "Un serveur à moi, sur internet",
+  "alerts.server.own.explanation": "Un serveur à toi est le meilleur choix si tu en as un. Il doit comprendre ce que comprend ntfy, en HTTPS avec TLS 1.3.",
   "alerts.host": "Nom du serveur",
   "alerts.token": "Jeton d’accès, si le serveur en demande un",
-  "alerts.home": "Est-il sur le réseau du foyer ? Alors nomme-le d’abord, sinon Vilicus ne l’atteint pas.",
+  "alerts.home": "Nomme d’abord ton serveur",
+  "alerts.home.explanation": "Sur le réseau de la maison, Vilicus ne joint que les serveurs que tu nommes. Si c’est déjà fait, continue.",
   "alerts.home.name": "Nommer un serveur de mon réseau",
   "alerts.send": "Envoyer un test",
   "alerts.trying": "Un instant. Cela peut prendre une demi-minute.",
@@ -2034,7 +2042,7 @@ var fr = {
   "private.port.hint": "443 pour la plupart des serveurs. L’adresse du serveur le dit si c’est un autre.",
   "private.port.is": "Numéro de port : {port:text}",
   "private.range": "Plage d’adresses",
-  "private.range.hint": "La plus petite qui contient l’adresse du serveur, comme 192.168.1.0/24, ou 192.168.1.20/32 pour cette seule adresse. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+  "private.range.hint": "L’adresse du serveur seule, comme 192.168.1.20/32. Ou la plus petite plage où elle reste quand elle change, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
   "private.name_it": "Nommer ce serveur",
   "private.remove": "Retirer ce serveur",
   "private.back": "Revenir à la liste",
@@ -2136,7 +2144,7 @@ var fr = {
   "error.push.token": "Ce n’est pas un jeton d’accès. Copie-le à nouveau, sans espace.",
   "error.push.guessable": "Quelqu’un pourrait deviner ce sujet. Recharge cette page pour en avoir un autre.",
   "error.push.too_many": "Vilicus a envoyé beaucoup de tests depuis une heure. Attends un peu, puis envoies-en un autre.",
-  "error.push.not_sent": "Le serveur n’a pas pris le test. Vérifie son nom, et s’il est sur le réseau du foyer. Puis envoies-en un autre.",
+  "error.push.not_sent": "Le test n’est pas parti. Le nom du serveur est peut-être faux, ou son certificat. Un serveur à la maison doit d’abord être nommé. Ou Vilicus vient de démarrer. Vérifie cela, puis envoies-en un autre.",
   "error.push.over": "Ce test est terminé. Envoies-en un autre.",
   "error.push.reference": "Ce ne sont pas les lettres et chiffres du dernier test. Regarde la notification la plus récente.",
   "error.private_destination.host": "Ce n’est pas le nom d’un serveur. Écris un nom comme push.home.arpa, sans https:// et pas une adresse.",
@@ -3732,7 +3740,7 @@ var SetupDestination = class extends Component {
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
-    isOwn: { state: true },
+    server: { state: true },
     error: { state: true },
     isTrying: { state: true }
   };
@@ -3744,7 +3752,7 @@ var SetupDestination = class extends Component {
     this.isSent = sessionStorage.getItem(SENT) !== null;
     this.asked = null;
     this.isNaming = false;
-    this.isOwn = null;
+    this.server = null;
     this.error = null;
     this.isTrying = false;
   }
@@ -3754,7 +3762,7 @@ var SetupDestination = class extends Component {
   /** What is typed, or that of the app. A port that is none is refused as one that there is not. */
   place() {
     const common = { topic: this.topic, language: language() };
-    if (this.isOwn !== true) {
+    if (this.server === "app") {
       return { host: HOST, port: PORT, ...common };
     }
     const host = understood(this.typed("host"));
@@ -3809,11 +3817,14 @@ var SetupDestination = class extends Component {
   nameServers = () => {
     this.isNaming = true;
   };
-  takeApp = () => {
-    this.isOwn = false;
+  takeHome = () => {
+    this.server = "home";
   };
   takeOwn = () => {
-    this.isOwn = true;
+    this.server = "own";
+  };
+  takeApp = () => {
+    this.server = "app";
   };
   async showFrom(selector) {
     await this.updateComplete;
@@ -3865,18 +3876,23 @@ var SetupDestination = class extends Component {
         <h2 tabindex="-1">${text("alerts.server")}</h2>
         <fieldset>
           <legend>${text("alerts.server.explanation")}</legend>
+          <label class="choice" for="home">
+            <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
+            <span>${text("alerts.server.home")}</span>
+          </label>
           <label class="choice" for="own">
-            <input id="own" type="radio" name="server" ?checked=${this.isOwn === true} @change=${this.takeOwn} />
+            <input id="own" type="radio" name="server" ?checked=${this.server === "own"} @change=${this.takeOwn} />
             <span>${text("alerts.server.own")}</span>
           </label>
           <p class="quiet">${text("alerts.server.own.explanation")}</p>
           <label class="choice" for="app">
-            <input id="app" type="radio" name="server" ?checked=${this.isOwn === false} @change=${this.takeApp} />
+            <input id="app" type="radio" name="server" ?checked=${this.server === "app"} @change=${this.takeApp} />
             <span>${text("alerts.server.app")}</span>
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.isOwn === null ? A : this.onPhone(this.isOwn)}
+        ${this.server === "home" ? this.home() : A}
+        ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
     `;
   }
@@ -3911,7 +3927,13 @@ var SetupDestination = class extends Component {
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
       </p>
-      <p>${text("alerts.home")}</p>
+    `;
+  }
+  /** What comes before all else for a server at home. */
+  home() {
+    return b2`
+      <h2>${text("alerts.home")}</h2>
+      <p>${text("alerts.home.explanation")}</p>
       <button type="button" class="other" @click=${this.nameServers}>${text("alerts.home.name")}</button>
     `;
   }
@@ -4557,7 +4579,7 @@ var Shell = class extends Component {
   atServer() {
     return b2`
       ${this.instance.number === void 0 ? b2`<p>${text("setup.step.command")} <code>${text("setup.command.finish")}</code></p>` : b2`<p>${text("setup.number.not_asked")}</p>`}
-      <button type="button" @click=${this.signOut}>${text("action.sign_out")}</button>
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }
   /** What the page waits for, or does next without the member. */

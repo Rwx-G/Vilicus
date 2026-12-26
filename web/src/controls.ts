@@ -19,6 +19,10 @@ export const controls = css`
     margin: 0 0 0.75rem;
     hyphens: auto;
   }
+  /* It is as short as a title, and read as one. */
+  label {
+    hyphens: manual;
+  }
   .quiet {
     color: var(--quiet);
   }

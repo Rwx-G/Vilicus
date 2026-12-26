@@ -228,8 +228,16 @@ impl StepUpAction for RemoveIt {
             let DestinationToRemove { host, port } = self.0;
             instance_admin::change(&core_db, member, move |tables, at| {
                 let is_removed = tables.remove_private_destination(&host, port)?;
+                let sink = tables.audit_sink()?;
+                let has_sink =
+                    sink.is_some_and(|sink| (sink.host, sink.port) == (host.clone(), port));
                 let host = InstanceName::new(&host).filter(|_| is_removed);
-                Ok(host.map(|host| AdultsAlert::PrivateDestinationRemoved { host, port, at }))
+                Ok(host.map(|host| AdultsAlert::PrivateDestinationRemoved {
+                    host,
+                    port,
+                    has_sink,
+                    at,
+                }))
             })
             .await
         })

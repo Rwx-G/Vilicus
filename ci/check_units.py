@@ -399,6 +399,7 @@ Type=notify
 User=vilicus-egress
 Group=vilicus-egress
 ExecStart=/usr/bin/vilicus egress
+TimeoutStartSec=15
 RuntimeDirectory=vilicus/egress
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

@@ -91,6 +91,14 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
+            has_sink: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::PrivateDestinationRemoved {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 443,
+            has_sink: true,
             at: noon(),
         }
         .into(),

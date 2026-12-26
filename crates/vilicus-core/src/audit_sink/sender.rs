@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use vilicus_crypto::os_random;
 use vilicus_proto::audit::AuditReceipt;
-use vilicus_proto::audit_sink::SinkNote;
+use vilicus_proto::audit_sink::{SINK_RECORD_EVERY, SinkNote};
 use vilicus_proto::egress::Destination;
 use vilicus_storage::{AuditSinkRow, CoreTables, Moment};
 use vilicus_types::{Id, InstanceName, UtcMillis};
@@ -46,10 +46,10 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// `[ASSUMPTION]`, each: the second is that of the PRD (section 11).
+    /// `[ASSUMPTION]`, each.
     pub const CORE: Self = Self {
         look: Duration::from_secs(5),
-        every: Duration::from_secs(15 * 60),
+        every: SINK_RECORD_EVERY,
         again: Duration::from_secs(30),
         told_after: Duration::from_secs(24 * 60 * 60),
     };

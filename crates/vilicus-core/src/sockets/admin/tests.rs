@@ -281,7 +281,11 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             },
             AdminRequest::AuditLossState,
             AdminRequest::AuditLossAcknowledge { marks: vec![1] },
-            AdminRequest::OpenSinkRecords { records: vec![] },
+            AdminRequest::OpenSinkRecords {
+                goes_on: true,
+                records: vec![],
+            },
+            AdminRequest::AuditSinkDiffers { sequence: 1 },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -291,7 +295,7 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
 
 // The audit entry of a command (Story 6.2, AC3 and AC5)
 
-/// Story 11.6: the Core opens what it sealed, says nothing of the rest, and has an entry of it.
+/// Story 11.6: the Core opens what it sealed, says nothing of the rest, and has one entry of it, however long the file.
 #[test]
 fn the_records_of_the_sink_are_opened_for_root() {
     let core = Core::new("admin-sink");
@@ -311,12 +315,17 @@ fn the_records_of_the_sink_are_opened_for_root() {
         ByteString(other),
         ByteString(record),
     ];
-    let opened = core.answer(AdminRequest::OpenSinkRecords { records });
     let expected = AdminReply::SinkRecordsOpened {
         opened: vec![OpenedSinkRecord { number: 2, note }],
         last_taken: None,
     };
-    assert_eq!(opened, Ok(expected));
+    let before = core.entries().len();
+    for goes_on in [false, true, true] {
+        let records = records.clone();
+        let opened = core.answer(AdminRequest::OpenSinkRecords { goes_on, records });
+        assert_eq!(opened.as_ref(), Ok(&expected));
+    }
+    assert_eq!(core.entries().len(), before + 1);
     let entries = core.entries();
     let entry = entries.last().expect("one");
     assert_eq!(entry.action.as_str(), "audit.open_sink_records");
@@ -629,6 +638,28 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
     assert_eq!(core.writer.entries().len(), 9);
 }
 
+/// Story 11.6: that the log is not what the sink was sent takes the place of a check that found it whole, and has its
+/// entry, also when the log takes none now.
+#[test]
+fn a_difference_with_the_sink_does_not_leave_the_log_whole() {
+    let core = Core::new("admin-sink-differs");
+    assert_eq!(core.checked(Some(whole(7))), Ok(AdminReply::AuditCheckKept));
+    let request = AdminRequest::AuditSinkDiffers { sequence: 4 };
+    assert_eq!(core.answer(request.clone()), Ok(AdminReply::AuditCheckKept));
+    let entry = core.writer.entries().pop().expect("an entry");
+    assert_eq!(entry.action.as_str(), "audit.compare_sink");
+    assert_eq!(entry.parameters, hash_of(entry.id, &request));
+    let differs = ErrorCode::from_static("audit.sink_differs");
+    assert_eq!(entry.outcome, AuditOutcome::Failed(differs));
+    let found = |sequence| Some((noon(), AuditCheckResult::NotAsSent { sequence }));
+    assert_eq!((core.chain(), core.owed()), (found(4), 0));
+
+    core.writer.set(Mode::Refuses(AuditError::Damaged));
+    let refused = core.answer(AdminRequest::AuditSinkDiffers { sequence: 5 });
+    assert_eq!(refused, Err(AdminRefused::DoneUnrecorded));
+    assert_eq!(core.chain(), found(5));
+}
+
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool
 /// until a log takes them, and in `core.db` once the spool has no room for one.
 #[test]
@@ -647,11 +678,15 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
         assert_eq!(core.chain(), Some((noon(), kept)));
         assert_eq!(core.owed(), owed, "{sequence}");
     }
+    let differs = core.answer(AdminRequest::AuditSinkDiffers { sequence: 9 });
+    assert_eq!(differs, Err(AdminRefused::DoneUnrecorded));
+    let kept = AuditCheckResult::NotAsSent { sequence: 9 };
+    assert_eq!((core.chain(), core.owed()), (Some((noon(), kept)), 3));
     core.writer.set(Mode::Records);
     let sending = core
         .runtime
         .spawn(core.service.trail.clone().send_core_entries());
-    let entries = core.writer.wait_for(7);
+    let entries = core.writer.wait_for(8);
     let checks = entries
         .iter()
         .filter(|entry| entry.action.as_str() == "audit.verify");

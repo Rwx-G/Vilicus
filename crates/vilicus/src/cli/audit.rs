@@ -101,7 +101,12 @@ pub(super) fn conclude(
 
 /// Has the Core keep what was found.
 pub(super) fn keep(host: &mut dyn Host, finding: Option<AuditFinding>) -> Result<(), Failure> {
-    match host.ask(AdminRequest::AuditChecked { finding })? {
+    kept(host, AdminRequest::AuditChecked { finding })
+}
+
+/// Has the Core keep `result`, a request that tells one.
+pub(super) fn kept(host: &mut dyn Host, result: AdminRequest) -> Result<(), Failure> {
+    match host.ask(result)? {
         AdminReply::AuditCheckKept => Ok(()),
         _ => Err(Failure::OtherAnswer(Server::Core)),
     }

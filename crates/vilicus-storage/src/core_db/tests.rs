@@ -819,7 +819,11 @@ fn the_last_check_of_the_audit_chain_is_kept() {
             flaw: *flaw,
         },
     });
-    for check in broken.chain([audit_check(5)]) {
+    let not_as_sent = AuditCheckRow {
+        checked_at: at(9),
+        result: AuditCheckResult::NotAsSent { sequence: 6 },
+    };
+    for check in broken.chain([audit_check(5), not_as_sent]) {
         within(&mut store, |tables| tables.set_audit_check(&check));
         store.close().expect("closed");
         store = open_core(&dir, &KEY, seal()).expect("opened");

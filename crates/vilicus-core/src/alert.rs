@@ -223,6 +223,8 @@ pub enum AdultsAlert {
         host: InstanceName,
         /// The port.
         port: u16,
+        /// Whether the remote audit sink is on that server.
+        has_sink: bool,
         /// When, as for one that is named.
         at: UtcMillis,
     },
@@ -320,11 +322,25 @@ impl fmt::Display for AdultsAlert {
                     None => Ok(()),
                 }
             }
-            Self::PrivateDestinationRemoved { host, port, at } => write!(
-                formatter,
-                "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at {at}: \
-                 a push server there gets nothing any more"
-            ),
+            Self::PrivateDestinationRemoved {
+                host,
+                port,
+                has_sink,
+                at,
+            } => {
+                write!(
+                    formatter,
+                    "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at \
+                     {at}: a push server there gets nothing any more"
+                )?;
+                if *has_sink {
+                    formatter.write_str(
+                        ", and neither does the remote audit sink, which is there: no other machine is told where the \
+                         audit log ends",
+                    )?;
+                }
+                Ok(())
+            }
             Self::AuditSinkSet { host, port, at } => write!(
                 formatter,
                 "the instance admin has the remote audit sink on the server named \"{host}\", port {port}, sent \

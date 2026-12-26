@@ -94,6 +94,7 @@ export type ErrorCode =
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
+  | "check.not_awaited"
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
@@ -166,6 +167,7 @@ export type ErrorMessageKey =
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
+  | "error.check.not_awaited"
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
@@ -401,7 +403,7 @@ export interface DeviceNonce {
 
 /** What the administrator does at the server. */
 export interface ServerStep {
-  /** The number of this session, which the server asks for. Absent until the server waits for it. */
+  /** The number of this session. Absent until the server waits for one of a session (D196). */
   readonly number?: string;
   /** Whether there is an admin recovery code, which works until the server has made the next one. */
   readonly has_code: boolean;
@@ -473,6 +475,23 @@ export interface Login {
   readonly assertion: PasskeyAssertion;
   /** What the device gave. */
   readonly device: DeviceProof;
+}
+
+/** That the passkey is that of the administrator. */
+export interface CheckNumber {
+  /** What the command at the host asks for. */
+  readonly number: string;
+}
+
+/**
+ * A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+ * (D196). It opens no session.
+ */
+export interface PasskeyCheck {
+  /** The token of the challenge. */
+  readonly token: Base64Url;
+  /** What the passkey gave for it. */
+  readonly assertion: PasskeyAssertion;
 }
 
 /** The id of a session, for the device that signed for the one it had before. */
@@ -712,6 +731,13 @@ export const routes = {
   deviceNonce: { method: "GET", path: "/api/v1/login/device", takesId: true, changesState: false, inSession: false },
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   login: { method: "POST", path: "/api/v1/login", takesId: false, changesState: true, inSession: false },
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  checkChallenge: { method: "POST", path: "/api/v1/check/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  checkPasskey: { method: "POST", path: "/api/v1/check", takesId: false, changesState: true, inSession: false },
   /** Who is logged in. It does not make the session last longer. */
   session: { method: "GET", path: "/api/v1/session", takesId: false, changesState: false, inSession: true },
   /**
@@ -800,6 +826,11 @@ export interface Calls {
   readonly recover: Call<NewAdministrator>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  readonly checkPasskey: Call<PasskeyCheck>;
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
   /**
@@ -869,6 +900,13 @@ export interface Answers {
   readonly deviceNonce: DeviceNonce;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: LoggedIn;
+  /** Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it. */
+  readonly checkChallenge: LoginChallenge;
+  /**
+   * Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+   * same whether the command runs or not.
+   */
+  readonly checkPasskey: CheckNumber;
   /** Who is logged in. It does not make the session last longer. */
   readonly session: SessionState;
   /**

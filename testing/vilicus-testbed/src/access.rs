@@ -132,6 +132,8 @@ enum Asked {
     FinishNumber {
         number: String,
     },
+    FinishPassOver {},
+    FinishSignedIn {},
     FinishCopied {
         groups: Vec<String>,
     },
@@ -217,6 +219,7 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
         Ok(AdminReply::AdminCode(code)) => json!({ "secret": code.secret, "groups": code.groups }),
         Ok(AdminReply::AdminToken(given)) => given.token.to_text().into(),
         Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
+        Ok(AdminReply::SignedIn(is_signed_in)) => is_signed_in.into(),
         Ok(_) => "done".into(),
         Err(refused) => json!({ "refused": refused.to_string() }),
     }
@@ -314,6 +317,8 @@ impl Test {
                 self.at_the_host(AdminRequest::FinishNumber { number })
                     .await
             }
+            Asked::FinishPassOver {} => self.at_the_host(AdminRequest::FinishPassOver).await,
+            Asked::FinishSignedIn {} => self.at_the_host(AdminRequest::FinishSignedIn).await,
             Asked::FinishCopied { groups } => {
                 let groups = RetypedGroups { groups };
                 self.at_the_host(AdminRequest::FinishCopied { groups })

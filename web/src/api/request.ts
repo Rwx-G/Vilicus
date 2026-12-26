@@ -2,6 +2,7 @@ import type {
   ApiError,
   Call,
   Changed,
+  CheckNumber,
   DestinationNext,
   DeviceNonce,
   Id,
@@ -393,6 +394,10 @@ const SETUP_KINDS = {
   name_chosen: null,
   named: null,
 } satisfies Record<SetupState["kind"], null>;
+
+export function isCheckNumber(value: unknown): value is CheckNumber {
+  return hasFields(value) && typeof value["number"] === "string";
+}
 
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";

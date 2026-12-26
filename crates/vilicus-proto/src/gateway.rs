@@ -11,12 +11,12 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
-    NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName, RecoveryStep,
-    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference, base64url,
-    from_base64url,
+    CertificateFinding, CheckNumber, DestinationNext, DestinationToName, DestinationToRemove,
+    DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations,
+    NewAdministrator, NewName, NewPasskey, PasskeyCheck, PushDestination, ReachedName,
+    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -95,6 +95,10 @@ pub enum GatewayRequest {
     DeviceNonce(Id),
     /// A login, which opens a session.
     Login(Login),
+    /// A challenge for the check of the administrator's passkey. The Core keeps nothing of it.
+    CheckChallenge,
+    /// That passkey, which gives a number and no session (D196).
+    CheckPasskey(PasskeyCheck),
     /// A request of a session. There is no other way to make one, so none is made without what its device signed.
     InSession {
         /// The request as it came.
@@ -305,6 +309,7 @@ impl RequestBody for GatewayRequest {
             | Self::BeginAdministrator(_)
             | Self::BeginRecovery(_)
             | Self::LoginChallenge
+            | Self::CheckChallenge
             | Self::DeviceNonce(_)
             | Self::Changes { .. }
             | Self::FramedContent { .. } => false,
@@ -314,7 +319,8 @@ impl RequestBody for GatewayRequest {
             | Self::MakeAdministrator { .. }
             | Self::OpenRecovery(_)
             | Self::Recover { .. }
-            | Self::Login(_) => true,
+            | Self::Login(_)
+            | Self::CheckPasskey(_) => true,
             Self::InSession { request, .. } => request.writes(),
         }
     }
@@ -364,6 +370,8 @@ impl Wire for GatewayRequest {
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
             Self::LoginChallenge => Cbor::from("login_challenge"),
+            Self::CheckChallenge => Cbor::from("check_challenge"),
+            Self::CheckPasskey(check) => wire::tagged("check_passkey", check.to_cbor()),
             Self::Login(login) => wire::tagged("login", login.to_cbor()),
             Self::DeviceNonce(device) => wire::tagged("device_nonce", device.to_cbor()),
             Self::InSession { signed, request } => wire::tagged(
@@ -462,6 +470,8 @@ impl Wire for GatewayRequest {
                 fields.finish().map(|()| request)
             }
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
+            "check_challenge" => read.no_payload(TYPE).map(|()| Self::CheckChallenge),
+            "check_passkey" => PasskeyCheck::from_cbor(read.payload(TYPE)?).map(Self::CheckPasskey),
             "login" => Login::from_cbor(read.payload(TYPE)?).map(Self::Login),
             "device_nonce" => Id::from_cbor(read.payload(TYPE)?).map(Self::DeviceNonce),
             "in_session" => {
@@ -600,6 +610,10 @@ pub enum GatewayReply {
     Recovered(RecoveryStep),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
+    /// To [`GatewayRequest::CheckChallenge`].
+    CheckChallenge(LoginChallenge),
+    /// To [`GatewayRequest::CheckPasskey`].
+    PasskeyChecked(CheckNumber),
     /// To [`GatewayRequest::DeviceNonce`].
     DeviceNonce(DeviceNonce),
     /// To [`GatewayRequest::Login`]: the session is open.
@@ -728,6 +742,8 @@ impl GatewayReply {
             | Self::AdministratorBegun(_)
             | Self::RecoveryBegun(_)
             | Self::LoginChallenge(_)
+            | Self::CheckChallenge(_)
+            | Self::PasskeyChecked(_)
             | Self::DeviceNonce(_)
             | Self::Session(_)
             | Self::SessionId(_)
@@ -765,6 +781,8 @@ impl Wire for GatewayReply {
             Self::Recovered(step) => wire::tagged("recovered", step.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
+            Self::CheckChallenge(given) => wire::tagged("check_challenge", given.to_cbor()),
+            Self::PasskeyChecked(number) => wire::tagged("passkey_checked", number.to_cbor()),
             Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
             Self::ProofChallenge(given) => wire::tagged("proof_challenge", given.to_cbor()),
             Self::Proven(state) => wire::tagged("proven", state.to_cbor()),
@@ -804,6 +822,8 @@ impl Wire for GatewayReply {
             "recovered" => RecoveryStep::from_cbor(payload).map(Self::Recovered),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
+            "check_challenge" => LoginChallenge::from_cbor(payload).map(Self::CheckChallenge),
+            "passkey_checked" => CheckNumber::from_cbor(payload).map(Self::PasskeyChecked),
             "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
             "proof_challenge" => LoginChallenge::from_cbor(payload).map(Self::ProofChallenge),
             "proven" => SessionState::from_cbor(payload).map(Self::Proven),
@@ -1086,6 +1106,8 @@ mod tests {
             },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
+            GatewayRequest::CheckChallenge,
+            GatewayRequest::CheckPasskey(sample::passkey_check()),
             GatewayRequest::DeviceNonce(sample::id()),
             GatewayRequest::Changes { open: Vec::new() },
             GatewayRequest::Changes {
@@ -1133,6 +1155,7 @@ mod tests {
                 | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::BeginRecovery(_)
                 | GatewayRequest::LoginChallenge
+                | GatewayRequest::CheckChallenge
                 | GatewayRequest::DeviceNonce(_)
                 | GatewayRequest::Changes { .. }
                 | GatewayRequest::FramedContent { .. } => false,
@@ -1142,7 +1165,8 @@ mod tests {
                 | GatewayRequest::MakeAdministrator { .. }
                 | GatewayRequest::OpenRecovery(_)
                 | GatewayRequest::Recover { .. }
-                | GatewayRequest::Login(_) => true,
+                | GatewayRequest::Login(_)
+                | GatewayRequest::CheckPasskey(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
                     | SessionRequest::SessionId
@@ -1348,6 +1372,10 @@ mod tests {
             GatewayReply::RecoveryBegun(sample::new_passkey()),
             GatewayReply::Recovered(RecoveryStep::Recovered),
             GatewayReply::LoginChallenge(challenge.clone()),
+            GatewayReply::CheckChallenge(challenge.clone()),
+            GatewayReply::PasskeyChecked(CheckNumber {
+                number: "004217".to_owned(),
+            }),
             GatewayReply::DeviceNonce(DeviceNonce {
                 token: ByteString(vec![1; 24]),
                 nonce: ByteString(vec![2; 32]),

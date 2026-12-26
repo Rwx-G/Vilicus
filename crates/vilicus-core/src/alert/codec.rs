@@ -228,6 +228,7 @@ stored! {
         PrivateDestinationRemoved = "private_destination_removed" { host, port, at },
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
+        AdministratorUnchecked = "administrator_unchecked" { at },
     }
 }
 
@@ -261,6 +262,7 @@ stored! {
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
+        AdministratorUnchecked = "administrator_unchecked" { at },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -313,8 +315,8 @@ impl Alert {
     }
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance
-    /// and the loss of other alerts.
+    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance,
+    /// the passkey of the administrator that nobody checked, and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -332,6 +334,7 @@ impl Alert {
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
             ),
         }
     }

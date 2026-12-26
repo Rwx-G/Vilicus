@@ -6,7 +6,7 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, DestinationToName, DestinationToRemove, DeviceProof,
-    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
+    Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
     PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
     ShownSecret, StepUp, TypedReference,
 };
@@ -250,6 +250,14 @@ pub fn login() -> Login {
 /// What a member shows again, by its form alone.
 pub fn session_proof() -> SessionProof {
     SessionProof {
+        token: ByteString(vec![5; 24]),
+        assertion: assertion(),
+    }
+}
+
+/// A passkey that is checked, by its form alone.
+pub fn passkey_check() -> PasskeyCheck {
+    PasskeyCheck {
         token: ByteString(vec![5; 24]),
         assertion: assertion(),
     }

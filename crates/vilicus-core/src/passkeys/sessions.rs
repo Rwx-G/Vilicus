@@ -272,6 +272,12 @@ impl Sessions {
         self.0.iter().map(|session| session.handle).collect()
     }
 
+    /// Whether `member` has a session that lasts.
+    pub(super) fn has_one_of(&self, member: Id, now: Duration) -> bool {
+        let is_theirs = |session: &Session| session.member == member && !session.is_over(now);
+        self.0.iter().any(is_theirs)
+    }
+
     /// Each session, and when it was last used.
     #[cfg(test)]
     pub(super) fn times(&self) -> Vec<(SessionHandle, Duration)> {

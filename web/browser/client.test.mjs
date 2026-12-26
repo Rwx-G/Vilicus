@@ -305,8 +305,14 @@ for (const browser of BROWSERS) {
         assert.equal(launched.version(), version);
       });
 
-      // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token.
-      const SHOWN = { home: "instance.unavailable", admin_recovery: "recovery.title", not_found: "page.not_found" };
+      // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token, nor
+      // that of the check before somebody uses their passkey.
+      const SHOWN = {
+        home: "instance.unavailable",
+        admin_recovery: "recovery.title",
+        check: "check.title",
+        not_found: "page.not_found",
+      };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
           const asked = [];

@@ -32,6 +32,11 @@ pub enum AdminRequest {
         /// Its digits.
         number: String,
     },
+    /// The passkey of the administrator cannot be checked in another window: the number of a browser that is signed in
+    /// is taken from now on (D196).
+    FinishPassOver,
+    /// Whether the administrator signed in since [`Self::FinishBegin`], with a key of a browser that is paired with them.
+    FinishSignedIn,
     /// The operator wrote the code down. It is good from then on.
     FinishCopied {
         /// The groups that were asked for.
@@ -67,10 +72,11 @@ pub enum AdminRequest {
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::ClockState | Self::AuditLossState => false,
+            Self::Status | Self::FinishSignedIn | Self::ClockState | Self::AuditLossState => false,
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
+            | Self::FinishPassOver
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
@@ -96,6 +102,8 @@ impl Wire for AdminRequest {
                 "finish_number",
                 wire::record([("number", number.to_cbor())]),
             ),
+            Self::FinishPassOver => Cbor::from("finish_pass_over"),
+            Self::FinishSignedIn => Cbor::from("finish_signed_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
             Self::ClockState => Cbor::from("clock_state"),
@@ -135,6 +143,8 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::FinishNumber { number })
             }
+            "finish_pass_over" => read.no_payload(TYPE).map(|()| Self::FinishPassOver),
+            "finish_signed_in" => read.no_payload(TYPE).map(|()| Self::FinishSignedIn),
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
@@ -180,6 +190,10 @@ pub enum AdminReply {
     FinishBegun,
     /// To [`AdminRequest::FinishNumber`]: the one message that carries the code, to root on this host.
     AdminCode(ShownSecret),
+    /// To [`AdminRequest::FinishPassOver`].
+    CheckPassedOver,
+    /// To [`AdminRequest::FinishSignedIn`]: whether they did.
+    SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
     /// To [`AdminRequest::Recover`]: the code is right, and the token waits.
@@ -216,6 +230,8 @@ impl Wire for AdminReply {
             Self::BootstrapRestarted => Cbor::from("bootstrap_restarted"),
             Self::FinishBegun => Cbor::from("finish_begun"),
             Self::AdminCode(code) => wire::tagged("admin_code", code.to_cbor()),
+            Self::CheckPassedOver => Cbor::from("check_passed_over"),
+            Self::SignedIn(is_signed_in) => wire::tagged("signed_in", is_signed_in.to_cbor()),
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
@@ -247,6 +263,8 @@ impl Wire for AdminReply {
             "bootstrap_restarted" => read.no_payload(TYPE).map(|()| Self::BootstrapRestarted),
             "finish_begun" => read.no_payload(TYPE).map(|()| Self::FinishBegun),
             "admin_code" => ShownSecret::from_cbor(read.payload(TYPE)?).map(Self::AdminCode),
+            "check_passed_over" => read.no_payload(TYPE).map(|()| Self::CheckPassedOver),
+            "signed_in" => bool::from_cbor(read.payload(TYPE)?).map(Self::SignedIn),
             "admin_code_kept" => read.no_payload(TYPE).map(|()| Self::AdminCodeKept),
             "admin_token" => AdminToken::from_cbor(read.payload(TYPE)?).map(Self::AdminToken),
             "admin_code_refused" => {
@@ -449,6 +467,11 @@ pub struct AdministratorStatus {
     pub replacing_at: Option<UtcMillis>,
     /// When they came back with their recovery code, until they confirmed again where they are alerted.
     pub destination_again_at: Option<UtcMillis>,
+    /// When their recovery code was made without their passkey having been checked, until the next one is (D196).
+    pub check_passed_over_at: Option<UtcMillis>,
+    /// When somebody last gave the check of the passkey one that is not theirs, since the Core started and until a check
+    /// succeeded.
+    pub check_refused_at: Option<UtcMillis>,
     /// The admin token that was made since the Core started, if no passkey came of it.
     pub token: Option<AdminTokenStatus>,
 }
@@ -469,6 +492,10 @@ impl Wire for AdministratorStatus {
         let destination_again_at = self.destination_again_at.as_ref();
         let destination_again_at =
             destination_again_at.map(|at| ("destination_again_at", at.to_cbor()));
+        let passed_over_at = self.check_passed_over_at.as_ref();
+        let passed_over_at = passed_over_at.map(|at| ("check_passed_over_at", at.to_cbor()));
+        let refused_at = self.check_refused_at.as_ref();
+        let refused_at = refused_at.map(|at| ("check_refused_at", at.to_cbor()));
         let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
         let when_there = open
             .into_iter()
@@ -476,6 +503,8 @@ impl Wire for AdministratorStatus {
             .chain(recovered_at)
             .chain(replacing_at)
             .chain(destination_again_at)
+            .chain(passed_over_at)
+            .chain(refused_at)
             .chain(token);
         wire::record(fields.into_iter().chain(when_there))
     }
@@ -491,6 +520,8 @@ impl Wire for AdministratorStatus {
             recovered_at: fields.optional("recovered_at")?,
             replacing_at: fields.optional("replacing_at")?,
             destination_again_at: fields.optional("destination_again_at")?,
+            check_passed_over_at: fields.optional("check_passed_over_at")?,
+            check_refused_at: fields.optional("check_refused_at")?,
             token: fields.optional("token")?,
         };
         fields.finish()?;
@@ -914,6 +945,8 @@ mod tests {
                 },
                 true,
             ),
+            (AdminRequest::FinishPassOver, true),
+            (AdminRequest::FinishSignedIn, false),
             (AdminRequest::Recover, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
@@ -1038,6 +1071,8 @@ mod tests {
             recovered_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             replacing_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             destination_again_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_passed_over_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            check_refused_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             token: open.map(|step| AdminTokenStatus {
                 made_at: UtcMillis::UNIX_EPOCH,
                 state: match step {
@@ -1068,6 +1103,9 @@ mod tests {
                 AdminReply::FinishBegun,
                 AdminReply::AdminCode(sample::shown_secret()),
                 AdminReply::AdminCodeKept,
+                AdminReply::CheckPassedOver,
+                AdminReply::SignedIn(true),
+                AdminReply::SignedIn(false),
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

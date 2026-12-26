@@ -645,6 +645,15 @@ impl Service for GatewayService {
                 .to_its_end(async move { access.login(&login).await })
                 .await
                 .map(GatewayReply::LoggedIn),
+            GatewayRequest::CheckChallenge => access
+                .begin_check()
+                .await
+                .map(GatewayReply::CheckChallenge)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::CheckPasskey(check) => self
+                .to_its_end(async move { access.check_passkey(&check).await })
+                .await
+                .map(GatewayReply::PasskeyChecked),
             GatewayRequest::InSession { signed, request } => {
                 let admitted = access.admit(&signed, &request, call_id);
                 let by = admitted.map_err(|refused| refused.to_client_error())?;

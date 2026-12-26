@@ -158,6 +158,31 @@ async function elsewhere(key) {
   }
 }
 
+/** What the operator does in a private window: the number that their passkey gives there, and nothing that is kept. */
+async function numberOfCheck(name) {
+  const other = await launched.newContext({ locale: language });
+  try {
+    const where = await other.newPage();
+    const goOn = await held.shareWith(where);
+    await where.goto(`${ORIGIN}/check`);
+    await title("check.title", where).waitFor();
+    await where.getByRole("button", { name: text("check.use"), exact: true }).click();
+    const number = await where.locator(".number").textContent();
+    assert.match(number, /^\d{6}$/);
+    await goOn();
+    if (name !== undefined) {
+      await where.screenshot({ path: `/tmp/shots/way-${browser.name}-${language}-${name}.png`, fullPage: true });
+    }
+    assert.deepEqual(await other.cookies(), []);
+    // It is no session, and cannot become one.
+    await where.goto(`${ORIGIN}/`);
+    await title("device.not_paired", where).waitFor();
+    return number;
+  } finally {
+    await other.close();
+  }
+}
+
 test(`the whole setup in ${browser?.name}: from the code to an instance that is set up`, async () => {
   const code = await host({ setup_code: {} });
   await page.goto(`${ORIGIN}/`);
@@ -196,11 +221,12 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   assert.deepEqual(await host({ finish_number: { number: "000000" } }), { refused: "admin.finish_not_begun" });
   assert.equal(await host({ finish_begin: {} }), "done");
   await title("session.signed_out").waitFor(BY_ITSELF);
-  await button("action.sign_in").click();
-  await title("setup.number").waitFor();
-  const number = await page.locator(".number").textContent();
-  assert.match(number, /^\d{6}$/);
-  await shoot("number");
+  // The browser that the old Gateway served proves nothing, and says so before it asks for the passkey.
+  await page.goto(`${ORIGIN}/check`);
+  await button("check.use").click();
+  await says("check.known_browser");
+  await shoot("check-known");
+  const number = await numberOfCheck("check");
   const other = number === "000000" ? "000001" : "000000";
   assert.deepEqual(await host({ finish_number: { number: other } }), { refused: "admin.other_number" });
   const admin = await host({ finish_number: { number } });
@@ -208,7 +234,12 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   const wrong = groupsOf(admin).map(() => "00000");
   assert.deepEqual(await host({ finish_copied: { groups: wrong } }), { refused: "admin.code_not_copied" });
   assert.equal(await host({ finish_copied: { groups: groupsOf(admin) } }), "done");
-  await title("setup.destination").waitFor(BY_ITSELF);
+  // The number was of the passkey alone. That the browser is theirs shows as they sign in.
+  assert.equal(await host({ finish_signed_in: {} }), false);
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_in").click();
+  await title("setup.destination").waitFor();
+  assert.equal(await host({ finish_signed_in: {} }), true);
   await shoot("destination");
 
   // AC3: where the alerts go. The answer to the first test is lost, and the test arrives all the same.
@@ -308,17 +339,31 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   assert.deepEqual(faults, []);
 });
 
-/** Root runs `vilicus bootstrap finish`, and the administrator signs in for it. The next admin recovery code. */
-async function finishAtTheHost(then = "setup.finished") {
+/** Root runs `vilicus bootstrap finish`, with the administrator beside them. The next admin recovery code. */
+async function finishAtTheHost({ then, number }) {
   assert.equal(await host({ finish_begin: {} }), "done");
   await title("session.signed_out").waitFor(BY_ITSELF);
-  await button("action.sign_in").click();
-  await title("setup.number").waitFor();
-  const { secret, groups } = await host({ finish_number: { number: await page.locator(".number").textContent() } });
+  const { secret, groups } = await host({ finish_number: { number: await number() } });
   const typed = groups.map((group) => secret.split("-")[group - 1]);
   assert.equal(await host({ finish_copied: { groups: typed } }), "done");
+  if ((await button("action.sign_in").count()) === 1) {
+    await button("action.sign_in").click();
+  }
   await title(then).waitFor(BY_ITSELF);
   return secret;
+}
+
+/** The number of this browser, which shows one only once root had the check passed over. */
+async function numberOfSession() {
+  await button("action.sign_in").click();
+  await title("setup.server").waitFor();
+  assert.equal(await page.locator(".number").count(), 0);
+  assert.equal(await host({ finish_pass_over: {} }), "done");
+  await title("setup.number").waitFor(BY_ITSELF);
+  const number = await page.locator(".number").textContent();
+  assert.match(number, /^\d{6}$/);
+  await shoot("number");
+  return number;
 }
 
 test(`Story 8.5, AC6: the administrator and root replace the recovery code, in ${browser?.name}`, async () => {
@@ -336,7 +381,7 @@ test(`Story 8.5, AC6: the administrator and root replace the recovery code, in $
   await title("setup.server").waitFor();
   await says("recovery.server.explanation");
   await shoot("replace-server");
-  const next = await finishAtTheHost();
+  const next = await finishAtTheHost({ then: "setup.finished", number: numberOfSession });
   assert.notEqual(next, recoveryCode);
   assert.equal(await host({ recover: { code: recoveryCode } }), "wrong");
   recoveryCode = next;
@@ -456,7 +501,7 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   await title("setup.server").waitFor();
   await says("recovery.server.explanation");
   assert.equal(await button("replace.open").count(), 0);
-  const next = await finishAtTheHost("setup.destination_again");
+  const next = await finishAtTheHost({ then: "setup.destination_again", number: numberOfCheck });
   await confirmAgain();
   assert.notEqual(next, recoveryCode);
   const log = String(await host({ audited: {} }));

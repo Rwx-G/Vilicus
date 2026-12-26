@@ -25,6 +25,7 @@ import {
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
+import { checkErrorKey } from "../src/check.ts";
 import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import {
@@ -319,6 +320,28 @@ test("Story 8.4, AC10: each way in which no administrator is made is told apart"
   ];
   for (const [failure, key] of cases) {
     assert.equal(administratorErrorKey(failure), key);
+  }
+});
+
+test("D196: each way in which a check gives no number is told apart, and none names a way around it", () => {
+  const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
+  const cases = [
+    [{ kind: "known_browser" }, "check.known_browser"],
+    [{ kind: "not_given" }, "check.not_given"],
+    [{ kind: "no_passkeys" }, "passkey.none"],
+    [{ kind: "other_address" }, "passkey.other_address"],
+    [{ kind: "no_answer" }, "error.gateway.core_unavailable"],
+    [refusedWith("login.refused"), "check.refused"],
+    [refusedWith("check.not_awaited"), "error.check.not_awaited"],
+    [refusedWith("login.expired"), "error.login.expired"],
+  ];
+  for (const [failure, key] of cases) {
+    assert.equal(checkErrorKey(failure), key);
+  }
+  // A page that names it is a false one, says the command. So no text of the client may.
+  for (const language of ["en", "fr"]) {
+    const catalog = Object.values({ en, fr }[language]).join("\n");
+    assert.doesNotMatch(catalog, /nobody checked|without the check|sans (la )?vérification|press enter|appuie sur entrée/i);
   }
 });
 

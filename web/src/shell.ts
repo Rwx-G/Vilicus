@@ -22,6 +22,7 @@ import { proveSession, signIn } from "./passkey.ts";
 import { otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
+import "./passkey-check.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
@@ -373,6 +374,8 @@ class Shell extends Component {
         return this.instance.title;
       case "admin_recovery":
         return "recovery.title";
+      case "check":
+        return "check.title";
       default:
         return "page.not_found";
     }
@@ -384,6 +387,8 @@ class Shell extends Component {
         return this.home();
       case "admin_recovery":
         return this.recovery();
+      case "check":
+        return this.checking();
       default:
         return this.notFound();
     }
@@ -395,6 +400,15 @@ class Shell extends Component {
       <h1 tabindex="-1">${text("recovery.title")}</h1>
       <p>${text("recovery.explanation")}</p>
       <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
+    `;
+  }
+
+  /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
+  private checking(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("check.title")}</h1>
+      <p>${text("check.explanation")}</p>
+      <vilicus-passkey-check></vilicus-passkey-check>
     `;
   }
 

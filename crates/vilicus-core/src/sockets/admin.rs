@@ -64,8 +64,10 @@ pub(crate) enum AdminRefused {
     NoSecret,
     /// The setup is not being finished: nobody began, or the Core was started again since.
     FinishNotBegun,
-    /// No browser that is signed in shows that number.
+    /// Nothing that counts shows that number.
     OtherNumber,
+    /// The check was given a passkey that is not the administrator's, and is not passed over in this run of the command.
+    CheckRefused,
     /// What was typed is not what the code has there. Nothing is stored, and the code still waits.
     CodeNotCopied,
     /// No code could be made, or what stands for it. The one that was shown is good for nothing.
@@ -103,6 +105,7 @@ impl From<CannotFinish> for AdminRefused {
             CannotFinish::HasCode => Self::HasAdminCode,
             CannotFinish::NotBegun => Self::FinishNotBegun,
             CannotFinish::OtherNumber => Self::OtherNumber,
+            CannotFinish::CheckRefused => Self::CheckRefused,
             CannotFinish::NotCopied => Self::CodeNotCopied,
             CannotFinish::NoCode => Self::NoAdminCode,
         }
@@ -155,6 +158,7 @@ impl ClientFacingError for AdminRefused {
             Self::NoSecret => "admin.no_secret",
             Self::FinishNotBegun => "admin.finish_not_begun",
             Self::OtherNumber => "admin.other_number",
+            Self::CheckRefused => "admin.check_refused",
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
             Self::NotRecorded => "admin.not_recorded",
@@ -181,6 +185,7 @@ impl ClientFacingError for AdminRefused {
             Self::NoSecret => "error.admin.no_secret",
             Self::FinishNotBegun => "error.admin.finish_not_begun",
             Self::OtherNumber => "error.admin.other_number",
+            Self::CheckRefused => "error.admin.check_refused",
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
             Self::NotRecorded => "error.admin.not_recorded",
@@ -209,6 +214,7 @@ impl ClientFacingError for AdminRefused {
             | Self::NoSecret
             | Self::FinishNotBegun
             | Self::OtherNumber
+            | Self::CheckRefused
             | Self::CodeNotCopied
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
@@ -379,6 +385,14 @@ impl AdminService {
                 let code = self.names.access.admin_code(&number)?;
                 Ok((AdminReply::AdminCode(code), None))
             }
+            AdminRequest::FinishPassOver => {
+                self.names.access.pass_over_check()?;
+                Ok((AdminReply::CheckPassedOver, None))
+            }
+            AdminRequest::FinishSignedIn => {
+                let is_signed_in = self.names.access.is_signed_in().await?;
+                Ok((AdminReply::SignedIn(is_signed_in), None))
+            }
             AdminRequest::FinishCopied { groups } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
@@ -530,6 +544,10 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishNumber { .. } => ("administrator.code", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishPassOver => {
+            ("administrator.pass_over_check", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::FinishSignedIn => ("administrator.signed_in", Tier::Read, Ordinary),
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
@@ -588,7 +606,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 21] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 22] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -596,6 +614,7 @@ pub(super) const ALL_REFUSED: [AdminRefused; 21] = [
     AdminRefused::HasAdminCode,
     AdminRefused::FinishNotBegun,
     AdminRefused::OtherNumber,
+    AdminRefused::CheckRefused,
     AdminRefused::CodeNotCopied,
     AdminRefused::NoAdminCode,
     AdminRefused::CoreDbNotOpen,

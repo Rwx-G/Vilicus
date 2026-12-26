@@ -7,12 +7,12 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, ClientJson, DestinationNext, DestinationToName, DestinationToRemove,
-    DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
-    NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    to_json,
+    ApiError, Call, Changed, CheckNumber, ClientJson, DestinationNext, DestinationToName,
+    DestinationToRemove, DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login,
+    LoginChallenge, LogoutScope, NamedDestinations, NewAdministrator, NewName, NewPasskey,
+    PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, StepUp,
+    StepUpPrompt, StepUpResult, TypedReference, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
@@ -690,6 +690,24 @@ client_routes! {
         answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
     }
 
+    /// Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it.
+    checkChallenge {
+        method: Post,
+        path: "check/challenge",
+        reads: GatewayRequest::CheckChallenge,
+        answer: CheckChallenge(LoginChallenge),
+    }
+
+    /// Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+    /// same whether the command runs or not.
+    checkPasskey {
+        method: Post,
+        path: "check",
+        changes: PasskeyCheck => GatewayRequest::CheckPasskey,
+        sample: crate::client::sample::passkey_check(),
+        answer: PasskeyChecked(CheckNumber),
+    }
+
     /// Who is logged in. It does not make the session last longer.
     session {
         method: Get,
@@ -1125,7 +1143,14 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
+        const OF_ANYBODY: [&str; 6] = [
+            "instance",
+            "loginChallenge",
+            "deviceNonce",
+            "login",
+            "checkChallenge",
+            "checkPasskey",
+        ];
         // For anybody too, under a name that is not that of the instance yet.
         const AT_CHOSEN_NAME: [&str; 1] = ["setupMark"];
         const IN_SETUP: [&str; 6] = [

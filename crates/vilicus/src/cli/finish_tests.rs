@@ -173,6 +173,8 @@ pub(in crate::cli) fn administrator(open: Option<OpenStep>) -> AdministratorStat
         recovered_at: None,
         replacing_at: None,
         destination_again_at: None,
+        check_passed_over_at: None,
+        check_refused_at: None,
         token: None,
     }
 }
@@ -201,6 +203,21 @@ pub(in crate::cli) fn refused(code: &'static str) -> Result<AdminReply, Failure>
     Err(Failure::Asked(Server::Core, AskError::Refused(refused)))
 }
 
+fn begun() -> Result<AdminReply, Failure> {
+    Ok(AdminReply::FinishBegun)
+}
+
+fn kept() -> Result<AdminReply, Failure> {
+    Ok(AdminReply::AdminCodeKept)
+}
+
+fn signs_in(is_signed_in: bool) -> Result<AdminReply, Failure> {
+    Ok(AdminReply::SignedIn(is_signed_in))
+}
+
+/// What is typed when nothing goes wrong.
+const ALL_WELL: [&str; 7] = ["yes", "004217", "", "11111", "33333", "44444", ""];
+
 fn number(number: &str) -> AdminRequest {
     AdminRequest::FinishNumber {
         number: number.to_owned(),
@@ -218,23 +235,10 @@ fn typed_back(groups: [&str; 3]) -> AdminRequest {
 /// AC5 and AC11: the Gateway is started again before anything of the Core, the number comes before the code, and the
 /// code is on the terminal alone.
 #[test]
-fn the_operator_signs_in_again_and_then_has_the_code() {
-    let mut host = Scripted::new(
-        &[
-            Some("yes"),
-            Some("004 217"),
-            Some(""),
-            Some("11111"),
-            Some("33333"),
-            Some("44444"),
-        ],
-        [
-            is_open(),
-            Ok(AdminReply::FinishBegun),
-            code(),
-            Ok(AdminReply::AdminCodeKept),
-        ],
-    );
+fn the_operator_checks_their_passkey_and_then_has_the_code() {
+    let mut typed = ALL_WELL.map(Some);
+    typed[1] = Some("004 217");
+    let mut host = Scripted::new(&typed, [is_open(), begun(), code(), kept(), signs_in(true)]);
     finish(&mut host).expect("finished");
     assert_eq!(
         host.asked(),
@@ -243,6 +247,7 @@ fn the_operator_signs_in_again_and_then_has_the_code() {
             &AdminRequest::FinishBegin,
             &number("004217"),
             &typed_back(["11111", "33333", "44444"]),
+            &AdminRequest::FinishSignedIn,
         ]
     );
     let place = |what: &dyn Fn(&Seen) -> bool| host.seen.iter().position(what).expect("seen");
@@ -255,7 +260,9 @@ fn the_operator_signs_in_again_and_then_has_the_code() {
     assert!(host.said().contains("clear"), "{}", host.said());
     let questions = host.questions();
     assert!(
-        questions.contains("https://home.example.org/"),
+        questions.contains(
+            "private window, not a guest window, and go to https://home.example.org/check\n"
+        ),
         "{questions}"
     );
     assert!(
@@ -264,9 +271,9 @@ fn the_operator_signs_in_again_and_then_has_the_code() {
     );
 }
 
-/// A number that no browser shows, and none at all: no code, and what to do.
+/// A number that no page shows, and the way around the check that is not taken: no code, and what to do.
 #[test]
-fn an_operator_who_cannot_sign_in_is_told_what_that_means() {
+fn an_operator_who_has_no_number_is_told_what_that_means() {
     let theirs = || {
         let mut administrator = administrator(Some(OpenStep::RecoveryCode));
         administrator.passkeys[0].signed_in_at = Some(at(9_000));
@@ -274,14 +281,30 @@ fn an_operator_who_cannot_sign_in_is_told_what_that_means() {
     };
     let other = || refused("admin.other_number");
     let mut without = Scripted::new(
-        &[Some("yes"), Some("")],
-        [is_open(), Ok(AdminReply::FinishBegun), theirs()],
+        &["yes", "", "", "", "yes", "", "go on"].map(Some),
+        [
+            is_open(),
+            begun(),
+            is_open(),
+            is_open(),
+            is_open(),
+            is_open(),
+            theirs(),
+        ],
     );
     let wrong = [Some("yes"), Some("1"), Some("2"), Some("3")];
     let begun = Ok(AdminReply::FinishBegun);
     let mut with_others = Scripted::new(
         &wrong,
-        [is_open(), begun, other(), other(), other(), theirs()],
+        [
+            is_open(),
+            begun,
+            other(),
+            other(),
+            other(),
+            is_open(),
+            theirs(),
+        ],
     );
     for host in [&mut without, &mut with_others] {
         let Err(failure) = finish(host) else {
@@ -304,7 +327,7 @@ fn an_operator_who_cannot_sign_in_is_told_what_that_means() {
 #[test]
 fn what_was_mistyped_is_asked_again() {
     let typed = [
-        "yes", "1", "004217", "", "11111", "33333", "4444", "11111", "33333", "44444",
+        "yes", "1", "004217", "", "11111", "33333", "4444", "11111", "33333", "44444", "",
     ];
     let mut host = Scripted::new(
         &typed.map(Some),
@@ -314,7 +337,8 @@ fn what_was_mistyped_is_asked_again() {
             refused("admin.other_number"),
             code(),
             refused("admin.code_not_copied"),
-            Ok(AdminReply::AdminCodeKept),
+            kept(),
+            signs_in(true),
         ],
     );
     finish(&mut host).expect("finished");
@@ -365,13 +389,8 @@ fn nothing_is_started_again_without_need() {
 #[test]
 fn a_code_that_is_good_is_said_to_be() {
     let mut host = Scripted::new(
-        &["yes", "004217", "", "11111", "33333", "44444"].map(Some),
-        [
-            is_open(),
-            Ok(AdminReply::FinishBegun),
-            code(),
-            Ok(AdminReply::AdminCodeKept),
-        ],
+        &ALL_WELL.map(Some),
+        [is_open(), begun(), code(), kept(), signs_in(true)],
     );
     host.is_full = true;
     let told = finish(&mut host).expect_err("it is full").to_string();
@@ -386,8 +405,8 @@ fn a_code_that_is_good_is_said_to_be() {
 fn the_last_answer_says_whether_the_paper_is_good() {
     let run = |last: Result<AdminReply, Failure>| {
         let mut host = Scripted::new(
-            &["yes", "004217", "", "11111", "33333", "44444"].map(Some),
-            [is_open(), Ok(AdminReply::FinishBegun), code(), last],
+            &ALL_WELL.map(Some),
+            [is_open(), begun(), code(), last, signs_in(true)],
         );
         let ended = finish(&mut host);
         let failed = ended.err().map(|failure| failure.to_string());
@@ -423,21 +442,207 @@ fn the_last_answer_says_whether_the_paper_is_good() {
     }
 }
 
-/// Story 8.5: the operator is asked for a new tab and a reload, for what the old Gateway may have left in the browser.
+/// Story 8.5: the operator is asked for a new tab and a reload wherever they use the browser that the old Gateway served.
 #[test]
-fn the_number_is_asked_for_from_a_page_that_was_reloaded() {
+fn whoever_signs_in_is_asked_to_reload_the_page() {
     let mut host = Scripted::new(
-        &[Some("yes"), Some("")],
+        &ALL_WELL.map(Some),
+        [is_open(), begun(), code(), kept(), signs_in(true)],
+    );
+    finish(&mut host).expect("finished");
+    let asked = host.questions();
+    let (before, last) = asked
+        .split_once("One thing is left")
+        .expect("the last step");
+    for words in ["close every tab", "in a new tab", "reload it"] {
+        assert!(
+            last.contains(words) && !before.contains(words),
+            "{words}: {asked}"
+        );
+    }
+}
+
+/// What the way around the check asks for, typed as somebody types it.
+const GO_ON: &str = " Nobody checked  that this passkey is MINE ";
+
+/// D196: a passkey that no private window offers. The clean ways come first, what is given up is typed, and only then the
+/// number of a signed-in browser is asked for, which says that somebody signed in too.
+#[test]
+fn the_check_is_passed_over_by_who_says_what_they_give_up() {
+    let mut host = Scripted::new(
+        &["yes", "", GO_ON, "004217", "", "11111", "33333", "44444"].map(Some),
         [
-            status_of(administrator(Some(OpenStep::RecoveryCode))),
-            Ok(AdminReply::FinishBegun),
-            status_of(administrator(Some(OpenStep::RecoveryCode))),
+            is_open(),
+            begun(),
+            is_open(),
+            Ok(AdminReply::CheckPassedOver),
+            code(),
+            kept(),
         ],
     );
-    finish(&mut host).expect_err("no number");
-    for words in ["close every tab", "in a new tab", "reload it"] {
-        let asked = host.questions();
-        assert!(asked.contains(words), "no {words} in {asked}");
+    finish(&mut host).expect("finished");
+    let asked = [
+        &AdminRequest::Status,
+        &AdminRequest::FinishBegin,
+        &AdminRequest::Status,
+        &AdminRequest::FinishPassOver,
+        &number("004217"),
+        &typed_back(["11111", "33333", "44444"]),
+    ];
+    assert_eq!(host.asked(), asked);
+    let questions = host.questions();
+    let place = |words: &str| {
+        let place = questions.find(words);
+        place.unwrap_or_else(|| panic!("no {words} in {questions}"))
+    };
+    let order = [
+        "private window",
+        "Enter alone if your passkey cannot be used there",
+        "password manager",
+        "never opened this instance",
+        "may show you their number",
+        "NO PAGE OF VILICUS EVER TELLS YOU",
+        "type: nobody checked that this passkey is mine",
+        "close every tab",
+    ];
+    assert!(order.map(place).is_sorted(), "{questions}");
+    // There is nobody to bring back in a setup.
+    assert!(!questions.contains("once more"), "{questions}");
+}
+
+/// Whoever types something else is asked for the number again, and may have found another window meanwhile.
+#[test]
+fn who_does_not_pass_the_check_over_goes_back_to_the_number() {
+    let mut host = Scripted::new(
+        &["yes", "", "", "004217", "", "11111", "33333", "44444", ""].map(Some),
+        [
+            is_open(),
+            begun(),
+            is_open(),
+            code(),
+            kept(),
+            signs_in(true),
+        ],
+    );
+    finish(&mut host).expect("finished");
+    assert!(!host.asked().contains(&&AdminRequest::FinishPassOver));
+}
+
+/// D196: a passkey that was refused on the check page closes the way around it in this run, which says so and what it
+/// may mean. It is looked at before the way is offered, and once more by the Core.
+#[test]
+fn a_refused_passkey_ends_the_run_instead_of_leading_around_the_check() {
+    let since = |at_: i64| {
+        status_of(AdministratorStatus {
+            check_refused_at: Some(at(at_)),
+            ..administrator(Some(OpenStep::RecoveryCode))
+        })
+    };
+    let mut before = Scripted::new(
+        &["yes", ""].map(Some),
+        [is_open(), begun(), since(7_000), since(7_000)],
+    );
+    let mut meanwhile = Scripted::new(
+        &["yes", "", GO_ON].map(Some),
+        [
+            since(6_000),
+            begun(),
+            since(6_000),
+            refused("admin.check_refused"),
+            since(7_000),
+        ],
+    );
+    for host in [&mut before, &mut meanwhile] {
+        let told = finish(host).expect_err("closed").to_string();
+        for words in [
+            "WAS USED ON THE CHECK PAGE, <7000>",
+            "somebody else's",
+            "this run alone is closed",
+            "NO CODE WAS MADE",
+        ] {
+            assert!(told.contains(words), "no {words} in {told}");
+        }
+    }
+    assert!(!before.questions().contains("without the check"));
+    // The next run says when it was.
+    assert!(!before.questions().contains("IN AN EARLIER RUN"));
+    let asked = meanwhile.questions();
+    assert!(
+        asked.contains("IN AN EARLIER RUN of this command, <6000>"),
+        "{asked}"
+    );
+}
+
+/// D196: the number says nothing of the browser that is stored with the passkey. Nobody who signed in is no failure of
+/// the code, and names the way back.
+#[test]
+fn an_operator_who_cannot_sign_in_at_the_end_is_led_to_the_recovery() {
+    let mut tired = ALL_WELL.map(Some).to_vec();
+    tired.extend([Some(""), Some("")]);
+    let mut unable = ALL_WELL.map(Some);
+    unable[6] = Some("No");
+    let mut hosts = [
+        Scripted::new(
+            &tired,
+            [
+                is_open(),
+                begun(),
+                code(),
+                kept(),
+                signs_in(false),
+                signs_in(false),
+                signs_in(false),
+            ],
+        ),
+        Scripted::new(&unable, [is_open(), begun(), code(), kept()]),
+    ];
+    for host in &mut hosts {
+        let told = finish(host).expect_err("nobody signed in").to_string();
+        for words in [
+            "THE CODE IS GOOD",
+            "sudo vilicus admin recover",
+            "theirs in its place",
+        ] {
+            assert!(told.contains(words), "no {words} in {told}");
+        }
+        let said = host.said();
+        assert!(
+            said.contains("clear") && !said.contains("goes on in the browser"),
+            "{said}"
+        );
+    }
+    // Who comes too early is asked again.
+    let mut typed = ALL_WELL.map(Some).to_vec();
+    typed.push(Some(""));
+    let answers = [
+        is_open(),
+        begun(),
+        code(),
+        kept(),
+        signs_in(false),
+        signs_in(true),
+    ];
+    finish(&mut Scripted::new(&typed, answers)).expect("finished");
+}
+
+/// D196: `vilicus status` says that nobody checked the passkey, whatever else is open.
+#[test]
+fn the_status_says_that_the_check_was_passed_over() {
+    for open in [
+        None,
+        Some(OpenStep::Destination),
+        Some(OpenStep::DestinationAgain),
+    ] {
+        let unchecked = AdministratorStatus {
+            check_passed_over_at: Some(at(5_000)),
+            ..administrator(open)
+        };
+        let said = status(&mut Scripted::new(&[], []), &unchecked);
+        for words in ["NOBODY CHECKED", "<5000>", "sudo vilicus bootstrap finish"] {
+            assert!(said.contains(words), "no {words} in {said}");
+        }
+        let said = status(&mut Scripted::new(&[], []), &administrator(open));
+        assert!(!said.contains("NOBODY CHECKED"), "{said}");
     }
 }
 
@@ -518,10 +723,14 @@ fn an_administrator_who_came_back_is_told_of_that() {
         assert!(said.contains(words), "no {words} in {said}");
     }
     let mut without = Scripted::new(
-        &[Some("yes"), Some("")],
+        &["yes", "1", "", "", "", ""].map(Some),
         [
             status_of(came_back()),
-            Ok(AdminReply::FinishBegun),
+            begun(),
+            refused("admin.other_number"),
+            status_of(came_back()),
+            status_of(came_back()),
+            status_of(came_back()),
             status_of(came_back()),
         ],
     );
@@ -530,10 +739,22 @@ fn an_administrator_who_came_back_is_told_of_that() {
     // There is a household now.
     assert!(!said.contains("purge") && !told.contains("purge"));
 
-    let typed = ["yes", "004217", "", "11111", "33333", "44444"].map(Some);
-    let begun = Ok(AdminReply::FinishBegun);
-    let kept = Ok(AdminReply::AdminCodeKept);
-    let mut host = Scripted::new(&typed, [status_of(came_back()), begun, code(), kept]);
+    // Bringing them back again is one of the clean ways.
+    let asked = without.questions();
+    assert!(
+        asked.contains("Bring the administrator back once more"),
+        "{asked}"
+    );
+
+    let typed = ALL_WELL.map(Some);
+    let answers = [
+        status_of(came_back()),
+        begun(),
+        code(),
+        kept(),
+        signs_in(true),
+    ];
+    let mut host = Scripted::new(&typed, answers);
     finish(&mut host).expect("finished");
     assert!(host.said().contains("destroy its paper"), "{}", host.said());
     // A recovery leaves the alerts where they went, which may be what was lost.
@@ -543,9 +764,13 @@ fn an_administrator_who_came_back_is_told_of_that() {
         destination_again_at: None,
         ..came_back()
     };
-    let begun = Ok(AdminReply::FinishBegun);
-    let kept = Ok(AdminReply::AdminCodeKept);
-    let answers = [status_of(without_alerts), begun, code(), kept];
+    let answers = [
+        status_of(without_alerts),
+        begun(),
+        code(),
+        kept(),
+        signs_in(true),
+    ];
     let mut host = Scripted::new(&typed, answers);
     finish(&mut host).expect("finished");
     assert!(!host.said().contains(left), "{}", host.said());
@@ -593,10 +818,14 @@ fn a_code_that_is_replaced_works_until_the_next_one_is_made() {
         assert!(said.contains(words), "no {words} in {said}");
     }
     let mut without = Scripted::new(
-        &[Some("yes"), Some("")],
+        &["yes", "1", "2", "3"].map(Some),
         [
             status_of(replacing()),
-            Ok(AdminReply::FinishBegun),
+            begun(),
+            refused("admin.other_number"),
+            refused("admin.other_number"),
+            refused("admin.other_number"),
+            status_of(replacing()),
             status_of(replacing()),
         ],
     );
@@ -604,10 +833,14 @@ fn a_code_that_is_replaced_works_until_the_next_one_is_made() {
     assert!(told.contains("the one before still works"), "{told}");
     assert!(!said.contains("purge") && !told.contains("purge"));
 
-    let typed = ["yes", "004217", "", "11111", "33333", "44444"].map(Some);
-    let begun = Ok(AdminReply::FinishBegun);
-    let kept = Ok(AdminReply::AdminCodeKept);
-    let mut host = Scripted::new(&typed, [status_of(replacing()), begun, code(), kept]);
+    let answers = [
+        status_of(replacing()),
+        begun(),
+        code(),
+        kept(),
+        signs_in(true),
+    ];
+    let mut host = Scripted::new(&ALL_WELL.map(Some), answers);
     finish(&mut host).expect("finished");
     assert!(host.said().contains("destroy its paper"), "{}", host.said());
 }

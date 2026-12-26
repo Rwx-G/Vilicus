@@ -24,7 +24,7 @@ type Browser = (SoftPasskey, SoftDevice);
 
 impl Made {
     /// One whose setup is finished so far that they have their code, and the code.
-    fn with_a_code(label: &str) -> (Self, String) {
+    pub(super) fn with_a_code(label: &str) -> (Self, String) {
         let made = Self::new(label);
         let (_, code) = made.finish();
         (made, code)
@@ -88,14 +88,14 @@ impl Made {
     }
 
     /// The whole way back, with the passkey `number`.
-    fn come_back(&self, code: &str, number: u8) -> Browser {
+    pub(super) fn come_back(&self, code: &str, number: u8) -> Browser {
         let held = self.open(&self.token(code)).expect("opened");
         let (made, browser) = self.make(&held, number).expect("begun");
         self.send(&held, made).expect("stored");
         browser
     }
 
-    fn status(&self) -> AdministratorStatus {
+    pub(super) fn status(&self) -> AdministratorStatus {
         let status = self.core().wait(self.core().access.administrator());
         status.expect("read").expect("there is one")
     }
@@ -137,7 +137,7 @@ impl Made {
     }
 
     /// How many alerts to every adult wait that `is_it` picks. Each is of the security kind.
-    fn told_of(&self, is_it: impl Fn(&AdultsAlert) -> bool) -> usize {
+    pub(super) fn told_of(&self, is_it: impl Fn(&AdultsAlert) -> bool) -> usize {
         let core_db = self.core().core_db.get().expect("open");
         let alerts = self.core().wait(core_db.alerts()).expect("read");
         let told = alerts
@@ -645,8 +645,8 @@ fn a_passkey_that_is_stored_as_the_code_is_kept_is_not_checked() {
     let core = administrator.core();
     replace(&administrator, &administrator.login()).expect("confirmed");
     administrator.begin().expect("begun");
-    let number = administrator.number(&administrator.login());
-    let shown = core.access.admin_code(&number.expect("a number"));
+    let number = administrator.check().expect("a number");
+    let shown = core.access.admin_code(&number);
     let typed = copied(&shown.expect("a code"));
     // Whoever has the code and this host begins beside it.
     let held = administrator
@@ -702,7 +702,7 @@ fn a_token_does_not_outlive_its_code() {
 
     // One that is made after root began, until the next code is typed back.
     let secret = administrator.login();
-    let number = administrator.number(&secret).expect("a number");
+    let number = administrator.check().expect("a number");
     let shown = administrator.core().access.admin_code(&number);
     let held = administrator
         .open(&administrator.token(&code))
@@ -806,7 +806,7 @@ fn a_passkey_of_another_tab_is_not_said_to_be_stored() {
 }
 
 /// What the Core answers who confirms the replacement of their code in the session `secret`.
-fn replace(administrator: &Made, secret: &SessionSecret) -> Result<(), ApiError> {
+pub(super) fn replace(administrator: &Made, secret: &SessionSecret) -> Result<(), ApiError> {
     let core = administrator.core();
     let by = core.admitted(secret)?;
     let prompt = core.wait(core.access.begin_to_replace_code(&by))?;
@@ -951,6 +951,8 @@ fn whoever_came_back_confirms_where_they_are_alerted() {
     let status = administrator.status();
     assert_eq!((status.open, status.destination_again_at), (None, None));
     assert_eq!(administrator.topics(), ["a-topic"]);
+    // The step-up that nobody confirmed holds the Core of this test.
+    core.logout(&secret);
 }
 
 /// D196: another place does as well. It is a change like any other, so the new passkey confirms it first.

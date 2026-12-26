@@ -88,6 +88,8 @@ fn samples() -> Vec<Alert> {
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
+        AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
+        InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
@@ -296,6 +298,7 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced { .. }
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
             )

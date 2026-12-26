@@ -78,6 +78,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SecretOver
         | ApiError::PushTestOver
         | ApiError::LoginExpired
+        | ApiError::CheckNotAwaited
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
         | ApiError::RegistrationExpired

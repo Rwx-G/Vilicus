@@ -12,10 +12,16 @@
 //! # The code, and who the administrator is
 //!
 //! A Gateway that was taken over as the passkey was made could have stored one of its own. So root has the Gateway
-//! started again and then has the Core end every session ([`Access::begin_to_finish`]). A session that is opened from
-//! then on shows a number, which root types at the host ([`Access::admin_code`]): it says that the browser the operator
-//! sits at is signed in, and not that somebody is. Only then there is a code, which goes to root and to no browser, and
-//! its hash is stored once groups of it were typed back ([`Access::keep_admin_code`]).
+//! started again and then has the Core end every session ([`Access::begin_to_finish`]). The operator then has their
+//! passkey checked in a window that has nothing of the old Gateway, which shows a number (`checking`), and root types it
+//! at the host ([`Access::admin_code`]). Only then there is a code, which goes to root and to no browser, and its hash is
+//! stored once groups of it were typed back ([`Access::keep_admin_code`]).
+//!
+//! Where the passkey cannot be used in such a window, root has the check passed over ([`Access::pass_over_check`]). A
+//! session shows a number from then on, in the browser that the old Gateway served too. Nobody can say whose session it
+//! is then, so the adults and the instance admin are told, and `vilicus status` says it until a code is made with the
+//! check. A passkey that was refused in the check closes this way until root begins again: it is what an operator sees
+//! whose passkey is not the one that is stored.
 //!
 //! The number, the code and the backup secret are in memory alone until then: a restart of the Core ends the try.
 //!
@@ -37,7 +43,9 @@ use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_storage::{PushDestinationRow, WipedText};
 
+use super::checking::Check;
 use super::*;
+use crate::alert::InstanceAdminAlert;
 use crate::audit::Audited;
 use crate::core_db::record_owed;
 use crate::passkeys::step_up::{Done, NotDone};
@@ -65,8 +73,10 @@ pub(crate) enum CannotFinish {
     HasCode,
     /// Root did not begin, or the Core was started again or the administrator came back since.
     NotBegun,
-    /// No session has that number.
+    /// No check and no session that counts has that number.
     OtherNumber,
+    /// The check was given a passkey that is not the administrator's, so it cannot be passed over now.
+    CheckRefused,
     /// What was typed is not what the code has there. It still waits.
     NotCopied,
     /// The host gave no code, or could not make its hash.
@@ -164,40 +174,58 @@ fn told_of_destination(refused: DestinationRefused) -> ApiError {
 /// What waits for a person, until the setup is finished.
 #[derive(Default)]
 pub(super) struct Finishing {
-    /// The number of each session that asked, once root began.
-    numbers: Option<Vec<(SessionHandle, String)>>,
+    /// The number of each session that asked, once root began and the check was passed over.
+    numbers: Vec<(SessionHandle, String)>,
+    /// What root waits for since they began; `None` when nobody finishes anything.
+    pub(super) check: Option<Check>,
+    /// When a passkey was last refused in a check. It outlasts the command, and a check that succeeds ends it.
+    pub(super) refused_at: Option<UtcMillis>,
     /// When the administrator whom root checks came back, if they did.
     recovered_at: Option<UtcMillis>,
-    code: Option<ShownAdminCode>,
+    code: Option<Shown>,
     backup: Option<(SessionHandle, ShownBackupSecret)>,
+}
+
+/// The code that root was shown.
+struct Shown {
+    code: ShownAdminCode,
+    /// It was given for the number of a session.
+    is_check_passed_over: bool,
 }
 
 impl Finishing {
     /// Forgets what waits in the sessions that `lasts` does not hold for.
     pub(super) fn keep_of(&mut self, lasts: impl Fn(&SessionHandle) -> bool) {
-        if let Some(numbers) = &mut self.numbers {
-            numbers.retain(|(session, _)| lasts(session));
-        }
+        self.numbers.retain(|(session, _)| lasts(session));
         self.backup = self.backup.take().filter(|(session, _)| lasts(session));
     }
 
-    /// The number of `session`, once root began.
+    /// The number of `session`, once the check was passed over.
     fn number_of(&mut self, session: SessionHandle) -> Result<Option<String>, CryptoError> {
-        let Some(numbers) = &mut self.numbers else {
+        if !self.check.as_ref().is_some_and(Check::is_passed_over) {
             return Ok(None);
-        };
-        if let Some((_, number)) = numbers.iter().find(|(of, _)| *of == session) {
+        }
+        if let Some((_, number)) = self.numbers.iter().find(|(of, _)| *of == session) {
             return Ok(Some(number.clone()));
         }
+        let number = self.draw_number()?;
+        self.numbers.push((session, number.clone()));
+        Ok(Some(number))
+    }
+
+    /// A number that nothing shows yet.
+    pub(super) fn draw_number(&self) -> Result<String, CryptoError> {
         loop {
             let mut drawn = [0; size_of::<u32>()];
             os_random(&mut drawn)?;
             let number = u32::from_be_bytes(drawn) % NUMBERS;
             let number = format!("{number:0NUMBER_DIGITS$}");
-            // Two sessions never show the same.
-            if numbers.iter().all(|(_, other)| *other != number) {
-                numbers.push((session, number.clone()));
-                return Ok(Some(number));
+            let is_shown = self
+                .check
+                .as_ref()
+                .is_some_and(|check| check.shows(&number));
+            if !is_shown && self.numbers.iter().all(|(_, other)| *other != number) {
+                return Ok(number);
             }
         }
     }
@@ -253,6 +281,24 @@ fn confirmed<K: SecretKind>(
     }
 }
 
+/// Has the adults told, or the instance admin while there are none, and the instance admin too once there are.
+fn tell_of_passing_over(
+    tables: &CoreTables<'_>,
+    at: UtcMillis,
+) -> Result<(), vilicus_storage::Error> {
+    queue::raise(
+        tables,
+        &AdultsAlert::AdministratorUnchecked { at }.into(),
+        1,
+        at,
+    )?;
+    if !queue::adults(tables)?.is_empty() {
+        let too = InstanceAdminAlert::AdministratorUnchecked { at };
+        queue::raise(tables, &too.into(), 1, at)?;
+    }
+    Ok(())
+}
+
 impl Access {
     /// Who is logged in with `session`, and what the setup waits for if it is the administrator.
     pub(super) async fn state_in(
@@ -303,7 +349,11 @@ impl Access {
         let read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let read_at = self.0.clocks.read();
         let now = read_at.wall;
-        let token = self.state().redemption.status(read_at.monotonic);
+        let (token, check_refused_at) = {
+            let mut state = self.state();
+            let token = state.redemption.status(read_at.monotonic);
+            (token, state.finishing.refused_at)
+        };
         Ok(
             read.map(|(administrator, (passkeys, name))| AdministratorStatus {
                 made_at: administrator.made_at,
@@ -321,6 +371,8 @@ impl Access {
                 recovered_at: administrator.recovered_at,
                 replacing_at: administrator.replacing_at,
                 destination_again_at: administrator.destination_again_at,
+                check_passed_over_at: administrator.check_passed_over_at,
+                check_refused_at,
                 token,
             }),
         )
@@ -345,30 +397,53 @@ impl Access {
         state.forget_ended(now);
         state.redemption.end();
         state.finishing = Finishing {
-            numbers: Some(Vec::new()),
+            check: Some(Check::new(now)),
+            refused_at: state.finishing.refused_at,
             recovered_at: administrator.recovered_at,
             ..Finishing::default()
         };
         Ok(())
     }
 
-    /// A new admin recovery code, for root, who typed the `number` that the browser of the operator shows. Nothing is
-    /// stored of it yet.
+    /// A new admin recovery code, for root, who typed the `number` that the operator sees. Nothing is stored of it yet.
     pub(crate) fn admin_code(&self, number: &str) -> Result<ShownSecret, CannotFinish> {
         let now = self.now();
         let mut state = self.state();
         // Those that ended by themselves say nothing any more.
         state.forget_ended(now);
-        let numbers = state.finishing.numbers.as_ref();
-        let mut numbers = numbers.ok_or(CannotFinish::NotBegun)?.iter();
-        if !numbers.any(|(_, shown)| shown == number) {
+        let finishing = &mut state.finishing;
+        let check = finishing.check.as_ref().ok_or(CannotFinish::NotBegun)?;
+        let is_checked = check.shows(number);
+        if is_checked && !check.lasts(now) {
+            return Err(CannotFinish::NotBegun);
+        }
+        let is_of_session = finishing.numbers.iter().any(|(_, shown)| shown == number);
+        if !is_checked && !is_of_session {
             return Err(CannotFinish::OtherNumber);
         }
         // The one before gives its place in the key memory back first.
-        state.finishing.code = None;
-        let (told, shown) = told().map_err(|_| CannotFinish::NoCode)?;
-        state.finishing.code = Some(shown);
+        finishing.code = None;
+        let (told, code) = told().map_err(|_| CannotFinish::NoCode)?;
+        finishing.code = Some(Shown {
+            code,
+            is_check_passed_over: !is_checked,
+        });
+        if is_checked {
+            finishing.refused_at = None;
+        }
         Ok(told)
+    }
+
+    /// Whether the administrator has a session. Root ended every one as they began, and nobody opens one without the key
+    /// of a browser that is paired with them and their passkey.
+    pub(crate) async fn is_signed_in(&self) -> Result<bool, CannotFinish> {
+        let member = {
+            let known = self.known().await?;
+            let administrator = known.administrator.as_ref();
+            administrator.ok_or(CannotFinish::NoAdministrator)?.member
+        };
+        let now = self.now();
+        Ok(self.state().sessions.has_one_of(member, now))
     }
 
     /// Stores the hash of the code that root was shown, whose asked groups `typed` has, with the entry `owed`. It is that
@@ -382,10 +457,17 @@ impl Access {
             let finishing = &mut self.state().finishing;
             (finishing.code.take(), finishing.recovered_at)
         };
-        let code = match confirmed(shown.ok_or(CannotFinish::NotBegun)?, typed) {
+        let Shown {
+            code,
+            is_check_passed_over,
+        } = shown.ok_or(CannotFinish::NotBegun)?;
+        let code = match confirmed(code, typed) {
             Ok(code) => code,
-            Err(shown) => {
-                self.state().finishing.code.get_or_insert(shown);
+            Err(code) => {
+                self.state().finishing.code.get_or_insert(Shown {
+                    code,
+                    is_check_passed_over,
+                });
                 return Err(CannotFinish::NotCopied);
             }
         };
@@ -406,6 +488,10 @@ impl Access {
                 return Ok(false);
             }
             tables.set_recovery_code(&hash, at)?;
+            if is_check_passed_over {
+                tables.set_check_passed_over(at)?;
+                tell_of_passing_over(tables, at)?;
+            }
             // A token that the code before gave is over with it.
             access.state().redemption.end();
             Ok(true)
@@ -413,7 +499,9 @@ impl Access {
         if !kept.await? {
             return Err(CannotFinish::NotBegun);
         }
-        self.state().finishing.numbers = None;
+        let finishing = &mut self.state().finishing;
+        finishing.check = None;
+        finishing.numbers.clear();
         Ok(())
     }
 

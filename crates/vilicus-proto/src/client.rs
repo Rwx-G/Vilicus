@@ -487,6 +487,25 @@ client_type! {
 }
 
 client_type! {
+    /// A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+    /// (D196). It opens no session.
+    PasskeyCheck {
+        /// The token of the challenge.
+        token: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
+    }
+}
+
+client_type! {
+    /// That the passkey is that of the administrator.
+    CheckNumber {
+        /// What the command at the host asks for.
+        number: String,
+    }
+}
+
+client_type! {
     /// Who is logged in.
     SessionState {
         /// The member.
@@ -518,7 +537,7 @@ client_type! {
 client_type! {
     /// What the administrator does at the server.
     ServerStep {
-        /// The number of this session, which the server asks for. Absent until the server waits for it.
+        /// The number of this session. Absent until the server waits for one of a session (D196).
         number: Option<String>,
         /// Whether there is an admin recovery code, which works until the server has made the next one.
         has_code: bool,

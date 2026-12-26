@@ -228,6 +228,7 @@ compares() {
     -- /usr/bin/vilicus audit compare-sink
 }
 what="over the whole file" status=0 text="every place that the sink was sent" compares true
-what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 2d "$work/copy.txt"
+# The first: that of the stop is named by none after it.
+what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
 root_runs "the audit log is whole" 0 audit verify

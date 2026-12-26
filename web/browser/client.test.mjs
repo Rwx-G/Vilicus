@@ -96,6 +96,8 @@ let nameAllowed;
 let isScriptGone = false;
 /** Whether somebody else has the origin of `TAKEN`: a page of theirs, a worker, and a script at the client's address. */
 let isTaken = false;
+/** How often a browser asked the honest origin of `TAKEN` for the script of the worker that the HTTP cache keeps. */
+let keptAsked = 0;
 /** What the answer of the Core waits for. */
 let held = Promise.resolve();
 
@@ -170,11 +172,15 @@ before(async () => {
   const script = 'navigator.serviceWorker.register("/worker.js").then(() => { document.body.append("kept"); });';
   await proxy(9448, (path, own) => {
     if (!isTaken) {
+      keptAsked += path === "/kept.js" ? 1 : 0;
       return own;
     }
     const as = (type, body, kept = "no-store") => ({ status: 200, headers: { "content-type": type, "cache-control": kept }, body });
     if (isModule(path)) {
       return as("text/javascript", 'document.title = "theirs";', "max-age=31536000");
+    }
+    if (path === "/kept.js") {
+      return as("text/javascript", 'addEventListener("install", () => skipWaiting());', "max-age=31536000");
     }
     return { "/worker.js": as("text/javascript", worker), "/theirs.js": as("text/javascript", script) }[path] ?? as("text/html", theirs);
   }, true);
@@ -1161,6 +1167,40 @@ for (const browser of BROWSERS) {
           await opened.waitForLoadState();
           assert.notEqual(await opened.title(), "theirs");
           assert.equal(await opened.evaluate(async (path) => (await fetch(path)).text(), module), 'document.title = "theirs";');
+        } finally {
+          isTaken = false;
+          await own.close();
+        }
+      });
+
+      test("Story 8.5: the client ends a worker whose script the browser keeps, and of which it asks nobody", async () => {
+        const own = await launched.newContext(options);
+        try {
+          isTaken = true;
+          const theirs = await own.newPage();
+          await theirs.goto(`${TAKEN}/`);
+          await theirs.getByText("kept").waitFor();
+          const count = (where) => where.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+          await theirs.evaluate(async () => {
+            const [before] = await navigator.serviceWorker.getRegistrations();
+            await before.unregister();
+            const { installing } = await navigator.serviceWorker.register("/kept.js", { updateViaCache: "all" });
+            await new Promise((resolve) => {
+              installing.addEventListener("statechange", () => installing.state === "activated" && resolve());
+            });
+          });
+          assert.equal(await count(theirs), 1);
+          isTaken = false;
+          keptAsked = 0;
+          await theirs.close();
+          const opened = await own.newPage();
+          await opened.goto(`${TAKEN}/`);
+          await opened.locator("vilicus-shell").waitFor({ state: "attached" });
+          for (let tries = 0; (await count(opened)) > 0; tries += 1) {
+            assert.ok(tries < 100, "it is still there");
+            await opened.waitForTimeout(100);
+          }
+          assert.equal(keptAsked, 0, "the Gateway ended it");
         } finally {
           isTaken = false;
           await own.close();

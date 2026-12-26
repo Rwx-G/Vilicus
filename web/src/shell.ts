@@ -113,8 +113,6 @@ class Shell extends Component {
   private signings = 0;
   /** Root did not confirm yet that the administrator is the operator. */
   private isUnconfirmed = false;
-  /** This page made the passkey of an administrator who came back. */
-  private isBack = false;
   private isAsking = false;
   private next: number | undefined;
   private stopListening: (() => void) | undefined;
@@ -266,11 +264,8 @@ class Shell extends Component {
   }
 
   private readonly signIn = (): Promise<void> => {
-    const { isUnconfirmed, isBack } = this;
-    return this.runSigning(async () => {
-      const signed = await signIn();
-      return isUnconfirmed || isBack ? firstSignInView(signed, isBack ? "back" : "first") : signInView(signed);
-    });
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
+    return this.runSigning(async () => viewOfIt(await signIn()));
   };
 
   private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
@@ -297,7 +292,6 @@ class Shell extends Component {
 
   /** The page of the recovery is done, and what comes next is that of the instance. */
   private readonly administratorIsBack = (): Promise<void> => {
-    this.isBack = true;
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);

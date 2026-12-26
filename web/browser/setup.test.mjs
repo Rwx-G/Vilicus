@@ -411,7 +411,9 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   assert.notEqual(await deviceId(), before);
   await shoot("recovered");
 
-  // They are signed in and can do nothing before root checked them.
+  // They are signed in, in a new page, and can do nothing before root checked them.
+  assert.equal(await button("action.sign_in").count(), 0);
+  await page.goto(`${ORIGIN}/`);
   await button("action.sign_in").click();
   await title("setup.server").waitFor();
   await says("recovery.server.explanation");

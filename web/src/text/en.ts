@@ -68,7 +68,7 @@ export const en = {
     "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation":
     "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
@@ -190,8 +190,6 @@ export const en = {
     "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation":
     "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
-  "recovery.made.refused.explanation":
-    "You just made this passkey, so somebody else may have put theirs in its place. On the server, run “sudo vilicus admin recover” again with the same code: it shuts out whoever that was.",
   "recovery.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
   "replace.open": "Replace the admin recovery code",

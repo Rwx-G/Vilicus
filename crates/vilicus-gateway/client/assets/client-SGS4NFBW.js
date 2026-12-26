@@ -1486,7 +1486,7 @@ var en = {
   "setup.admin.in_doubt": "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab, and sign in. The page then shows the number.",
+  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation": "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
@@ -1579,7 +1579,6 @@ var en = {
   "recovery.passkey.browser": "Use the browser you will administer Vilicus with, and no private window.",
   "recovery.passkey.member": "If somebody uses Vilicus as a member in this browser, take another one: it would no longer know them.",
   "recovery.made.explanation": "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
-  "recovery.made.refused.explanation": "You just made this passkey, so somebody else may have put theirs in its place. On the server, run “sudo vilicus admin recover” again with the same code: it shuts out whoever that was.",
   "recovery.server.explanation": "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
   "replace.open": "Replace the admin recovery code",
   "replace.title": "Replace the admin recovery code",
@@ -1897,7 +1896,7 @@ var fr = {
   "setup.admin.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Recharge cette page. Si elle propose de nouveau de créer la clé d’accès, fais-le, et supprime la première de ton appareil.",
   "setup.admin_made": "Passe sur le serveur",
   "setup.admin_made.explanation": "Vilicus a son administrateur. Tant que l’étape suivante n’est pas faite, rien ne remplace une clé d’accès perdue.",
-  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet, et connecte-toi. La page montre alors le nombre.",
+  "setup.made.sign_in": "Avant qu’elle demande un nombre, ferme tous les onglets de Vilicus dans ce navigateur, celui-ci aussi. Ouvre ensuite l’adresse de Vilicus dans un nouvel onglet. Recharge-la avec le bouton du navigateur, en tenant la touche Maj si tu en as une : cela écarte une ancienne page que ton navigateur a pu garder. Connecte-toi alors, et la page montre le nombre.",
   "setup.made.refused": "Vilicus n’accepte pas ta clé d’accès",
   "setup.made.refused.explanation": "Vilicus a un seul administrateur, et le serveur n’a pas encore confirmé qui c’est. Si cette clé d’accès est bien celle que tu as créée, quelqu’un d’autre a peut-être mis la sienne à sa place : ne continue pas cette configuration. Sur le serveur, « sudo vilicus status » dit quoi faire.",
   "setup.server": "Continue sur le serveur",
@@ -1990,7 +1989,6 @@ var fr = {
   "recovery.passkey.browser": "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
   "recovery.passkey.member": "Si quelqu’un utilise Vilicus comme membre dans ce navigateur, prends-en un autre : celui-ci ne serait plus reconnu pour ce membre.",
   "recovery.made.explanation": "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
-  "recovery.made.refused.explanation": "Tu viens de créer cette clé d’accès : quelqu’un d’autre a peut-être mis la sienne à sa place. Sur le serveur, relance « sudo vilicus admin recover » avec le même code : cela ferme la porte à cette personne.",
   "recovery.server.explanation": "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
   "replace.open": "Remplacer le code de secours de l’administrateur",
   "replace.title": "Remplacer le code de secours de l’administrateur",
@@ -2737,13 +2735,9 @@ var administratorBack = {
 function isAtName() {
   return location.port === "";
 }
-var REFUSED_MAKER = {
-  first: "setup.made.refused.explanation",
-  back: "recovery.made.refused.explanation"
-};
-function firstSignInView(outcome, maker) {
+function firstSignInView(outcome) {
   const isAnothers = outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
-  return isAnothers ? { title: "setup.made.refused", explanation: REFUSED_MAKER[maker], again: "never" } : signInView(outcome);
+  return isAnothers ? { title: "setup.made.refused", explanation: "setup.made.refused.explanation", again: "never" } : signInView(outcome);
 }
 function setupView(outcome) {
   if (outcome.kind !== "answered") {
@@ -4691,8 +4685,6 @@ var Shell = class extends Component {
   signings = 0;
   /** Root did not confirm yet that the administrator is the operator. */
   isUnconfirmed = false;
-  /** This page made the passkey of an administrator who came back. */
-  isBack = false;
   isAsking = false;
   next;
   stopListening;
@@ -4828,11 +4820,8 @@ var Shell = class extends Component {
     this.focusTitle();
   }
   signIn = () => {
-    const { isUnconfirmed, isBack } = this;
-    return this.runSigning(async () => {
-      const signed = await signIn();
-      return isUnconfirmed || isBack ? firstSignInView(signed, isBack ? "back" : "first") : signInView(signed);
-    });
+    const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
+    return this.runSigning(async () => viewOfIt(await signIn()));
   };
   prove = () => this.runSigning(async () => proofView(await proveSession()));
   signOut = () => this.runSigning(async () => {
@@ -4850,7 +4839,6 @@ var Shell = class extends Component {
   administratorIsMade = () => this.showSetup(async () => administratorMade);
   /** The page of the recovery is done, and what comes next is that of the instance. */
   administratorIsBack = () => {
-    this.isBack = true;
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);
@@ -5057,3 +5045,16 @@ var Shell = class extends Component {
   }
 };
 customElements.define("vilicus-shell", Shell);
+
+// src/workers.ts
+async function endWorkers() {
+  try {
+    for (const left of await navigator.serviceWorker.getRegistrations()) {
+      await left.unregister();
+    }
+  } catch {
+  }
+}
+
+// src/main.ts
+void endWorkers();

@@ -300,13 +300,10 @@ test("Story 8.5: whoever has a code is told that it works until the server has m
 test("Story 8.4, AC11: before root confirmed the administrator, a passkey that is not accepted may be somebody else's", () => {
   const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
   for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
-    for (const [maker, explanation] of [["first", "setup.made.refused.explanation"], ["back", "recovery.made.refused.explanation"]]) {
-      const view = firstSignInView(refusedWith(code), maker);
-      assert.deepEqual([view.title, view.explanation], ["setup.made.refused", explanation]);
-    }
+    assert.equal(firstSignInView(refusedWith(code)).title, "setup.made.refused");
   }
-  assert.equal(firstSignInView(refusedWith("login.expired"), "first").title, "sign_in.failed");
-  assert.equal(firstSignInView({ kind: "not_given" }, "back").offer, "sign_in");
+  assert.equal(firstSignInView(refusedWith("login.expired")).title, "sign_in.failed");
+  assert.equal(firstSignInView({ kind: "not_given" }).offer, "sign_in");
 });
 
 test("Story 8.4, AC10: each way in which no administrator is made is told apart", () => {

@@ -2,3 +2,6 @@
 // Lit's own (D122). What is imported below it runs after it.
 import "lit";
 import "./shell.ts";
+import { endWorkers } from "./workers.ts";
+
+void endWorkers();

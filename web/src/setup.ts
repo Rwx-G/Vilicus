@@ -56,20 +56,15 @@ export function isAtName(): boolean {
   return location.port === "";
 }
 
-const REFUSED_MAKER = {
-  first: "setup.made.refused.explanation",
-  back: "recovery.made.refused.explanation",
-} as const satisfies Record<string, TextKey>;
-
 /**
- * What came of a sign-in while root did not confirm yet who the administrator is, or of whoever just came back: nobody
- * but the operator has a passkey for that here then, so one that is not accepted is no passkey they chose wrong.
+ * What came of a sign-in while root did not confirm yet who the administrator is: nobody but the operator has a passkey
+ * here then, so one that is not accepted is no passkey they chose wrong.
  */
-export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion, maker: "first" | "back"): InstanceView {
+export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
   const isAnothers =
     outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
   return isAnothers
-    ? { title: "setup.made.refused", explanation: REFUSED_MAKER[maker], again: "never" }
+    ? { title: "setup.made.refused", explanation: "setup.made.refused.explanation", again: "never" }
     : signInView(outcome);
 }
 

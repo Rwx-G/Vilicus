@@ -2,7 +2,7 @@
 title: 'vilicus status'
 epic: 11
 story: 1
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-3, FR-4, AD-17, AD-55]
@@ -55,8 +55,15 @@ So that I can see at the host whether services, members, migrations, the audit c
 **Given** an instance whose Core and audit writer run
 **When** a week passed since the last check of the audit chain, whoever asked for it
 **Then** the chain is checked without anyone asking, and also after the host was off when the check was due
-**And** a chain that is broken alerts the instance admin, once until it is whole again or another log began, and so does a check that could not run for two weeks
+**And** a chain that is broken alerts every adult and the instance admin, once until it is whole again or another log began, and so does a check that could not run for two weeks
 **And** the status gives the date and the result of the last check, says when that result is from before the log was lost, and whether the log takes entries now
+
+**Open and limits:**
+- AC2 stays open until Epic 9: the instance has no members before it. The message, its rendering and its tests are there with members of the tests; Story 9.1 and 9.6 fill the list in the Core. Names are shown at a terminal alone, and counts elsewhere (D195).
+- AC4 is shown for the instance admin today, and for a member by name once Epic 9 has their names in `core.db`.
+- AC5: the setup code is shown at a terminal alone (D195). Elsewhere the status says that a code waits, and `vilicus bootstrap token` gives a script one.
+- AC6: a call that does not reach the Core leaves no entry, since only the Core appends (R188). While neither the audit log nor the spool takes one, the status is answered without it and says so (R187).
+- The line of the remote audit sink comes with Story 11.6.
 
 **Dependencies:**
 - Story 6.4 (audit chain state)

@@ -206,6 +206,9 @@ pub(crate) enum Authentication {
     PasskeyAdded,
     /// They gave the bootstrap token, which opens the setup of the instance. Nobody is a member yet.
     Setup,
+    /// An admin token was given, which lets a browser make the administrator another passkey. Whoever gives it shows
+    /// no member.
+    AdminRecovery,
     /// A request came in their session, and not as their device signs them.
     Request,
     /// They showed with a passkey that it is still them, or failed to.
@@ -227,6 +230,7 @@ impl Authentication {
         Self::StepUp,
         Self::PasskeyAdded,
         Self::Setup,
+        Self::AdminRecovery,
         Self::Request,
         Self::SessionProof,
         Self::DeviceAdded,
@@ -243,6 +247,7 @@ impl Authentication {
             Self::StepUp => "member.step_up",
             Self::PasskeyAdded => "member.add_passkey",
             Self::Setup => "bootstrap.open",
+            Self::AdminRecovery => "administrator.open_recovery",
             Self::Request => "member.use_session",
             Self::SessionProof => "member.prove_session",
             Self::DeviceAdded => "member.add_device",
@@ -266,6 +271,7 @@ impl Authentication {
             | Self::StepUp
             | Self::PasskeyAdded
             | Self::Setup
+            | Self::AdminRecovery
             | Self::Request
             | Self::DeviceAdded => Standing::Ordinary,
         }

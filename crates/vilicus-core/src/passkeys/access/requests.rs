@@ -60,6 +60,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::Logout(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::BeginBackupSecret
+        | SessionRequest::ReplaceRecoveryCode
         | SessionRequest::TestDestination(_)
         | SessionRequest::ConfirmDestination(_)
         | SessionRequest::ConfirmBackupSecret(_)

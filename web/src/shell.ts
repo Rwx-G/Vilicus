@@ -20,10 +20,12 @@ import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt, type pages } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { otherDestination, proofView, sessionView, signedOut, signInView } from "./session.ts";
-import { administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import { otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
+import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./admin-recovery.ts";
 import "./audit-sink.ts";
 import "./private-destinations.ts";
+import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
@@ -128,7 +130,7 @@ class Shell extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
-    this.isSilent = this.page !== "not_found" && performance.now() <= SILENCE_MS;
+    this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
   override connectedCallback(): void {
@@ -169,11 +171,16 @@ class Shell extends Component {
     this.look(true);
   };
 
+  /** Whether the page has something of the instance, which is asked nothing for another one. */
+  private get isOfInstance(): boolean {
+    return this.page !== "admin_recovery" && this.page !== "not_found";
+  }
+
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   private look(isByItself: boolean): void {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
-    if (isOpen && !this.isSigning && this.page !== "not_found" && !document.hidden) {
+    if (isOpen && !this.isSigning && this.isOfInstance && !document.hidden) {
       void this.ask(isByItself);
     }
   }
@@ -294,6 +301,15 @@ class Shell extends Component {
 
   private readonly administratorIsMade = (): Promise<void> => this.showSetup(async () => administratorMade);
 
+  /** The page of the recovery is done, and what comes next is that of the instance. */
+  private readonly administratorIsBack = (): Promise<void> => {
+    history.pushState(null, "", "/");
+    this.page = "home";
+    return this.showSetup(async () => administratorBack);
+  };
+
+  private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
+
   private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
 
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
@@ -335,7 +351,8 @@ class Shell extends Component {
    */
   private get shown(): Page {
     const { offer } = this.instance;
-    if (this.page === "home" || this.page === "not_found" || offer === "finished" || offer === "change_destination") {
+    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
+    if (isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
     return offer === "sign_out" ? "not_found" : "home";
@@ -344,13 +361,16 @@ class Shell extends Component {
   /** Whether the pages of a member are there, of whom an adult has to see that the clock of the server is in doubt. */
   private get isSignedIn(): boolean {
     const { offer } = this.instance;
-    return offer === "sign_out" || offer === "finished" || offer === "change_destination";
+    const isAdmin = offer === "finished" || offer === "change_destination" || offer === "replace_code";
+    return this.isOfInstance && (isAdmin || offer === "sign_out");
   }
 
   private get titleKey(): TextKey {
     switch (this.shown) {
       case "home":
         return this.instance.title;
+      case "admin_recovery":
+        return "recovery.title";
       case "not_found":
         return "page.not_found";
       default:
@@ -393,10 +413,21 @@ class Shell extends Component {
     `;
   }
 
+  /** It says nothing of the instance, which is asked nothing before somebody brings a token. */
+  private recovery(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("recovery.title")}</h1>
+      <p>${text("recovery.explanation")}</p>
+      <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
+    `;
+  }
+
   private pageShown(): TemplateResult {
     switch (this.shown) {
       case "home":
         return this.home();
+      case "admin_recovery":
+        return this.recovery();
       case "not_found":
         return this.notFound();
       case "private_destinations":
@@ -477,13 +508,20 @@ class Shell extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
         `;
+      case "replace_code":
+        return html`
+          <vilicus-replace-code @kept=${this.tryAgain}></vilicus-replace-code>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("replace.keep")}</button>
+        `;
       case "finished":
         return html`
           <ul>
             <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
             <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
           </ul>
+          <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
       default:

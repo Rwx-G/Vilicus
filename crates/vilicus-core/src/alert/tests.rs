@@ -88,6 +88,8 @@ fn samples() -> Vec<Alert> {
             at: noon(),
         }
         .into(),
+        AdultsAlert::AdministratorRecovered { at: noon() }.into(),
+        AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,

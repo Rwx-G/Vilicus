@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyper::Request;
 use hyper::body::{Frame, SizeHint};
@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, BY_ITSELF, Changed, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod, NamedDestinations, NewPasskey, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
+    Asked, BY_ITSELF, Changed, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
+    LoginChallenge, LogoutScope, Made, Method as RouteMethod, NamedDestinations, NewPasskey,
+    RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -95,10 +98,20 @@ fn answer_with(
     headers: &[(HeaderName, &str)],
     body: Sent,
 ) -> Response<ClientJson> {
-    answer_at(at(Kind::Setup, 1), core, method, path, headers, body)
+    let of_path = |route: &Route| route.path == path.split('?').next().unwrap_or(path);
+    let is_of_recovery = ROUTES
+        .iter()
+        .any(|route| route.of_recovery && of_path(route));
+    let kind = if is_of_recovery {
+        Kind::Https
+    } else {
+        Kind::Setup
+    };
+    answer_at(at(kind, 1), core, method, path, headers, body)
 }
 
-/// Where the client with this last byte in its address comes in. The setup listener has every route.
+/// Where the client with this last byte in its address comes in. The setup listener has every route but those of a
+/// recovery.
 fn at(kind: Kind, client: u8) -> Entrance {
     Entrance {
         kind,
@@ -506,6 +519,7 @@ const fn unanswered(path: &'static str, changes_state: bool) -> Route {
         changes_state,
         needs_session: false,
         of_setup: false,
+        of_recovery: false,
         at_chosen_name: false,
         make: |_, _| Ok(Made::read(Asked::OfAnybody(GatewayRequest::Instance))),
         answer: |_, _| None,
@@ -686,6 +700,9 @@ fn a_reply_to_another_request_is_none() {
             timeout_seconds: 1,
         }),
         GatewayReply::AdministratorMade(SetupEnd::Ended),
+        GatewayReply::RecoveryOpened(secret()),
+        GatewayReply::RecoveryBegun(crate::test_support::new_passkey()),
+        GatewayReply::Recovered(RecoveryStep::Recovered),
         GatewayReply::StreamOpened(OpenedStream {
             stream: StreamId::from_bytes([0; STREAM_ID_LEN]),
             first: Changed {
@@ -1045,4 +1062,99 @@ fn the_tries_of_an_address_are_limited() {
     assert_eq!(fake.asked()[0], GatewayRequest::OpenSetup(code));
     assert_eq!(send(1, LOGIN, &login()), StatusCode::OK);
     assert_eq!(send(2, OPEN_SETUP, &setup_code()), StatusCode::OK);
+}
+
+const OPEN_RECOVERY: &str = "/api/v1/admin/recovery/open";
+
+/// An admin recovery code, by its form alone: 7 groups of 5 characters.
+const RECOVERY_CODE: &str = "A0000-11111-22222-33333-44444-55555-66666";
+
+/// Story 8.5: the routes of a recovery are wherever the instance is served, whether anybody comes back or not, and not
+/// where it is set up, which has no administrator.
+#[test]
+fn a_recovery_is_everywhere_but_at_the_setup() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let mut called = 0;
+    for route in ROUTES.iter().filter(|route| route.of_recovery) {
+        for kind in Kind::ALL {
+            let entrance = at(kind, 1);
+            // Its form is refused before anything else is looked at.
+            let body = Sent::whole("{}");
+            let answer = from_page(entrance, &core, &method_of(route), route.path, "", body);
+            let is_there = answer.status() != StatusCode::NOT_FOUND;
+            assert_eq!(is_there, !entrance.has_setup, "{kind:?} {}", route.path);
+            called += 1;
+        }
+    }
+    assert!(called > 0);
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// Story 8.5, AC3: the admin recovery code is taken nowhere. The one route that takes a code refuses it by its form,
+/// before the Core hears of it, and it is no try.
+#[test]
+fn the_admin_recovery_code_goes_no_further_than_the_gateway() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let body = setup_code().replace(SETUP_CODE, RECOVERY_CODE);
+    for _ in 0..100 {
+        let sent = Sent::whole(&body);
+        let entrance = at(Kind::Https, 1);
+        let answer = from_page(entrance, &core, &Method::POST, OPEN_RECOVERY, "", sent);
+        let (status, told) = read(&answer);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(told["code"], "setup.code_mistyped");
+        assert!(!told.to_string().contains(RECOVERY_CODE));
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+}
+
+/// Story 8.5, AC5: the tries of an address have a limit, which is not that of the setup, and which a browser that
+/// brought its token does not meet, whoever else tries from there.
+#[test]
+fn the_tries_of_an_admin_token_are_limited() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let send = |client, path: &str, cookie: &str, body: &str| {
+        let (entrance, body) = (at(Kind::Https, client), Sent::whole(body));
+        from_page(entrance, &core, &Method::POST, path, cookie, body)
+    };
+    let opened = send(1, OPEN_RECOVERY, "", &setup_code());
+    assert_eq!(
+        read(&opened),
+        (StatusCode::OK, json!({ "kind": "passkey_next" }))
+    );
+    let told = opened.headers()[SET_COOKIE].to_str().expect("text");
+    let own = told.split(';').next().expect("a pair").to_owned();
+    assert!(own.starts_with("__Host-vilicus-setup="), "{own}");
+    let mut taken = 1;
+    while send(1, OPEN_RECOVERY, "", &setup_code()).status() == StatusCode::OK {
+        taken += 1;
+        assert!(taken < 100, "there is no limit");
+    }
+    let refused = send(1, OPEN_RECOVERY, "", &setup_code());
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(fake.asked().len(), taken);
+    let elsewhere = send(2, OPEN_RECOVERY, "", &setup_code());
+    assert_eq!(elsewhere.status(), StatusCode::OK);
+    assert!(core.setup_tries.take([10, 0, 0, 1].into(), Instant::now()));
+
+    let entrance = at(Kind::Https, 1);
+    let challenge = "/api/v1/admin/recovery/challenge";
+    let begun = from_page(
+        entrance,
+        &core,
+        &Method::POST,
+        challenge,
+        &own,
+        Sent::none(),
+    );
+    assert_eq!(begun.status(), StatusCode::OK);
+    let asked = fake.asked();
+    assert_eq!(asked.last(), Some(&GatewayRequest::BeginRecovery(secret())));
+    // Without what the browser holds the Core is not asked.
+    let begun = from_page(entrance, &core, &Method::POST, challenge, "", Sent::none());
+    assert_eq!(read(&begun).1["code"], "setup.session_ended");
+    assert_eq!(fake.asked().len(), asked.len());
 }

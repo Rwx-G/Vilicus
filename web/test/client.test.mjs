@@ -11,6 +11,7 @@ import {
   isLoginChallenge,
   isLogoutScope,
   isNamedDestinations,
+  isRecoveryStep,
   isSessionState,
   isSetupMark,
   isSetupState,
@@ -24,6 +25,7 @@ import {
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
+import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import {
   administratorErrorKey,
@@ -242,8 +244,8 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
 
 test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and nothing else before it", () => {
   const cases = [
-    [{ kind: "server", value: {} }, "setup.server", "setup_server", "by_itself"],
-    [{ kind: "server", value: { number: "004217" } }, "setup.number", "setup_server", "by_itself"],
+    [{ kind: "server", value: { has_code: false } }, "setup.server", "setup_server", "by_itself"],
+    [{ kind: "server", value: { number: "004217", has_code: true } }, "setup.number", "setup_server", "by_itself"],
     [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
     [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
@@ -262,7 +264,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
   assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
-  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217 } }]) {
+  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }]) {
     assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
   }
   assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
@@ -288,6 +290,13 @@ test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone",
   assert.equal(new Set([...drawn].join("")).size, 33, "each symbol, and the hyphen");
 });
 
+test("Story 8.5: whoever has a code is told that it works until the server has made the next one", () => {
+  const explained = (has_code) =>
+    sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, setup: { kind: "server", value: { has_code } } } }).explanation;
+  assert.equal(explained(true), "recovery.server.explanation");
+  assert.equal(explained(false), "setup.server.explanation");
+});
+
 test("Story 8.4, AC11: before root confirmed the administrator, a passkey that is not accepted may be somebody else's", () => {
   const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
   for (const code of ["login.refused", "device.not_paired", "device.refused"]) {
@@ -309,6 +318,58 @@ test("Story 8.4, AC10: each way in which no administrator is made is told apart"
   ];
   for (const [failure, key] of cases) {
     assert.equal(administratorErrorKey(failure), key);
+  }
+});
+
+test("Story 8.5: the admin recovery code is known as such, and nothing but a token is sent", () => {
+  const code = "A0000-11111-22222-33333-44444-55555-66666";
+  for (const typed of [code, code.toLowerCase(), code.replaceAll("-", ""), ` ${code.replaceAll("-", " ")}\n`, code.slice(0, -1)]) {
+    assert.ok(isRecoveryCode(typed), typed);
+    assert.ok(!isToken(typed), typed);
+  }
+  // A token may begin with that letter too.
+  for (const typed of ["A40G-40R4-0M30-E209-185G-R38E-1ZTN", "a4og4or4om3oe2o9i85gr38elztn", " 000G 40R4 0M30 E209 185G R38E 1XHC "]) {
+    assert.ok(isToken(typed), typed);
+    assert.ok(!isRecoveryCode(typed), typed);
+  }
+  // Nor is what is as long as one: its check digits say so. This is what the code begins with.
+  const cut = code.replaceAll("-", "").slice(0, 28);
+  for (const typed of [cut, "A40G-40R4-0M30-E209-185G-R38E-1ZTM", "4A0G-40R4-0M30-E209-185G-R38E-1ZTN", "U00G-40R4-0M30-E209-185G-R38E-1XHC"]) {
+    assert.ok(!isToken(typed), typed);
+    assert.ok(!isTooLong(typed), typed);
+  }
+  // A code whose first letter is wrong does not stay on the screen either.
+  assert.ok(isTooLong(code.replace("A", "K")));
+  for (const typed of ["", "A", "000G-40R4", code.replace("A", "K"), code.slice(0, 12)]) {
+    assert.ok(!isToken(typed), typed);
+    assert.ok(!isRecoveryCode(typed), typed);
+  }
+});
+
+test("Story 8.5: what fails on the way back leads to the command that helps, and never to the setup", () => {
+  const refusedWith = (code, retry_class = "not_retryable") => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class } });
+  const cases = [
+    [refusedWith("setup.code_mistyped"), "recovery.token.mistyped"],
+    [refusedWith("setup.code_refused"), "recovery.token.refused"],
+    [refusedWith("setup.code_expired"), "recovery.token.expired"],
+    [refusedWith("setup.code_used"), "recovery.token.used"],
+    [refusedWith("setup.session_ended"), "recovery.ended"],
+    [refusedWith("setup.too_many_tries", "retryable"), "recovery.too_many_tries"],
+    [refusedWith("gateway.outcome_unknown", "unknown_outcome"), "recovery.in_doubt"],
+    [{ kind: "no_answer" }, "recovery.in_doubt"],
+    [{ kind: "not_given" }, "setup.admin.not_given"],
+    [{ kind: "unsigned", why: "no_storage" }, "setup.admin.no_storage"],
+    [refusedWith("core.busy", "retryable"), "error.core.busy"],
+  ];
+  for (const [failure, key] of cases) {
+    assert.equal(recoveryErrorKey(failure), key);
+    for (const catalog of [en, fr]) {
+      assert.ok(!catalog[key].includes("bootstrap token"), key);
+    }
+  }
+  assert.ok(isRecoveryStep({ kind: "recovered", newer: 1 }));
+  for (const other of [null, {}, { kind: "newer" }, { kind: "toString" }, { kind: null }]) {
+    assert.ok(!isRecoveryStep(other), JSON.stringify(other));
   }
 });
 

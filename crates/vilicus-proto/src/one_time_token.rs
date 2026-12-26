@@ -23,8 +23,10 @@ const CHECK: u128 = 4093;
 
 const DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// Digits of a text, and those that hold bits of the token alone.
-const TEXT_LEN: usize = 28;
+/// Digits of a text. A client is given it, to send nothing that cannot be a token.
+pub(crate) const TEXT_LEN: usize = 28;
+
+/// Those that hold bits of the token alone.
 const HIGH_LEN: usize = 25;
 
 /// Digits between two hyphens.

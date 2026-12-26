@@ -382,6 +382,13 @@ export interface NewAdministrator {
   readonly device_proof: Base64Url;
 }
 
+/** How far an administrator is who comes back with their recovery code. */
+export type RecoveryStep =
+  /** The admin token was good, and this browser may make them a passkey. */
+  | { readonly kind: "passkey_next" }
+  /** They have it, and nothing of what they had before is good any more. */
+  | { readonly kind: "recovered" };
+
 /** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
 export interface LoginChallenge {
   /** Comes back with the assertion. */
@@ -406,6 +413,8 @@ export interface DeviceNonce {
 export interface ServerStep {
   /** The number of this session, which the server asks for. Absent until the server waits for it. */
   readonly number?: string;
+  /** Whether there is an admin recovery code, which works until the server has made the next one. */
+  readonly has_code: boolean;
 }
 
 /** What the setup waits for once the instance has its administrator. The order is fixed, and none is left out. */
@@ -779,6 +788,18 @@ export const routes = {
    * the setup goes on.
    */
   makeAdministrator: { method: "POST", path: "/api/v1/setup/administrator", takesId: false, changesState: true, inSession: false },
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  openRecovery: { method: "POST", path: "/api/v1/admin/recovery/open", takesId: false, changesState: true, inSession: false },
+  /** Begins the registration of that passkey, for this browser alone. */
+  beginRecovery: { method: "POST", path: "/api/v1/admin/recovery/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -815,6 +836,11 @@ export const routes = {
   beginBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret", takesId: false, changesState: false, inSession: true },
   /** Shows that it was written down. Only then backups are made for it. */
   confirmBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /**
+   * Asks to have the admin recovery code replaced, which was lost or read by somebody else. Nothing changes before
+   * the administrator confirmed it, and the code there is works until the server has made the next one.
+   */
+  replaceRecoveryCode: { method: "POST", path: "/api/v1/admin/recovery-code/replace", takesId: false, changesState: false, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -864,6 +890,16 @@ export interface Calls {
    * the setup goes on.
    */
   readonly makeAdministrator: Call<NewAdministrator>;
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  readonly openRecovery: Call<SetupCode>;
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  readonly recover: Call<NewAdministrator>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /** Proves it, and the session goes on. */
@@ -926,6 +962,18 @@ export interface Answers {
    * the setup goes on.
    */
   readonly makeAdministrator: SetupEnd;
+  /**
+   * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
+   * administrator another passkey. The recovery code itself is taken by no route.
+   */
+  readonly openRecovery: RecoveryStep;
+  /** Begins the registration of that passkey, for this browser alone. */
+  readonly beginRecovery: NewPasskey;
+  /**
+   * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
+   * whose sessions end. All of it is done, or nothing is.
+   */
+  readonly recover: RecoveryStep;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -962,6 +1010,11 @@ export interface Answers {
   readonly beginBackupSecret: ShownSecret;
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: SessionState;
+  /**
+   * Asks to have the admin recovery code replaced, which was lost or read by somebody else. Nothing changes before
+   * the administrator confirmed it, and the code there is works until the server has made the next one.
+   */
+  readonly replaceRecoveryCode: StepUpPrompt;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1006,3 +1059,6 @@ export const signing = {
 
 /** The query of a request that the page makes by itself, and not because its member did something: it does not make the session last. It is signed with the path. */
 export const byItself = "by-itself";
+
+/** How many characters a one-time token has, without its hyphens. */
+export const oneTimeTokenLength = 28;

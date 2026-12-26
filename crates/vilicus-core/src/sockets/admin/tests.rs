@@ -5,6 +5,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
+use vilicus_crypto::{AdminCodeHash, NewAdminCode, admit_derivation};
 use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
@@ -14,6 +15,7 @@ use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::ByteString;
+use vilicus_storage::AdministratorRow;
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
     UtcMillis,
@@ -1051,6 +1053,57 @@ fn the_entry_of_a_code_says_nothing_of_what_was_typed() {
         audited(&request).expect("an entry").0
     };
     assert_eq!(entry_of(&["ABCDE"]), entry_of(&["FGHJK", "00000"]));
+}
+
+/// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
+#[test]
+fn a_code_that_gives_no_token_is_recorded_as_refused() {
+    crate::keys::tests::key_memory();
+    let core = Core::new("admin-wrong-code");
+    let hash = core.runtime.block_on(async {
+        let (shown, text) = NewAdminCode::generate()
+            .and_then(|new| new.show(|text| String::from_utf8(text.to_vec()).expect("ASCII")))
+            .expect("shown");
+        let groups: Vec<&str> = text.split('-').collect();
+        let asked = shown.asked_groups().map(|group| groups[group - 1]);
+        let code = shown.confirm(asked).map_err(drop).expect("copied");
+        let cost = crate::unlock::current_cost().expect("a cost");
+        let permit = admit_derivation(&cost, tokio::time::sleep).await;
+        AdminCodeHash::of_new(permit.expect("admitted"), &cost, &code).expect("a hash")
+    });
+    let administrator = AdministratorRow {
+        member: ella(),
+        made_at: noon(),
+        recovery_code: None,
+        destination_at: None,
+        backup_key: None,
+        recovered_at: None,
+        replacing_at: None,
+    };
+    let stored = core.db().passkeys(move |tables| {
+        tables.insert_administrator(&administrator)?;
+        tables.set_recovery_code(&hash.to_bytes(), noon())?;
+        tables.end_bootstrap(noon())
+    });
+    core.runtime.block_on(stored).expect("stored");
+    let (_, other) = NewAdminCode::generate()
+        .and_then(|new| new.show(<[u8]>::to_vec))
+        .expect("shown");
+    let other = String::from_utf8(other).expect("ASCII");
+    for (was_checked, code) in [(true, "admin.wrong_code"), (false, "admin.code_too_soon")] {
+        let typed = Some(crate::keys::tests::secret_text(&other));
+        let answer = core
+            .runtime
+            .block_on(core.service.answer_to(AdminRequest::Recover, typed));
+        match answer {
+            Ok(AdminReply::AdminCodeRefused(wrong)) => assert_eq!(wrong.was_checked, was_checked),
+            other => panic!("{other:?}"),
+        }
+        let entries = core.entries();
+        let last = entries.last().expect("an entry");
+        assert_eq!(last.action.as_str(), "administrator.recover");
+        assert_eq!(last.outcome, outcome::refused(code));
+    }
 }
 
 /// The end is read from `core.db` each time: another part of the Core wrote it.

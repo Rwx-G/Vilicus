@@ -40,6 +40,14 @@ export const administratorMade: InstanceView = {
   offer: "setup_made",
 };
 
+/** The administrator is back, and nothing is theirs before the server checked them. */
+export const administratorBack: InstanceView = {
+  title: "setup.admin_made",
+  explanation: "recovery.made.explanation",
+  again: "never",
+  offer: "setup_made",
+};
+
 /**
  * Whether this page is at the name of the instance. The setup has a port of its own at the address, and browsers write
  * no port of a page on that of HTTPS.
@@ -189,7 +197,7 @@ export function codeErrorKey(outcome: Failure): TextKey {
   return isInDoubt(outcome) ? "setup.code_in_doubt" : refusedKey(outcome);
 }
 
-type Failure = Exclude<Outcome<never>, { kind: "answered" }>;
+export type Failure = Exclude<Outcome<never>, { kind: "answered" }>;
 
 /** Whether what was asked may have been done. */
 export function isInDoubt(outcome: Failure): boolean {

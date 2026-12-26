@@ -3,7 +3,7 @@
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
-//! (Story 8.4).
+//! (Story 8.4) and of the way back with the admin recovery code (Story 8.5).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -32,7 +32,7 @@ use vilicus_proto::session::SessionSecret;
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_proto::{SocketKind, frame};
-use vilicus_types::{ActionName, ClientFacingError, Id, InstanceName};
+use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, InstanceName};
 
 use crate::registry::HANDLERS;
 
@@ -141,6 +141,10 @@ enum Asked {
     FinishCopied {
         groups: Vec<String>,
     },
+    /// What root does with `vilicus admin recover`.
+    Recover {
+        code: String,
+    },
     /// The notifications that the phone of the administrator shows, by their topics.
     Pushed {},
 }
@@ -205,21 +209,26 @@ async fn serve(access: Access, host: Option<Host>, name: InstanceName, writer: P
     }
 }
 
+/// What the Core told root, or the code of its refusal.
+fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
+    match answer {
+        Ok(AdminReply::BootstrapToken(setup)) => match setup.token {
+            TokenStatus::Waiting { token, .. } => token.to_text().into(),
+            _ => panic!("no code waits"),
+        },
+        Ok(AdminReply::AdminCode(code)) => json!({ "secret": code.secret, "groups": code.groups }),
+        Ok(AdminReply::AdminToken(given)) => given.token.to_text().into(),
+        Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
+        Ok(_) => "done".into(),
+        Err(refused) => json!({ "refused": refused.to_string() }),
+    }
+}
+
 impl Test {
     /// What the Core answers to root, or the code of its refusal.
     async fn at_the_host(&self, request: AdminRequest) -> Value {
         let host = self.host.as_ref().expect("an instance to set up");
-        match host.ask(request).await {
-            Ok(AdminReply::BootstrapToken(setup)) => match setup.token {
-                TokenStatus::Waiting { token, .. } => token.to_text().to_string().into(),
-                _ => panic!("no code waits"),
-            },
-            Ok(AdminReply::AdminCode(code)) => {
-                json!({ "secret": code.secret, "groups": code.groups })
-            }
-            Ok(_) => "done".into(),
-            Err(refused) => json!({ "refused": refused.to_string() }),
-        }
+        said(host.ask(request).await)
     }
 
     async fn serve(&self, mut client: TcpStream) -> io::Result<()> {
@@ -315,6 +324,10 @@ impl Test {
                 let groups = RetypedGroups { groups };
                 self.at_the_host(AdminRequest::FinishCopied { groups })
                     .await
+            }
+            Asked::Recover { code } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                said(host.recover(&code).await)
             }
             Asked::Pushed {} => {
                 let host = self.host.as_ref().expect("an instance to set up");

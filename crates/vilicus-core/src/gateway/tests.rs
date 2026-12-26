@@ -448,6 +448,93 @@ fn no_get_of_the_client_api_changes_anything() {
     assert!(called > 0);
 }
 
+/// Every request of a session, by its form alone.
+fn session_requests() -> Vec<SessionRequest> {
+    use vilicus_proto::client::{
+        DestinationToName, DestinationToRemove, PasskeyAssertion, RetypedGroups, SessionProof,
+        StepUp, TypedReference,
+    };
+    use vilicus_proto::wire::ByteString;
+    let bytes = |len| ByteString(vec![1; len]);
+    let assertion = || PasskeyAssertion {
+        credential_id: bytes(32),
+        client_data: bytes(2),
+        authenticator_data: bytes(37),
+        signature: bytes(70),
+        user_handle: bytes(32),
+    };
+    let (host, port) = ("push.home.arpa".to_owned(), 8443);
+    vec![
+        SessionRequest::State,
+        SessionRequest::SessionId,
+        SessionRequest::Changes,
+        SessionRequest::ProofChallenge,
+        SessionRequest::Prove(SessionProof {
+            token: bytes(24),
+            assertion: assertion(),
+        }),
+        SessionRequest::StepUp(StepUp {
+            request_id: bytes(16),
+            request_hash: bytes(32),
+            assertion: assertion(),
+        }),
+        SessionRequest::BeginBackupSecret,
+        SessionRequest::ReplaceRecoveryCode,
+        SessionRequest::ConfirmBackupSecret(RetypedGroups { groups: Vec::new() }),
+        SessionRequest::TestDestination(vilicus_proto::client::sample::push_destination()),
+        SessionRequest::ConfirmDestination(TypedReference {
+            reference: "AAAA".to_owned(),
+        }),
+        SessionRequest::PrivateDestinations,
+        SessionRequest::NameDestination(DestinationToName {
+            host: host.clone(),
+            port,
+            range: "10.0.0.0/24".to_owned(),
+        }),
+        SessionRequest::RemoveDestination(DestinationToRemove { host, port }),
+        SessionRequest::ExternalContent(ella()),
+        SessionRequest::Logout(LogoutScope::ThisSession),
+    ]
+}
+
+/// Story 8.5, AC4: an administrator who came back is told who they are and what comes next, and nothing else, whatever
+/// they ask: no request of a session shows them a record, a member or a setting before root checked them.
+#[test]
+fn an_administrator_who_came_back_reads_nothing_of_the_household() {
+    let label = "gateway-came-back";
+    let (access, secret, _) =
+        crate::passkeys::access::tests::recovery::unchecked_administrator(label);
+    let service = service_of(setup(), &access);
+    let not_there = Err(ApiError::NotFound.to_client_error());
+    let mut of_the_session = Vec::new();
+    for request in session_requests() {
+        let by = access.access.admitted_for_tests(&secret).expect("let in");
+        let call = Some(CallId::from(ella()));
+        let answer = access.wait(service.in_session(by, request.clone(), call));
+        match answer {
+            Ok(GatewayReply::Session(state)) => {
+                assert_eq!(state.member, ella());
+                assert!(state.setup.is_some());
+                of_the_session.push("state");
+            }
+            Ok(GatewayReply::SessionId(_)) => of_the_session.push("id"),
+            Ok(GatewayReply::StreamOpened(opened)) => {
+                assert!(opened.first.records.is_empty());
+                of_the_session.push("changes");
+            }
+            Ok(GatewayReply::ProofChallenge(_)) => of_the_session.push("proof"),
+            Ok(GatewayReply::LoggedOut(_)) => of_the_session.push("logout"),
+            // It is looked at, and is no proof.
+            Err(_) if matches!(request, SessionRequest::Prove(_)) => of_the_session.push("prove"),
+            answer => assert_eq!(answer, not_there, "{request:?}"),
+        }
+    }
+    assert_eq!(
+        of_the_session,
+        ["state", "id", "changes", "proof", "prove", "logout"]
+    );
+}
+
 /// Story 7.2, AC3: what the Core answers a request it did not serve is declared in the client API.
 #[test]
 fn a_request_that_is_not_served_is_told_with_a_declared_error() {

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
@@ -28,6 +29,7 @@ use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
+use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,12 @@ pub(crate) enum AdminRefused {
     NoAdministrator,
     /// The administrator has their recovery code already.
     HasAdminCode,
+    /// They have none yet, so none is good.
+    NeverHadCode,
+    /// What was typed as the admin recovery code is none, by its form alone. It was not looked at.
+    CodeMistyped,
+    /// The command came without what it needs, or with a secret that it does not take.
+    NoSecret,
     /// The setup is not being finished: nobody began, or the Core was started again since.
     FinishNotBegun,
     /// No browser that is signed in shows that number.
@@ -101,6 +109,19 @@ impl From<CannotFinish> for AdminRefused {
     }
 }
 
+impl From<CannotRecover> for AdminRefused {
+    fn from(why: CannotRecover) -> Self {
+        match why {
+            CannotRecover::Unavailable => Self::CoreDbFailed,
+            CannotRecover::NoAdministrator => Self::NoAdministrator,
+            CannotRecover::NoCode => Self::NeverHadCode,
+            CannotRecover::Mistyped => Self::CodeMistyped,
+            CannotRecover::Busy => Self::Busy,
+            CannotRecover::NoToken => Self::NoToken,
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -129,6 +150,9 @@ impl ClientFacingError for AdminRefused {
             Self::NoToken => "admin.no_token",
             Self::NoAdministrator => "admin.no_administrator",
             Self::HasAdminCode => "admin.has_code",
+            Self::NeverHadCode => "admin.never_had_code",
+            Self::CodeMistyped => "admin.code_mistyped",
+            Self::NoSecret => "admin.no_secret",
             Self::FinishNotBegun => "admin.finish_not_begun",
             Self::OtherNumber => "admin.other_number",
             Self::CodeNotCopied => "admin.code_not_copied",
@@ -152,6 +176,9 @@ impl ClientFacingError for AdminRefused {
             Self::NoToken => "error.admin.no_token",
             Self::NoAdministrator => "error.admin.no_administrator",
             Self::HasAdminCode => "error.admin.has_code",
+            Self::NeverHadCode => "error.admin.never_had_code",
+            Self::CodeMistyped => "error.admin.code_mistyped",
+            Self::NoSecret => "error.admin.no_secret",
             Self::FinishNotBegun => "error.admin.finish_not_begun",
             Self::OtherNumber => "error.admin.other_number",
             Self::CodeNotCopied => "error.admin.code_not_copied",
@@ -177,6 +204,9 @@ impl ClientFacingError for AdminRefused {
             | Self::SetupDone
             | Self::NoAdministrator
             | Self::HasAdminCode
+            | Self::NeverHadCode
+            | Self::CodeMistyped
+            | Self::NoSecret
             | Self::FinishNotBegun
             | Self::OtherNumber
             | Self::CodeNotCopied
@@ -226,11 +256,21 @@ impl AdminService {
         }))
     }
 
-    /// Answers `request` once its entry is recorded.
+    /// Answers `request`, which carries no secret, once its entry is recorded.
+    #[cfg(test)]
     pub(crate) async fn answer(&self, request: AdminRequest) -> Result<AdminReply, AdminRefused> {
+        self.answer_to(request, None).await
+    }
+
+    /// Answers `request`, which came with `secret` if it carries one, once its entry is recorded.
+    pub(crate) async fn answer_to(
+        &self,
+        request: AdminRequest,
+        secret: Option<SecretText>,
+    ) -> Result<AdminReply, AdminRefused> {
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
         let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
-        let answered = self.run(request, &audited, standing).await;
+        let answered = self.run(request, secret, &audited, standing).await;
         let outcome = match answered {
             // The comparison has its entry.
             Ok((reply, None)) if goes_on => return Ok(reply),
@@ -257,6 +297,13 @@ impl AdminService {
                     (Kept::Spooled, Standing::Emergency) | (Kept::InLog, _) => Ok(reply),
                 };
             }
+            Ok((AdminReply::AdminCodeRefused(wrong), None)) => {
+                outcome::refused(if wrong.was_checked {
+                    "admin.wrong_code"
+                } else {
+                    "admin.code_too_soon"
+                })
+            }
             Ok((_, None)) => AuditOutcome::Done,
             Err(refused) => outcome::of_command(refused),
         };
@@ -276,6 +323,7 @@ impl AdminService {
     async fn run(
         &self,
         request: AdminRequest,
+        secret: Option<SecretText>,
         audited: &Audited,
         standing: Standing,
     ) -> Result<Answered, AdminRefused> {
@@ -349,6 +397,19 @@ impl AdminService {
                 let kept = self.names.access.keep_admin_code(&groups, owed.clone());
                 kept.await?;
                 Ok((AdminReply::AdminCodeKept, Some(owed)))
+            }
+            AdminRequest::Recover => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let redeemed = self.names.access.redeem(typed, owed.clone()).await?;
+                Ok(match redeemed {
+                    Redeemed::Token(token) => (AdminReply::AdminToken(token), Some(owed)),
+                    Redeemed::Refused(wrong) => (AdminReply::AdminCodeRefused(wrong), None),
+                })
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -511,6 +572,24 @@ impl AdminService {
     }
 }
 
+impl AdminService {
+    /// Answers `request` in a task of its own.
+    async fn to_its_end(
+        &self,
+        request: AdminRequest,
+        secret: Option<SecretText>,
+    ) -> Result<AdminReply, ClientError> {
+        let (service, running) = (self.clone(), self.trail.begin());
+        let answering = tokio::spawn(async move {
+            let _running = running;
+            service.answer_to(request, secret).await
+        });
+        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
+        let answer = answering.await.unwrap_or(Err(AdminRefused::CoreDbFailed));
+        answer.map_err(|refused| refused.to_client_error())
+    }
+}
+
 /// What the entry of `request` says, and whether the command is of the emergency set. A secret that comes with
 /// a command is no part of its request.
 fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
@@ -522,6 +601,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishNumber { .. } => ("administrator.code", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
+        AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -575,21 +655,26 @@ impl Service for AdminService {
         _: &Arc<Connection>,
         request: Request<AdminRequest>,
     ) -> Result<AdminReply, ClientError> {
-        let (service, running) = (self.clone(), self.trail.begin());
-        let answering = tokio::spawn(async move {
-            let _running = running;
-            service.answer(request.body).await
-        });
-        // It ends otherwise only with the runtime, or by a panic, which aborts (D131).
-        let answer = answering.await.unwrap_or(Err(AdminRefused::CoreDbFailed));
-        answer.map_err(|refused| refused.to_client_error())
+        self.to_its_end(request.body, None).await
+    }
+
+    async fn handle_with_secret(
+        &self,
+        _: &Arc<Connection>,
+        request: Request<AdminRequest>,
+        secret: SecretText,
+    ) -> Result<AdminReply, ClientError> {
+        self.to_its_end(request.body, Some(secret)).await
     }
 }
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 18] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 21] = [
     AdminRefused::NoAdministrator,
+    AdminRefused::NeverHadCode,
+    AdminRefused::CodeMistyped,
+    AdminRefused::NoSecret,
     AdminRefused::HasAdminCode,
     AdminRefused::FinishNotBegun,
     AdminRefused::OtherNumber,

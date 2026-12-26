@@ -19,7 +19,9 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
+    ApiError, Changed, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
+    LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId,
+    SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -376,6 +378,18 @@ pub(crate) struct FakeCore {
     pub(crate) hellos: Arc<Mutex<Vec<Hello>>>,
 }
 
+pub(crate) fn new_passkey() -> NewPasskey {
+    NewPasskey {
+        registration: ByteString(vec![1; 16]),
+        challenge: ByteString(vec![2; 32]),
+        rp_id: "home.example.org".to_owned(),
+        user_handle: ByteString(vec![3; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256],
+        device: state().member,
+        timeout_seconds: 300,
+    }
+}
+
 impl FakeCore {
     /// One that answers with its state.
     pub(crate) fn new(state: ListenerState) -> Self {
@@ -398,19 +412,14 @@ impl FakeCore {
                     mark: ByteString(vec![7; 32]),
                 }),
                 GatewayRequest::BeginAdministrator(_) => {
-                    GatewayReply::AdministratorBegun(NewPasskey {
-                        registration: ByteString(vec![1; 16]),
-                        challenge: ByteString(vec![2; 32]),
-                        rp_id: "home.example.org".to_owned(),
-                        user_handle: ByteString(vec![3; 32]),
-                        algorithms: vec![PasskeyAlgorithm::Es256],
-                        device: self::state().member,
-                        timeout_seconds: 300,
-                    })
+                    GatewayReply::AdministratorBegun(new_passkey())
                 }
+                GatewayRequest::BeginRecovery(_) => GatewayReply::RecoveryBegun(new_passkey()),
                 GatewayRequest::MakeAdministrator { .. } => {
                     GatewayReply::AdministratorMade(SetupEnd::Ended)
                 }
+                GatewayRequest::OpenRecovery(_) => GatewayReply::RecoveryOpened(secret()),
+                GatewayRequest::Recover { .. } => GatewayReply::Recovered(RecoveryStep::Recovered),
                 GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {
                     secret: secret(),
                     state: SetupState::NameNeeded,
@@ -471,6 +480,7 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)

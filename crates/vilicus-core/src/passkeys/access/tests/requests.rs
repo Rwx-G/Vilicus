@@ -121,6 +121,7 @@ const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 /// This one too.
 const BACKUP_SECRET: &str = "/api/v1/admin/setup/backup-secret";
+const REPLACE_CODE: &str = "/api/v1/admin/recovery-code/replace";
 pub(super) const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 const NO_TICKET: ContentTicket = ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]);
@@ -156,7 +157,7 @@ impl Page {
 
     /// Its next request for `path`, which has no body.
     pub(crate) fn get(&mut self, path: &str) -> SignedRequest {
-        let method = if [CHALLENGE, BACKUP_SECRET].contains(&path) {
+        let method = if [CHALLENGE, BACKUP_SECRET, REPLACE_CODE].contains(&path) {
             "POST"
         } else {
             "GET"
@@ -857,6 +858,7 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             }
             Method::Post if route.path == CHALLENGE => Some(page.get(CHALLENGE)),
             Method::Post if route.path == BACKUP_SECRET => Some(page.get(BACKUP_SECRET)),
+            Method::Post if route.path == REPLACE_CODE => Some(page.get(REPLACE_CODE)),
             Method::Post if route.path == "/api/v1/logout" => Some(page.logout()),
             Method::Post if route.path == "/api/v1/step-up" => {
                 Some(page.post(route.path, &step_up))

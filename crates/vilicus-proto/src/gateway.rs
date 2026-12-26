@@ -11,7 +11,12 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, base64url, from_base64url,
+    CertificateFinding, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName,
+    DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
+    NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName,
+    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -72,6 +77,17 @@ pub enum GatewayRequest {
         /// What the browser made.
         made: NewAdministrator,
     },
+    /// An admin token, which lets this browser alone make the administrator another passkey (Story 8.5).
+    OpenRecovery(SetupCode),
+    /// What that passkey is made for, asked with what the browser holds since. The Core forgets it by itself.
+    BeginRecovery(SessionSecret),
+    /// That passkey and the key of its browser, which take the place of all those the administrator had.
+    Recover {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// What it made.
+        made: NewAdministrator,
+    },
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
     /// What the device of this id signs to have a session bound to it. The Core keeps nothing of it, and does not say
@@ -126,6 +142,8 @@ pub enum SessionRequest {
     BeginBackupSecret,
     /// That it was written down.
     ConfirmBackupSecret(RetypedGroups),
+    /// Another admin recovery code in the place of the one there is, which waits for its confirmation then.
+    ReplaceRecoveryCode,
     /// A test notification to where the administrator wants to be alerted.
     TestDestination(PushDestination),
     /// That it arrived.
@@ -159,6 +177,7 @@ impl RequestBody for SessionRequest {
             | Self::Changes
             | Self::ProofChallenge
             | Self::BeginBackupSecret
+            | Self::ReplaceRecoveryCode
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
             | Self::Clock
@@ -189,6 +208,7 @@ impl Wire for SessionRequest {
             Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
             Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
             Self::BeginBackupSecret => Cbor::from("begin_backup_secret"),
+            Self::ReplaceRecoveryCode => Cbor::from("replace_recovery_code"),
             Self::ConfirmBackupSecret(typed) => {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
@@ -218,6 +238,7 @@ impl Wire for SessionRequest {
             "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
             "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
             "begin_backup_secret" => read.no_payload(TYPE).map(|()| Self::BeginBackupSecret),
+            "replace_recovery_code" => read.no_payload(TYPE).map(|()| Self::ReplaceRecoveryCode),
             "confirm_backup_secret" => {
                 RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmBackupSecret)
             }
@@ -306,6 +327,7 @@ impl RequestBody for GatewayRequest {
             | Self::Setup(_)
             | Self::SetupMark(_)
             | Self::BeginAdministrator(_)
+            | Self::BeginRecovery(_)
             | Self::LoginChallenge
             | Self::DeviceNonce(_)
             | Self::Changes { .. }
@@ -314,6 +336,8 @@ impl RequestBody for GatewayRequest {
             | Self::ChooseName { .. }
             | Self::ConfirmName { .. }
             | Self::MakeAdministrator { .. }
+            | Self::OpenRecovery(_)
+            | Self::Recover { .. }
             | Self::Login(_) => true,
             Self::InSession { request, .. } => request.writes(),
         }
@@ -355,6 +379,12 @@ impl Wire for GatewayRequest {
             }
             Self::MakeAdministrator { session, made } => wire::tagged(
                 "make_administrator",
+                wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
+            ),
+            Self::OpenRecovery(token) => wire::tagged("open_recovery", token.to_cbor()),
+            Self::BeginRecovery(session) => wire::tagged("begin_recovery", session.to_cbor()),
+            Self::Recover { session, made } => wire::tagged(
+                "recover",
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
             Self::LoginChallenge => Cbor::from("login_challenge"),
@@ -438,6 +468,18 @@ impl Wire for GatewayRequest {
             "make_administrator" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let request = Self::MakeAdministrator {
+                    session: fields.required("session")?,
+                    made: fields.required("made")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "open_recovery" => SetupCode::from_cbor(read.payload(TYPE)?).map(Self::OpenRecovery),
+            "begin_recovery" => {
+                SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::BeginRecovery)
+            }
+            "recover" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::Recover {
                     session: fields.required("session")?,
                     made: fields.required("made")?,
                 };
@@ -574,6 +616,12 @@ pub enum GatewayReply {
     AdministratorBegun(NewPasskey),
     /// To [`GatewayRequest::MakeAdministrator`]: the setup is over.
     AdministratorMade(SetupEnd),
+    /// To [`GatewayRequest::OpenRecovery`]: what the browser shows from now on, in the cookie of the setup.
+    RecoveryOpened(SessionSecret),
+    /// To [`GatewayRequest::BeginRecovery`].
+    RecoveryBegun(NewPasskey),
+    /// To [`GatewayRequest::Recover`]: the recovery is over.
+    Recovered(RecoveryStep),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
     /// To [`GatewayRequest::DeviceNonce`].
@@ -696,13 +744,17 @@ impl GatewayReply {
         match self {
             Self::LoggedIn(session) => SessionChange::Opens(&session.secret),
             Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
+            Self::RecoveryOpened(secret) => SessionChange::OpensSetup(secret),
             Self::LoggedOut(_) => SessionChange::Ends,
             Self::AdministratorMade(_) => SessionChange::EndsSetup,
-            Self::Listeners(_)
+            // It is kept: a browser that lost this answer asks again with it, and it opens nothing else any more.
+            Self::Recovered(_)
+            | Self::Listeners(_)
             | Self::Instance(_)
             | Self::Setup(_)
             | Self::SetupMark(_)
             | Self::AdministratorBegun(_)
+            | Self::RecoveryBegun(_)
             | Self::LoginChallenge(_)
             | Self::DeviceNonce(_)
             | Self::Session(_)
@@ -738,6 +790,9 @@ impl Wire for GatewayReply {
                 wire::tagged("administrator_begun", prompt.to_cbor())
             }
             Self::AdministratorMade(end) => wire::tagged("administrator_made", end.to_cbor()),
+            Self::RecoveryOpened(secret) => wire::tagged("recovery_opened", secret.to_cbor()),
+            Self::RecoveryBegun(prompt) => wire::tagged("recovery_begun", prompt.to_cbor()),
+            Self::Recovered(step) => wire::tagged("recovered", step.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
             Self::LoggedIn(session) => wire::tagged("logged_in", session.to_cbor()),
@@ -776,6 +831,9 @@ impl Wire for GatewayReply {
             "setup_opened" => NewSetupSession::from_cbor(payload).map(Self::SetupOpened),
             "administrator_begun" => NewPasskey::from_cbor(payload).map(Self::AdministratorBegun),
             "administrator_made" => SetupEnd::from_cbor(payload).map(Self::AdministratorMade),
+            "recovery_opened" => SessionSecret::from_cbor(payload).map(Self::RecoveryOpened),
+            "recovery_begun" => NewPasskey::from_cbor(payload).map(Self::RecoveryBegun),
+            "recovered" => RecoveryStep::from_cbor(payload).map(Self::Recovered),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
             "logged_in" => NewSession::from_cbor(payload).map(Self::LoggedIn),
@@ -994,8 +1052,8 @@ mod tests {
     use vilicus_types::{DeadlineKind, SuspensionCause};
 
     use crate::client::{
-        Changed, ChangedRecord, DelaysSuspended, NamedDestination, ServerStep, SetupName, SetupStep, SinkInForce,
-        sample,
+        Changed, ChangedRecord, DelaysSuspended, NamedDestination, ServerStep, SetupName,
+        SetupStep, SinkInForce, sample,
     };
     use crate::wire::{ByteString, decode, encode};
 
@@ -1057,6 +1115,12 @@ mod tests {
                 session: secret(),
                 made: sample::new_administrator(),
             },
+            GatewayRequest::OpenRecovery(sample::setup_code()),
+            GatewayRequest::BeginRecovery(secret()),
+            GatewayRequest::Recover {
+                session: secret(),
+                made: sample::new_administrator(),
+            },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::DeviceNonce(sample::id()),
@@ -1079,6 +1143,7 @@ mod tests {
             SessionRequest::Logout(LogoutScope::ThisSession),
             SessionRequest::StepUp(sample::step_up()),
             SessionRequest::BeginBackupSecret,
+            SessionRequest::ReplaceRecoveryCode,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::TestDestination(sample::push_destination()),
             SessionRequest::ConfirmDestination(sample::typed_reference()),
@@ -1107,6 +1172,7 @@ mod tests {
                 | GatewayRequest::Setup(_)
                 | GatewayRequest::SetupMark(_)
                 | GatewayRequest::BeginAdministrator(_)
+                | GatewayRequest::BeginRecovery(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::DeviceNonce(_)
                 | GatewayRequest::Changes { .. }
@@ -1115,6 +1181,8 @@ mod tests {
                 | GatewayRequest::ChooseName { .. }
                 | GatewayRequest::ConfirmName { .. }
                 | GatewayRequest::MakeAdministrator { .. }
+                | GatewayRequest::OpenRecovery(_)
+                | GatewayRequest::Recover { .. }
                 | GatewayRequest::Login(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
                     SessionRequest::State
@@ -1122,6 +1190,7 @@ mod tests {
                     | SessionRequest::Changes
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
+                    | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
                     | SessionRequest::Clock
@@ -1266,8 +1335,14 @@ mod tests {
         };
         let number = Some("004217".to_owned());
         replies.extend([
-            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep { number: None }))),
-            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep { number }))),
+            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep {
+                number: None,
+                has_code: true,
+            }))),
+            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep {
+                number,
+                has_code: false,
+            }))),
             GatewayReply::Session(in_setup(SetupStep::Destination)),
             GatewayReply::Session(in_setup(SetupStep::BackupSecret)),
             GatewayReply::BackupSecretKept(in_setup(SetupStep::FirstMember)),
@@ -1313,6 +1388,9 @@ mod tests {
             }),
             GatewayReply::AdministratorBegun(sample::new_passkey()),
             GatewayReply::AdministratorMade(SetupEnd::Ended),
+            GatewayReply::RecoveryOpened(secret()),
+            GatewayReply::RecoveryBegun(sample::new_passkey()),
+            GatewayReply::Recovered(RecoveryStep::Recovered),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::DeviceNonce(DeviceNonce {
                 token: ByteString(vec![1; 24]),
@@ -1411,7 +1489,7 @@ mod tests {
     }
 
     /// The browser is given a session by a login alone and loses it by a logout alone. It is given that of the setup by
-    /// the setup code alone, and loses it by the first passkey alone. The answer to the client has nothing of either.
+    /// the setup code or an admin token, and loses it by the first passkey it makes. The answer to the client has nothing of either.
     #[test]
     fn a_session_is_in_no_answer_to_a_client() {
         for reply in replies() {
@@ -1419,6 +1497,7 @@ mod tests {
                 GatewayReply::LoggedIn(_) => SessionChange::Opens(&secret()),
                 GatewayReply::SetupOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::LoggedOut(_) => SessionChange::Ends,
+                GatewayReply::RecoveryOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::AdministratorMade(_) => SessionChange::EndsSetup,
                 _ => SessionChange::None,
             };

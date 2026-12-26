@@ -6,6 +6,7 @@ use vilicus_proto::step_up::StepUpRequest;
 
 use super::first::First;
 use super::private_destinations::Household;
+use super::recovery::unchecked_administrator;
 use super::*;
 use crate::alert::{Alert, queue};
 use crate::audit_sink::{begin_removing, begin_setting, status};
@@ -188,25 +189,26 @@ fn a_sink_is_for_the_instance_admin_alone() {
     assert_eq!(bad.map(drop), Err(ApiError::SinkUrlRefused));
 }
 
-/// Before root confirmed that the administrator is the operator, there is nothing of the sink for them (D190).
+/// Neither the one of the setup nor one who came back with their recovery code, before root looked at who they are.
 #[test]
 fn an_unconfirmed_administrator_sets_no_sink() {
     let first = First::new("sink-unconfirmed");
     let (soft, device) = first.set_up(ella(), 1);
-    let core = &first.core;
-    let by = core
-        .admitted(&core.login_on(&device, &soft))
-        .expect("lasts");
-    let refused = Err(ApiError::NotFound);
-    assert_eq!(core.wait(status(&core.access, &by)).map(drop), refused);
-    let set = begin_setting(&core.access, &by, to_set("https://sink.example.org/a"));
-    assert_eq!(core.wait(set).map(drop), refused);
-    let removed = SinkToRemove {
-        host: HOST.to_owned(),
-        port: 443,
-    };
-    let removed = begin_removing(&core.access, &by, removed);
-    assert_eq!(core.wait(removed).map(drop), refused);
+    let secret = first.core.login_on(&device, &soft);
+    let came_back = unchecked_administrator("sink-came-back");
+    for (core, secret) in [(&first.core, &secret), (&came_back.0, &came_back.1)] {
+        let by = core.admitted(secret).expect("lasts");
+        let refused = Err(ApiError::NotFound);
+        assert_eq!(core.wait(status(&core.access, &by)).map(drop), refused);
+        let set = begin_setting(&core.access, &by, to_set("https://sink.example.org/a"));
+        assert_eq!(core.wait(set).map(drop), refused);
+        let removed = SinkToRemove {
+            host: HOST.to_owned(),
+            port: 443,
+        };
+        let removed = begin_removing(&core.access, &by, removed);
+        assert_eq!(core.wait(removed).map(drop), refused);
+    }
 }
 
 #[test]

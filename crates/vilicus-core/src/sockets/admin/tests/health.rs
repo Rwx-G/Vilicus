@@ -1,0 +1,337 @@
+//! Story 11.1: what the Core tells `vilicus status`, and that it does when little else works.
+
+use std::sync::atomic::Ordering;
+
+use vilicus_proto::health::{
+    ChainCheck, ChainResult, EgressHealth, EntryState, InstanceHealth, KeptHealth, MemberHealth,
+    PartitionKind, Unreached,
+};
+use vilicus_storage::{
+    AdministratorRow, AlertRecipient, AuditCheckRow, AuditLossRow, AuditWatchRow, CoreTables,
+    create_core,
+};
+use vilicus_types::{AvailabilityState, ModuleName, Partition, TimeZoneName};
+
+use super::*;
+use crate::alert::{InstanceAdminAlert, queue};
+use crate::core_db::tests::seal;
+use crate::record::tests::{KEY, scratch_dir};
+use crate::sockets::admin::health::{Parts, kept, not_serving, without_secrets};
+
+impl Core {
+    fn health(&self, is_at_terminal: bool) -> InstanceHealth {
+        match self.answer(AdminRequest::Health { is_at_terminal }) {
+            Ok(AdminReply::Health(health)) => *health,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Its trail has no spool from now on, beside a `core.db` that is open.
+    fn without_a_spool(&mut self) {
+        let (trail, _) = trail_to(
+            self.runtime.handle(),
+            &self.writer,
+            Arc::default(),
+            SPOOLING,
+        );
+        let bootstrap = self.service.names.bootstrap.over(trail.clone());
+        self.service.names = crate::bootstrap::name::tests::over(bootstrap, &trail);
+        self.service.trail = trail;
+    }
+}
+
+fn token_of(health: &InstanceHealth) -> &TokenStatus {
+    match &health.setup {
+        Some(SetupStatus::Pending(setup)) => &setup.token,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// AC5, AC6: the code is for a terminal of root alone, nothing of it is changed, and each call has its entry, which
+/// says which of the two it was.
+#[test]
+fn the_setup_code_is_told_at_a_terminal_alone() {
+    let core = Core::new("health-code");
+    let first = core.token();
+    let health = core.health(true);
+    assert!(health.is_core_db_open);
+    assert_eq!(health.entry, EntryState::InLog);
+    assert!(health.kept.is_some());
+    let TokenStatus::Waiting {
+        token,
+        seconds_left,
+    } = token_of(&health)
+    else {
+        panic!("{health:?}")
+    };
+    assert_eq!(token.to_text(), first.to_text());
+    let seconds_left = *seconds_left;
+    let elsewhere = core.health(false);
+    assert_eq!(token_of(&elsewhere), &TokenStatus::Unshown { seconds_left });
+    assert_eq!(core.token(), first, "to ask changes nothing");
+    let entries = core.writer.entries();
+    let of_health: Vec<_> = [true, false]
+        .map(|is_at_terminal| AdminRequest::Health { is_at_terminal })
+        .iter()
+        .map(|request| {
+            let is_its = |entry: &&AuditEntry| entry.parameters == hash_of(entry.id, request);
+            entries.iter().filter(is_its).count()
+        })
+        .collect();
+    assert_eq!(of_health, [1, 1], "{entries:?}");
+}
+
+/// The other commands are refused then, and this one is not: with a spool it says that its entry waits, and without one
+/// that it has none, and then neither the code nor a name is in it.
+#[test]
+fn it_is_answered_when_the_audit_log_takes_nothing() {
+    let mut core = Core::new("health-away");
+    core.wait_no_longer_than(SPOOLING);
+    core.writer.set(Mode::Leaves);
+    let health = core.health(true);
+    assert_eq!(health.entry, EntryState::Waits);
+    assert!(matches!(token_of(&health), TokenStatus::Waiting { .. }));
+
+    core.without_a_spool();
+    for mode in [Mode::Leaves, Mode::Silent, Mode::NeverGreets] {
+        core.writer.set(mode);
+        let health = core.health(true);
+        assert_eq!(health.entry, EntryState::Unrecorded, "{mode:?}");
+        assert!(matches!(token_of(&health), TokenStatus::Unshown { .. }));
+        assert!(health.kept.is_some());
+    }
+}
+
+/// Without `core.db` the Core says so, and what it knows beside it.
+#[test]
+fn it_is_answered_without_core_db() {
+    let runtime = runtime();
+    let writer = Writer::new();
+    let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), SPOOLING);
+    let bootstrap = crate::bootstrap::tests::nowhere(&trail);
+    let names = crate::bootstrap::name::tests::over(bootstrap, &trail);
+    let parts = Parts::default();
+    let service = AdminService::new(Arc::default(), trail, names).with_parts(parts.clone());
+    let ask = || {
+        let is_at_terminal = true;
+        let answer = runtime.block_on(service.answer(AdminRequest::Health { is_at_terminal }));
+        match answer {
+            Ok(AdminReply::Health(health)) => *health,
+            other => panic!("{other:?}"),
+        }
+    };
+    let health = ask();
+    assert_eq!(health.entry, EntryState::InLog);
+    assert!(!health.is_core_db_open);
+    assert_eq!(
+        (health.setup, health.kept, health.egress),
+        (None, None, None)
+    );
+
+    let proxy = Arc::<crate::egress::ProxyHealth>::default();
+    proxy.0.store(2, Ordering::Relaxed);
+    parts.proxy.set(Arc::clone(&proxy)).expect("once");
+    writer.set(Mode::Leaves);
+    let health = ask();
+    assert_eq!(health.entry, EntryState::Unrecorded);
+    let failed = |failed, is_told| Some(EgressHealth { failed, is_told });
+    assert_eq!(health.egress, failed(2, false));
+    proxy.0.store(3, Ordering::Relaxed);
+    assert_eq!(ask().egress, failed(3, true));
+}
+
+/// A `core.db` that does not get to it holds the answer up no longer than its bound. The entry may be missing then as well: the
+/// spool is written by the same thread.
+#[test]
+fn a_core_db_that_is_busy_is_not_waited_for() {
+    let mut core = Core::new("health-busy");
+    core.wait_no_longer_than(Bounds::CORE);
+    let held = core.db().hold();
+    // It would not end if it waited for `core.db`.
+    let health = core.health(true);
+    drop(held);
+    assert!(health.is_core_db_open);
+    assert_eq!((health.setup, health.kept), (None, None));
+}
+
+/// AC3, AC4, AC7: what `core.db` has that waits for somebody is told, and is not once it is over.
+#[test]
+fn what_waits_in_core_db_is_told() {
+    let zone = TimeZoneName::parse("UTC").expect("a name");
+    let created = create_core(
+        &scratch_dir("health-kept"),
+        &KEY,
+        seal(),
+        &zone,
+        None,
+        noon(),
+    );
+    let mut store = created.expect("created");
+    let mut told = |work: &dyn Fn(&CoreTables<'_>) -> vilicus_storage::Result<()>| {
+        store
+            .transaction(|tables| {
+                work(tables)?;
+                kept(tables, after(noon(), 0))
+            })
+            .expect("read")
+    };
+    let nothing = KeptHealth {
+        suspension: None,
+        is_log_cut: false,
+        is_log_replaced: false,
+        check: None,
+        is_check_late: false,
+        unreached: Vec::new(),
+        certificate_ends: None,
+        is_gateway_shut: false,
+        members: Vec::new(),
+    };
+    // Before the setup came to the destination, its absence is no failure.
+    assert_eq!(told(&|_| Ok(())), nothing);
+
+    let loss = |is_replaced| AuditLossRow {
+        mark: 1,
+        is_replaced,
+        entries_before: Some(9),
+        entries_now: 4,
+        times: 1,
+        first_seen_at: noon(),
+        last_seen_at: noon(),
+        told_at: noon(),
+        told_times: 0,
+    };
+    let losses = |told: KeptHealth| (told.is_log_cut, told.is_log_replaced);
+    assert_eq!(
+        losses(told(&|on| on.set_audit_loss(&loss(false)))),
+        (true, false)
+    );
+    assert_eq!(
+        losses(told(&|on| on.set_audit_loss(&loss(true)))),
+        (true, true)
+    );
+    let over = |on: &CoreTables<'_>| {
+        on.remove_audit_loss(false)?;
+        on.remove_audit_loss(true)
+    };
+    assert_eq!(told(&over), nothing);
+
+    let ends = after(noon(), HOUR_MILLIS);
+    let alerts = [
+        InstanceAdminAlert::GatewaySocketMissing,
+        InstanceAdminAlert::CertificateExpiring { not_after: ends },
+    ];
+    let raised = told(&|on| {
+        alerts.iter().try_for_each(|alert| {
+            queue::raise(on, &Alert::from(alert.clone()), 1, noon()).map(drop)
+        })
+    });
+    assert!(raised.is_gateway_shut);
+    assert_eq!(raised.certificate_ends, Some(ends));
+
+    let watch = AuditWatchRow {
+        waiting_since: crate::push::tests::at_once(noon()),
+        failing_since: None,
+        is_unchecked_told: true,
+        is_broken_told: true,
+        is_cut_since: true,
+        is_replaced_since: false,
+    };
+    let checked = told(&|on| {
+        on.set_audit_watch(&watch)?;
+        on.set_audit_check(&AuditCheckRow {
+            checked_at: noon(),
+            result: AuditCheckResult::Broken {
+                sequence: 7,
+                flaw: AuditFlaw::Hash,
+            },
+        })
+    });
+    assert!(checked.is_check_late);
+    let expected = ChainCheck {
+        at: noon(),
+        result: ChainResult::Broken {
+            sequence: 7,
+            flaw: AuditFlaw::Hash,
+        },
+        is_cut_since: true,
+        is_replaced_since: false,
+    };
+    assert_eq!(checked.check, Some(expected));
+
+    // The administrator had a destination, and has none that works.
+    let unreached = told(&|on| {
+        assert!(on.insert_administrator(&AdministratorRow {
+            member: ella(),
+            made_at: noon(),
+            recovery_code: None,
+            destination_at: Some(noon()),
+            backup_key: None,
+            recovered_at: None,
+            replacing_at: None,
+        })?);
+        on.set_destination_confirmed(noon())
+    });
+    let admin = |since| Unreached {
+        is_instance_admin: true,
+        name: None,
+        since,
+    };
+    assert_eq!(unreached.unreached, [admin(None)]);
+    let failing = told(&|on| {
+        on.set_push_destination(&vilicus_storage::PushDestinationRow {
+            failing_since: Some(crate::push::tests::at_once(ends)),
+            ..crate::push::tests::destination(AlertRecipient::InstanceAdmin, false)
+        })
+    });
+    assert_eq!(failing.unreached, [admin(Some(ends))]);
+    let works = crate::push::tests::destination(AlertRecipient::InstanceAdmin, false);
+    assert!(
+        told(&|on| on.set_push_destination(&works))
+            .unreached
+            .is_empty()
+    );
+}
+
+/// Without an entry, or when no terminal reads it, no name of a member leaves the Core.
+#[test]
+fn no_name_is_left_in_what_a_script_gets() {
+    let core = Core::new("health-names");
+    let mut health = core.health(true);
+    let kept = health.kept.as_mut().expect("read");
+    let name = || Some("Ella".to_owned());
+    kept.members.push(MemberHealth {
+        name: name(),
+        is_unlocked: true,
+        is_suspended: false,
+    });
+    kept.unreached.push(Unreached {
+        is_instance_admin: false,
+        name: name(),
+        since: Some(noon()),
+    });
+    let bare = without_secrets(health);
+    assert!(!format!("{bare:?}").contains("Ella"));
+    let kept = bare.kept.expect("still there");
+    assert_eq!((kept.members.len(), kept.unreached.len()), (1, 1));
+}
+
+/// AC3: a file that is locked or in use is not told, and each other one is, without the member it is of.
+#[test]
+fn the_files_that_cannot_be_used_are_told() {
+    let module = ModuleName::parse("tasks").expect("a name");
+    let all = AvailabilityState::ALL.iter().copied();
+    let of_a_member = Partition::Member(ella());
+    let files = all
+        .clone()
+        .map(|state| (module.clone(), of_a_member, state));
+    let told = not_serving(files.collect());
+    let expected: Vec<_> = all
+        .filter(|state| !matches!(state, AvailabilityState::Ready | AvailabilityState::Locked))
+        .collect();
+    let states: Vec<_> = told.iter().map(|file| file.state).collect();
+    assert_eq!(states, expected);
+    assert!(
+        told.iter()
+            .all(|file| file.partition == PartitionKind::Member)
+    );
+}

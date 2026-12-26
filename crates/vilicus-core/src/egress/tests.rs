@@ -276,7 +276,7 @@ fn changed_rules_are_given_at_once_on_the_same_connection() {
 #[test]
 fn an_absent_proxy_is_told_after_three_checks_and_once() {
     let core = Core::new();
-    let _egress = core.watch(BOUNDS);
+    let egress = core.watch(BOUNDS);
     let waited = core.told_after();
     assert!(
         waited >= BOUNDS.every * (FAILURES - 1) * 9 / 10,
@@ -284,6 +284,19 @@ fn an_absent_proxy_is_told_after_three_checks_and_once() {
     );
     std::thread::sleep(BOUNDS.every * (FAILURES + 1));
     assert_eq!(core.alerts.times_raised(), 1);
+    // Story 11.1, AC4: `vilicus status` has it for as long as it lasts.
+    let health = egress.health().now();
+    assert!(
+        health.is_told && health.failed >= u64::from(FAILURES),
+        "{health:?}"
+    );
+    let _requests = proxy(&core.socket, right);
+    let start = std::time::Instant::now();
+    while egress.health().now().failed > 0 {
+        assert!(start.elapsed() < LONG, "it answers");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!egress.health().now().is_told);
 }
 
 /// Every way of not working: it leaves, says nothing, refuses the rules, or gives a wrong answer.
@@ -368,7 +381,7 @@ fn an_answer_to_another_request_is_none() {
 /// Failures with a check that passed between them are not in a row.
 #[test]
 fn a_check_that_passes_begins_the_count_again() {
-    let mut checks = Checks::new(Duration::ZERO);
+    let mut checks = Checks::new(Duration::ZERO, Arc::default());
     let error = io::Error::other("away");
     for _ in 0..2 {
         for _ in 1..FAILURES {

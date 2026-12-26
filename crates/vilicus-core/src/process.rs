@@ -110,6 +110,7 @@ use crate::push::Stage;
 use crate::push::server::PushServers;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
+use crate::sockets::admin::health::Parts;
 use crate::sockets::{
     Limits, PeerUnit, Peers, RUNTIME_DIRECTORY, SocketError, Sockets, Stop, UnitCgroups,
     units_helper,
@@ -559,6 +560,10 @@ fn serve(
             path: Path::new(RUNTIME_DIRECTORY),
             is_needed: is_under_its_unit(),
         };
+        let parts = Parts {
+            files: Some(Arc::clone(execution.states())),
+            proxy: Arc::default(),
+        };
         let prepared = prepare(
             runtime,
             &execution,
@@ -566,6 +571,7 @@ fn serve(
             &directory,
             &sockets_stop,
             &names,
+            &parts,
         );
         if prepared.is_err() {
             // Those already made serve nobody while the Core ends.
@@ -596,6 +602,8 @@ fn serve(
         });
         let egress = egress.transpose().map_err(StartError::Runtime)?;
         if let Some(egress) = egress {
+            // Set once.
+            let _ = parts.proxy.set(Arc::clone(egress.health()));
             let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
@@ -666,6 +674,7 @@ fn prepare(
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
     names: &NameSetup,
+    parts: &Parts,
 ) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
@@ -719,7 +728,8 @@ fn prepare(
             execution.core_db_opening(),
             execution.trail().clone(),
             names.clone(),
-        );
+        )
+        .with_parts(parts.clone());
         sockets
             .listen_admin(Arc::new(admin))
             .map_err(StartError::Sockets)?;

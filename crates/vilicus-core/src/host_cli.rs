@@ -18,10 +18,14 @@ pub use vilicus_proto::audit::{
 };
 pub use vilicus_proto::client::{RetypedGroups, ShownSecret};
 pub use vilicus_proto::gateway::ListenerAddress;
+pub use vilicus_proto::health::{
+    ChainCheck, ChainResult, EgressHealth, EntryState, FileHealth, InstanceHealth, KeptHealth,
+    MemberHealth, PartitionKind, SuspendedDelays, Unreached,
+};
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_types::{
-    AuditFlaw, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, MessageKey, RetryClass,
-    SuspensionCause, UtcMillis,
+    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
+    MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
 };
 
 pub use crate::bootstrap::TOKEN_COMMAND;

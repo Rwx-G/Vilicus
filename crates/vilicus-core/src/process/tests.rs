@@ -64,7 +64,8 @@ fn prepare_it(
     stop: &Stop,
 ) -> Result<Option<Sockets>, StartError> {
     let names = setup_of(execution, paths, &Settings::default());
-    prepare(runtime, execution, paths, directory, stop, &names)
+    let parts = Parts::default();
+    prepare(runtime, execution, paths, directory, stop, &names, &parts)
 }
 
 /// The signal stops the sockets, also when the loop is over.
@@ -284,7 +285,15 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
         let directory = optional(&directory);
         let names = setup_of(&execution, &paths, &Settings::default());
         let stop = Stop::default();
-        let sockets = prepare(runtime, &execution, &paths, &directory, &stop, &names)?;
+        let sockets = prepare(
+            runtime,
+            &execution,
+            &paths,
+            &directory,
+            &stop,
+            &names,
+            &Parts::default(),
+        )?;
         let sockets = sockets.as_ref().expect("open");
         listen_gateway(
             sockets,

@@ -154,6 +154,10 @@ impl Host for Scripted {
     fn local_time(&mut self, at: UtcMillis) -> String {
         format!("<{}>", at.as_millis())
     }
+
+    fn observe(&mut self) -> Result<crate::cli::status::Observed, Failure> {
+        panic!("this command does not look at the whole instance")
+    }
 }
 
 pub(in crate::cli) fn at(millis: i64) -> UtcMillis {

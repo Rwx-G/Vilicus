@@ -54,6 +54,73 @@ fn control_group(program: &Path, unit: &str, bound: Duration) -> io::Result<Stri
     }
 }
 
+/// What a unit does, as systemd says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnitState {
+    Runs,
+    /// It is not ready yet, or waits to be started again.
+    Starts,
+    Stops,
+    Failed,
+    Stopped,
+    /// The host has no such unit.
+    Missing,
+}
+
+/// What each of `units`, services without their kind, does.
+pub(super) fn states<const N: usize>(units: &[&str; N]) -> io::Result<[UnitState; N]> {
+    states_of(Path::new(PROGRAM), units, BOUND)
+}
+
+fn states_of<const N: usize>(
+    program: &Path,
+    units: &[&str; N],
+    bound: Duration,
+) -> io::Result<[UnitState; N]> {
+    let mut said = String::new();
+    let names = units.map(|unit| format!("{unit}.service"));
+    let program = Program {
+        path: program,
+        bound,
+        words: Words::Dropped,
+    };
+    let mut arguments = vec!["show", "--property=Id,LoadState,ActiveState", "--"];
+    arguments.extend(names.iter().map(String::as_str));
+    let status = program.run(&arguments, &mut |_| Ok(()), &mut |output| {
+        let mut output = output.take(MAX_ANSWER_LEN);
+        output.read_to_string(&mut said).map(drop)
+    })?;
+    let malformed = || io::Error::from(io::ErrorKind::InvalidData);
+    if !status.success() {
+        return Err(malformed());
+    }
+    let mut states = [UnitState::Missing; N];
+    for (state, name) in states.iter_mut().zip(&names) {
+        *state = state_in(&said, name).ok_or_else(malformed)?;
+    }
+    Ok(states)
+}
+
+/// The state of the unit `name` in what systemd said: for each unit its properties, and an empty line between two.
+fn state_in(said: &str, name: &str) -> Option<UnitState> {
+    let id = format!("Id={name}");
+    let of_unit = said
+        .split("\n\n")
+        .find(|unit| unit.lines().any(|line| line == id))?;
+    let value = |key: &str| of_unit.lines().find_map(|line| line.strip_prefix(key));
+    if value("LoadState=")? == "not-found" {
+        return Some(UnitState::Missing);
+    }
+    Some(match value("ActiveState=")? {
+        "active" | "reloading" | "refreshing" => UnitState::Runs,
+        "activating" => UnitState::Starts,
+        "deactivating" => UnitState::Stops,
+        "failed" => UnitState::Failed,
+        "inactive" | "maintenance" => UnitState::Stopped,
+        _ => return None,
+    })
+}
+
 /// How long the Gateway may take to end and to be there again. Its unit bounds both.
 const RESTART_BOUND: Duration = Duration::from_secs(180);
 
@@ -106,6 +173,49 @@ mod tests {
             said("nothing-inherited", "env | grep -c HOME", long).ok(),
             None
         );
+    }
+
+    /// Story 11.1, AC1: each unit has its own state, in whatever order systemd tells them, and an answer that leaves one
+    /// out is none.
+    #[test]
+    fn the_state_of_each_unit_is_told() {
+        let long = Duration::from_secs(30);
+        let units = ["a", "b", "c"];
+        let of = |label, script: &str| {
+            with_script(label, script, |program| states_of(program, &units, long))
+        };
+        let unit = |name: &str, load: &str, active: &str| {
+            format!("printf 'LoadState={load}\\nActiveState={active}\\nId={name}.service\\n\\n'\n")
+        };
+        for (word, state) in [
+            ("active", UnitState::Runs),
+            ("reloading", UnitState::Runs),
+            ("activating", UnitState::Starts),
+            ("deactivating", UnitState::Stops),
+            ("failed", UnitState::Failed),
+            ("inactive", UnitState::Stopped),
+        ] {
+            let script = unit("c", "loaded", word)
+                + &unit("a", "not-found", "inactive")
+                + &unit("b", "loaded", "active");
+            let states = of(word, &script).expect("told");
+            assert_eq!(states, [UnitState::Missing, UnitState::Runs, state]);
+        }
+        let two = unit("a", "loaded", "active") + &unit("b", "loaded", "active");
+        for (label, script) in [
+            ("one-is-missing", two.clone()),
+            (
+                "no-such-state",
+                two.clone() + &unit("c", "loaded", "asleep"),
+            ),
+            ("it-failed", two + &unit("c", "loaded", "active") + "exit 1"),
+        ] {
+            assert!(of(label, &script).is_err(), "{label}");
+        }
+        let late = with_script("states-late", "exec sleep 60", |program| {
+            states_of(program, &units, Duration::from_millis(200))
+        });
+        assert_eq!(late.expect_err("late").kind(), io::ErrorKind::TimedOut);
     }
 
     /// Story 8.4, AC11.

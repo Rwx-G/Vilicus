@@ -5,15 +5,15 @@
 //! member's passphrase, which the Core verifies (AD-8).
 //!
 //! Each request leaves one entry in the audit log, with the command and how it ended, refusals included
-//! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves.
+//! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves. `vilicus status` alone is
+//! answered without one when none can be recorded ([`health`]).
 
 use std::sync::Arc;
 
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, PendingSetup, SetupStatus,
-    Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, PendingSetup, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
@@ -21,6 +21,8 @@ use vilicus_storage::{Acknowledger, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
+
+use health::Parts;
 
 use super::connection::{Connection, Service};
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome, watch};
@@ -30,6 +32,8 @@ use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
+
+pub(crate) mod health;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +226,7 @@ pub(crate) struct AdminService {
     core_db: Arc<Opening>,
     trail: Trail,
     names: NameSetup,
+    parts: Parts,
 }
 
 /// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
@@ -235,6 +240,7 @@ impl AdminService {
             core_db,
             trail,
             names,
+            parts: Parts::default(),
         }
     }
 
@@ -269,6 +275,10 @@ impl AdminService {
         secret: Option<SecretText>,
     ) -> Result<AdminReply, AdminRefused> {
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
+            let health = self.health(is_at_terminal, &audited, standing).await;
+            return Ok(AdminReply::Health(Box::new(health)));
+        }
         let answered = self.run(request, secret, &audited, standing).await;
         let outcome = match answered {
             Ok((reply, Some(owed))) => {
@@ -333,18 +343,11 @@ impl AdminService {
         }
         match request {
             AdminRequest::Status => {
-                self.look_at_the_bootstrap().await?;
-                let status = match self.pending_setup().await? {
-                    Some(setup) => SetupStatus::Pending(setup),
-                    None => {
-                        let administrator = self.names.access.administrator().await;
-                        let administrator =
-                            administrator.map_err(|_| AdminRefused::CoreDbFailed)?;
-                        administrator.map_or(SetupStatus::Closed, SetupStatus::Done)
-                    }
-                };
+                let status = self.setup_status().await?;
                 Ok((AdminReply::Status(status), None))
             }
+            // Answered before, whatever this refuses.
+            AdminRequest::Health { .. } => Err(AdminRefused::NotRecorded),
             AdminRequest::BootstrapToken => {
                 self.look_at_the_bootstrap().await?;
                 self.pending_setup().await?.ok_or(AdminRefused::SetupDone)?;
@@ -500,7 +503,9 @@ impl AdminService {
 fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     use Standing::Ordinary;
     let (action, tier, standing) = match request {
-        AdminRequest::Status => ("instance.status", Tier::Read, Ordinary),
+        AdminRequest::Status | AdminRequest::Health { .. } => {
+            ("instance.status", Tier::Read, Ordinary)
+        }
         AdminRequest::BootstrapToken => ("bootstrap.token", Tier::HumanOnly, Ordinary),
         AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),

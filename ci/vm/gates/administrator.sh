@@ -75,16 +75,15 @@ root_runs() {
 }
 shows() { echo "$shown" | grep -qF -- "$1" || failed "it does not show '$1'"; echo "ok: it shows '$1'"; }
 code() { echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b'; }
-is_pending() { sudo /usr/bin/vilicus status 2>/dev/null | grep -q "$1"; }
 
 # --- Stories 8.2 and 8.3, whose own gate is bootstrap.sh: the code and the name
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 sudo systemctl start vilicus.target
-wait_for "the code is there" is_pending "asks for this setup code"
+wait_for "the code is there" is_pending "A setup code waits"
 setup=https://127.0.0.1:8444 authority=$work/temporary.crt
 serves() { openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$authority" 2>/dev/null; }
 wait_for "the setup has its certificate" serves
-root_runs "vilicus status" 0 status
+status_at_a_terminal "vilicus status" 0
 gets "the code opens the setup" 200 name_needed ask /api/v1/setup/open "{\"code\":\"$(code)\"}"
 gets "a name is chosen" 200 name_chosen ask /api/v1/setup/name "{\"name\":\"$name\",\"certificate_source\":\"files\"}"
 sudo install -D -m u=rw,go= "$work/$name.chain" /etc/credstore/vilicus.tls-certificate
@@ -109,7 +108,8 @@ gets "there is no setup any more" 404 gateway.not_found ask /api/v1/setup
 gets "the instance says so" 200 '"bootstrap_complete":true' ask /api/v1/instance
 sudo test -e $data/bootstrap-ended || failed "nothing beside core.db says that the bootstrap ended"
 root_runs "there is no other code" 1 bootstrap token
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
+shows "The administrator has no recovery code yet"
 shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
 shows "never used to sign in"
 shows "sudo vilicus bootstrap finish"
@@ -139,7 +139,7 @@ test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started 
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
 shows "the setup is being finished, or the administrator brought back, at another terminal"
-root_runs "vilicus status, after the command was cut short" 0 status
+root_runs "vilicus status, after the command was cut short" 5 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`.
 finishes() {
@@ -181,6 +181,7 @@ for one in $(echo "$came" | sed 's/.*"groups":\[\([0-9,]*\)\].*/\1/' | tr ',' ' 
 done
 gets "it was written down" 200 '"kind":"first_member"' signed POST /api/v1/admin/setup/backup-secret/confirm "{\"groups\":[$typed]}"
 root_runs "vilicus status" 0 status
+shows "There is nothing to see to."
 shows "This instance is set up"
 shows "last used to sign in"
 is "the secret is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret" || true)" 0
@@ -192,7 +193,7 @@ former=$kept
 gets "the administrator asks for another code" 200 request_id signed POST /api/v1/admin/recovery-code/replace
 root_runs "root alone makes none" 1 bootstrap finish
 gets "they confirm it" 200 done confirm "${came#* }"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
 shows "THE ADMIN RECOVERY CODE IS TO BE REPLACED"
 finishes
 test "$kept" != "$former" || failed "the same code came again"
@@ -224,7 +225,7 @@ case $came in "200 "*) failed "the passkey before still signs in" ;; *) echo "ok
 browser=(python3 "$here/administrator_browser.py" "$work/browser-again")
 gets "the new one signs in" 200 '"kind":"server"' sign-in
 gets "and can do nothing before root checked it" 404 not_found signed GET /api/v1/private-destinations
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
 shows "sudo vilicus bootstrap finish"
 number="python3 $here/administrator_browser.py $others number"
 spent=$kept

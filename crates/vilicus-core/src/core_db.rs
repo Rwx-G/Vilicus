@@ -36,6 +36,7 @@ use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
+use vilicus_proto::health::KeptHealth;
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
     AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PrivateDestinationRow,
@@ -58,6 +59,7 @@ use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 use crate::push::{self, Push, Reached, Sent};
+use crate::sockets::admin::health;
 
 mod opening;
 mod spool;
@@ -1479,6 +1481,17 @@ impl CoreDb {
                 log::line(format_args!("{alert}"));
             }
             Ok(())
+        })
+        .await
+    }
+
+    /// What there is to say of the instance to `vilicus status`.
+    pub(crate) async fn health(&self) -> Result<KeptHealth, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| health::kept(tables, now))?)
         })
         .await
     }

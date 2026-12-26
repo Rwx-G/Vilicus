@@ -1,0 +1,545 @@
+//! Story 11.1: what root reads of an instance that is well, of one that is not, and of one of which nobody answers.
+
+use std::io::ErrorKind;
+
+use vilicus_core::host_cli::{
+    AuditAdminReply, AuditAdminRequest, AuditFlaw, ClientError, EgressHealth, ErrorCode,
+    MessageKey, ModuleName, OneTimeToken, PendingSetup, RetryClass, SecretText, SuspendedDelays,
+    TokenStatus, UtcMillis,
+};
+
+use super::super::COMMANDS;
+use super::super::finish::tests::{administrator, at};
+use super::*;
+
+/// A host that is as the test says, and what it was told.
+struct Scripted {
+    observed: Option<Result<Observed, Failure>>,
+    said: String,
+    is_full: bool,
+}
+
+impl Host for Scripted {
+    fn say(&mut self, text: &str) -> Result<(), Failure> {
+        if self.is_full {
+            return Err(Failure::Output(ErrorKind::StorageFull.into()));
+        }
+        self.said.push_str(text);
+        Ok(())
+    }
+
+    fn confirm(&mut self, _: &str) -> Result<(), Failure> {
+        panic!("this command asks nothing")
+    }
+
+    fn answer(&mut self, _: &str) -> Result<String, Failure> {
+        panic!("this command asks nothing")
+    }
+
+    fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
+        panic!("this command asks nothing")
+    }
+
+    fn ask(&mut self, _: AdminRequest) -> Result<AdminReply, Failure> {
+        panic!("it asks everybody at once")
+    }
+
+    fn ask_audit_writer(&mut self, _: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {
+        panic!("it asks everybody at once")
+    }
+
+    fn ask_with_secret(&mut self, _: AdminRequest, _: &SecretText) -> Result<AdminReply, Failure> {
+        panic!("this command has no secret to send")
+    }
+
+    fn hold_finish(&mut self) -> Result<(), Failure> {
+        panic!("this command finishes nothing")
+    }
+
+    fn restart_gateway(&mut self) -> Result<(), Failure> {
+        panic!("this command starts nothing again")
+    }
+
+    fn local_time(&mut self, at: UtcMillis) -> String {
+        format!("<{}>", at.as_millis())
+    }
+
+    fn observe(&mut self) -> Result<Observed, Failure> {
+        self.observed.take().expect("once")
+    }
+}
+
+/// What the command shows, and the status it ends with.
+fn shown(observed: Observed) -> (String, u8) {
+    let mut host = Scripted {
+        observed: Some(Ok(observed)),
+        said: String::new(),
+        is_full: false,
+    };
+    let status = status(&mut host).map_or_else(|failure| failure.status(), |()| 0);
+    let readable = |one: char| one == '\n' || !one.is_control();
+    assert!(
+        host.said.ends_with('\n') && host.said.chars().all(readable),
+        "{}",
+        host.said
+    );
+    (host.said, status)
+}
+
+const WELL: [UnitState; 4] = [UnitState::Runs; 4];
+
+/// An instance that is set up, and of which everything is well.
+fn well() -> InstanceHealth {
+    InstanceHealth {
+        now: at(1_000),
+        entry: EntryState::InLog,
+        is_core_db_open: true,
+        setup: Some(SetupStatus::Done(administrator(None))),
+        kept: Some(KeptHealth {
+            suspension: None,
+            is_log_cut: false,
+            is_log_replaced: false,
+            check: Some(ChainCheck {
+                at: at(500),
+                result: ChainResult::Whole { entries: 41 },
+                is_cut_since: false,
+                is_replaced_since: false,
+            }),
+            is_check_late: false,
+            unreached: Vec::new(),
+            certificate_ends: None,
+            is_gateway_shut: false,
+            members: Vec::new(),
+        }),
+        egress: Some(EgressHealth {
+            failed: 0,
+            is_told: false,
+        }),
+        files: Vec::new(),
+    }
+}
+
+fn observed(health: InstanceHealth) -> Observed {
+    Observed {
+        units: Some(WELL),
+        core: Ok(AdminReply::Health(Box::new(health))),
+        audit_writer: Ok(Some(42)),
+    }
+}
+
+/// An instance that is well but for what `change` does.
+fn but(change: impl FnOnce(&mut InstanceHealth)) -> (String, u8) {
+    let mut health = well();
+    change(&mut health);
+    shown(observed(health))
+}
+
+fn kept_but(change: impl FnOnce(&mut KeptHealth)) -> (String, u8) {
+    but(|health| change(health.kept.as_mut().expect("there")))
+}
+
+/// AC1, AC7: nothing to see to is said first, and ends with 0.
+#[test]
+fn an_instance_that_is_well_needs_nobody() {
+    let (said, status) = shown(observed(well()));
+    assert_eq!(status, 0, "{said}");
+    assert!(said.starts_with("There is nothing to see to.\n"), "{said}");
+    assert_eq!(
+        said.matches(" runs\n").count(),
+        Service::ALL.len(),
+        "{said}"
+    );
+    for line in [
+        "It is open, and has 42 entries.",
+        "It takes entries",
+        "Last check of its chain: <500>. It was whole, with 41 entries.",
+        "Nobody is known not to get them.",
+        "No migration waits or failed.",
+        "This instance is set up.",
+    ] {
+        assert!(said.contains(line), "no '{line}' in {said}");
+    }
+    assert!(!said.contains("Members"), "there are none: {said}");
+}
+
+/// Each thing root has to see to comes first, with a command or a page that helps, and ends with 5.
+#[test]
+fn what_needs_somebody_comes_first_with_what_helps() {
+    let file = |state| FileHealth {
+        module: ModuleName::parse("tasks").expect("a name"),
+        partition: PartitionKind::Household,
+        state,
+    };
+    let unreached = || Unreached {
+        is_instance_admin: true,
+        name: None,
+        since: Some(at(7)),
+    };
+    let open = |step| SetupStatus::Done(administrator(Some(step)));
+    let cases = [
+        (
+            but(|on| on.is_core_db_open = false),
+            "journalctl -u vilicus-core",
+        ),
+        (but(|on| on.setup = None), "core.db did not answer in time"),
+        (but(|on| on.kept = None), "core.db did not answer in time"),
+        (
+            but(|on| on.entry = EntryState::Waits),
+            "systemctl status vilicus-audit",
+        ),
+        (
+            but(|on| on.entry = EntryState::Unrecorded),
+            "Neither the audit log nor the disk",
+        ),
+        (
+            but(|on| on.egress = None),
+            "does not check the egress proxy",
+        ),
+        (
+            but(|on| {
+                on.egress = Some(EgressHealth {
+                    failed: 3,
+                    is_told: true,
+                });
+            }),
+            "systemctl status vilicus-egress",
+        ),
+        (
+            kept_but(|on| {
+                on.suspension = Some(SuspendedDelays {
+                    cause: SuspensionCause::ClockJump,
+                    since: at(9),
+                });
+            }),
+            "sudo vilicus clock acknowledge",
+        ),
+        (
+            kept_but(|on| on.is_log_cut = true),
+            "sudo vilicus audit acknowledge",
+        ),
+        (
+            kept_but(|on| on.is_log_replaced = true),
+            "sudo vilicus audit acknowledge",
+        ),
+        (
+            kept_but(|on| on.is_check_late = true),
+            "sudo vilicus audit verify",
+        ),
+        (
+            kept_but(|on| on.is_gateway_shut = true),
+            "sudo systemctl restart vilicus.target",
+        ),
+        (kept_but(|on| on.certificate_ends = Some(at(8))), "ends <8>"),
+        (
+            kept_but(|on| on.unreached.push(unreached())),
+            "see \"Alerts\" below",
+        ),
+        (
+            but(|on| on.files.push(file(AvailabilityState::FailedMigration))),
+            "tasks of the household: its migration failed",
+        ),
+        (
+            but(|on| on.files.push(file(AvailabilityState::Faulted))),
+            "journalctl -u vilicus-core",
+        ),
+        (
+            but(|on| on.files.push(file(AvailabilityState::NewerThanCode))),
+            "a newer version of Vilicus",
+        ),
+        (
+            but(|on| on.setup = Some(open(OpenStep::RecoveryCode))),
+            "sudo vilicus bootstrap finish",
+        ),
+        (
+            but(|on| on.setup = Some(open(OpenStep::Destination))),
+            "in the browser",
+        ),
+        (
+            but(|on| on.setup = Some(open(OpenStep::BackupSecret))),
+            "in the browser",
+        ),
+        (
+            but(|on| on.setup = Some(SetupStatus::Closed)),
+            "no administrator",
+        ),
+    ];
+    for ((said, status), helps) in cases {
+        assert_eq!(status, 5, "{helps}: {said}");
+        let (first, _) = said.split_once("\nProcesses\n").expect("the first section");
+        assert!(first.starts_with("TO SEE TO\n  1. "), "{said}");
+        assert!(first.contains(helps), "no '{helps}' in {first}");
+        assert!(!first.contains("\n  2. "), "one alone: {first}");
+    }
+    // Each command it sends root to is one.
+    for command in [
+        "clock acknowledge",
+        "audit acknowledge",
+        "audit verify",
+        "bootstrap finish",
+    ] {
+        assert!(
+            COMMANDS.iter().any(|one| one.to_string() == command),
+            "{command}"
+        );
+    }
+    let (said, _) = kept_but(|on| on.unreached.push(unreached()));
+    assert!(
+        said.contains("They do not reach the instance admin, since <7>."),
+        "{said}"
+    );
+}
+
+/// AC3: a migration that runs is shown, and is nothing to see to.
+#[test]
+fn what_goes_on_by_itself_needs_nobody() {
+    for (state, words) in [
+        (
+            AvailabilityState::Migrating,
+            "tasks of a member: its migration runs.",
+        ),
+        (AvailabilityState::Opening, "it is being opened"),
+        (AvailabilityState::ReKeying, "another key"),
+        (AvailabilityState::Deactivated, "the module is off"),
+    ] {
+        let (said, status) = but(|on| {
+            on.files.push(FileHealth {
+                module: ModuleName::parse("tasks").expect("a name"),
+                partition: PartitionKind::Member,
+                state,
+            });
+        });
+        assert!(status == 0 && said.contains(words), "{said}");
+    }
+    // Nobody uses an instance whose first setup is under way.
+    let token = TokenStatus::Unshown { seconds_left: 600 };
+    let (said, status) = but(|on| {
+        on.setup = Some(SetupStatus::Pending(PendingSetup {
+            token,
+            page: None,
+            name: None,
+        }));
+    });
+    assert!(status == 0 && said.contains("A setup code waits"), "{said}");
+}
+
+/// The chain that was found broken is the first thing told, and its status wins over any other.
+#[test]
+fn a_broken_chain_is_the_worst() {
+    let broken = |is_replaced_since| ChainCheck {
+        at: at(500),
+        result: ChainResult::Broken {
+            sequence: 7,
+            flaw: AuditFlaw::Hash,
+        },
+        is_cut_since: false,
+        is_replaced_since,
+    };
+    let ill = |is_replaced_since| {
+        let mut health = well();
+        let kept = health.kept.as_mut().expect("there");
+        kept.check = Some(broken(is_replaced_since));
+        kept.is_log_replaced = is_replaced_since;
+        health.egress = None;
+        observed(health)
+    };
+    let (said, status) = shown(ill(false));
+    assert_eq!(status, 3);
+    let first = "TO SEE TO\n  1. THE CHAIN OF THE AUDIT LOG IS BROKEN at entry 7";
+    assert!(
+        said.starts_with(first) && said.contains("\n  2. "),
+        "{said}"
+    );
+    // Of a log whose place another one took it says nothing now.
+    let (said, status) = shown(ill(true));
+    assert_eq!(status, 5);
+    assert!(!said.contains("THE CHAIN"), "{said}");
+    assert!(said.contains("That check was of another log"), "{said}");
+
+    let full = |observed| {
+        let mut host = Scripted {
+            observed: Some(Ok(observed)),
+            said: String::new(),
+            is_full: true,
+        };
+        super::status(&mut host).expect_err("it is full").status()
+    };
+    assert_eq!(full(ill(false)), 3);
+    assert_eq!(full(ill(true)), 1);
+    assert_eq!(full(observed(well())), 1);
+}
+
+/// AC7: how old the last check is, and what became of the log since.
+#[test]
+fn the_last_check_is_told_with_what_came_after_it() {
+    let (said, status) = kept_but(|on| on.check.as_mut().expect("one").is_cut_since = true);
+    assert_eq!(status, 0, "{said}");
+    assert!(
+        said.contains("That check was before the log lost its last entries."),
+        "{said}"
+    );
+    let (said, status) = kept_but(|on| on.check = None);
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("Its chain was not checked yet."), "{said}");
+}
+
+/// AC1: each process that does not run is told, once, and a host whose Core gives no answer never ends with 0.
+#[test]
+fn what_does_not_run_is_told() {
+    for (place, service) in Service::ALL.into_iter().enumerate() {
+        for state in [
+            UnitState::Starts,
+            UnitState::Stops,
+            UnitState::Failed,
+            UnitState::Stopped,
+            UnitState::Missing,
+        ] {
+            let mut units = WELL;
+            units[place] = state;
+            let mut seen = observed(well());
+            seen.units = Some(units);
+            if service == Service::Core {
+                seen.core = Err(AskError::NoAnswer);
+            }
+            if service == Service::AuditWriter {
+                seen.audit_writer = Err(AskError::NoAnswer);
+            }
+            let (said, status) = shown(seen);
+            assert_eq!(status, 5, "{said}");
+            let (first, _) = said.split_once("\nProcesses\n").expect("the first section");
+            let is_named = first.contains(&format!("systemctl status {}", service.unit()));
+            assert!(
+                is_named && !first.contains("\n  2. "),
+                "{service:?}, {state:?}: {said}"
+            );
+        }
+    }
+}
+
+/// What gives no answer is named, with what is not known then.
+#[test]
+fn nobody_is_well_for_want_of_an_answer() {
+    let refused = AskError::Refused(ClientError {
+        code: ErrorCode::parse("audit.no_log").expect("a code"),
+        message_key: MessageKey::parse("error.audit.no_log").expect("a key"),
+        retry_class: RetryClass::NotRetryable,
+    });
+    let nobody = || Observed {
+        units: None,
+        core: Err(AskError::NoPlace),
+        audit_writer: Err(AskError::NoAnswer),
+    };
+    let (said, status) = shown(nobody());
+    assert_eq!(status, 5);
+    for words in [
+        "systemd did not say",
+        "The Core does not answer as it should",
+        "The audit writer does not answer as it should",
+        "Not known, since the Core gave no answer",
+    ] {
+        assert!(said.contains(words), "no '{words}' in {said}");
+    }
+    // A Core that systemd has as running, and hangs.
+    let mut hung = observed(well());
+    hung.core = Err(AskError::NoAnswer);
+    let (said, status) = shown(hung);
+    assert_eq!(status, 5);
+    assert!(said.contains("It is open, and has 42 entries."), "{said}");
+    let mut lost = observed(well());
+    lost.audit_writer = Err(refused);
+    let (said, status) = shown(lost);
+    assert_eq!(status, 5);
+    assert!(said.contains("audit.db is missing"), "{said}");
+    let mut other = observed(well());
+    other.core = Ok(AdminReply::BootstrapRestarted);
+    assert_eq!(shown(other).1, 5);
+}
+
+/// AC2: each member with their name at a terminal, their number elsewhere, and no name that a terminal obeys.
+#[test]
+fn the_members_are_named_at_a_terminal_alone() {
+    let members = |names: [Option<&str>; 2]| {
+        let [first, second] = names.map(|name| name.map(str::to_owned));
+        vec![
+            MemberHealth {
+                name: first,
+                is_unlocked: true,
+                is_suspended: false,
+            },
+            MemberHealth {
+                name: second,
+                is_unlocked: false,
+                is_suspended: true,
+            },
+        ]
+    };
+    let (said, status) =
+        kept_but(|on| on.members = members([Some("Ella"), Some("No\u{1b}[2J\u{202e}e")]));
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("\n  Ella: unlocked\n"), "{said}");
+    assert!(
+        said.contains("\n  No\u{fffd}[2J\u{fffd}e: locked, suspended\n"),
+        "{said}"
+    );
+    let (said, _) = kept_but(|on| on.members = members([None, None]));
+    let counts = "2 members: 1 unlocked, 1 locked; 1 suspended. Their names are left out";
+    assert!(said.contains(counts), "{said}");
+    // AC4: so is who the alerts do not reach.
+    let unreached = |name: Option<&str>| {
+        kept_but(|on| {
+            on.unreached.push(Unreached {
+                is_instance_admin: false,
+                name: name.map(str::to_owned),
+                since: None,
+            });
+        })
+    };
+    assert!(
+        unreached(Some("Ella"))
+            .0
+            .contains("They do not reach Ella.")
+    );
+    assert!(unreached(None).0.contains("Members they do not reach: 1."));
+}
+
+/// The code is on the terminal of root when the Core gave it, as the setup needs it.
+#[test]
+fn the_setup_code_is_shown_when_the_core_gave_it() {
+    let token = OneTimeToken::from_bytes([0x5a; 16]);
+    let code = token.to_text();
+    let (said, status) = but(|on| {
+        on.setup = Some(SetupStatus::Pending(PendingSetup {
+            token: TokenStatus::Waiting {
+                token,
+                seconds_left: 600,
+            },
+            page: None,
+            name: None,
+        }));
+    });
+    assert_eq!(status, 0);
+    assert!(said.contains(&code.to_string()), "{said}");
+}
+
+#[test]
+fn nobody_but_root_is_told() {
+    let mut host = Scripted {
+        observed: Some(Err(Failure::NotRoot)),
+        said: String::new(),
+        is_full: false,
+    };
+    let refused = status(&mut host).expect_err("not root");
+    assert_eq!(refused.status(), 4);
+    assert!(host.said.is_empty());
+}
+
+/// The statuses are in the usage and in the README of the package.
+#[test]
+fn every_status_is_in_the_usage_and_in_the_readme() {
+    let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
+    let readme = std::fs::read_to_string(readme).expect("the README of the package");
+    let usage = super::super::usage(COMMANDS);
+    for status in 0..=5 {
+        assert!(usage.contains(&format!("\n  {status}  ")), "{status}");
+        assert!(readme.contains(&format!("\n| {status} | ")), "{status}");
+    }
+}

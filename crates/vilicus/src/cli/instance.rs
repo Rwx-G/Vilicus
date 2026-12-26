@@ -325,6 +325,10 @@ mod tests {
             panic!("this command tells no local time")
         }
 
+        fn observe(&mut self) -> Result<crate::cli::status::Observed, Failure> {
+            panic!("this command does not look at the whole instance")
+        }
+
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
             panic!("this command has no use for a secret")
         }

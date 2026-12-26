@@ -70,6 +70,8 @@ It shows the addresses of the page, the SHA-256 fingerprint of its temporary cer
    8444 closes.
 6. Make another code with `vilicus bootstrap token`, open `https://<the name>` and type it there.
 
+The code is shown at a terminal alone. Without one, `vilicus bootstrap token` makes a new code and prints it.
+
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
 shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
 itself the administrator, and comparing the fingerprint would not show it. The command of step 8 is there to find that out.
@@ -504,8 +506,24 @@ has a question, and takes no secret from an argument, a variable, a file or a pi
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
-`vilicus status` says whether the instance is set up, and how to open its setup if it is not; `vilicus bootstrap token`
-makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
+`vilicus status` says how the instance is, and unlocks nothing. What you have to see to comes first, each with the command or
+the page that helps; then the processes, the audit log with the date and the result of the last check of its chain, whom the
+alerts do not reach, the module files whose migration failed or runs, the members, and the setup. It is of use when something
+does not run as well: it waits no longer than about ten seconds for whoever hangs, and says what it could not ask. Only the
+Core knows the setup, the members and the alerts, so without it those are not told.
+
+- **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
+  a code waits, and how many members there are. A script that needs a code makes one: `vilicus bootstrap token`.
+- **For a monitor** the status it ends with is enough (the table below): run it every 15 minutes. Each call has its entry in the
+  audit log, so a shorter time fills that log for nothing.
+- **It is answered when the audit log takes no entry either,** and says so; no other command is. It then shows neither the code
+  nor a name.
+
+The Core has the chain of the audit log checked once a week by itself, also after the host was off, and tells every adult and
+the instance admin once when it is broken. A Core that was taken over can leave that check out, or hide what it found: the
+check that counts is `vilicus audit verify`, which asks the audit writer itself.
+
+`vilicus bootstrap token` makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
 and brings the administrator back.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
@@ -518,10 +536,18 @@ when the log loses entries again while the question waits, the command says so, 
 acknowledgement of its own. If the Core restarts meanwhile as well, nothing is acknowledged. Either way, run the
 command again.
 
-A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
-found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the
-administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
-could not be made, and one that found the log whole when the Core did not confirm that it has the result.
+A command ends with one of these:
+
+| Status | What it says |
+|---|---|
+| 0 | It did what it was asked. For `vilicus status`: there is nothing to see to; a first setup that is under way is nothing of the kind |
+| 1 | It did not, for any other reason, "there is nothing to acknowledge" included, a check of the log that could not be made, and one that found the log whole when the Core did not confirm that it has the result |
+| 2 | The command line was not understood; the usage comes with it |
+| 3 | The chain of the audit log is broken, or the log is not as it was noted. `vilicus status` ends with it when the last check found the chain broken |
+| 4 | Its caller is not root |
+| 5 | `vilicus status` alone: there is something to see to, or somebody it asks gave no answer |
+
+When several hold for `vilicus status`, it is 3 before any other, and it is never 0 on a host whose Core gives no answer.
 
 Each command the Core serves has its entry in the audit log, also one it refuses. One that did what it was asked but
 could not be recorded says both: the Core sends its entry again by itself. A command that does not reach the Core, one

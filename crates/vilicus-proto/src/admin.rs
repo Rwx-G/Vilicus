@@ -8,6 +8,7 @@ use vilicus_types::{DeadlineKind, InstanceName, SHA256_LEN, SuspensionCause, Utc
 use crate::audit::AuditFinding;
 use crate::client::{RetypedGroups, ShownSecret};
 use crate::gateway::ListenerAddress;
+use crate::health::InstanceHealth;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
 use crate::value::Cbor;
@@ -16,8 +17,13 @@ use crate::wire::{self, DecodeError, Fields, Wire};
 /// A command of the CLI, or one step of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminRequest {
-    /// How the instance is.
+    /// Where the setup stands.
     Status,
+    /// How the instance is (Story 11.1). It is answered whatever becomes of its audit entry, and without `core.db`.
+    Health {
+        /// Root reads the answer at a terminal: the setup code and the names of the members are for nobody else.
+        is_at_terminal: bool,
+    },
     /// Make another bootstrap token. The one before is good for nothing any more, and whoever sets the instance up
     /// with it has to begin with the new one.
     BootstrapToken,
@@ -67,7 +73,7 @@ pub enum AdminRequest {
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::ClockState | Self::AuditLossState => false,
+            Self::Status | Self::Health { .. } | Self::ClockState | Self::AuditLossState => false,
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
@@ -89,6 +95,10 @@ impl Wire for AdminRequest {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::Status => Cbor::from("status"),
+            Self::Health { is_at_terminal } => wire::tagged(
+                "health",
+                wire::record([("is_at_terminal", is_at_terminal.to_cbor())]),
+            ),
             Self::BootstrapToken => Cbor::from("bootstrap_token"),
             Self::BootstrapRestart => Cbor::from("bootstrap_restart"),
             Self::FinishBegin => Cbor::from("finish_begin"),
@@ -126,6 +136,12 @@ impl Wire for AdminRequest {
         let read = wire::variant(value, TYPE)?;
         match read.name {
             "status" => read.no_payload(TYPE).map(|()| Self::Status),
+            "health" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let is_at_terminal = fields.required("is_at_terminal")?;
+                fields.finish()?;
+                Ok(Self::Health { is_at_terminal })
+            }
             "bootstrap_token" => read.no_payload(TYPE).map(|()| Self::BootstrapToken),
             "bootstrap_restart" => read.no_payload(TYPE).map(|()| Self::BootstrapRestart),
             "finish_begin" => read.no_payload(TYPE).map(|()| Self::FinishBegin),
@@ -171,6 +187,8 @@ impl Wire for AdminRequest {
 pub enum AdminReply {
     /// To [`AdminRequest::Status`].
     Status(SetupStatus),
+    /// To [`AdminRequest::Health`].
+    Health(Box<InstanceHealth>),
     /// To [`AdminRequest::BootstrapToken`]: the token is made.
     BootstrapToken(PendingSetup),
     /// To [`AdminRequest::BootstrapRestart`]: the name is forgotten. The setup page at the address is there again once
@@ -212,6 +230,7 @@ impl Wire for AdminReply {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::Status(status) => wire::tagged("status", status.to_cbor()),
+            Self::Health(health) => wire::tagged("health", health.to_cbor()),
             Self::BootstrapToken(setup) => wire::tagged("bootstrap_token", setup.to_cbor()),
             Self::BootstrapRestarted => Cbor::from("bootstrap_restarted"),
             Self::FinishBegun => Cbor::from("finish_begun"),
@@ -593,6 +612,11 @@ pub enum TokenStatus {
         /// How long it can still be used, in seconds.
         seconds_left: u64,
     },
+    /// The same, for whoever may not be shown it.
+    Unshown {
+        /// How long it can still be used, in seconds.
+        seconds_left: u64,
+    },
     /// It was used, and the browser that did sets the instance up.
     InUse {
         /// When it was used, on the clock of the host.
@@ -615,6 +639,10 @@ impl Wire for TokenStatus {
                     ("seconds_left", seconds_left.to_cbor()),
                 ]),
             ),
+            Self::Unshown { seconds_left } => wire::tagged(
+                "unshown",
+                wire::record([("seconds_left", seconds_left.to_cbor())]),
+            ),
             Self::InUse { since } => {
                 wire::tagged("in_use", wire::record([("since", since.to_cbor())]))
             }
@@ -633,6 +661,11 @@ impl Wire for TokenStatus {
                     seconds_left: fields.required("seconds_left")?,
                 };
                 fields.finish().map(|()| waiting)
+            }
+            "unshown" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let seconds_left = fields.required("seconds_left")?;
+                fields.finish().map(|()| Self::Unshown { seconds_left })
             }
             "in_use" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -887,6 +920,18 @@ mod tests {
             [None, Some(broken)].map(|finding| (AdminRequest::AuditChecked { finding }, true));
         for (request, writes) in [
             (AdminRequest::Status, false),
+            (
+                AdminRequest::Health {
+                    is_at_terminal: true,
+                },
+                false,
+            ),
+            (
+                AdminRequest::Health {
+                    is_at_terminal: false,
+                },
+                false,
+            ),
             (AdminRequest::BootstrapToken, true),
             (AdminRequest::BootstrapRestart, true),
             (AdminRequest::FinishBegin, true),

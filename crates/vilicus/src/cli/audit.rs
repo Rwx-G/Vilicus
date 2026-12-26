@@ -166,6 +166,7 @@ mod tests {
 
     use vilicus_core::host_cli::{AuditFlaw, SecretText, UtcMillis};
 
+    use super::super::status::Observed;
     use super::*;
 
     /// An operator, an audit writer and a Core that answer as the test says, in order.
@@ -227,6 +228,10 @@ mod tests {
 
         fn local_time(&mut self, _: UtcMillis) -> String {
             panic!("this command tells no local time")
+        }
+
+        fn observe(&mut self) -> Result<Observed, Failure> {
+            panic!("this command does not look at the whole instance")
         }
 
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {

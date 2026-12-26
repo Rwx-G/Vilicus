@@ -56,12 +56,16 @@ So that suspended security delays resume only after a human has seen the jump.
 
 **The page.** `<vilicus-clock-notice>` in `web/src/clock-notice.ts` stands in the frame of the client, for whoever is signed in. It reads by itself, and again when the change stream says that everything may have changed, which the Core says once a suspension begins, changes or ends.
 
-**Times that wall time alone counted.** `deadlines::has_lasted` counts on either clock: the 24 hours without a working destination (Story 8.1) and the day in which the audit sink takes nothing (Story 11.6).
+**Times that wall time alone counted.** `deadlines::has_lasted` counts on either clock: the 24 hours without a working destination (Story 8.1) the day in which the audit sink takes nothing (Story 11.6), and the times after which lost entries of the audit log are told again (D178).
 
 ## Deviations
 
 - *AC2, "every adult is notified".* The alert also says when a delay that was held up is for a change of their own (D194, point 1).
-- *Beyond the criteria*: how the clock moved, on the page and in `vilicus clock acknowledge`, and the two counts above.
+- *Beyond the criteria*: how the clock moved, on the page and in `vilicus clock acknowledge`, and the counts above.
+
+## Development instances
+
+The tables of `core.db` changed in place, and its version is still 1, since nothing was released. A development instance that was made before this story does not open with it, and nothing converts it: it is made anew.
 
 ## Open points
 
@@ -81,3 +85,17 @@ So that suspended security delays resume only after a human has seen the jump.
 | AC3 | **Pass** | `nothing_is_acknowledged_where_no_suspension_lasts` |
 | Who may not (D194) | **Pass** | `an_account_that_is_being_recovered_acknowledges_nothing`, `whoever_is_no_adult_acknowledges_nothing` |
 | Times counted on either clock | **Pass** | `a_time_is_counted_on_either_clock_over_restarts`, `a_clock_that_is_put_back_each_hour_silences_nothing` |
+
+## Review
+
+| Finding | What was done | Test that can fail |
+|---|---|---|
+| F1, a stop during a suspension left the jump before it as measured | A start with a suspension that lasts takes the stop in: what was before, the present clock, not measured. A stop of more than an hour by the wall clock is a doubt again, with its alert | `a_stop_during_a_suspension_is_not_told_as_measured`, `a_jump_right_after_a_stop_is_not_told_as_measured` |
+| F2, a finished confirmation hid the next suspension | The confirmation goes once another suspension came | The browser test "an adult sees that the clock jumped", whose last jump comes without a reload |
+| F3, the reminder of lost entries went by the wall clock | It counts on either clock, as the two others | `a_clock_that_is_put_back_each_hour_does_not_silence_a_lost_end` |
+| F4, a server that slept was taken for a clock that was moved | A jump ahead names it first, on the page and in `vilicus clock acknowledge` | The same browser test, `the_operator_sees_what_is_acknowledged_and_then_the_new_ends` |
+| F5, the instance admin was sent to themselves | They are told to ask an adult, or to run the command, which is there to read | The browser test "the instance admin is told what to do about the clock themselves" |
+| F6, what no test held | Six tests, one for each | `an_account_that_is_being_recovered_acknowledges_nothing` past the cap, `a_clock_that_is_put_back_each_hour_silences_nothing` to before the first failure, `moments_are_ordered_by_the_uptime`, `a_delay_that_is_over_is_not_held_up`, which also has the two alerts, `what_a_page_asks_by_itself_is_no_use_of_the_session` |
+| A suspension whose delays were all cancelled | The page says that none waits, in place of an empty list | The browser test of F5 |
+| A time is over up to a minute early | Said in D194, point 5, and at `has_lasted` | |
+| `the_purge_retries_its_checkpoint_until_a_reader_ends` failed once | It gave the thread of the reader a little more than a second to end. It waits for that end now | A reader that takes 4 s to end: red before, green now |

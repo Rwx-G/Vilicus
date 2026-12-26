@@ -263,7 +263,7 @@ impl Wire for AdminReply {
 pub enum SetupStatus {
     /// It has: nobody takes the setup any more.
     Done(AdministratorStatus),
-    /// Its bootstrap ended, and it has none: its data was not made by a setup.
+    /// Its bootstrap ended, and it has none: its `core.db` is not the one that had them.
     Closed,
     /// It has none yet.
     Pending(PendingSetup),

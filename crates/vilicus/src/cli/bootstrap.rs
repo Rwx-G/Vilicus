@@ -37,7 +37,7 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
     };
     let said = match status {
         SetupStatus::Done(administrator) => finish::status(host, &administrator),
-        SetupStatus::Closed => "This instance is set up. It has no administrator.\n".to_owned(),
+        SetupStatus::Closed => format!("{}\n", finish::without_administrator()),
         SetupStatus::Pending(setup) => {
             format!("This instance is not set up yet.\n\n{}", steps(&setup))
         }
@@ -309,7 +309,10 @@ mod tests {
 
         let mut host = scripted(AdminReply::Status(SetupStatus::Closed));
         status(&mut host).expect("said");
-        assert!(host.said.starts_with("This instance is set up."));
+        // AC10 of Story 8.4: it says what that means, and what to do.
+        for words in ["NO ADMINISTRATOR", "core.db", "sudo apt purge vilicus"] {
+            assert!(host.said.contains(words), "no {words} in {}", host.said);
+        }
     }
 
     /// AC11 of Story 8.3: once the instance has its name, that is where root is sent, and nowhere else.

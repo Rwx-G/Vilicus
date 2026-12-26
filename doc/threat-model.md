@@ -241,6 +241,12 @@ STRIDE per boundary, plus abuse cases specific to an acting assistant and to hom
 | T175 | A sink that is down, slow or hostile stops Vilicus or its orderly stop | A2, A14 | Nothing waits for it; one status of a bounded answer is read, within a time; the last record has 3 seconds at most, after everything else (D192) | Low |
 | T176 | The sink is replaced by one of the attacker, or removed, to be rid of the copy | A4, A11, A12 | A step-up over the whole address, an alert to every adult with the server, an audit entry that names it; the old sink keeps what it has (D192; R152) | Low to medium |
 | T177 | A forged file of the sink has the host's command of root do something, or deceives whoever reads its output | A2, A14 | Bounded file, lines and requests; a record is opened by the Core with an authenticated cipher, and nothing of the file is shown as it came (D192) | Low |
+| T184 | Whoever wants a change to pass its delay moves the clock forward, and acknowledges the jump themselves | A4, A7, A13 | A delay ends once its whole duration of uptime has accumulated, whoever acknowledges; the alert to every adult and the audit entry name them, and say that a delay of theirs was held up (D165, D194) | Low |
+| T185 | Whoever has the session of an account that is being recovered acknowledges, so that nobody looks at the clock | A4, A12 | An account with a recovery that is not settled may not, when it is asked and again when it is confirmed (D194) | Low |
+| T186 | An acknowledgement that was given for one jump is used for another, or a jump is hidden behind one that was seen | A7, A11 | What is signed names the suspension, the last doubt and the time of the server; a doubt since, or a restart, refuses it; the movements of one suspension are shown as one, from the first time to the last (D169, D194) | Low |
+| T187 | The clock is moved so far that no push leaves, and nobody learns of it | A7, A10 | The page reads by itself whether the clock is trusted, and is told by the change stream (D194; R182) | Medium |
+| T188 | The clock is put back again and again so that a time that is counted never passes: 24 hours without a destination, or a day in which the audit sink takes nothing | A7, A10 | Both are counted on the wall clock and on the uptime, and either is enough (D194) | Low |
+| T189 | The Core or the host is restarted often, for the same end | A7 | The uptime is stored and goes on over a restart; what is lost is at most the last minute before a crash (D165, D194; R184) | Low |
 
 ## 7. Data flows to review first
 
@@ -299,3 +305,4 @@ New open items are in `architecture.md`, section 20, `prd.md`, sections 8.2 and 
 | 2026-12-25 | Author, story 8.1 | Added threats T148 to T153 (what a push server learns, a flood of alerts, a server that is down, a moved clock, a crash, a destination that was typed), D188 |
 | 2026-12-25 | Author, story 11.7 | Added threats T154 to T159 (a server of the household named by somebody else, a name that leads elsewhere later, the way of the Core used by others, a topic sent to a public server, a flood of refusals, a confirmation of something else), D189 |
 | 2026-12-26 | Author, story 11.6 | Added threats T172 to T177 (a log written again, false records, what the sink learns, a hostile sink, a sink that is replaced, a forged file), D192 |
+| 2026-12-26 | Author, story 11.9 | Added threats T184 to T189 (who acknowledges a clock jump, an acknowledgement used for another, a jump that no push can tell of, a clock put back or a Core restarted again and again), D194 |

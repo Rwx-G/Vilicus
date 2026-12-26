@@ -64,7 +64,7 @@ So that tampering by root on the host is detected for every entry older than the
 
 **The sender** is `audit_sink/sender.rs`. It reads the sink that is set, asks the egress proxy for that one destination, and posts through `https.rs`, which is made for one request and reads one status. The push stage keeps its own way. The last record is `Execution::do_last`: after all other work of the stop, within a time of its own.
 
-**`vilicus audit compare-sink`** is `crates/vilicus/src/cli/audit_sink.rs`. The Core opens the records on its admin socket, the audit writer says which places its log has on its own, and neither reads the file.
+**`vilicus audit compare-sink`** is `crates/vilicus/src/cli/audit_sink.rs`. The Core opens the records on its admin socket, the audit writer says which places its log has on its own, and neither reads the file. `Trace` looks at how the records follow each other: what a host and a sink that always run do not leave behind has words and a status of their own.
 
 **The page** is `<vilicus-audit-sink>` in `web/src/audit-sink.ts`. As with the page of Story 11.7, no address of the client leads to it before Story 8.4.
 
@@ -81,8 +81,25 @@ So that tampering by root on the host is detected for every entry older than the
 ## Open points
 
 - **Nobody can open the page in the shipped product** before Story 8.4, as with Story 11.7.
+- **The steps of the guide after a break-in** were not tried, neither with a TPM nor without one.
 - **The shipped Core, the shipped proxy and a sink together** were not run in the guest. The Core reaches a TLS server through a real proxy in its tests, and the command meets doubles of both sockets.
 - **The number and the hash of the latest backup** are empty until there are backups (Epic 12).
+
+## Review
+
+| Finding | What changed | Test that can fail |
+|---|---|---|
+| M-1, holes are not told | The longest hole, steps back, places that are lost or stand still are told, under words and a status of their own | `what_a_host_that_runs_does_not_leave_needs_an_explanation`, `a_place_that_stays_the_same_for_long_needs_an_explanation`, `what_a_good_host_leaves_needs_no_explanation` |
+| M-2, a step of the guide that nobody can follow | The guide says on which system the keys open, what cannot be done before there are backups, and what the suspect host can prove. The page speaks of no backup | None: it was not tried |
+| L-1, the label in the documents | Corrected | None: a document |
+| L-2, an entry for each request | One entry for a comparison; a line without the form of a record does not reach the Core; a file of 256 MiB at most | `the_records_of_the_sink_are_opened_for_root`, `a_long_file_is_compared_to_its_end`, `what_is_wrong_with_the_file_is_said`, `a_file_that_is_too_large_is_refused` |
+| L-3, a difference is not kept | A result of its own takes the place of the last one | `a_difference_with_the_sink_does_not_leave_the_log_whole`, `the_last_check_of_the_audit_chain_is_kept` |
+| L-4, a private destination taken back stops the sink in silence | The alert names the sink | `a_server_taken_back_names_the_sink_that_is_on_it` |
+| L-5, the receiver | Five seconds for a whole request; the path comes from a file | `test_a_slow_request_does_not_hold_the_next_one`, `test_a_file_without_a_path_is_refused` |
+| L-6, the wiring at the stop | It has a test, and the Core waits for the last look at which sink there is | `the_last_record_goes_before_the_way_to_the_network_ends` |
+| L-7, the bound in time | The later time is told too, with its condition | `a_log_that_was_rewritten_is_found` |
+| L-8, a proxy that hangs | Its unit gives up after 15 seconds | `ci/vm/gates/egress_core.sh`, `ci/check_units.py` |
+| Mutants that survived | A test for each but one: TLS 1.2 is not compiled in | `a_refusal_during_the_stop_is_not_recorded`, `the_alert_of_a_sink_ends_with_it`, `an_address_that_is_set_again_is_another_sink`, `the_last_record_goes_to_the_sink_of_the_stop` |
 
 ## Result
 
@@ -91,7 +108,7 @@ So that tampering by root on the host is detected for every entry older than the
 | AC1 | **Pass** in the Core and in the browsers of the testbed; no page of the product leads there | `a_sink_is_set_with_a_step_up`, `a_confirmation_is_for_the_address_that_was_shown`, `a_sink_is_for_the_instance_admin_alone`, `a_sink_is_removed_with_a_step_up`, `the_address_of_a_sink_has_one_text`, the browser test "Story 11.6, AC1" |
 | AC2, through the proxy | **Pass** | `the_core_reaches_its_audit_sink_beside_the_rest`, `a_server_with_a_certificate_the_host_trusts_is_asked`, `a_record_goes_with_these_headers_alone` |
 | AC2, the rhythm | **Pass** | `the_wait_grows_with_the_failures_up_to_the_rhythm`, `no_record_goes_before_it_is_due`, `records_go_also_when_nothing_happened_and_look_the_same` |
-| AC2, at the stop | **Pass** | `the_last_record_has_the_end_of_the_log`, `what_is_done_last_does_not_hold_the_end`, `a_stop_without_its_record_is_no_alert` |
-| AC3 | **Pass**, in two parts: the log that was written again under its key, and the command | `a_log_rewritten_under_its_key_has_not_the_places_it_gave`, `a_log_that_was_rewritten_is_found`, `a_log_that_was_cut_is_found`, `another_log_is_found` |
+| AC2, at the stop | **Pass** | `the_last_record_goes_before_the_way_to_the_network_ends`, `the_last_record_has_the_end_of_the_log`, `the_last_record_goes_to_the_sink_of_the_stop`, `what_is_done_last_does_not_hold_the_end`, `a_stop_without_its_record_is_no_alert` |
+| AC3 | **Pass**, in two parts: the log that was written again under its key, and the command | `a_log_rewritten_under_its_key_has_not_the_places_it_gave`, `a_log_that_was_rewritten_is_found`, `a_log_that_was_cut_is_found`, `another_log_is_found`, `what_a_host_that_runs_does_not_leave_needs_an_explanation`, `a_difference_with_the_sink_does_not_leave_the_log_whole` |
 | AC4 | **Pass**, the newest end only | `a_sink_that_takes_nothing_for_a_day_is_told_once`, `a_failure_is_told_over_a_restart` |
 | AC5 | **To Story 11.10** | |

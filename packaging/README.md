@@ -286,8 +286,9 @@ hexadecimal.
 **It must only ever add.** Vilicus asks for no right to read, change or delete there: give it none. If the sink runs on
 this host, or if a key or a password on this host lets somebody delete there, it proves nothing.
 `/usr/share/doc/vilicus/examples/audit-sink.py` is such a receiver, for Python 3.11 or later. Copy it to the other
-host, choose a long random path, and put a web server with a certificate in front of it, which passes that path on and
-no other. Whoever knows the path can add lines, not change any: they are told apart from the records of this instance,
+host, choose a long random path, write it to a file that only the user of the receiver can read, and put a web server with
+a certificate in front of it, which passes that path on and no other. The access log of that web server has the path of each
+request: turn it off for this one. Whoever knows the path can add lines, not change any: they are told apart from the records of this instance,
 and they fill the file. When the disk of the sink is full, it takes nothing more, says so, and Vilicus tells every
 adult after a day.
 
@@ -296,8 +297,8 @@ when Vilicus runs, stops, and has no network; and when a backup is made, with it
 happened in the household: a record goes at the same interval and with the same length whether or not anything was
 recorded, and what it says of the log is encrypted.
 
-**Without the instance key the copy is worth nothing**: it cannot be opened. Whoever loses this host needs a backup of
-the instance to use it.
+**Without the instance key the copy is worth nothing**: it cannot be opened. This version makes no backup, so whoever loses
+this host, or its TPM, cannot use the copy any more.
 
 **To compare**, bring a copy of the sink's file to the host as `/path/to/records.txt`, and as root:
 
@@ -307,12 +308,30 @@ vilicus audit compare-sink
 
 It asks for the path, checks the whole log as `vilicus audit verify` does, and says whether the log still has each
 place that the sink was sent. If one is missing, it gives the last record that holds and the first that does not, with
-the times of the sink: what was changed was changed after the second of the two was taken.
+the times of the sink: what was changed was changed after the second of the two was taken. If the sink began a new file, join
+its files in their order first: otherwise the first record of the new one names one that is not there.
 
-- **After a break-in, do not ask the host that was broken into**: whoever is root there can have the command say
-  anything. Restore a copy of the data directory and of the keys on a clean host without a network, and compare there.
-- **What a result does not say.** Nothing of the entries after the last record: up to a quarter of an hour, or as long
-  as the sink was away. Nothing of what was written falsely while it happened: somebody who is root can have false
+A log that has every place may still not be well. The command ends with status 5 when the file is not what a host and a sink
+that always run leave behind: more than half an hour without a record, the same entry named for more than a day, records that
+go back, that name no place any more, that are there twice or are missing. **A hole counts like the end of the file**: what was
+changed in the log of that time is not found. A host that was off, an outage of the network or a holiday are good explanations.
+Look for the one that fits the times.
+
+- **After a break-in, do not trust the answer of that host**: whoever is root there can have the command say anything.
+  Copy `/var/lib/vilicus` and `/etc/credstore.encrypted` away first, with the owners and the modes. Then compare on a system that
+  was not broken into, without a network, with this package installed and those copies in their places. Which system can
+  open the keys depends on how they were sealed ("The two keys" above):
+  - *With a TPM*, this very machine and no other, started from a clean medium in the state of Secure Boot in which the keys
+    were made, such as a live image of the same distribution.
+  - *Without one*, any clean host that also has the `/var/lib/systemd/credential.secret` of this one.
+  - *If neither is possible*, there is no comparison that proves the log whole: another host in the place of one with a TPM
+    needs a backup, which this version does not make. Keep the copies and the file of the sink.
+
+  Neither way was tried with this version yet.
+- **A comparison on the suspect host itself** can only accuse. A difference, or a hole that nobody can explain, is a reason to
+  act on, since nobody who hides a change shows one. That it finds nothing proves nothing.
+- **What a result does not say.** Nothing of the entries after the last record, nor of those in a hole: up to a quarter of
+  an hour, or as long as the sink was away. Nothing of what was written falsely while it happened: somebody who is root can have false
   entries recorded, and false records sent, from then on. They hold the key of the records, so they can also make some
   that look old. They cannot change what the sink has, nor the times and the order in which it took them, and the
   command goes by those alone, not by the time that a record says of itself.
@@ -466,7 +485,8 @@ acknowledgement of its own. If the Core restarts meanwhile as well, nothing is a
 command again.
 
 A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
-found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the
+found the chain of the audit log broken, or the log not as it was noted or as the remote audit sink was sent, with 3, a comparison with the
+sink whose file needs an explanation with 5, and one whose caller may not open the
 administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
 could not be made, and one that found the log whole when the Core did not confirm that it has the result.
 

@@ -18,6 +18,7 @@ use crate::member_keys::found_household;
 use crate::passkeys::access::enrolling::{NAME_MAX_CHARS, fresh_wrappers};
 use crate::passkeys::sessions::ENROLLMENT_LIFETIME;
 use vilicus_proto::client::sample::push_destination;
+use vilicus_types::PASSPHRASE_MAX_COMBINING_RUN;
 
 const PASSPHRASE: &str = "quartz umbrella ninety lantern";
 
@@ -215,6 +216,13 @@ impl Wizard {
                 .expect("read")
     }
 
+    /// How far the enrollment is that the Core holds, after a turn of its main loop.
+    fn held(&self) -> Option<u8> {
+        let core = self.core();
+        core.access.turn(core.runtime.handle());
+        core.access.state().enrolling.step_for_tests()
+    }
+
     /// Nothing of `newcomer` is anywhere, and nobody is a member.
     fn has_nothing_of(&self, newcomer: &Newcomer) {
         let member = newcomer.member;
@@ -378,7 +386,14 @@ fn an_enrollment_has_one_passkey() {
     let wizard = Wizard::new("enroll-one-passkey");
     let admin = wizard.made.login();
     let prompt = wizard.begin(&admin, ella_by_name()).expect("begun");
-    let (soft, device) = (first::soft_for(&prompt, 2), SoftDevice::new());
+    let device = SoftDevice::new();
+    // An authenticator that made none and gives that of the administrator is refused before anybody writes a secret down.
+    let theirs = first::soft_for(&prompt, 1);
+    assert_eq!(theirs.credential_id, wizard.made.soft.credential_id);
+    let refused = wizard.open(&admin, first::made(&prompt, &theirs, &device));
+    assert_eq!(refused.map(drop), Err(ApiError::RegistrationRefused));
+    let prompt = wizard.begin(&admin, ella_by_name()).expect("begun");
+    let soft = first::soft_for(&prompt, 2);
     let opened = wizard.open(&admin, first::made(&prompt, &soft, &device));
     let opened = opened.expect("opened").secret;
     assert_eq!(
@@ -445,6 +460,37 @@ fn an_enrollment_that_was_left_leaves_nothing() {
         .finish(&ella, &wizard.made.reference())
         .expect("enrolled");
     wizard.has_all_of(&ella);
+}
+
+/// What the Core made of the passphrase and of the recovery secret does not outlive the session, whether or not anybody
+/// asks for anything again. Nor does an enrollment wait for a passkey that is not made in time.
+#[test]
+fn what_an_enrollment_holds_goes_with_its_session() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-held");
+    let ella = wizard.nearly(2);
+    assert!(wizard.held().is_some());
+    wizard.core().clocks.pass(SESSION_IDLE);
+    assert_eq!(wizard.held(), None);
+    let left = wizard.newcomer(3);
+    wizard.core().logout(&left.session);
+    assert_eq!(wizard.held(), None);
+    assert_eq!(wizard.finish(&ella, "0000"), Err(ApiError::SessionEnded));
+
+    let admin = wizard.made.login();
+    wizard.begin(&admin, ella_by_name()).expect("begun");
+    assert!(wizard.held().is_some());
+    wizard.core().logout(&admin);
+    assert_eq!(wizard.held(), None);
+    let admin = wizard.made.login();
+    let late = wizard.begin(&admin, ella_by_name()).expect("begun");
+    wizard.core().clocks.pass(CEREMONY_LIFETIME);
+    let (soft, device) = (first::soft_for(&late, 4), SoftDevice::new());
+    let refused = wizard.open(&admin, first::made(&late, &soft, &device));
+    assert_eq!(refused.map(drop), Err(ApiError::RegistrationExpired));
+    wizard.begin(&admin, ella_by_name()).expect("begun");
+    wizard.core().clocks.pass(CEREMONY_LIFETIME);
+    assert_eq!(wizard.held(), None);
 }
 
 /// AC3: the enrollment has an end of its own, whatever its member does meanwhile.
@@ -561,6 +607,43 @@ fn a_crash_after_the_keys_leaves_the_whole_account() {
     wizard.crash();
     wizard.login(&ella).expect("signed in");
     wizard.has_all_of(&ella);
+}
+
+/// The entries are stored with the account: `core.db` has them while the audit writer did not take them.
+#[test]
+fn the_member_is_stored_with_the_entries() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-with-entries");
+    let ella = wizard.nearly(2);
+    let core = wizard.core();
+    let typed = vilicus_proto::client::TypedReference {
+        reference: wizard.made.reference(),
+    };
+    // It answers that there is room, and takes no entry.
+    core.writer.set(Mode::Holds);
+    let (access, by) = (
+        core.access.clone(),
+        core.admitted(&ella.session).expect("lasts"),
+    );
+    let step = core
+        .runtime
+        .spawn(async move { access.finish_enrollment(&by, &typed).await });
+    let deadline = std::time::Instant::now() + LONG;
+    while wizard.members().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "nobody is stored");
+        std::thread::sleep(MOMENT);
+    }
+    let core_db = core.core_db.get().expect("open");
+    let (owed, _) = core.wait(core_db.owed_entries()).expect("read");
+    let owed: Vec<_> = owed.iter().map(OwedEntry::entry).collect();
+    for action in ["member.enroll", "member.add_device"] {
+        let is_it = |entry: &&&AuditEntry| {
+            entry.action.as_str() == action && entry.member == Some(ella.member)
+        };
+        assert_eq!(owed.iter().filter(is_it).count(), 1, "{action}");
+    }
+    step.abort();
+    core.writer.set(Mode::Records);
 }
 
 /// The last rows: the account is stored, and the partitions were not open yet.
@@ -690,6 +773,7 @@ fn a_name_shows_something_and_all_of_it() {
         wizard.begin(&admin, new).map(drop)
     };
     let longest = "\u{e9}".repeat(NAME_MAX_CHARS);
+    let marks = "\u{323}".repeat(PASSPHRASE_MAX_COMBINING_RUN);
     for refused in [
         "",
         "  ",
@@ -697,6 +781,8 @@ fn a_name_shows_something_and_all_of_it() {
         "El\u{200b}la",
         "Ella\n",
         &format!("{longest}e"),
+        // A stack of marks on one letter would cover what is around the name.
+        &format!("e{marks}\u{323}"),
     ] {
         // A line break at its end is no part of a name.
         let expected = match refused {

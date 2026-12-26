@@ -439,7 +439,7 @@ impl Wire for PartitionKind {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::wire::{decode, encode};
 
@@ -477,7 +477,7 @@ mod tests {
         }
     }
 
-    fn full() -> InstanceHealth {
+    pub(crate) fn full() -> InstanceHealth {
         InstanceHealth {
             now: at(1),
             entry: EntryState::InLog,

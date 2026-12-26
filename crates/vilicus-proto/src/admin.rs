@@ -260,6 +260,8 @@ impl Wire for AdminReply {
         let read = wire::variant(value, TYPE)?;
         match read.name {
             "status" => SetupStatus::from_cbor(read.payload(TYPE)?).map(Self::Status),
+            "health" => InstanceHealth::from_cbor(read.payload(TYPE)?)
+                .map(|health| Self::Health(Box::new(health))),
             "bootstrap_token" => {
                 PendingSetup::from_cbor(read.payload(TYPE)?).map(Self::BootstrapToken)
             }
@@ -1035,6 +1037,7 @@ mod tests {
                 token: OneTimeToken::from_bytes([3; 16]),
                 seconds_left: 900,
             },
+            TokenStatus::Unshown { seconds_left: 900 },
             TokenStatus::InUse {
                 since: UtcMillis::UNIX_EPOCH,
             },
@@ -1095,6 +1098,7 @@ mod tests {
             .chain(administrators.map(|status| AdminReply::Status(SetupStatus::Done(status))))
             .chain([
                 AdminReply::Status(SetupStatus::Closed),
+                AdminReply::Health(Box::new(crate::health::tests::full())),
                 AdminReply::BootstrapRestarted,
                 AdminReply::FinishBegun,
                 AdminReply::AdminCode(sample::shown_secret()),

@@ -180,6 +180,12 @@ struct OfSetup {
     device: Id,
 }
 
+/// Which registration `made` answers.
+fn registration_of(made: &NewAdministrator) -> Result<RegistrationId, ApiError> {
+    let id = made.registration.0.as_slice().try_into();
+    id.map_err(|_| ApiError::RegistrationExpired)
+}
+
 /// Who may make the administrator a passkey.
 enum By {
     /// The browser that has the setup: it is the first one.
@@ -1132,13 +1138,12 @@ impl Access {
 
     /// Ends the registration of a passkey of the administrator, for whoever is `by`.
     async fn finish_with(&self, by: By, made: NewAdministrator) -> Result<(), ApiError> {
+        let id = registration_of(&made)?;
         let first = First {
             by,
             device_key: made.device_key.0,
             device_proof: made.device_proof.0,
         };
-        let id = made.registration.0.as_slice().try_into();
-        let id: RegistrationId = id.map_err(|_| ApiError::RegistrationExpired)?;
         let access = self.clone();
         let (client_data, object) = (made.client_data.0, made.attestation_object.0);
         let finished = tokio::spawn(async move {
@@ -1246,6 +1251,7 @@ impl Access {
         if is_over(millis(begun.begun), millis(self.now())) {
             return Err(Failed::new(ApiError::RegistrationExpired));
         }
+        let registration = begun.id;
         let refused =
             |refusal| Failed::by(refusal, Some(begun.member), ApiError::RegistrationRefused);
         let passkey = party
@@ -1340,7 +1346,8 @@ impl Access {
             Ok(Kept::Recovered(now)) => {
                 *known = *now;
                 if let Some((By::Recovery(session), _)) = first.as_deref() {
-                    self.state().redemption.recovered(*session);
+                    let mut state = self.state();
+                    state.redemption.recovered(*session, registration);
                 }
             }
             Ok(Kept::KnownBefore) => return Err(refused(Refusal::KnownCredential)),

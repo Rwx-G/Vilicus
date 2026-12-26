@@ -775,6 +775,36 @@ fn a_browser_that_had_no_answer_is_told_what_became_of_its_passkey() {
     assert_eq!(administrator.told(), 1);
 }
 
+/// Two tabs of a browser show the same cookie. The passkey of one is stored, and the other is not told that its own is:
+/// its page would keep a key that opens nothing, in the place of the one that does.
+#[test]
+fn a_passkey_of_another_tab_is_not_said_to_be_stored() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-two-tabs");
+    let held = administrator
+        .open(&administrator.token(&code))
+        .expect("opened");
+    let (first, _) = administrator.make(&held, 2).expect("begun");
+    let (second, (soft, device)) = administrator.make(&held, 3).expect("begun");
+    // Before anything is stored, the one that is over is refused, and the other can go on.
+    assert_eq!(
+        administrator.send(&held, first.clone()),
+        Err(ApiError::RegistrationExpired)
+    );
+    assert_eq!(administrator.told(), 0);
+    administrator.send(&held, second.clone()).expect("stored");
+
+    assert_eq!(
+        administrator.send(&held, first),
+        Err(ApiError::SetupSessionEnded)
+    );
+    administrator.send(&held, second).expect("told so again");
+    assert_eq!(administrator.told(), 1);
+    administrator
+        .try_login_with(&soft, &device)
+        .expect("signed in");
+}
+
 /// What the Core answers who confirms the replacement of their code in the session `secret`.
 fn replace(administrator: &Made, secret: &SessionSecret) -> Result<(), ApiError> {
     let core = administrator.core();

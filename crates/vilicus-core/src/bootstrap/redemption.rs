@@ -18,6 +18,8 @@ use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_types::UtcMillis;
 
+use crate::passkeys::access::RegistrationId;
+
 use super::{Holder, Over, Pending, SESSION_DOMAIN, Session, SetupSession, hash};
 
 /// Who may make the administrator another passkey. `now` is always of the monotonic clock.
@@ -25,8 +27,9 @@ pub(crate) struct Redemption {
     pending: Pending,
     /// When the last token was made, until a passkey came of it.
     made_at: Option<UtcMillis>,
-    /// The browser whose passkey was stored, until the next token: it asks when it had no answer.
-    recovered: Option<SetupSession>,
+    /// The browser whose passkey was stored and the registration of that passkey, until the next token: it asks when it
+    /// had no answer.
+    recovered: Option<(SetupSession, RegistrationId)>,
 }
 
 impl Default for Redemption {
@@ -81,15 +84,20 @@ impl Redemption {
         matches!(self.pending.holder(now), Holder::Browser(held) if held.secret == session.0)
     }
 
-    /// The passkey of the browser of `session` is stored.
-    pub(crate) fn recovered(&mut self, session: SetupSession) {
+    /// The passkey that the browser of `session` made for `registration` is stored.
+    pub(crate) fn recovered(&mut self, session: SetupSession, registration: RegistrationId) {
         self.end();
-        self.recovered = Some(session);
+        self.recovered = Some((session, registration));
     }
 
-    /// Whether the last passkey that was stored is that of the browser of `session`.
-    pub(crate) fn has_recovered(&self, session: SetupSession) -> bool {
-        self.recovered == Some(session)
+    /// Whether the last passkey that was stored is the one that the browser of `session` made for `registration`. Two
+    /// tabs of a browser are one session, and each may have made a passkey.
+    pub(crate) fn has_recovered(
+        &self,
+        session: SetupSession,
+        registration: RegistrationId,
+    ) -> bool {
+        self.recovered == Some((session, registration))
     }
 
     /// Whoever has the token, or brought it, makes no passkey any more.

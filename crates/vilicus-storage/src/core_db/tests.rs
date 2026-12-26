@@ -866,7 +866,7 @@ fn audit_loss(mark: u64) -> AuditLossRow {
         times: 3,
         first_seen_at: at(5),
         last_seen_at: at(6),
-        told_at: at(7),
+        told: moment(7),
         told_times: 2,
     }
 }

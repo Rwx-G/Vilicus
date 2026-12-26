@@ -222,6 +222,7 @@ const SCHEMA: &str = "
         first_seen_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL,
         told_at INTEGER NOT NULL,
+        told_uptime INTEGER NOT NULL CHECK (told_uptime >= 0),
         told_times INTEGER NOT NULL CHECK (told_times BETWEEN 0 AND times),
         CHECK (is_replaced = 1 OR entries_before IS NOT NULL)
     ) STRICT;
@@ -590,7 +591,7 @@ pub struct AuditLossRow {
     /// When the last one was.
     pub last_seen_at: UtcMillis,
     /// When the instance admin was last told of them.
-    pub told_at: UtcMillis,
+    pub told: Moment,
     /// How many of them there were then; 0 when that is still to come.
     pub told_times: u32,
 }
@@ -2446,7 +2447,7 @@ impl CoreTables<'_> {
         let column = |column| malformed("audit_loss", column);
         self.rows(
             "SELECT mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at,
-                    told_at, told_times
+                    told_at, told_uptime, told_times
              FROM audit_loss ORDER BY is_replaced",
             [],
             |row| {
@@ -2461,8 +2462,8 @@ impl CoreTables<'_> {
                     times: row.get(4)?,
                     first_seen_at: instant(row.get(5)?, column("first_seen_at"))?,
                     last_seen_at: instant(row.get(6)?, column("last_seen_at"))?,
-                    told_at: instant(row.get(7)?, column("told_at"))?,
-                    told_times: row.get(8)?,
+                    told: moment(row.get(7)?, row.get(8)?, column("told_at"))?,
+                    told_times: row.get(9)?,
                 })
             },
         )
@@ -2474,8 +2475,8 @@ impl CoreTables<'_> {
         self.change_one(
             "INSERT OR REPLACE INTO audit_loss
              (mark, is_replaced, entries_before, entries_now, times, first_seen_at, last_seen_at, told_at,
-              told_times)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+              told_uptime, told_times)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 signed(loss.mark, column("mark"))?,
                 loss.is_replaced,
@@ -2486,7 +2487,8 @@ impl CoreTables<'_> {
                 loss.times,
                 loss.first_seen_at.as_millis(),
                 loss.last_seen_at.as_millis(),
-                loss.told_at.as_millis(),
+                loss.told.wall.as_millis(),
+                signed(loss.told.uptime, column("told_uptime"))?,
                 loss.told_times,
             ],
         )

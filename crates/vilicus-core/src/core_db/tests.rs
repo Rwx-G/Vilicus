@@ -1269,6 +1269,37 @@ fn a_clock_that_was_wrong_does_not_silence_a_lost_end() {
     assert_eq!(times(), 3);
 }
 
+/// Story 11.9: whoever puts the clock back each hour, over restarts too, silences neither the reminder of a lost end
+/// nor the news of a further one.
+#[test]
+fn a_clock_that_is_put_back_each_hour_does_not_silence_a_lost_end() {
+    let mut core = Core::new("core-loss-put-back", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    let times = |core: &Core| {
+        let mut queued = core.queued();
+        queued.retain(|queued| queued.alert == end_lost(9, 4));
+        queued[0].times
+    };
+    for hour in 1..=23 {
+        core.pass(HOUR);
+        core.clocks.move_wall(-HOUR_MILLIS);
+        core.db.tick();
+        core = core.restart();
+        assert_eq!(times(&core), 1, "{hour}");
+    }
+    core.lose(5, 4);
+    assert_eq!(times(&core), 2, "a further one");
+    for told in [2, 3] {
+        assert_eq!(times(&core), told);
+        for _ in 0..24 {
+            core.pass(HOUR);
+            core.clocks.move_wall(-HOUR_MILLIS);
+            core.db.tick();
+        }
+    }
+    assert_eq!(times(&core), 4);
+}
+
 /// What is lost after it was shown waits in its place, as a loss of its own that is told at once. Where the Core does
 /// not know the two apart, as after a restart, nothing is acknowledged.
 #[test]

@@ -38,7 +38,7 @@ use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_rand
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
-    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
+    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying, Moment,
     PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
     WrapperCounterRow,
 };
@@ -52,7 +52,7 @@ use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
 use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
-    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
+    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength, has_lasted,
 };
 use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
@@ -616,7 +616,7 @@ impl Loss {
 
     /// What waits to be acknowledged once this one, seen at `now`, joins `kept`, those of its kind. `mark` names it. Of
     /// several the numbers of the largest are kept: a small one would hide it.
-    fn joins(self, kept: Option<AuditLossRow>, mark: u64, now: UtcMillis) -> AuditLossRow {
+    fn joins(self, kept: Option<AuditLossRow>, mark: u64, now: Moment) -> AuditLossRow {
         let largest = match kept.as_ref().map(Self::of) {
             Some(kept) if self.size() < kept.size() => kept,
             _ => self,
@@ -634,9 +634,9 @@ impl Loss {
             entries_before,
             entries_now,
             times: kept.map_or(0, |kept| kept.times).saturating_add(1),
-            first_seen_at: kept.map_or(now, |kept| kept.first_seen_at),
-            last_seen_at: now,
-            told_at: kept.map_or(now, |kept| kept.told_at),
+            first_seen_at: kept.map_or(now.wall, |kept| kept.first_seen_at),
+            last_seen_at: now.wall,
+            told: kept.map_or(now, |kept| kept.told),
             told_times: kept.map_or(0, |kept| kept.told_times),
         }
     }
@@ -654,26 +654,26 @@ fn waiting_with(
 
 /// Tells the instance admin of `loss` if they were not yet, if there was one more since for [`FURTHER_LOSS_TOLD`], or if
 /// they were [`LOSS_TOLD_AGAIN`] ago. It gives the row as it is then, and the alert.
-/// After a clock that was wrong the time from the last one says nothing, whichever way it was: it is told, and counts
-/// from now on.
+///
+/// Either clock says so ([`has_lasted`]). After a wall clock that was wrong the time from the last one says nothing,
+/// whichever way it was: it is told, and counts from now on.
 fn told_of_loss(
     tables: &CoreTables<'_>,
     loss: AuditLossRow,
-    now: UtcMillis,
+    now: Moment,
 ) -> Result<(AuditLossRow, Option<Alert>), vilicus_storage::Error> {
-    let since = Duration::from_millis(now.as_millis().abs_diff(loss.told_at.as_millis()));
     let is_due = match loss.told_times {
         0 => true,
-        told if told < loss.times => since >= FURTHER_LOSS_TOLD,
-        _ => since >= LOSS_TOLD_AGAIN,
+        told if told < loss.times => has_lasted(loss.told, now, FURTHER_LOSS_TOLD),
+        _ => has_lasted(loss.told, now, LOSS_TOLD_AGAIN),
     };
     if !is_due {
         return Ok((loss, None));
     }
     let alert = Loss::of(&loss).alert(loss.times);
-    queue::raise(tables, &alert, 1, now)?;
+    queue::raise(tables, &alert, 1, now.wall)?;
     let told = AuditLossRow {
-        told_at: now,
+        told: now,
         told_times: loss.times,
         ..loss
     };
@@ -684,7 +684,7 @@ fn told_of_loss(
 /// for the log of the operator once they are committed.
 fn remind_of_losses(
     tables: &CoreTables<'_>,
-    now: UtcMillis,
+    now: Moment,
 ) -> Result<Vec<Alert>, vilicus_storage::Error> {
     let mut alerts = Vec::new();
     for loss in tables.audit_losses()? {
@@ -834,7 +834,7 @@ impl Keeper {
         let (turn, reminders) = alerts.drain(|waiting, over| {
             store.transaction(|tables| {
                 queue::take(tables, waiting, over, now.wall)?;
-                let reminders = remind_of_losses(tables, now.wall)?;
+                let reminders = remind_of_losses(tables, time.moment(now))?;
                 let turn = time.turn(tables, now, must_save)?;
                 if turn.suspended {
                     // Before the commit, which may fail.
@@ -974,7 +974,7 @@ impl Keeper {
         &mut self,
         work: impl FnOnce(&CoreTables<'_>, &AuditEnd) -> Result<Vec<Loss>, vilicus_storage::Error>,
     ) -> Result<(), CoreDbError> {
-        let now = self.clocks.read().wall;
+        let now = self.time.moment(self.clocks.read());
         let last_end = &self.audit_end;
         let losses = self.store.transaction(|tables| {
             let mut losses = Vec::new();
@@ -1011,7 +1011,7 @@ impl Keeper {
     /// Whether losses that were not shown go on waiting: those since the ones that `marks` name, and those of a kind
     /// that they do not name. The former take the place of what was shown, and are told.
     fn acknowledge_losses(&mut self, marks: &[u64], owed: &OwedEntry) -> Result<bool, CoreDbError> {
-        let now = self.clocks.read().wall;
+        let now = self.time.moment(self.clocks.read());
         let shown = &self.shown_losses;
         let (acknowledged, is_lost_again) = self.store.transaction(|tables| {
             let waiting = tables.audit_losses()?;

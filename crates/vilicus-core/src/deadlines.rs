@@ -211,8 +211,9 @@ fn later(wall: UtcMillis, time: u64) -> UtcMillis {
 ///
 /// Whoever sets the wall clock back again and again stops that clock, and not the uptime. The uptime stands still while
 /// the Core does not run, and goes on where it was after that: a crash takes what was not saved, [`SAVE_INTERVAL`] at
-/// most. The distance of the wall clock counts in both directions, so one that is put right after it was far ahead
-/// does not begin the count again.
+/// most. Where a [`Moment`] has the uptime that was last saved, the time is over early by as much at most. The distance
+/// of the wall clock counts in both directions, so one that is put right after it was far ahead does not begin the
+/// count again.
 pub(crate) fn has_lasted(since: Moment, now: Moment, time: Duration) -> bool {
     let by_wall = now.wall.as_millis().abs_diff(since.wall.as_millis());
     let by_uptime = now.uptime.saturating_sub(since.uptime);
@@ -382,6 +383,14 @@ impl Timekeeper {
     fn uptime(&self, now: ClockReading) -> u64 {
         let since = now.monotonic.saturating_sub(self.resumed.monotonic);
         self.resumed_uptime.saturating_add(millis(since))
+    }
+
+    /// `now`, for a time that is counted from there ([`has_lasted`]).
+    pub(crate) fn moment(&self, now: ClockReading) -> Moment {
+        Moment {
+            wall: now.wall,
+            uptime: self.uptime(now),
+        }
     }
 
     fn save(&self, tables: &CoreTables<'_>, now: ClockReading) -> Result<()> {

@@ -5,9 +5,6 @@
 
 version=$(systemd-creds --version | sed -n '1s/^systemd \([0-9]*\).*/\1/p')
 echo "systemd of the guest: $(systemd-creds --version | head -n 1)"
-grep -qF "tried with systemd $version" "$files/packaging/README.md" ||
-  failed "systemd $version is none of the versions packaging/README.md names: read the three pieces below, then add it to \
-TRIED_SYSTEMD and to the README"
 
 sudo unshare --mount --propagation private bash -s "$version" <<'SCRIPT' || failed "the inside of systemd is not what D197 rests on"
 set -eu
@@ -60,8 +57,8 @@ piece "those 16 bytes are the hash of the machine id under the id the check uses
 machine 22222222222222222222222222222222
 rm $secret
 seal other second >other.cred
-hash=$(systemd-id128 machine-id --app-specific=d3acecba0dad4cdfb8c9381528936c58)
-{ python3 -c "import sys; sys.stdout.buffer.write(bytes.fromhex('$hash'))"; tail -c +17 kept; } >lent
+# With the head of the secret systemd just made, so that this does not hang on the id above.
+{ head -c 16 $secret; tail -c +17 kept; } >lent
 chmod 0400 lent
 before=$(sha256sum <$secret)
 named=no
@@ -71,3 +68,6 @@ piece "SYSTEMD_CREDENTIAL_SECRET has systemd-creds open with another file, and l
 [ -z "$broken" ]
 SCRIPT
 echo "ok: systemd $version is as D197 has it"
+grep -qF "tried with systemd $version" "$files/packaging/README.md" ||
+  failed "packaging/README.md does not name systemd $version, and all of the above holds for it: add it to TRIED_SYSTEMD and \
+to the README"

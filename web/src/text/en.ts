@@ -234,7 +234,7 @@ export const en = {
   "sink.learns":
     "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
   "sink.key":
-    "Only a backup of this Vilicus can read that copy. If you lose this server and every backup, it is worth nothing.",
+    "Only this Vilicus can read that copy, with its keys. Vilicus makes no backup yet: if you lose this server, the copy is worth nothing.",
   "sink.none": "There is none yet: a log that is written again by whoever controls this server would not be noticed.",
   "sink.now": "The sink there is now",
   "sink.since": "Set on {when:instant}.",

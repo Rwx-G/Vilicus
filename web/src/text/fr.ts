@@ -244,7 +244,7 @@ export const fr = {
   "sink.learns":
     "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
   "sink.key":
-    "Seule une sauvegarde de ce Vilicus peut lire cette copie. Si tu perds ce serveur et toutes les sauvegardes, elle ne vaut plus rien.",
+    "Seul ce Vilicus peut lire cette copie, avec ses clés. Vilicus ne fait pas encore de sauvegarde\u202f: si tu perds ce serveur, elle ne vaut plus rien.",
   "sink.none":
     "Il n’y en a pas encore\u202f: un journal réécrit par quelqu’un qui a la main sur ce serveur passerait inaperçu.",
   "sink.now": "Le puits actuel",

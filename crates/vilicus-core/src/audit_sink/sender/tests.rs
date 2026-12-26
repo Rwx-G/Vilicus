@@ -224,7 +224,11 @@ impl Core {
                 Alert::EveryAdult(AdultsAlert::AuditSinkUnreached { .. })
             )
         });
-        of_the_sink.map(|one| one.over_at.is_some()).collect()
+        let of_the_sink = of_the_sink.map(|one| {
+            assert_eq!(one.times, 1, "it was raised again");
+            one.over_at.is_some()
+        });
+        of_the_sink.collect()
     }
 
     /// As a crash of the process.

@@ -23,6 +23,15 @@ fn set_alert(port: u16) -> Alert {
     AdultsAlert::AuditSinkSet { host, port, at }.into()
 }
 
+/// What an entry says of the sink at [`HOST`].
+fn audited() -> Option<AuditDestination> {
+    Some(AuditDestination {
+        host: InstanceName::new(HOST).expect("a name"),
+        port: 443,
+        range: None,
+    })
+}
+
 impl Household {
     fn set(&self, by: &SessionSecret, url: &str) -> Result<StepUpPrompt, ApiError> {
         let by = self.core.admitted(by)?;
@@ -74,12 +83,7 @@ fn a_sink_is_set_with_a_step_up() {
     assert_eq!(entry.outcome, AuditOutcome::Done);
     assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
     // The path is told to nobody else.
-    let named = AuditDestination {
-        host: InstanceName::new(HOST).expect("a name"),
-        port: 443,
-        range: None,
-    };
-    assert_eq!(entry.destination, Some(named));
+    assert_eq!(entry.destination, audited());
 
     // Another one takes its place.
     let other = home.set(&home.admin, "https://sink.example.org:8443/");
@@ -140,6 +144,9 @@ fn a_sink_is_removed_with_a_step_up() {
     }
     .into();
     assert_eq!(home.alerts(), [set_alert(443), removed]);
+    let entries = home.entries_of("instance.remove_audit_sink");
+    let named: Vec<_> = entries.into_iter().map(|entry| entry.destination).collect();
+    assert_eq!(named, [audited()]);
     // What is gone already is not removed twice, and nobody is told that it was.
     assert_eq!(home.confirm(&twice), Err(ApiError::StepUpFailed));
     assert_eq!(home.alerts().len(), 2);

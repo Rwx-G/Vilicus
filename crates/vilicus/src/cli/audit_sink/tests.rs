@@ -46,6 +46,10 @@ struct Scripted {
     /// What the log has.
     places: Vec<AuditPosition>,
     finding: AuditFinding,
+    /// The log of which the audit writer says what places it has.
+    looked_at: Id,
+    /// How many answers of the audit writer are left out.
+    left_out: usize,
     /// Answers to other questions.
     is_confused: bool,
     /// How many records each request had.
@@ -85,6 +89,8 @@ impl Scripted {
             last_taken: notes.last().map(|note| note.record),
             places: (0..=last).map(|sequence| place(sequence, 7)).collect(),
             finding: AuditFinding::Whole { log: id(LOG), head },
+            looked_at: id(LOG),
+            left_out: 0,
             is_confused: false,
             batches: Vec::new(),
             told: Vec::new(),
@@ -164,8 +170,12 @@ impl Host for Scripted {
             AuditAdminRequest::Status => AuditAdminReply::CheckedTo(place(0, 0)),
             AuditAdminRequest::Check(_) => AuditAdminReply::Found(self.finding),
             AuditAdminRequest::Has(places) => AuditAdminReply::Has {
-                log: id(LOG),
-                has: places.iter().map(|one| self.places.contains(one)).collect(),
+                log: self.looked_at,
+                has: places
+                    .iter()
+                    .skip(self.left_out)
+                    .map(|one| self.places.contains(one))
+                    .collect(),
             },
         })
     }
@@ -342,10 +352,31 @@ fn what_is_no_file_is_refused() {
 /// Answers that do not fit the question are none.
 #[test]
 fn answers_to_another_question_are_refused() {
-    let mut host = Scripted::of(&[note(1, 3, 7), note(2, 4, 7)], 20);
-    host.is_confused = true;
-    let failure = compare_sink(&mut host).expect_err("confused");
-    assert!(matches!(failure, Failure::OtherAnswer(Server::Core)));
+    let host = || Scripted::of(&[note(1, 3, 7), note(2, 4, 7)], 20);
+    let refused = |mut host: Scripted| compare_sink(&mut host).expect_err("confused");
+    let of_core = Scripted {
+        is_confused: true,
+        ..host()
+    };
+    assert!(matches!(
+        refused(of_core),
+        Failure::OtherAnswer(Server::Core)
+    ));
+    // Another log than the one whose chain was checked, and one place that nothing is said of.
+    let of_another_log = Scripted {
+        looked_at: id(1),
+        ..host()
+    };
+    let too_short = Scripted {
+        left_out: 1,
+        ..host()
+    };
+    for host in [of_another_log, too_short] {
+        assert!(matches!(
+            refused(host),
+            Failure::OtherAnswer(Server::AuditWriter)
+        ));
+    }
 }
 
 /// Without a writer nobody is asked for a path, and the Core learns that nothing was checked.

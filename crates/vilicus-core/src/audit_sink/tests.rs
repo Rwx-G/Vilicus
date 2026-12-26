@@ -41,6 +41,7 @@ fn the_address_of_a_sink_has_one_text() {
         "https://sink.example.org:/",
         "https://sink.example.org:8443:1/",
         "https://sink.example.org/a?token=b",
+        "https://sink.example.org/a?b",
         "https://sink.example.org/a#b",
         "https://sink.example.org/a b",
         "https://sink.example.org/%0d",

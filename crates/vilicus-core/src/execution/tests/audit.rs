@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
@@ -49,6 +49,10 @@ kinds!(
     AuditCheck,
     AuditLossState,
     AuditLossAcknowledge,
+    SinkRecords,
+    SinkDiffers,
+    SinkHolds,
+    SinkAcknowledge,
     InstanceCreation,
     Unlock,
     Lock,
@@ -104,6 +108,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
             Some(AdminRequest::AuditLossState) => Kind::AuditLossState,
             Some(AdminRequest::AuditLossAcknowledge { .. }) => Kind::AuditLossAcknowledge,
+            Some(AdminRequest::OpenSinkRecords { .. }) => Kind::SinkRecords,
+            Some(AdminRequest::AuditSinkDiffers { .. }) => Kind::SinkDiffers,
+            Some(AdminRequest::AuditSinkHolds { .. }) => Kind::SinkHolds,
+            Some(AdminRequest::AuditSinkAcknowledge { .. }) => Kind::SinkAcknowledge,
             None => Kind::InstanceCreation,
         },
         Recorded::Authentication { how, .. } => match how {
@@ -252,6 +260,48 @@ impl Core {
                 let marks = losses.iter().map(|loss| loss.mark).collect();
                 let acknowledge = AdminRequest::AuditLossAcknowledge { marks };
                 self.wait(self.admin.answer(acknowledge)).expect("done");
+                "audit.acknowledge"
+            }
+            Kind::SinkRecords => {
+                let request = AdminRequest::OpenSinkRecords {
+                    goes_on: false,
+                    records: Vec::new(),
+                };
+                self.wait(self.admin.answer(request)).expect("answered");
+                "audit.open_sink_records"
+            }
+            Kind::SinkDiffers => {
+                let AuditReceipt { log, position } = end_of_a_log(4);
+                let sequence = position.sequence;
+                let told = AdminRequest::AuditSinkDiffers { log, sequence };
+                self.wait(self.admin.answer(told)).expect("kept");
+                "audit.compare_sink"
+            }
+            Kind::SinkHolds => {
+                let end = end_of_a_log(4);
+                let (first, last) = (1, 4);
+                let told = AdminRequest::AuditSinkHolds { end, first, last };
+                self.wait(self.admin.answer(told)).expect("kept");
+                "audit.compare_sink"
+            }
+            Kind::SinkAcknowledge => {
+                let AuditReceipt { log, position } = end_of_a_log(4);
+                let sequence = position.sequence;
+                self.wait(
+                    self.admin
+                        .answer(AdminRequest::AuditSinkDiffers { log, sequence }),
+                )
+                .expect("kept");
+                let state = self.wait(self.admin.answer(AdminRequest::AuditLossState));
+                let Ok(AdminReply::AuditLossState { not_as_sent, .. }) = state else {
+                    panic!("{state:?}")
+                };
+                let difference = not_as_sent.expect("one");
+                self.instance.writer.wait_for(2);
+                self.instance.writer.forget("audit.compare_sink");
+                self.instance.writer.forget("audit.loss");
+                let known = AdminRequest::AuditSinkAcknowledge { difference };
+                self.wait(self.admin.answer(known)).expect("done");
                 "audit.acknowledge"
             }
             Kind::InstanceCreation => {
@@ -439,6 +489,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AuditCheck
             | Kind::AuditLossState
             | Kind::AuditLossAcknowledge
+            | Kind::SinkRecords
+            | Kind::SinkDiffers
+            | Kind::SinkHolds
+            | Kind::SinkAcknowledge
             | Kind::InstanceCreation
             | Kind::Intrusion => Principal::Cli,
         };

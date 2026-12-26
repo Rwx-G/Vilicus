@@ -91,7 +91,7 @@ All are provisional until the owner has read them.
 ## Open points
 
 - **For the owner, with 11.1:** a broken chain alerts nobody but the operator who ran the check, and nothing runs it by itself (R79). An alert to the instance admin is small to add; who should get it, and whether a timer should run the check, is a choice of the product.
-- **11.1:** `CoreDb::audit_check` gives the last result and its time.
+- **11.1:** `CoreDb::audit_standing` gives the last result and its time, and beside it what a comparison with the remote audit sink found and nothing took back yet (Story 11.6).
 - **11.6, 12.5:** the request of `compare` answers "does the chain still have this hash at this number", which both need.
 - **6.3:** a run while the writer is away leaves one owed entry in `core.db`; the bound of the spool should count it.
 - **The Core could keep the place of its last acknowledged entry** beside the id of the log, and see a cut log or an older copy at its next entry. It keeps the id alone today, so R68 stands; it belongs to the append path (6.2, 6.3).

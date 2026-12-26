@@ -307,12 +307,8 @@ for (const browser of BROWSERS) {
 
       // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token, nor
       // that of the check before somebody uses their passkey.
-      const SHOWN = {
-        home: "instance.unavailable",
-        admin_recovery: "recovery.title",
-        check: "check.title",
-        not_found: "page.not_found",
-      };
+      // Those of the instance admin say what the home page does, until somebody is signed in.
+      const SHOWN = { admin_recovery: "recovery.title", check: "check.title", not_found: "page.not_found" };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
           const asked = [];
@@ -322,8 +318,8 @@ for (const browser of BROWSERS) {
           assert.equal(response.status(), isPage ? 200 : 404);
           assert.match(response.headers()["content-security-policy"], /require-trusted-types-for 'script'/);
           const shown = pageAt(path.split("?")[0]);
-          await title(SHOWN[shown]).waitFor();
-          assert.equal(asked.some((one) => one.startsWith("/api/")), shown === "home", String(asked));
+          await title(SHOWN[shown] ?? "instance.unavailable").waitFor();
+          assert.equal(asked.some((one) => one.startsWith("/api/")), !Object.hasOwn(SHOWN, shown), String(asked));
           assert.equal(await page.getByRole("img").or(page.locator("img")).evaluate((image) => image.naturalWidth > 0), true);
           assert.equal(await page.locator("body").evaluate((body) => getComputedStyle(body).marginTop), "0px");
           const isShown = (shell) => {

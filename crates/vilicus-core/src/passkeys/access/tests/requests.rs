@@ -870,6 +870,12 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             Method::Post if route.name == "removePrivateDestination" => {
                 Some(page.post(route.path, &sample::destination_to_remove()))
             }
+            Method::Post if route.name == "setAuditSink" => {
+                Some(page.post(route.path, &sample::sink_to_set()))
+            }
+            Method::Post if route.name == "removeAuditSink" => {
+                Some(page.post(route.path, &sample::sink_to_remove()))
+            }
             Method::Post if route.name == "testDestination" => {
                 Some(page.post(route.path, &sample::push_destination()))
             }

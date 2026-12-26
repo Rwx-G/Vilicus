@@ -21,7 +21,7 @@ use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     ApiError, Changed, CheckNumber, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
     LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId,
-    SessionState, SetupEnd, SetupMark, SetupState, StepUpResult,
+    SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -470,6 +470,7 @@ impl FakeCore {
                             destinations: Vec::new(),
                         })
                     }
+                    SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
                     SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
                     SessionRequest::Changes => GatewayReply::StreamOpened(OpenedStream {
                         stream: StreamId::from_bytes([1; STREAM_ID_LEN]),
@@ -481,7 +482,9 @@ impl FakeCore {
                     SessionRequest::ExternalContent(_)
                     | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::NameDestination(_)
-                    | SessionRequest::RemoveDestination(_) => {
+                    | SessionRequest::RemoveDestination(_)
+                    | SessionRequest::SetAuditSink(_)
+                    | SessionRequest::RemoveAuditSink(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }
                 },

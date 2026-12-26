@@ -22,14 +22,15 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, OpenStep, PasskeyStatus, PendingDelay, PendingSetup,
-    SetupPage, SetupStatus, Suspension, TokenStatus, WrongCodes,
+    AuditLoss, ClockState, Fingerprint, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
+    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
     AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome,
     AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
+use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record};
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
@@ -40,7 +41,8 @@ use vilicus_proto::client::{
     PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ROUTES, ReachedName,
     ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId, SessionProof,
     SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep, ShownSecret,
-    StepUp, StepUpPrompt, StepUpResult, TypedReference, from_json, read_signed, to_json,
+    SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult,
+    TypedReference, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -244,8 +246,14 @@ pub const TARGETS: &[Target] = &[
             "profile::decode_with_max_items",
             "profile::scan_heads",
             "profile::require_round_trip",
+            "audit_sink::from_bytes",
+            "audit_sink::is_sink_record",
         ],
-        check: profile_bytes,
+        check: |data| {
+            profile_bytes(data);
+            sink_note(data);
+            sink_record(data);
+        },
     },
     Target {
         name: "hello",
@@ -887,6 +895,21 @@ fn profile_bytes(data: &[u8]) {
     }
 }
 
+/// What a record for the remote audit sink says, once it is opened: it is no CBOR, and has one encoding.
+fn sink_note(data: &[u8]) {
+    if let Some(note) = SinkNote::from_bytes(data) {
+        assert_eq!(note.to_bytes().as_slice(), data);
+    }
+}
+
+/// What the comparison takes for a record has one encoding too.
+fn sink_record(data: &[u8]) {
+    if is_sink_record(data) {
+        let record: SinkRecord = wire::decode(data).expect("a record");
+        assert_eq!(wire::encode(&record).as_deref(), Ok(data));
+    }
+}
+
 fn count_items(value: &Cbor) -> usize {
     let mut pending = vec![value];
     let mut items = 0;
@@ -1037,6 +1060,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(LogoutScope::ThisSession)),
             to_json(&call_of(sample::destination_to_name())),
             to_json(&call_of(sample::destination_to_remove())),
+            to_json(&call_of(sample::sink_to_set())),
+            to_json(&call_of(sample::sink_to_remove())),
             to_json(&call_of(sample::session_proof())),
             to_json(&call_of(sample::retyped_groups())),
             to_json(&call_of(sample::push_destination())),
@@ -1085,6 +1110,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<LogoutScope>>(data);
     json_as::<Call<DestinationToName>>(data);
     json_as::<Call<DestinationToRemove>>(data);
+    json_as::<Call<SinkToSet>>(data);
+    json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
@@ -1290,6 +1317,8 @@ closed_types!(
     Suspension,
     PendingDelay,
     AuditLoss,
+    SinkDifference,
+    OpenedSinkRecord,
     SetupStatus,
     PendingSetup,
     TokenStatus,
@@ -1324,6 +1353,9 @@ closed_types!(
     AuditCheckStep,
     AuditFinding,
     AuditFlaw,
+    SinkBackup,
+    SinkNote,
+    SinkRecord,
     GatewayRequest,
     SessionRequest,
     SignedRequest,
@@ -1390,6 +1422,10 @@ closed_types!(
     DestinationToRemove,
     NamedDestination,
     NamedDestinations,
+    SinkToSet,
+    SinkToRemove,
+    SinkInForce,
+    SinkStatus,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1501,11 +1537,11 @@ mod tests {
     /// A target whose seeds are all refused fuzzes the first check alone.
     #[test]
     fn the_seeds_of_the_json_are_read_as_each_of_its_types() {
-        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> usize {
+        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> Vec<bool> {
             seeds
                 .iter()
-                .filter(|seed| from_json::<T>(seed).is_ok())
-                .count()
+                .map(|seed| from_json::<T>(seed).is_ok())
+                .collect()
         }
         let seeds = json_inputs();
         let read = [
@@ -1523,12 +1559,17 @@ mod tests {
             read::<Call<SessionProof>>(&seeds),
             read::<Call<DestinationToName>>(&seeds),
             read::<Call<DestinationToRemove>>(&seeds),
+            read::<Call<SinkToSet>>(&seeds),
+            read::<Call<SinkToRemove>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),
         ];
-        assert!(read.iter().all(|count| *count > 0), "{read:?}");
-        assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");
+        assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
+        for (at, seed) in seeds.iter().enumerate() {
+            let seed = String::from_utf8_lossy(seed);
+            assert!(read.iter().any(|read| read[at]), "no type reads {seed}");
+        }
         let samples = sample::accepted();
         assert!(samples.iter().any(|sample| sample.nested.is_some()));
         assert!(samples.iter().any(|sample| sample.nested.is_none()));

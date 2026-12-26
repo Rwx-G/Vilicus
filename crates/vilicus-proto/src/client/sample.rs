@@ -8,7 +8,7 @@ use crate::client::{
     Call, CertificateFinding, ChosenName, DestinationToName, DestinationToRemove, DeviceProof,
     Login, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
     PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
-    ShownSecret, StepUp, TypedReference,
+    ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedReference,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -298,6 +298,21 @@ pub fn destination_to_remove() -> DestinationToRemove {
     DestinationToRemove {
         host: "push.home.arpa".to_owned(),
         port: 8443,
+    }
+}
+
+/// A remote audit sink, by its form alone.
+pub fn sink_to_set() -> SinkToSet {
+    SinkToSet {
+        url: "https://sink.example.org/vilicus".to_owned(),
+    }
+}
+
+/// The same, to be removed.
+pub fn sink_to_remove() -> SinkToRemove {
+    SinkToRemove {
+        host: "sink.example.org".to_owned(),
+        port: 443,
     }
 }
 

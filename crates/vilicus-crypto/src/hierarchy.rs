@@ -18,6 +18,7 @@ use vilicus_types::{Id, ModuleName, Partition};
 
 use crate::audit_chain::AuditChainKey;
 use crate::audit_parameters::AuditParametersKey;
+use crate::audit_sink::AuditSinkKey;
 use crate::audit_spool::AuditSpoolKey;
 use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
@@ -80,6 +81,8 @@ pub enum Role {
     AuditParametersKey,
     /// The key that seals the entries of the Core's audit spool, derived from the instance key.
     AuditSpoolKey,
+    /// The key that seals the records for the remote audit sink, derived from the instance key (D192).
+    AuditSinkKey,
     /// The private key of the temporary certificate, drawn at random (D138, D177).
     SetupCertificateKey,
     /// The key of the challenges of logins, drawn at random (D183).
@@ -131,6 +134,7 @@ impl Role {
             | (Self::CoreRowsKey, Self::CoreRowsKey)
             | (Self::AuditParametersKey, Self::AuditParametersKey)
             | (Self::AuditSpoolKey, Self::AuditSpoolKey)
+            | (Self::AuditSinkKey, Self::AuditSinkKey)
             | (Self::SetupCertificateKey, Self::SetupCertificateKey)
             | (Self::LoginChallengeKey, Self::LoginChallengeKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
@@ -206,6 +210,13 @@ pub(crate) const AUDIT_SPOOL_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/core/audit-spool"),
     parent: Role::InstanceKey,
     child: Role::AuditSpoolKey,
+};
+
+/// The key that seals the records for the remote audit sink, from the instance key (D192).
+pub(crate) const AUDIT_SINK_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/core/audit-sink"),
+    parent: Role::InstanceKey,
+    child: Role::AuditSinkKey,
 };
 
 /// The key of `audit.db`, from the audit key (D114).
@@ -331,12 +342,13 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 20] = [
+pub(crate) const DERIVATIONS: [Derivation; 21] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     CORE_ROWS_KEY,
     AUDIT_PARAMETERS_KEY,
     AUDIT_SPOOL_KEY,
+    AUDIT_SINK_KEY,
     AUDIT_DATABASE_KEY,
     AUDIT_CHAIN_KEY,
     PERSONAL_FILE_KEY,
@@ -570,6 +582,13 @@ impl InstanceKey {
     /// The key that seals the entries of the Core's audit spool, `vilicus/v1/core/audit-spool`.
     pub fn audit_spool_key(&self) -> Result<AuditSpoolKey, CryptoError> {
         derive_child!(self, Self, AUDIT_SPOOL_KEY, &[]).map(AuditSpoolKey::from_key)
+    }
+
+    /// The key that seals the records for the remote audit sink, `vilicus/v1/core/audit-sink` (D192). It outlives the
+    /// wipe of SIGTERM ([`AuditSinkKey`]).
+    pub fn audit_sink_key(&self) -> Result<AuditSinkKey, CryptoError> {
+        let key = derive_child!(self, Self, AUDIT_SINK_KEY, &[])?;
+        Ok(AuditSinkKey::from_key(key.keep_through_stop()?))
     }
 
     #[cfg(any(test, feature = "testing"))]

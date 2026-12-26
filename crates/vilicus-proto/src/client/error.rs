@@ -234,6 +234,10 @@ client_errors! {
         DestinationsFull: "private_destination.too_many", NotRetryable;
         /// There is no such private destination.
         DestinationUnknown: "private_destination.unknown", NotRetryable;
+        /// The address of a remote audit sink is not one the server takes.
+        SinkUrlRefused: "audit_sink.url", NotRetryable;
+        /// There is no such remote audit sink.
+        SinkUnknown: "audit_sink.unknown", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

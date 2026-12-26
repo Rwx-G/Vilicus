@@ -2,6 +2,7 @@
 """The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5).
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
+  front CHAIN KEY PORT TO    a web server on PORT with that certificate, which passes what it gets on to TO of its own host
   group                      reads what a terminal showed, and prints the group of the code that was asked for last
   DIRECTORY BASE AUTHORITY STEP...
                              one step of the browser that keeps what it has in DIRECTORY, at the origin BASE, whose
@@ -69,6 +70,33 @@ def network(zone: str, chain: str, key: str) -> None:
     server.socket = context.wrap_socket(server.socket, server_side=True)
     print("listening 443", flush=True)
     server.serve_forever()
+
+
+def carry(source: socket.socket, sink: socket.socket) -> None:
+    """Passes on what comes, until it ends or whoever it is for is gone."""
+    try:
+        while part := source.recv(1 << 16):
+            sink.sendall(part)
+        sink.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+def front(chain: str, key: str, port: str, to: str) -> None:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(chain, key)
+    listener = context.wrap_socket(socket.create_server(("0.0.0.0", int(port))), server_side=True)
+    print(f"listening {port}", flush=True)
+    while True:
+        try:
+            client, _ = listener.accept()
+        except OSError:
+            continue  # It spoke no TLS.
+        with client, socket.create_connection(("127.0.0.1", int(to)), PATIENCE) as behind:
+            asking = threading.Thread(target=carry, args=(client, behind), daemon=True)
+            asking.start()
+            carry(behind, client)
 
 
 def group_asked_for(shown: str) -> str:
@@ -267,6 +295,8 @@ def main() -> None:
     match sys.argv[1:]:
         case ["network", zone, chain, key]:
             network(zone, chain, key)
+        case ["front", chain, key, port, to]:
+            front(chain, key, port, to)
         case ["group"]:
             print(group_asked_for(sys.stdin.read()))
         case [directory, base, authority, "number"]:

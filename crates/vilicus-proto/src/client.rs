@@ -738,6 +738,48 @@ client_type! {
 }
 
 client_type! {
+    /// A remote audit sink that is to be set, in the place of the one there is.
+    SinkToSet {
+        /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.
+        url: String,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is to be removed.
+    SinkToRemove {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there.
+    SinkInForce {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// When it was set.
+        set_at: UtcMillis,
+        /// When it last took a record; absent when it took none yet.
+        taken_at: Option<UtcMillis>,
+        /// Since when it takes none, while it does not.
+        failing_since: Option<UtcMillis>,
+    }
+}
+
+client_type! {
+    /// Whether the instance has a remote audit sink.
+    SinkStatus {
+        /// The one it has.
+        sink: Option<SinkInForce>,
+    }
+}
+
+client_type! {
     /// Where the links of external content lead. Nothing in the frame of the content can be followed (D139).
     ExternalLinks {
         /// The links that go somewhere, in the order of the content.

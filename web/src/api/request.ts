@@ -13,6 +13,7 @@ import type {
   NewPasskey,
   NamedDestinations,
   RecoveryStep,
+  SinkStatus,
   SessionId,
   SessionState,
   SetupEnd,
@@ -472,6 +473,17 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
     typeof one["range"] === "string" &&
     typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+
+export function isSinkStatus(value: unknown): value is SinkStatus {
+  const isInForce = (sink: unknown): boolean =>
+    hasFields(sink) &&
+    typeof sink["host"] === "string" &&
+    typeof sink["port"] === "number" &&
+    typeof sink["set_at"] === "string" &&
+    ["undefined", "string"].includes(typeof sink["taken_at"]) &&
+    ["undefined", "string"].includes(typeof sink["failing_since"]);
+  return hasFields(value) && (value["sink"] === undefined || isInForce(value["sink"]));
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

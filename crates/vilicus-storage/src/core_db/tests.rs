@@ -610,12 +610,14 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_end(subject(1), &head(1, 1))?;
         tables.set_audit_spool(SPOOL)?;
         tables.set_audit_check(&audit_check(1))?;
+        tables.set_audit_difference(&audit_difference(1))?;
         tables.set_audit_loss(&audit_loss(1))?;
         tables.set_instance_name(&instance_name("one.example.org"))?;
         assert!(tables.insert_passkey(&passkey(1))?);
         assert!(tables.insert_device(&device(1))?);
         tables.set_push_destination(&push_destination(1))?;
         tables.set_private_destination(&private_destination("10.0.0.0/24"))?;
+        tables.set_audit_sink(&audit_sink("one.example.org"))?;
         Ok(id)
     });
     store.close().expect("closed");
@@ -640,6 +642,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_end(subject(1), &head(2, 2))?;
         tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         tables.set_audit_check(&audit_check(2))?;
+        tables.set_audit_difference(&audit_difference(2))?;
         tables.set_audit_loss(&audit_loss(2))?;
         tables.set_instance_name(&instance_name("two.example.org"))?;
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
@@ -650,6 +653,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_device(&device(2))?);
         tables.set_push_destination(&push_destination(2))?;
         tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
+        tables.set_audit_sink(&audit_sink("two.example.org"))?;
         assert!(tables.acknowledge(kept, at(9), Acknowledger::InstanceAdmin)?);
         Ok(())
     });
@@ -807,6 +811,33 @@ fn the_last_check_of_the_audit_chain_is_kept() {
         store = open_core(&dir, &KEY, seal()).expect("opened");
         let kept = within(&mut store, |tables| tables.audit_check());
         assert_eq!(kept, Some(check));
+    }
+}
+
+/// Story 11.6: a difference with the audit sink stays beside the last check, until it is taken back.
+#[test]
+fn a_difference_with_the_audit_sink_is_kept_beside_the_check() {
+    let (dir, mut store) = created("core-audit-difference");
+    assert_eq!(within(&mut store, |tables| tables.audit_difference()), None);
+    for sequence in [6, 0] {
+        within(&mut store, |tables| {
+            tables.set_audit_difference(&audit_difference(sequence))?;
+            tables.set_audit_check(&audit_check(5))
+        });
+        store.close().expect("closed");
+        store = open_core(&dir, &KEY, seal()).expect("opened");
+        let kept = within(&mut store, |tables| tables.audit_difference());
+        assert_eq!(kept, Some(audit_difference(sequence)));
+    }
+    within(&mut store, |tables| tables.remove_audit_difference());
+    assert_eq!(within(&mut store, |tables| tables.audit_difference()), None);
+}
+
+fn audit_difference(sequence: u64) -> AuditDifferenceRow {
+    AuditDifferenceRow {
+        found_at: at(9),
+        log: subject(3),
+        sequence,
     }
 }
 
@@ -1191,6 +1222,51 @@ fn a_private_destination_has_one_range() {
         assert!(tables.remove_private_destination("push.home.arpa", 8443)?);
         assert!(!tables.remove_private_destination("push.home.arpa", 8443)?);
         assert_eq!(tables.private_destinations()?, [other_port]);
+        Ok(())
+    });
+}
+
+fn audit_sink(host: &str) -> AuditSinkRow {
+    AuditSinkRow {
+        host: host.to_owned(),
+        port: 443,
+        path: "/a-secret-path".to_owned(),
+        set_at: at(1),
+        taken: None,
+        failing_since: None,
+        is_told: false,
+    }
+}
+
+/// Story 11.6: there is one sink, with what is known of it.
+#[test]
+fn there_is_one_audit_sink() {
+    let (dir, mut store) = created("core-sink");
+    let works = AuditSinkRow {
+        taken: Some((subject(1), at(2))),
+        ..audit_sink("two.example.org")
+    };
+    let fails = AuditSinkRow {
+        failing_since: Some(at(3)),
+        is_told: true,
+        ..works.clone()
+    };
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_sink()?, None);
+        for one in [audit_sink("one.example.org"), works, fails.clone()] {
+            tables.set_audit_sink(&one)?;
+            assert_eq!(tables.audit_sink()?, Some(one));
+        }
+        Ok(())
+    });
+    assert!(!format!("{fails:?}").contains("a-secret-path"));
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.audit_sink()?, Some(fails));
+        assert!(tables.remove_audit_sink()?);
+        assert!(!tables.remove_audit_sink()?);
+        assert_eq!(tables.audit_sink()?, None);
         Ok(())
     });
 }

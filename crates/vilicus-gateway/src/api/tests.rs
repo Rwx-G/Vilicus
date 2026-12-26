@@ -14,8 +14,8 @@ use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
     Asked, BY_ITSELF, Changed, CheckNumber, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
     LoginChallenge, LogoutScope, Made, Method as RouteMethod, NamedDestinations, NewPasskey,
-    RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, StepUpPrompt,
-    StepUpResult,
+    RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -663,7 +663,8 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::PrivateDestinations(NamedDestinations {
             destinations: Vec::new(),
         }),
-        // Of two routes, which ask for the confirmation of what they were given.
+        GatewayReply::AuditSink(SinkStatus { sink: None }),
+        // Of several routes, which ask for the confirmation of what they were given.
         GatewayReply::ToConfirm(StepUpPrompt {
             request_id: ByteString(Vec::new()),
             request: ByteString(Vec::new()),

@@ -3,15 +3,16 @@
 
 use core::fmt;
 
-use vilicus_types::{DeadlineKind, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
+use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
 
-use crate::audit::AuditFinding;
+use crate::audit::{AuditFinding, AuditReceipt, sequence};
+use crate::audit_sink::{SinkNote, batch};
 use crate::client::{RetypedGroups, ShownSecret};
 use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
 use crate::value::Cbor;
-use crate::wire::{self, DecodeError, Fields, Wire};
+use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
 /// A command of the CLI, or one step of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,12 +68,48 @@ pub enum AdminRequest {
         /// The [`AuditLoss::mark`] of each. What the log lost since is not acknowledged by it.
         marks: Vec<u64>,
     },
+    /// Open these records from the copy of the remote audit sink, at most
+    /// [`SINK_BATCH_MAX`](crate::audit_sink::SINK_BATCH_MAX): the Core alone has the key.
+    OpenSinkRecords {
+        /// Whether this goes on with a comparison whose first request has its entry in the audit log. Without it a long
+        /// file would fill the log, where nobody can remove anything.
+        goes_on: bool,
+        /// Each as it was sent, or anything else.
+        records: Vec<ByteString>,
+    },
+    /// The comparison with the remote audit sink found that the log is not what the sink was sent, though its chain
+    /// holds.
+    AuditSinkDiffers {
+        /// The log that the first record without its place names.
+        log: Id,
+        /// The entry it names.
+        sequence: u64,
+    },
+    /// The comparison with the remote audit sink found every place in the log, and nothing in the file that needs an
+    /// explanation.
+    AuditSinkHolds {
+        /// The log, whose chain is whole, and its last entry.
+        end: AuditReceipt,
+        /// The earliest entry that a record of the file names.
+        first: u64,
+        /// The latest.
+        last: u64,
+    },
+    /// The instance admin knows of this difference with the remote audit sink.
+    AuditSinkAcknowledge {
+        /// As they were shown it. One that was found since is not acknowledged by it.
+        difference: SinkDifference,
+    },
 }
 
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::FinishSignedIn | Self::ClockState | Self::AuditLossState => false,
+            Self::Status
+            | Self::FinishSignedIn
+            | Self::ClockState
+            | Self::AuditLossState
+            | Self::OpenSinkRecords { .. } => false,
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
@@ -82,7 +119,10 @@ impl RequestBody for AdminRequest {
             | Self::Recover
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
-            | Self::AuditLossAcknowledge { .. } => true,
+            | Self::AuditLossAcknowledge { .. }
+            | Self::AuditSinkDiffers { .. }
+            | Self::AuditSinkHolds { .. }
+            | Self::AuditSinkAcknowledge { .. } => true,
         }
     }
 
@@ -126,6 +166,28 @@ impl Wire for AdminRequest {
                 "audit_loss_acknowledge",
                 wire::record([("marks", marks.to_cbor())]),
             ),
+            Self::OpenSinkRecords { goes_on, records } => wire::tagged(
+                "open_sink_records",
+                wire::record([
+                    ("goes_on", goes_on.to_cbor()),
+                    ("records", records.to_cbor()),
+                ]),
+            ),
+            Self::AuditSinkDiffers { log, sequence } => wire::tagged(
+                "audit_sink_differs",
+                wire::record([("log", log.to_cbor()), ("sequence", sequence.to_cbor())]),
+            ),
+            Self::AuditSinkHolds { end, first, last } => wire::tagged(
+                "audit_sink_holds",
+                wire::record([
+                    ("end", end.to_cbor()),
+                    ("first", first.to_cbor()),
+                    ("last", last.to_cbor()),
+                ]),
+            ),
+            Self::AuditSinkAcknowledge { difference } => {
+                wire::tagged("audit_sink_acknowledge", difference.to_cbor())
+            }
         }
     }
 
@@ -171,6 +233,32 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::AuditLossAcknowledge { marks })
             }
+            "open_sink_records" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let goes_on = fields.required("goes_on")?;
+                let records = batch(fields.required("records")?, TYPE)?;
+                fields.finish()?;
+                Ok(Self::OpenSinkRecords { goes_on, records })
+            }
+            "audit_sink_differs" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let log = fields.required("log")?;
+                let sequence = sequence(&mut fields, TYPE)?;
+                fields.finish()?;
+                Ok(Self::AuditSinkDiffers { log, sequence })
+            }
+            "audit_sink_holds" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::AuditSinkHolds {
+                    end: fields.required("end")?,
+                    first: fields.required("first")?,
+                    last: fields.required("last")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
+            "audit_sink_acknowledge" => SinkDifference::from_cbor(read.payload(TYPE)?)
+                .map(|difference| Self::AuditSinkAcknowledge { difference }),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -214,12 +302,91 @@ pub enum AdminReply {
     AuditLossState {
         /// One at most for each kind; none when no loss waits to be acknowledged.
         losses: Vec<AuditLoss>,
+        /// The log is not what the remote audit sink was sent.
+        not_as_sent: Option<SinkDifference>,
     },
     /// To [`AdminRequest::AuditLossAcknowledge`]: it is done.
     AuditLossAcknowledged {
         /// A loss that was not shown waits for an acknowledgement of its own.
         is_lost_again: bool,
     },
+    /// To [`AdminRequest::AuditSinkHolds`]: it is kept.
+    AuditSinkHeld {
+        /// A difference that was found before, and that this file says nothing of.
+        waits: Option<SinkDifference>,
+    },
+    /// To [`AdminRequest::AuditSinkAcknowledge`]: it is done.
+    AuditSinkAcknowledged,
+    /// To [`AdminRequest::OpenSinkRecords`].
+    SinkRecordsOpened {
+        /// What the records say that this instance made, each with the number it had in the request, from 0.
+        opened: Vec<OpenedSinkRecord>,
+        /// The last record that the sink said it took.
+        last_taken: Option<Id>,
+        /// The wall clock of the Core.
+        now: UtcMillis,
+    },
+}
+
+/// A place that the remote audit sink was sent and that the audit log had not when it was compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkDifference {
+    /// The log that the record names.
+    pub log: Id,
+    /// The number of the entry it names.
+    pub sequence: u64,
+    /// When the Core was told.
+    pub found_at: UtcMillis,
+}
+
+impl Wire for SinkDifference {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("log", self.log.to_cbor()),
+            ("sequence", self.sequence.to_cbor()),
+            ("found_at", self.found_at.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "SinkDifference";
+        let mut fields = Fields::open(value, TYPE)?;
+        let difference = Self {
+            log: fields.required("log")?,
+            sequence: sequence(&mut fields, TYPE)?,
+            found_at: fields.required("found_at")?,
+        };
+        fields.finish()?;
+        Ok(difference)
+    }
+}
+
+/// A record that opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedSinkRecord {
+    /// Its number in the request, from 0.
+    pub number: u16,
+    /// What it says.
+    pub note: SinkNote,
+}
+
+impl Wire for OpenedSinkRecord {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("number", self.number.to_cbor()),
+            ("note", self.note.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "OpenedSinkRecord")?;
+        let one = Self {
+            number: fields.required("number")?,
+            note: fields.required("note")?,
+        };
+        fields.finish()?;
+        Ok(one)
+    }
 }
 
 impl Wire for AdminReply {
@@ -241,14 +408,38 @@ impl Wire for AdminReply {
                 wire::tagged("clock_acknowledged", wire::record(delays))
             }
             Self::AuditCheckKept => Cbor::from("audit_check_kept"),
-            Self::AuditLossState { losses } => wire::tagged(
-                "audit_loss_state",
-                wire::record([("losses", losses.to_cbor())]),
-            ),
+            Self::AuditLossState {
+                losses,
+                not_as_sent,
+            } => {
+                let not_as_sent = not_as_sent.map(|one| ("not_as_sent", one.to_cbor()));
+                let losses = [("losses", losses.to_cbor())];
+                wire::tagged(
+                    "audit_loss_state",
+                    wire::record(losses.into_iter().chain(not_as_sent)),
+                )
+            }
+            Self::AuditSinkHeld { waits } => {
+                let waits = waits.map(|one| ("waits", one.to_cbor()));
+                wire::tagged("audit_sink_held", wire::record(waits))
+            }
+            Self::AuditSinkAcknowledged => Cbor::from("audit_sink_acknowledged"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
             ),
+            Self::SinkRecordsOpened {
+                opened,
+                last_taken,
+                now,
+            } => {
+                let last_taken = last_taken.map(|last| ("last_taken", last.to_cbor()));
+                let opened = [("opened", opened.to_cbor()), ("now", now.to_cbor())];
+                wire::tagged(
+                    "sink_records_opened",
+                    wire::record(opened.into_iter().chain(last_taken)),
+                )
+            }
         }
     }
 
@@ -274,15 +465,37 @@ impl Wire for AdminReply {
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let losses = fields.required("losses")?;
+                let reply = Self::AuditLossState {
+                    losses: fields.required("losses")?,
+                    not_as_sent: fields.optional("not_as_sent")?,
+                };
                 fields.finish()?;
-                Ok(Self::AuditLossState { losses })
+                Ok(reply)
+            }
+            "audit_sink_held" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let waits = fields.optional("waits")?;
+                fields.finish()?;
+                Ok(Self::AuditSinkHeld { waits })
+            }
+            "audit_sink_acknowledged" => {
+                read.no_payload(TYPE).map(|()| Self::AuditSinkAcknowledged)
             }
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let is_lost_again = fields.required("is_lost_again")?;
                 fields.finish()?;
                 Ok(Self::AuditLossAcknowledged { is_lost_again })
+            }
+            "sink_records_opened" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let reply = Self::SinkRecordsOpened {
+                    opened: fields.required("opened")?,
+                    last_taken: fields.optional("last_taken")?,
+                    now: fields.required("now")?,
+                };
+                fields.finish()?;
+                Ok(reply)
             }
             "clock_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -902,8 +1115,18 @@ impl Wire for AuditLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::{AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditHash, AuditPosition};
+    use crate::audit_sink::SINK_BATCH_MAX;
     use crate::client::sample;
     use crate::wire::{decode, encode};
+
+    fn difference() -> SinkDifference {
+        SinkDifference {
+            log: Id::new_v7(UtcMillis::UNIX_EPOCH, [6; 10]).expect("an id"),
+            sequence: 7,
+            found_at: UtcMillis::UNIX_EPOCH,
+        }
+    }
 
     fn delays() -> Vec<PendingDelay> {
         let ends_at = UtcMillis::from_millis(1_700_000_000_000).expect("in range");
@@ -955,6 +1178,40 @@ mod tests {
                 AdminRequest::AuditLossAcknowledge { marks: vec![6, 7] },
                 true,
             ),
+            (
+                AdminRequest::OpenSinkRecords {
+                    goes_on: true,
+                    records: vec![ByteString(vec![1; 500]); SINK_BATCH_MAX],
+                },
+                false,
+            ),
+            (
+                AdminRequest::AuditSinkDiffers {
+                    log: difference().log,
+                    sequence: 7,
+                },
+                true,
+            ),
+            (
+                AdminRequest::AuditSinkHolds {
+                    end: AuditReceipt {
+                        log: difference().log,
+                        position: AuditPosition {
+                            sequence: 9,
+                            hash: AuditHash([1; AUDIT_HASH_LEN]),
+                        },
+                    },
+                    first: 3,
+                    last: 8,
+                },
+                true,
+            ),
+            (
+                AdminRequest::AuditSinkAcknowledge {
+                    difference: difference(),
+                },
+                true,
+            ),
         ]
         .into_iter()
         .chain(checked)
@@ -978,7 +1235,36 @@ mod tests {
     }
 
     #[test]
+    fn a_request_has_no_more_records_than_it_may() {
+        let request = AdminRequest::OpenSinkRecords {
+            goes_on: false,
+            records: vec![ByteString(Vec::new()); SINK_BATCH_MAX + 1],
+        };
+        assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
+        let sequence = AUDIT_SEQUENCE_MAX + 1;
+        let difference = SinkDifference {
+            sequence,
+            ..difference()
+        };
+        for request in [
+            AdminRequest::AuditSinkDiffers {
+                log: difference.log,
+                sequence,
+            },
+            AdminRequest::AuditSinkAcknowledge { difference },
+        ] {
+            assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
+        }
+    }
+
+    #[test]
     fn every_reply_round_trips() {
+        let note = SinkNote {
+            record: Id::new_v7(UtcMillis::UNIX_EPOCH, [4; 10]).expect("an id"),
+            taken: None,
+            at: UtcMillis::UNIX_EPOCH,
+            end: None,
+        };
         let suspensions = SuspensionCause::ALL.iter().map(|cause| Suspension {
             id: 3,
             cause: *cause,
@@ -1005,7 +1291,15 @@ mod tests {
         };
         let kept = [
             AdminReply::AuditCheckKept,
-            AdminReply::AuditLossState { losses: Vec::new() },
+            AdminReply::AuditLossState {
+                losses: Vec::new(),
+                not_as_sent: None,
+            },
+            AdminReply::AuditSinkHeld { waits: None },
+            AdminReply::AuditSinkHeld {
+                waits: Some(difference()),
+            },
+            AdminReply::AuditSinkAcknowledged,
             AdminReply::AuditLossState {
                 losses: vec![
                     loss,
@@ -1015,12 +1309,23 @@ mod tests {
                         ..loss
                     },
                 ],
+                not_as_sent: Some(difference()),
             },
             AdminReply::AuditLossAcknowledged {
                 is_lost_again: false,
             },
             AdminReply::AuditLossAcknowledged {
                 is_lost_again: true,
+            },
+            AdminReply::SinkRecordsOpened {
+                opened: Vec::new(),
+                last_taken: None,
+                now: UtcMillis::UNIX_EPOCH,
+            },
+            AdminReply::SinkRecordsOpened {
+                opened: vec![OpenedSinkRecord { number: 3, note }],
+                last_taken: Some(note.record),
+                now: UtcMillis::UNIX_EPOCH,
             },
         ];
         let page = SetupPage {

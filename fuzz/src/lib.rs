@@ -242,8 +242,12 @@ pub const TARGETS: &[Target] = &[
             "profile::decode_with_max_items",
             "profile::scan_heads",
             "profile::require_round_trip",
+            "audit_sink::from_bytes",
         ],
-        check: profile_bytes,
+        check: |data| {
+            profile_bytes(data);
+            sink_note(data);
+        },
     },
     Target {
         name: "hello",
@@ -885,6 +889,13 @@ fn profile_bytes(data: &[u8]) {
     }
 }
 
+/// What a record for the remote audit sink says, once it is opened: it is no CBOR, and has one encoding.
+fn sink_note(data: &[u8]) {
+    if let Some(note) = SinkNote::from_bytes(data) {
+        assert_eq!(note.to_bytes().as_slice(), data);
+    }
+}
+
 fn count_items(value: &Cbor) -> usize {
     let mut pending = vec![value];
     let mut items = 0;
@@ -1479,11 +1490,11 @@ mod tests {
     /// A target whose seeds are all refused fuzzes the first check alone.
     #[test]
     fn the_seeds_of_the_json_are_read_as_each_of_its_types() {
-        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> usize {
+        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> Vec<bool> {
             seeds
                 .iter()
-                .filter(|seed| from_json::<T>(seed).is_ok())
-                .count()
+                .map(|seed| from_json::<T>(seed).is_ok())
+                .collect()
         }
         let seeds = json_inputs();
         let read = [
@@ -1503,8 +1514,11 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
         ];
-        assert!(read.iter().all(|count| *count > 0), "{read:?}");
-        assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");
+        assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
+        for (at, seed) in seeds.iter().enumerate() {
+            let seed = String::from_utf8_lossy(seed);
+            assert!(read.iter().any(|read| read[at]), "no type reads {seed}");
+        }
         let samples = sample::accepted();
         assert!(samples.iter().any(|sample| sample.nested.is_some()));
         assert!(samples.iter().any(|sample| sample.nested.is_none()));

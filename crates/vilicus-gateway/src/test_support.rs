@@ -19,9 +19,9 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
-    NamedDestinations, NewPasskey, PasskeyAlgorithm, SessionId, SessionState, SetupEnd, SetupMark,
-    SetupState, StepUpResult,
+    Account, ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn,
+    LoginChallenge, NamedDestinations, NewPasskey, PasskeyAlgorithm, SessionId, SessionState,
+    SetupEnd, SetupMark, SetupState, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -363,7 +363,7 @@ pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
 }
 
-fn new_passkey() -> NewPasskey {
+pub(crate) fn new_passkey() -> NewPasskey {
     NewPasskey {
         registration: ByteString(vec![1; 16]),
         challenge: ByteString(vec![2; 32]),
@@ -447,9 +447,7 @@ impl FakeCore {
                     SessionRequest::OpenEnrollment(_) => GatewayReply::LoggedIn(new_session()),
                     SessionRequest::SetPassphrase(_)
                     | SessionRequest::ConfirmRecoverySecret(_)
-                    | SessionRequest::FinishEnrollment(_) => {
-                        GatewayReply::Enrolling(self::state())
-                    }
+                    | SessionRequest::FinishEnrollment(_) => GatewayReply::Enrolling(self::state()),
                     SessionRequest::BeginBackupSecret | SessionRequest::BeginRecoverySecret => {
                         GatewayReply::SecretShown(vilicus_proto::client::ShownSecret {
                             secret: "K0000".to_owned(),

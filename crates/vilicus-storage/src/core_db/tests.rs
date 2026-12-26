@@ -1095,7 +1095,7 @@ fn there_is_one_audit_sink() {
         ..audit_sink("two.example.org")
     };
     let fails = AuditSinkRow {
-        failing_since: Some(at(3)),
+        failing_since: Some(moment(3)),
         is_told: true,
         ..works.clone()
     };

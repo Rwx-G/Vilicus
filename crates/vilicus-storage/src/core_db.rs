@@ -280,8 +280,10 @@ const SCHEMA: &str = "
         taken BLOB CHECK (length(taken) = 16),
         taken_at INTEGER,
         failing_since INTEGER,
+        failing_uptime INTEGER CHECK (failing_uptime >= 0),
         is_told INTEGER NOT NULL CHECK (is_told IN (0, 1)),
         CHECK ((taken IS NULL) = (taken_at IS NULL)),
+        CHECK ((failing_since IS NULL) = (failing_uptime IS NULL)),
         CHECK (is_told = 0 OR failing_since IS NOT NULL)
     ) STRICT;
     CREATE TABLE alert_pushes (
@@ -688,7 +690,7 @@ pub struct AuditSinkRow {
     /// The last record it said it took, and when.
     pub taken: Option<(Id, UtcMillis)>,
     /// Since when it takes none.
-    pub failing_since: Option<UtcMillis>,
+    pub failing_since: Option<Moment>,
     /// Whether the adults were told of that.
     pub is_told: bool,
 }
@@ -1199,20 +1201,22 @@ fn private_destination_of(row: &Row<'_>) -> Result<PrivateDestinationRow> {
 
 fn audit_sink_of(row: &Row<'_>) -> Result<AuditSinkRow> {
     let column = |column| malformed("audit_sink", column);
-    let at = |index, name| -> Result<Option<UtcMillis>> {
-        let at: Option<i64> = row.get(index)?;
-        at.map(|at| instant(at, column(name))).transpose()
-    };
     let taken: Option<Vec<u8>> = row.get(4)?;
+    let taken_at: Option<i64> = row.get(5)?;
+    let taken_at = taken_at.map(|at| instant(at, column("taken_at")));
+    let (failing_since, failing_uptime): (Option<i64>, Option<i64>) = (row.get(6)?, row.get(7)?);
     let taken = taken.map(|id| id_of(id, || column("taken"))).transpose()?;
     Ok(AuditSinkRow {
         host: row.get(0)?,
         port: row.get(1)?,
         path: row.get(2)?,
         set_at: instant(row.get(3)?, column("set_at"))?,
-        taken: taken.zip(at(5, "taken_at")?),
-        failing_since: at(6, "failing_since")?,
-        is_told: row.get(7)?,
+        taken: taken.zip(taken_at.transpose()?),
+        failing_since: failing_since
+            .zip(failing_uptime)
+            .map(|(wall, uptime)| moment(wall, uptime, column("failing_since")))
+            .transpose()?,
+        is_told: row.get(8)?,
     })
 }
 
@@ -1542,7 +1546,7 @@ impl CoreTables<'_> {
     /// The remote audit sink, once there is one.
     pub fn audit_sink(&self) -> Result<Option<AuditSinkRow>> {
         let rows = self.rows(
-            "SELECT host, port, path, set_at, taken, taken_at, failing_since, is_told FROM audit_sink",
+            "SELECT host, port, path, set_at, taken, taken_at, failing_since, failing_uptime, is_told FROM audit_sink",
             [],
             audit_sink_of,
         )?;
@@ -1553,8 +1557,8 @@ impl CoreTables<'_> {
     pub fn set_audit_sink(&self, sink: &AuditSinkRow) -> Result<()> {
         self.change_one(
             "INSERT OR REPLACE INTO audit_sink
-             (id, host, port, path, set_at, taken, taken_at, failing_since, is_told)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (id, host, port, path, set_at, taken, taken_at, failing_since, failing_uptime, is_told)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 sink.host,
                 sink.port,
@@ -1562,7 +1566,10 @@ impl CoreTables<'_> {
                 sink.set_at.as_millis(),
                 sink.taken.map(|(id, _)| id.to_bytes()),
                 sink.taken.map(|(_, at)| at.as_millis()),
-                sink.failing_since.map(UtcMillis::as_millis),
+                sink.failing_since.map(|since| since.wall.as_millis()),
+                sink.failing_since
+                    .map(|since| signed(since.uptime, malformed("audit_sink", "failing_uptime")))
+                    .transpose()?,
                 sink.is_told,
             ],
         )

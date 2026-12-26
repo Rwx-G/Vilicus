@@ -186,6 +186,11 @@ impl Core {
         kept.expect("read").expect("one")
     }
 
+    /// Since when it fails, on the wall clock.
+    fn failing_since(&self) -> Option<UtcMillis> {
+        self.kept().failing_since.map(|since| since.wall)
+    }
+
     fn change(&self, change: impl FnOnce(&CoreTables<'_>) + Send + 'static) {
         let changed = self.db().transaction(move |tables, _| {
             change(tables);
@@ -350,7 +355,7 @@ fn a_sink_that_takes_nothing_for_a_day_is_told_once() {
     ] {
         let to = Sink::new(answer);
         let core = Core::start(&files(), &to, FAST);
-        until(|| to.count() > 0 && core.kept().failing_since == Some(noon()));
+        until(|| to.count() > 0 && core.failing_since() == Some(noon()));
         core.clocks.pass(DAY - Duration::from_millis(1));
         to.wait_more();
         assert!(core.told().is_empty());
@@ -389,8 +394,26 @@ fn a_failure_from_the_future_begins_now() {
     until(|| core.kept().failing_since.is_some());
     core.clocks.move_wall(-60_000);
     let now = core.clocks.read().wall;
-    until(|| core.kept().failing_since == Some(now));
+    until(|| core.failing_since() == Some(now));
     assert!(core.told().is_empty());
+}
+
+/// Story 11.9: whoever puts the clock back again and again, over restarts too, does not keep the adults from being told.
+#[test]
+fn a_clock_that_is_put_back_each_hour_silences_nothing() {
+    let paths = files();
+    let to = Sink::new(Answer::IsAway);
+    let mut core = Core::start(&paths, &to, FAST);
+    until(|| core.failing_since().is_some());
+    for hour in 1..=24 {
+        assert!(core.told().is_empty(), "{hour}");
+        core.clocks.pass(DAY / 24);
+        // The next one starts on the clock that this one had at its start.
+        core.end();
+        core = Core::start(&paths, &to, FAST);
+        to.wait_more();
+    }
+    until(|| core.told() == [false]);
 }
 
 /// Another sink is sent its first record at once, the one before gets nothing more, and neither does one that was

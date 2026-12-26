@@ -1101,7 +1101,9 @@ fn a_destination_that_is_confirmed_stays_allowed() {
         // `core.db` may have answered already.
         let is_pending = polled.await.is_pending();
         // As `Stage::confirm` does it, after what the other asked of `core.db`.
-        let confirmed = core_db.confirm_push_destination(new.clone()).await;
+        let confirmed = core_db
+            .confirm_push_destination(new.clone(), Box::new(|_| Ok(())))
+            .await;
         confirmed.expect("stored");
         core.stage.tests().end(ADMIN, false);
         if is_pending {

@@ -380,15 +380,18 @@ impl Bootstrap {
             Stage::Unknown if has_nothing(&self.0.data) => Ok(InstanceState {
                 bootstrap_complete: false,
                 is_proxy_silent: None,
+                is_unconfirmed: None,
             }),
             Stage::Unknown => Err(ApiError::StorageUnavailable),
             Stage::Pending(_) => Ok(InstanceState {
                 bootstrap_complete: false,
                 is_proxy_silent: None,
+                is_unconfirmed: None,
             }),
             Stage::Ended => Ok(InstanceState {
                 bootstrap_complete: true,
                 is_proxy_silent: None,
+                is_unconfirmed: None,
             }),
         }
     }

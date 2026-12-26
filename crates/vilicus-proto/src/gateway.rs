@@ -1249,6 +1249,7 @@ mod tests {
             GatewayReply::Instance(InstanceState {
                 bootstrap_complete: true,
                 is_proxy_silent: None,
+                is_unconfirmed: None,
             }),
             GatewayReply::Setup(SetupState::CodeNeeded),
             GatewayReply::SetupOpened(NewSetupSession {

@@ -10,6 +10,7 @@ use vilicus_crypto::{
 use super::first::First;
 use super::*;
 use crate::passkeys::access::finishing::{CannotFinish, open_step};
+use crate::push::receipt::NotConfirmed;
 use crate::push::{Pace, Stage};
 use crate::sockets::Stop;
 use crate::testing::PushServer;
@@ -213,6 +214,7 @@ fn the_code_comes_once_the_operator_signed_in_again() {
     let access = &made.core().access;
     let before = made.login();
     assert_eq!(made.number(&before), None);
+    assert_eq!(made.core().wait(access.is_unconfirmed()), Some(true));
     assert_eq!(
         access.admin_code("000000").err(),
         Some(CannotFinish::NotBegun)
@@ -244,6 +246,7 @@ fn the_code_comes_once_the_operator_signed_in_again() {
     made.keep(&copied(&shown)).expect("kept");
     assert!(made.is_code(&shown.secret));
     assert!(made.step(&secret) == Some(SetupStep::Destination));
+    assert_eq!(made.core().wait(access.is_unconfirmed()), None);
     // There is one code, and the numbers are over.
     assert_eq!(made.keep(&copied(&shown)), Err(CannotFinish::NotBegun));
     assert_eq!(
@@ -271,6 +274,11 @@ fn a_number_is_good_while_its_session_lasts() {
     made.core().logout(&second);
     let refused = access.admin_code(&number).err();
     assert_eq!(refused, Some(CannotFinish::OtherNumber));
+    // One whose time is over ends by itself, with nobody to look at it.
+    let number = made.number(&made.login()).expect("a number");
+    made.core().clocks.pass(SESSION_IDLE);
+    let refused = access.admin_code(&number).err();
+    assert_eq!(refused, Some(CannotFinish::OtherNumber));
 }
 
 /// The operator interrupts the command and runs it again, at each of its points: what was shown before is good for
@@ -282,8 +290,13 @@ fn a_command_that_is_run_again_begins_from_the_start() {
     made.begin().expect("begun");
     let secret = made.login();
     let number = made.number(&secret).expect("a number");
-    made.begin().expect("begun again");
     let access = &made.core().access;
+    // A passkey that was asked for before is not taken after it.
+    let core = made.core();
+    let prompt = core.wait(access.begin_registration(noe())).expect("begun");
+    made.begin().expect("begun again");
+    let late = core.finish(&prompt, &first::soft_for(&prompt, 3));
+    assert_eq!(late, Err(ApiError::RegistrationExpired));
     assert_eq!(
         access.admin_code(&number).err(),
         Some(CannotFinish::OtherNumber)
@@ -489,6 +502,55 @@ fn each_step_is_in_the_audit_log() {
     assert!(made.topics().is_empty());
 }
 
+/// The entry is stored with the step: `core.db` has it while the audit writer did not take it.
+#[test]
+fn each_step_is_stored_with_its_entry() {
+    let _alone = alone();
+    let made = Made::new("finish-with-entry");
+    let (secret, _) = made.finish();
+    made.test(&secret, "a-topic").expect("sent");
+    let typed = TypedReference {
+        reference: made.reference(),
+    };
+    let (core, access) = (made.core(), &made.core().access);
+    let owed = |action: &str| {
+        let core_db = core.core_db.get().expect("open");
+        let (owed, _) = core.wait(core_db.owed_entries()).expect("read");
+        let of = owed
+            .iter()
+            .filter(|owed| owed.entry().action.as_str() == action);
+        of.count()
+    };
+    let deadline = std::time::Instant::now() + LONG;
+    let until = |is_done: &dyn Fn() -> bool| {
+        while !is_done() {
+            assert!(std::time::Instant::now() < deadline, "it is not done");
+            std::thread::sleep(MOMENT);
+        }
+    };
+    // It answers that there is room, and takes no entry.
+    core.writer.set(Mode::Holds);
+    let (of_step, by) = (access.clone(), core.admitted(&secret).expect("lasts"));
+    let step = core
+        .runtime
+        .spawn(async move { of_step.keep_destination(&by, &typed).await });
+    until(&|| made.row().destination_at.is_some());
+    assert_eq!(owed("administrator.destination"), 1);
+    step.abort();
+
+    core.writer.set(Mode::Records);
+    let shown = made.backup_secret(&secret).expect("shown");
+    core.writer.set(Mode::Holds);
+    let (of_step, by) = (access.clone(), core.admitted(&secret).expect("lasts"));
+    let step = core
+        .runtime
+        .spawn(async move { of_step.keep_backup_secret(&by, &copied(&shown)).await });
+    until(&|| made.row().backup_key.is_some());
+    assert_eq!(owed("backup.secret"), 1);
+    step.abort();
+    core.writer.set(Mode::Records);
+}
+
 /// AC3: the step is done once the reference of the notification came back, and not because one was sent.
 #[test]
 fn the_destination_is_kept_once_its_test_arrived() {
@@ -553,6 +615,34 @@ fn another_destination_takes_a_step_up_and_a_test() {
     assert_eq!(made.topics(), ["a-topic"]);
     let state = made.type_reference(&secret, &made.reference());
     assert!(state.expect("kept").setup == Some(SetupStep::BackupSecret));
+    assert_eq!(made.topics(), ["b-topic"]);
+}
+
+/// A destination without its entry, or the other way round, is not stored: the old one stays, and the same reference is
+/// good again.
+#[test]
+fn a_destination_is_kept_with_its_entry_or_not_at_all() {
+    let _alone = alone();
+    let made = Made::new("finish-whole");
+    let (secret, _) = made.finish();
+    made.confirm_destination(&secret);
+    let core = made.core();
+    let admin = AlertRecipient::InstanceAdmin;
+    let destinations = core.access.destinations();
+    let Ok(DestinationNext::Confirmed(prompt)) = made.test(&secret, "b-topic") else {
+        panic!("it is confirmed first");
+    };
+    core.step_up(&secret, &confirm(&prompt, &made.soft))
+        .expect("confirmed");
+    let reference = made.reference();
+    let fails = Box::new(|_: &CoreTables<'_>| {
+        let failed = std::io::Error::other("the entry is not stored");
+        Err(vilicus_storage::Error::Io(failed))
+    });
+    let kept = core.wait(destinations.confirm_with(admin, false, &reference, fails));
+    assert_eq!(kept, Err(NotConfirmed::NotStored));
+    assert_eq!(made.topics(), ["a-topic"]);
+    made.type_reference(&secret, &reference).expect("kept");
     assert_eq!(made.topics(), ["b-topic"]);
 }
 

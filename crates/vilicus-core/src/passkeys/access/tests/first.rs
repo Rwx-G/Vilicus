@@ -126,7 +126,7 @@ fn made(prompt: &RegistrationPrompt, soft: &SoftPasskey, device: &SoftDevice) ->
 }
 
 /// The passkey `number` for what `prompt` asks.
-fn soft_for(prompt: &RegistrationPrompt, number: u8) -> SoftPasskey {
+pub(super) fn soft_for(prompt: &RegistrationPrompt, number: u8) -> SoftPasskey {
     let mut soft = SoftPasskey::new(INSTANCE, number);
     soft.user_handle = prompt.user_handle;
     soft

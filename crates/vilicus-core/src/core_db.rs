@@ -56,6 +56,7 @@ use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
+use crate::push::destinations::Along;
 use crate::push::{self, Push, Reached, Sent};
 
 mod opening;
@@ -1563,10 +1564,12 @@ impl CoreDb {
         .await
     }
 
-    /// Stores a destination that was just confirmed, in place of the one its recipient has there.
+    /// Stores a destination that was just confirmed, in place of the one its recipient has there, and does `along` in the
+    /// same transaction.
     pub(crate) async fn confirm_push_destination(
         &self,
         destination: PushDestinationRow,
+        along: Along,
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             let confirmed = PushDestinationRow {
@@ -1574,7 +1577,10 @@ impl CoreDb {
                 failing_since: None,
                 ..destination
             };
-            let set = |tables: &CoreTables<'_>| tables.set_push_destination(&confirmed);
+            let set = |tables: &CoreTables<'_>| {
+                tables.set_push_destination(&confirmed)?;
+                along(tables)
+            };
             Ok(keeper.store.transaction(set)?)
         })
         .await

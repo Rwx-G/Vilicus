@@ -240,6 +240,14 @@ impl Access {
         })
     }
 
+    /// True while root did not confirm that the administrator is the operator, which has them make their recovery code;
+    /// `None` otherwise, and when it cannot be told.
+    pub(crate) async fn is_unconfirmed(&self) -> Option<bool> {
+        let known = self.known().await.ok()?;
+        let step = known.administrator.as_ref().map(open_step)?;
+        (step == Some(OpenStep::RecoveryCode)).then_some(true)
+    }
+
     /// How the administrator stands, for root; `None` before there is one.
     pub(crate) async fn administrator(&self) -> Result<Option<AdministratorStatus>, ApiError> {
         let read = self.core_db()?.passkeys(|tables| {
@@ -421,8 +429,8 @@ impl Access {
         prompt.await.map(DestinationNext::Confirmed)
     }
 
-    /// Keeps the destination whose test shows what the administrator `typed`, in place of the one they had. The step of
-    /// the setup is done by it, and a Core that ends in between has them do it again.
+    /// Keeps the destination whose test shows what the administrator `typed`, in place of the one they had, with its
+    /// entry and the step of the setup: all of it, or nothing.
     pub(crate) async fn keep_destination(
         &self,
         by: &Admitted,
@@ -431,19 +439,17 @@ impl Access {
         let member = by.member;
         self.has_no_destination(member).await?;
         let owed = self.entry_of_step(member, DESTINATION, &member).await?;
-        let kept =
-            self.destinations()
-                .confirm(AlertRecipient::InstanceAdmin, false, &typed.reference);
-        kept.await.map_err(told_of)?;
         let (at, entry) = (self.0.clocks.read().wall, owed.clone());
-        let mut known = self.known().await?;
-        let stored = self.core_db()?.passkeys(move |tables| {
+        let along = Box::new(move |tables: &CoreTables<'_>| {
             tables.set_destination_confirmed(at)?;
-            keep_entry(tables, &entry)?;
-            tables.administrator()
+            keep_entry(tables, &entry)
         });
-        known.administrator = stored.await.map_err(|_| ApiError::StorageUnavailable)?;
-        drop(known);
+        let destinations = self.destinations();
+        let admin = AlertRecipient::InstanceAdmin;
+        let kept = destinations.confirm_with(admin, false, &typed.reference, along);
+        kept.await.map_err(told_of)?;
+        // The step is done, and is read again.
+        *self.0.known.lock().await = None;
         record_owed(&self.0.trail, self.core_db()?, &owed).await;
         self.state_in(by.handle, member).await
     }

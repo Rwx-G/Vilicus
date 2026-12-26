@@ -277,6 +277,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     let instance = GatewayReply::Instance(InstanceState {
         bootstrap_complete: false,
         is_proxy_silent: None,
+        is_unconfirmed: None,
     });
     assert_eq!(ask(GatewayRequest::Instance), Ok(instance));
     let listeners = GatewayRequest::Listeners {

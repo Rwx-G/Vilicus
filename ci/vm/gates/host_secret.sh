@@ -9,6 +9,18 @@ check=vilicus-host-secret.service
 restore="-- /usr/bin/vilicus host-secret restore"
 status="-- /usr/bin/vilicus status"
 
+# The guide's command for the key of a certificate, `$1` for what it is sealed with and `$2` for the id of that kind.
+seals_as_the_guide_says() {
+  local line trial
+  trial=$(mktemp -d)
+  echo "a key" >"$trial/privkey.pem"
+  line=$(grep -F "systemd-creds encrypt --with-key=$1 " "$files/packaging/README.md") || failed "the guide has no command for $1"
+  line=${line/ privkey.pem / $trial/privkey.pem }
+  sudo sh -c "${line/ \/etc\/credstore.encrypted\// $trial/}" || failed "$line"
+  is "the guide seals with $1" "$(base64 -d "$trial/vilicus.tls-key" 2>/dev/null | head -c 15 | od -An -tx1 | tr -d ' \n')" "$2"
+  is "and that opens" "$(sudo systemd-creds decrypt --name=vilicus.tls-key "$trial/vilicus.tls-key" -)" "a key"
+}
+
 sudo systemctl stop vilicus.target 2>/dev/null || true
 # shellcheck disable=SC2086
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
@@ -26,6 +38,7 @@ if test "$has_tpm" = yes; then
   sudo systemctl start vilicus.target
   wait_for "the Core runs under another machine id" systemctl is-active --quiet $core
   echo "ok: keys sealed to the TPM do not depend on the machine id"
+  seals_as_the_guide_says tpm2 0c7cc07b117645919c4b0bea08bc20
   exit 0
 fi
 
@@ -67,6 +80,8 @@ is "the copy is the secret" "$(sum $copy)" "$now"
 is "for root alone" "$(sudo stat -c '%U %G %a' $copy $(dirname $copy) | xargs)" "root root 400 root root 700"
 opens "a new instance"
 if sudo vilicus status | grep -F "secret of the host"; then failed "vilicus status speaks of a secret that is as it should be"; fi
+
+seals_as_the_guide_says host 5a1c6a86df9d4096b1d5a65e0862f1
 
 # --- AC2, AC7: an instance made before this version
 sudo rm $copy

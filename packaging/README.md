@@ -831,7 +831,16 @@ systemctl reload-or-restart vilicus-gateway
 
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
-  `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
+  To have the key sealed instead, put it in `/etc/credstore.encrypted` with one of these, the first on a host with a TPM and
+  the second on one without:
+
+```
+systemd-creds encrypt --with-key=tpm2 --name=vilicus.tls-key privkey.pem /etc/credstore.encrypted/vilicus.tls-key
+systemd-creds encrypt --with-key=host --name=vilicus.tls-key privkey.pem /etc/credstore.encrypted/vilicus.tls-key
+```
+
+  Do not leave `--with-key` out: with a TPM, systemd may then seal the key under the secret of the host as well, and that is
+  deleted when the machine id changes ("The machine id" above).
 - **HTTPS alone (HSTS).** From when the instance has its administrator, once a browser saw it there with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain

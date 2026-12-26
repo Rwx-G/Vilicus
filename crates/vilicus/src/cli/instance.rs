@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 
 use vilicus_core::instance::{
-    AUDIT_KEY, CREATE_COMMAND, Creation, Found, INSTANCE_KEY, Places, TimeZoneName,
-    start_command_key_memory,
+    AUDIT_KEY, CREATE_COMMAND, Creation, Found, INSTANCE_KEY, Judged, OnHost, Places, TimeZoneName,
+    check, is_kept, judge, start_command_key_memory,
 };
 
 use super::HostCommand;
 use super::host::{Failure, Host};
+use super::host_secret;
 use super::sealer::{Protection, SystemdCreds, Tpm};
 
 pub(crate) const CREATE: HostCommand = HostCommand {
@@ -28,6 +29,13 @@ const ATTEMPTS: usize = 3;
 fn create(host: &mut dyn Host) -> Result<(), Failure> {
     let creation = Creation::begin(Places::installed())?;
     let creds = SystemdCreds::installed(Protection::HostFile);
+    // systemd would delete the secret of the host as it opens the keys below.
+    if judge(&Places::installed(), &creds) == Judged::OtherMachine {
+        return Err(Failure::NoInstance(host_secret::held(
+            host_secret::not_kept(is_kept(&Places::installed())),
+            true,
+        )));
+    }
     // Tried before anything is asked: nothing is made beside a key that does not open.
     let keys = KeysInPlace::of(&creation, &|name, key| creds.opens(name, key))?;
     let refused = |files: &[PathBuf]| Failure::NoInstance(refusal(files, &keys));
@@ -41,6 +49,7 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
         Found::Unfinished => {
             start_command_key_memory()?;
             creation.finish(&creds)?;
+            copy_secret(host, &creds)?;
             return host.say(&with_lost_log(ENDED, &left));
         }
         Found::LostCoreDb(key) => {
@@ -59,7 +68,16 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     };
     start_command_key_memory()?;
     creation.create(&time_zone, &SystemdCreds::installed(protection))?;
+    copy_secret(host, &creds)?;
     host.say(&with_lost_log(MADE, &left))
+}
+
+/// Makes the copy of the secret of the host that the first start would make, if the keys are sealed under it.
+fn copy_secret(host: &mut dyn Host, creds: &SystemdCreds) -> Result<(), Failure> {
+    match check(&Places::installed(), creds) {
+        OnHost::Not(why) => host.say(&format!("{why}. The first start tries again.\n")),
+        _ => Ok(()),
+    }
 }
 
 /// `made`, and that no audit log begins when `left` is what is left of one.

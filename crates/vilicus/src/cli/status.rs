@@ -24,7 +24,7 @@ use vilicus_core::host_cli::{
 
 use super::host::{Failure, Host};
 use super::systemctl::UnitState;
-use super::{HostCommand, bootstrap};
+use super::{HostCommand, bootstrap, host_secret};
 
 pub(crate) const STATUS: HostCommand = HostCommand {
     noun: "status",
@@ -74,6 +74,8 @@ pub(crate) struct Observed {
     pub(super) core: Result<AdminReply, AskError>,
     /// How many entries the audit writer says its log has; `None` when it gave the answer to another question.
     pub(super) audit_writer: Result<Option<u64>, AskError>,
+    /// The secret of the host, on which a host without a TPM depends; `None` when it was not looked at in time.
+    pub(super) host_secret: Option<host_secret::Told>,
 }
 
 impl Observed {
@@ -140,6 +142,8 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
         Ok(_) => report.needs("The Core gave the answer to another question."),
         Err(error) => without_the_core(error, &observed, &mut report),
     }
+    // Last, so that it stands first: a Core without its key does not run, and this is why.
+    secret_of_the_host(observed.host_secret.as_ref(), &mut report);
     let said = host.say(&report.told());
     let count = report.to_see_to.len();
     // The worst is told, whatever became of the report.
@@ -163,6 +167,34 @@ fn starting(health: &InstanceHealth, observed: &Observed) -> &'static str {
         "  The Core started just now, and did not hear from the Gateway yet whether it serves.\n"
     } else {
         ""
+    }
+}
+
+/// What the keys of the instance are sealed under, on a host without a TPM (D197). Of one that has one nothing is said.
+fn secret_of_the_host(told: Option<&host_secret::Told>, report: &mut Report) {
+    let Some(told) = told else {
+        report.needs(
+            "The secret of the host was not looked at in time, so it is not known whether the keys are safe. If \
+             `vilicus host-secret restore` runs at another terminal, end it; else run the command again.",
+        );
+        return;
+    };
+    let wrong = host_secret::wrong(told);
+    if host_secret::is_at_risk(told) {
+        report.needs_first(wrong);
+    } else if !wrong.is_empty() {
+        report.needs(wrong);
+    }
+    match told.untried {
+        None => {}
+        Some(untried @ host_secret::Untried::NotTold) => {
+            report.needs(host_secret::not_tried(untried));
+        }
+        // Root can do nothing about it, and nothing depends on it now: a 5 for good would hide the others.
+        Some(untried @ host_secret::Untried::Version(_)) => {
+            let lines = format!("  {}\n", host_secret::not_tried(untried));
+            report.section("Secret of the host", &lines);
+        }
     }
 }
 

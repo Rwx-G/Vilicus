@@ -20,6 +20,7 @@ use crate::audit_chain::AuditChainKey;
 use crate::audit_parameters::AuditParametersKey;
 use crate::audit_sink::AuditSinkKey;
 use crate::audit_spool::AuditSpoolKey;
+use crate::aws_lc;
 use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
 use crate::error::CryptoError;
@@ -475,13 +476,25 @@ fn key_from(source: &mut dyn Read) -> Result<SymmetricKey, CryptoError> {
 
 /// A key made for the credential of one unit: the instance key or the audit key of a new instance
 /// (D96, D170). Its bytes leave the process once, to what seals them for this host, and the key ends
-/// there: whoever needs it reads the credential back, which so proves that it opens.
+/// there: whoever needs it reads the credential back, which so proves that it opens. One that is sealed again
+/// under another secret of the host goes the same way (D197).
 pub struct NewCredentialKey(SymmetricKey);
 
 impl NewCredentialKey {
     /// A new random key.
     pub fn generate() -> Result<Self, CryptoError> {
         SymmetricKey::generate().map(Self)
+    }
+
+    /// The key of a credential that is to be sealed again, as [`InstanceKey::from_opened_credential`] reads it.
+    pub fn from_opened_credential(opened: &mut dyn Read) -> Result<Self, CryptoError> {
+        key_from(opened).map(Self)
+    }
+
+    /// Whether `other` is the same key, compared in constant time.
+    pub fn is_same_as(&self, other: &Self) -> Result<bool, CryptoError> {
+        let (one, other) = (self.0.slot(), other.0.slot());
+        Ok(one.with_key(|one| other.with_key(|other| aws_lc::equal(one, other)))??)
     }
 
     #[cfg(feature = "testing")]

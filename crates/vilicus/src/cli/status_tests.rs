@@ -10,6 +10,7 @@ use vilicus_core::host_cli::{
 
 use super::super::COMMANDS;
 use super::super::finish::tests::{administrator, at};
+use super::super::host_secret::{Copied, Judged, Told, Untried};
 use super::*;
 
 /// A host that is as the test says, and what it was told.
@@ -140,11 +141,24 @@ fn well() -> InstanceHealth {
     }
 }
 
+/// The secret of a host without a TPM. No other one that it has opens the keys.
+fn secret(judged: Judged, copy: Copied) -> Told {
+    Told {
+        judged,
+        closed: Vec::new(),
+        copy,
+        is_kept: true,
+        has_way: copy == Copied::OpensThem,
+        untried: None,
+    }
+}
+
 fn observed(health: InstanceHealth) -> Observed {
     Observed {
         units: Some(WELL),
         core: Ok(AdminReply::Health(Box::new(health))),
         audit_writer: Ok(Some(42)),
+        host_secret: Some(secret(Judged::Fits, Copied::OpensThem)),
     }
 }
 
@@ -741,6 +755,7 @@ fn nobody_is_well_for_want_of_an_answer() {
         units: None,
         core: Err(AskError::NoPlace),
         audit_writer: Err(AskError::NoAnswer),
+        host_secret: Some(secret(Judged::Unused, Copied::None)),
     };
     let (said, status) = shown(nobody());
     assert_eq!(status, 5);
@@ -772,6 +787,97 @@ fn nobody_is_well_for_want_of_an_answer() {
     assert_eq!(status, 5);
     assert!(
         said.contains("The audit writer gave the answer to another question."),
+        "{said}"
+    );
+}
+
+/// Story 12.7 under the rule of D195: what is wrong with the secret of the host, and what was not looked at of it, is to
+/// be seen to, with the Core and without it. Of an instance that is well nothing is said.
+#[test]
+fn the_secret_of_the_host_is_told_as_it_is() {
+    let of = |told: Option<Told>, core: Option<AskError>| {
+        let mut observed = observed(well());
+        observed.host_secret = told;
+        if let Some(error) = core {
+            observed.core = Err(error);
+        }
+        shown(observed)
+    };
+    for judged in [Judged::Unused, Judged::Fits] {
+        let (said, status) = of(Some(secret(judged, Copied::OpensThem)), None);
+        assert_eq!(status, 0, "{said}");
+        assert!(!said.contains("ecret of the host"), "{said}");
+    }
+    let closed = Told {
+        closed: vec!["/a/store/vilicus.audit-key".into()],
+        ..secret(Judged::Fits, Copied::OpensThem)
+    };
+    let not_told = Told {
+        untried: Some(Untried::NotTold),
+        ..secret(Judged::Fits, Copied::OpensThem)
+    };
+    let unknown = Judged::Unknown("a reason".to_owned());
+    let cases = [
+        (
+            Some(secret(Judged::Gone, Copied::OpensThem)),
+            "is gone",
+            true,
+        ),
+        (
+            Some(secret(Judged::OtherMachine, Copied::None)),
+            "The machine id of this host is not the one",
+            true,
+        ),
+        (Some(closed), "vilicus.audit-key does not open", true),
+        (Some(secret(unknown, Copied::None)), "a reason", false),
+        (
+            Some(secret(Judged::Fits, Copied::None)),
+            "There is no copy of the secret",
+            false,
+        ),
+        (
+            Some(secret(Judged::Fits, Copied::OpensThemNot)),
+            "opens the keys no more",
+            false,
+        ),
+        (
+            Some(secret(Judged::Fits, Copied::Unknown)),
+            "It could not be looked at whether the copy",
+            false,
+        ),
+        (Some(not_told), "did not tell its version", false),
+        (None, "was not looked at in time", false),
+    ];
+    for (told, words, is_first) in cases {
+        let (said, status) = of(told.clone(), None);
+        assert_eq!(status, 5, "{said}");
+        let (first, _) = said.split_once("\nProcesses\n").expect("the first section");
+        assert!(first.contains(words), "no '{words}' in {first}");
+        assert!(!first.contains("\n  2. "), "one alone: {first}");
+        // Without the Core this is why, when a key does not open.
+        let (said, status) = of(told, Some(AskError::NoAnswer));
+        assert_eq!(status, 5, "{said}");
+        let place = said.find(words).expect("told");
+        let core = said.find("The Core does not answer").expect("told");
+        assert_eq!(place < core, is_first, "{said}");
+    }
+    // What was not looked at is not told as something that is not there.
+    let (said, _) = of(Some(secret(Judged::Gone, Copied::Unknown)), None);
+    assert!(
+        said.contains("looks again") && !said.contains("There is no copy"),
+        "{said}"
+    );
+    let (said, _) = of(Some(secret(Judged::OtherMachine, Copied::Unknown)), None);
+    assert!(!said.contains("no secret of this host opens"), "{said}");
+    // A version that nobody tried is nothing that root can see to.
+    let untried = Told {
+        untried: Some(Untried::Version(999)),
+        ..secret(Judged::Fits, Copied::OpensThem)
+    };
+    let (said, status) = of(Some(untried), None);
+    assert_eq!(status, 0, "{said}");
+    assert!(
+        said.contains("\nSecret of the host\n  Nobody tried with systemd 999"),
         "{said}"
     );
 }

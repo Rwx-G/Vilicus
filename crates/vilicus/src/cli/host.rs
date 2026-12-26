@@ -6,19 +6,19 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, IsTerminal as _, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use vilicus_core::host_cli::{
     AdminClient, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest, AuditFlaw,
     FINISH_COMMAND, KeyMemoryError, PromptError, SecretText, Server, Terminal, UtcMillis,
 };
 
-use vilicus_core::instance::InstanceError;
+use vilicus_core::instance::{InstanceError, RestoreError};
 
-use super::date;
 use super::status::{self, Observed, Service};
 use super::systemctl::{self, Systemctl};
+use super::{date, host_secret};
 
 /// What the operator types to go on.
 const CONFIRMED: &str = "yes";
@@ -74,6 +74,8 @@ pub(crate) enum Failure {
     Nothing(&'static str),
     /// No instance was made.
     Instance(InstanceError),
+    /// No key was sealed again.
+    Restore(RestoreError),
     /// No instance was made, for this reason and with this to do.
     NoInstance(String),
     /// The administrator of this instance is not known to be its operator; what to do is said.
@@ -143,6 +145,11 @@ impl fmt::Display for Failure {
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
+            Self::Restore(error) => write!(
+                formatter,
+                "{error}. The keys that are in place are as they were, or open already: run the command again once the \
+                 reason is gone."
+            ),
             Self::NoInstance(why)
             | Self::NotYours(why)
             | Self::NotRecovered(why)
@@ -284,6 +291,12 @@ impl From<InstanceError> for Failure {
     }
 }
 
+impl From<RestoreError> for Failure {
+    fn from(error: RestoreError) -> Self {
+        Self::Restore(error)
+    }
+}
+
 impl From<KeyMemoryError> for Failure {
     fn from(error: KeyMemoryError) -> Self {
         Self::Process(error)
@@ -327,7 +340,8 @@ pub(crate) trait Host {
     /// `at` as the clock of the host shows it, with its zone.
     fn local_time(&mut self, at: UtcMillis) -> String;
 
-    /// Asks systemd, the Core and the audit writer how the instance is, beside each other and each for a bounded time.
+    /// Asks systemd, the Core and the audit writer how the instance is, and looks at the secret of the host, beside each
+    /// other and each for a bounded time.
     /// [`Failure::NotRoot`] for anybody else, who would be told only that nobody answers.
     fn observe(&mut self) -> Result<Observed, Failure>;
 }
@@ -336,6 +350,25 @@ pub(crate) trait Host {
 /// takes less for its own waits. `[ASSUMPTION]`.
 const STATUS_PLACE: Duration = Duration::from_secs(4);
 const STATUS_ANSWER: Duration = Duration::from_secs(6);
+
+/// What `work` gives, if it does within `bound` from now. It is asked for by calling the answer, and goes on without
+/// anybody when that is over: a program that hangs, or a file that another command has locked, keeps nobody.
+fn within<T: Send + 'static>(
+    bound: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> Option<T> {
+    let until = Instant::now() + bound;
+    let (gives, given) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        // Nobody may wait any more.
+        let _ = gives.send(work());
+    });
+    move || {
+        given
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+    }
+}
 
 /// Whether this process acts as root. The owner of `/proc/self` does not say it: that is root for any process that is
 /// protected as this one is.
@@ -454,6 +487,7 @@ impl Host for Session {
         let core = self.core.clone().within(STATUS_PLACE, STATUS_ANSWER);
         let audit_writer = self.audit_writer.clone();
         let audit_writer = audit_writer.within(STATUS_PLACE, STATUS_ANSWER);
+        let host_secret = within(STATUS_PLACE + STATUS_ANSWER, host_secret::told);
         let question = status::question(io::stdout().is_terminal());
         Ok(std::thread::scope(|scope| {
             let units = scope.spawn(|| systemctl::states(&Service::ALL.map(Service::unit)));
@@ -467,6 +501,7 @@ impl Host for Session {
                     AuditAdminReply::Status { head, .. } => Some(head.sequence),
                     _ => None,
                 }),
+                host_secret: host_secret(),
             }
         }))
     }
@@ -484,6 +519,16 @@ mod tests {
         assert!(of("0\t0\t0\t0") && of("1000\t0\t0\t0"));
         assert!(!of("0\t1000\t0\t0") && !of("1000\t1000\t1000\t1000"));
         assert!(!has_uid_of_root("") && !has_uid_of_root("Gid:\t0\t0\t0\t0\n"));
+    }
+
+    /// `vilicus status` ends, whatever hangs.
+    #[test]
+    fn what_hangs_is_waited_for_no_longer_than_its_bound() {
+        assert_eq!(within(Duration::from_secs(60), || 4)(), Some(4));
+        let (ends, waits) = mpsc::channel::<()>();
+        let hangs = within(Duration::from_millis(50), move || waits.recv().is_ok());
+        assert_eq!(hangs(), None);
+        drop(ends);
     }
 
     /// Story 8.4, AC10: two at once, and one after another that was killed.

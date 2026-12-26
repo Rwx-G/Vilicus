@@ -66,6 +66,7 @@ So that I can see at the host whether services, members, migrations, the audit c
 - AC6: a call that does not reach the Core leaves no entry, since only the Core appends (R188). While neither the audit log nor the spool takes one, the status is answered without it and says so (R187).
 - That nobody can unlock (`wrappers.db` missing, refused, or older than `core.db` knows) stands first and ends with 5, as everything but the audit log does (R207).
 - A `core.db` that an unlock found behind `wrappers.db`, or could not compare with it, is told for two weeks. Open: to tell it until root acknowledges it, as a log that lost its end. If nobody put a backup back, somebody else did, and two weeks do not mend that.
+- Of the secret of the host (Story 12.7) the status tells what is wrong and what it could not look at, with 5, and an untried systemd in a section alone, with 0 (D195, point 21).
 - Of the remote audit sink (Story 11.6) the status says whether it takes the records and since when it does not, without its address. A log that is not what the sink was sent ends it with 3, also when the chain is whole, and the weekly check does not take that back.
 
 **Dependencies:**

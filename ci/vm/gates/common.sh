@@ -76,7 +76,7 @@ install_shipped() {
   # Were it still installed, apt would install nothing, and the data directory removed below would stay away.
   state=$(dpkg-query --show --showformat='${db:Status-Status}' vilicus 2>/dev/null || true)
   test "$state" != installed || failed "the purge of the package of the gate before: $said"
-  sudo rm -rf --one-file-system /var/lib/vilicus \
+  sudo rm -rf --one-file-system /var/lib/vilicus /var/lib/vilicus-host \
     /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key
   apt install "$package"/vilicus_*.deb || failed "the installation of the package"
   sudo install -d -m 0755 "$opt"

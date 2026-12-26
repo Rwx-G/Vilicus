@@ -148,7 +148,7 @@ mod tests {
     use std::io::ErrorKind;
 
     use vilicus_core::host_cli::{
-        AuditAdminReply, AuditAdminRequest, Fingerprint, InstanceName, ListenerAddress,
+        AskError, AuditAdminReply, AuditAdminRequest, Fingerprint, InstanceName, ListenerAddress,
         OneTimeToken, SecretText, SetupPage, UtcMillis,
     };
 
@@ -222,7 +222,9 @@ mod tests {
 
         fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
             self.asked = Some(request);
-            Ok(self.answer.take().expect("one question"))
+            self.answer
+                .take()
+                .ok_or_else(|| Failure::Asked(Server::Core, AskError::NoAnswer))
         }
 
         fn ask_audit_writer(&mut self, _: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {

@@ -30,6 +30,8 @@
 //!
 //! The data directory is locked as the Core locks it, so neither a Core nor a second command runs meanwhile.
 
+mod host_secret;
+
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -44,6 +46,12 @@ use vilicus_storage::{
     rename_to_new_name,
 };
 pub use vilicus_types::TimeZoneName;
+
+pub use host_secret::{
+    Copied, HEAD_LEN, HostSealer, Judged, Meant, OnHost, RESTORE_COMMAND, Restoration,
+    RestoreError, Restored, TRIED_SYSTEMD, Told, Untried, check, is_kept, judge, tell,
+    untried_version,
+};
 
 use crate::bootstrap::{ENDED_FILE, name::SETUP_ENDED_FILE};
 use crate::clock::HostClocks;
@@ -98,6 +106,12 @@ pub struct Places {
     pub data: PathBuf,
     /// A directory in memory, made and removed here.
     pub scratch: PathBuf,
+    /// The secret of the host, which systemd made and reads, and deletes (D197).
+    pub host_secret: PathBuf,
+    /// The copy of it, in a directory of root, with those of before beside it.
+    pub secret_copy: PathBuf,
+    /// A directory in memory for that copy while systemd reads it.
+    pub secret_scratch: PathBuf,
 }
 
 impl Places {
@@ -114,6 +128,9 @@ impl Places {
             clear: stores("credstore"),
             data: "/var/lib/vilicus".into(),
             scratch: "/run/vilicus-instance-create".into(),
+            host_secret: "/var/lib/systemd/credential.secret".into(),
+            secret_copy: "/var/lib/vilicus-host/credential.secret".into(),
+            secret_scratch: "/run/vilicus-host-secret".into(),
         }
     }
 }
@@ -157,7 +174,7 @@ pub enum InstanceError {
 impl fmt::Display for InstanceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRoot => formatter.write_str("only root can make an instance"),
+            Self::NotRoot => formatter.write_str("only root can do this"),
             Self::NoDataDirectory(path) => write!(
                 formatter,
                 "{} is not a directory of a user of Vilicus: install the package again",

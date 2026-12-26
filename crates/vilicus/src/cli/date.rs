@@ -28,6 +28,7 @@ fn told_by(program: &Path, at: UtcMillis) -> Option<String> {
         path: program,
         bound: BOUND,
         words: Words::Dropped,
+        variables: &[],
     };
     let status = program.run(
         &[&at, "+%Y-%m-%d %H:%M:%S %Z (UTC%:z)"],

@@ -72,6 +72,7 @@ AUDIT_HELPER = "vilicus-units-audit@.service"
 AUDIT_HELPER_SOCKET = "vilicus-units-audit.socket"
 WITNESS = "vilicus-filter-witness.service"
 PROBE = "vilicus-filter-probe.service"
+HOST_SECRET = "vilicus-host-secret.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 GATEWAY_SOCKET = "vilicus-gateway.socket"
@@ -297,8 +298,8 @@ WantedBy=multi-user.target
     CORE: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
-Requires=vilicus-filter-probe.service
-After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service time-sync.target
+Requires=vilicus-filter-probe.service vilicus-host-secret.service
+After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service vilicus-host-secret.service time-sync.target
 [Service]
 Type=notify
 User=vilicus-core
@@ -321,9 +322,9 @@ LimitMEMLOCK=*
 """),
     "vilicus-gateway.service": (SERVICE, MEMBER, RESTARTED, """
 [Unit]
-Requires=vilicus-gateway.socket
+Requires=vilicus-gateway.socket vilicus-host-secret.service
 Wants=vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
-After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service
+After=vilicus.target vilicus-core.service vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gateway-setup.socket vilicus-gateway-directory.service vilicus-host-secret.service
 [Service]
 Type=notify
 User=vilicus-gateway
@@ -375,7 +376,8 @@ ExecPaths=/usr/bin/vilicus /usr/bin/systemctl /usr/lib
     AUDIT: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Wants=vilicus-units-audit.socket
-After=vilicus.target vilicus-units-audit.socket
+Requires=vilicus-host-secret.service
+After=vilicus.target vilicus-units-audit.socket vilicus-host-secret.service
 [Service]
 Type=notify
 User=vilicus-audit
@@ -544,6 +546,20 @@ PrivateNetwork=no
 RestrictAddressFamilies=AF_UNIX AF_INET
 ExecPaths=/usr/lib
 """),
+    # Before every unit with a credential (D197, `credential_violations`), and without one itself.
+    HOST_SECRET: (SERVICE, """
+[Unit]
+PartOf=vilicus.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus host-secret-check
+TimeoutStartSec=*
+ReadWritePaths=-/var/lib/vilicus-host
+InaccessiblePaths=-/var/lib/vilicus
+BindReadOnlyPaths=-/run/credstore.encrypted
+PrivateUsers=yes
+ExecPaths=/usr/bin/vilicus /usr/bin/systemd-creds /usr/bin/systemd-id128 /usr/lib
+"""),
     "vilicus-clock-wait.service": (SERVICE, """
 [Unit]
 Wants=time-sync.target
@@ -630,6 +646,19 @@ def flood_violations(units: dict[str, Lines], socket_name: str, helper_name: str
     return violations
 
 
+def credential_violations(units: dict[str, Lines]) -> list[str]:
+    """systemd deletes the secret of a host whose machine id changed as it opens a credential for a unit (D197). So each
+    unit that has one starts after the check, and not without it."""
+    violations = []
+    for name, lines in units.items():
+        if not any(key.endswith(("Credential", "CredentialEncrypted")) for _, key in lines):
+            continue
+        for key in ("Requires", "After"):
+            if HOST_SECRET not in " ".join(lines.get(("Unit", key), [])).split():
+                violations.append(f"units: {name}: takes a credential, and {key}= does not name {HOST_SECRET}")
+    return violations
+
+
 def users_violations(units: dict[str, Lines]) -> list[str]:
     """Two services under one user could read each other's memory (D131)."""
     owners: dict[str, list[str]] = {}
@@ -697,7 +726,7 @@ def check(directory: Path, config: dict, architecture: str, reference: Lines) ->
     missing = [f"units: {name} has a table in ci/check_units.py and is not declared" for name in UNITS if name not in declarations.units]
     pairs = [(HELPER_SOCKET, HELPER), (EGRESS_HELPER_SOCKET, EGRESS_HELPER), (AUDIT_HELPER_SOCKET, AUDIT_HELPER)]
     floods = [broken for pair in pairs for broken in flood_violations(declarations.units, *pair)]
-    return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *floods, *check_files(directory, declarations.units)]
+    return [*declarations.violations, *missing, *rules, *users_violations(declarations.units), *credential_violations(declarations.units), *floods, *check_files(directory, declarations.units)]
 
 
 # --- systemd ---------------------------------------------------------------------------------------

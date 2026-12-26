@@ -424,7 +424,7 @@ jobs:
     name: End to end - Debian 13 VM smoke test
     runs-on: ubuntu-24.04
     # Above the sum of its steps' limits, with the build.
-    timeout-minutes: 110
+    timeout-minutes: 160
     env:
       VM_CPUS: "2"
       VM_MEMORY_MIB: "4096"
@@ -489,6 +489,22 @@ jobs:
       - name: Collect the guest facts and console
         if: always()
         run: python3 ci/vm_harness.py collect --out "$VM_RESULTS"
+      # Story 12.7: what differs on a host whose keys are under the secret of the host. A fresh guest, since the first
+      # one had a TPM as its instances were made.
+      - name: Stop the VM with a TPM
+        if: always()
+        run: python3 ci/vm_harness.py down
+      - name: Boot the Debian 13 VM without a TPM
+        id: up-without-tpm
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          VM_TPM: "0"
+        run: python3 ci/vm_harness.py up
+      - name: Release gates in the guest without a TPM
+        if: ${{ !cancelled() && steps.up-without-tpm.outcome == 'success' }}
+        timeout-minutes: 30
+        run: python3 ci/release_gates.py run --without-tpm --out "$VM_RESULTS/release-gates-without-tpm"
       - name: Upload the VM results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

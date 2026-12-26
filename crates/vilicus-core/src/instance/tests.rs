@@ -76,13 +76,13 @@ impl Sealer for Turning {
 }
 
 /// A host of the test's own.
-struct Host {
+pub(super) struct Host {
     root: PathBuf,
-    places: Places,
+    pub(super) places: Places,
 }
 
 impl Host {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         key_memory();
         let root = scratch_dir(label);
         let stores = |name: &str| {
@@ -95,6 +95,9 @@ impl Host {
             clear: stores("credstore"),
             data: root.join("data"),
             scratch: root.join("scratch"),
+            host_secret: root.join("systemd/credential.secret"),
+            secret_copy: root.join("host/credential.secret"),
+            secret_scratch: root.join("secret-scratch"),
         };
         for directory in places
             .sealed
@@ -136,7 +139,7 @@ impl Host {
         creation.remove_scratch();
     }
 
-    fn sealed(&self, name: &str) -> PathBuf {
+    pub(super) fn sealed(&self, name: &str) -> PathBuf {
         self.places.sealed[0].join(name)
     }
 
@@ -145,7 +148,7 @@ impl Host {
     }
 
     /// Every file and what it holds.
-    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+    pub(super) fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         fn walk(directory: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
             for entry in fs::read_dir(directory).expect("read") {
                 let path = entry.expect("an entry").path();

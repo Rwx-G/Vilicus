@@ -37,6 +37,7 @@ fn control_group(program: &Path, unit: &str, bound: Duration) -> io::Result<Stri
         path: program,
         bound,
         words: Words::Dropped,
+        variables: &[],
     }
     .run(
         &["show", "--property=ControlGroup", "--value", "--", unit],
@@ -83,6 +84,7 @@ fn states_of<const N: usize>(
         path: program,
         bound,
         words: Words::Dropped,
+        variables: &[],
     };
     let mut arguments = vec!["show", "--property=Id,LoadState,ActiveState", "--"];
     arguments.extend(names.iter().map(String::as_str));
@@ -134,6 +136,7 @@ fn restart(program: &Path, bound: Duration) -> io::Result<()> {
         path: program,
         bound,
         words: Words::Shown,
+        variables: &[],
     };
     // Not `reload-or-restart`: what was taken over ends with its process.
     let arguments = ["restart", "--", "vilicus-gateway.service"];

@@ -18,6 +18,7 @@ mod clock;
 mod date;
 mod finish;
 pub(crate) mod host;
+pub(crate) mod host_secret;
 mod instance;
 mod program;
 mod sealer;
@@ -30,6 +31,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use host::{Failure, Host, Session};
+use host_secret::RESTORE_COMMAND;
 
 /// What `vilicus` was asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +42,8 @@ pub(crate) enum Command<'a> {
     GatewayAddresses,
     Audit,
     Egress,
+    /// What a unit runs before those that take a key: the check of the secret of the host.
+    HostSecretCheck,
     /// What a unit that takes a key runs once its process ended.
     Ended(KeyHolder, End),
     Help,
@@ -103,6 +107,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     admin_recover::RECOVER,
     clock::ACKNOWLEDGE,
     instance::CREATE,
+    host_secret::RESTORE,
     audit::VERIFY,
     audit::COMPARE,
     audit_sink::COMPARE,
@@ -120,8 +125,8 @@ pub(crate) fn no_credentials(holder: KeyHolder) -> String {
 vilicus {role}: not started: the {key} of this host does not open. The lines before this one say why.
   A TPM opens it only while Secure Boot is as it was when the key was made: undo what changed if you can, and
   enable the TPM. An update of the lists of Secure Boot (db, dbx) may be impossible to undo. Without a TPM,
-  /var/lib/systemd/credential.secret opens it. systemd tries again by itself. See \"When a key does not open\"
-  in /usr/share/doc/vilicus/README.md, and delete nothing before.
+  `sudo vilicus status` says what is wrong, and whether `sudo {RESTORE_COMMAND}` helps. systemd tries again by
+  itself. See \"When a key does not open\" in /usr/share/doc/vilicus/README.md, and delete nothing before.
 "
     )
 }
@@ -196,6 +201,7 @@ pub(crate) fn parse(
         "egress" => Command::Egress,
         // For the unit files alone, so the usage does not name them.
         "gateway-addresses" => Command::GatewayAddresses,
+        "host-secret-check" => Command::HostSecretCheck,
         "core-ended" => Command::Ended(KeyHolder::Core, end(&arguments.next()?)),
         "audit-ended" => Command::Ended(KeyHolder::Audit, end(&arguments.next()?)),
         "--help" => Command::Help,
@@ -296,15 +302,17 @@ mod tests {
         }
     }
 
-    /// It is for a unit, and an operator who runs it would only see a refusal.
+    /// They are for units, and an operator has no use for them.
     #[test]
-    fn the_word_of_the_addresses_is_not_in_the_usage() {
-        assert_eq!(
-            parsed(&["gateway-addresses"]),
-            Some(Command::GatewayAddresses)
-        );
-        assert_eq!(parsed(&["gateway-addresses", "more"]), None);
-        assert!(!usage(COMMANDS).contains("gateway-addresses"));
+    fn the_words_of_units_are_not_in_the_usage() {
+        for (word, command) in [
+            ("gateway-addresses", Command::GatewayAddresses),
+            ("host-secret-check", Command::HostSecretCheck),
+        ] {
+            assert_eq!(parsed(&[word]), Some(command));
+            assert_eq!(parsed(&[word, "more"]), None);
+            assert!(!usage(COMMANDS).contains(word));
+        }
     }
 
     /// Each unit names its own key, and the section the texts send the operator to is there.

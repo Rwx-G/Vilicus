@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import net from "node:net";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test as endless } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { bundle } from "../build.mjs";
@@ -13,6 +13,10 @@ import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
 import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
 import { witness } from "./server.mjs";
+
+/** Some of what a test asks of a browser has no end of its own, as `evaluate`. No test takes a quarter of this. */
+const TEST_MS = 240_000;
+const test = (name, run) => endless(name, { timeout: TEST_MS }, run);
 
 const NAME = process.env.NAME;
 const ORIGIN = `https://${NAME}`;

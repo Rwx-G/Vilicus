@@ -3,7 +3,7 @@
  * page of the product pairs a browser yet. Bytes are in hexadecimal, as for the Core of the testbed.
  */
 import type { Base64Url, Id } from "../src/api/client-api.generated.ts";
-import { type Header, type NewDevice, inTurn, newDevice, openSession } from "../src/device.ts";
+import { type Header, type NewDevice, inTurn, newDevice, openSession, type Unsigned } from "../src/device.ts";
 
 const hexOf = (text: string) => Uint8Array.fromBase64(text, { alphabet: "base64url" }).toHex();
 
@@ -37,11 +37,16 @@ const tools = {
   },
   /** Holds the turn of this tab until it is closed. */
   hold(): Promise<void> {
-    return new Promise((resolve) => {
-      void inTurn(() => {
-        resolve();
-        return new Promise(() => {});
-      });
+    return new Promise((resolve, reject) => {
+      const take = async () => {
+        const { why } = await inTurn<Unsigned>(() => {
+          resolve();
+          return new Promise(() => {});
+        });
+        // Its turn may not come in time: on a busy host another tab has it for longer than a tab waits.
+        await (why === "busy" ? take() : reject(new Error(why)));
+      };
+      void take();
     });
   },
 };

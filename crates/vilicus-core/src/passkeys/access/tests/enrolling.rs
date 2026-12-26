@@ -931,6 +931,13 @@ fn the_administrator_confirms_whose_household_it_is() {
     let elsewhere = wizard.core().login_on(&elsewhere, &wizard.made.soft);
     let none = wizard.passkey(&elsewhere).map(drop);
     assert_eq!(none, Err(ApiError::RegistrationExpired));
+    // So is the passkey that is made next, and another session does not use it up.
+    let (prompt, _) = wizard.passkey(&admin).expect("begun");
+    let (soft, device) = (first::soft_for(&prompt, 2), SoftDevice::new());
+    let none = wizard.open(&elsewhere, first::made(&prompt, &soft, &device));
+    assert_eq!(none.map(drop), Err(ApiError::RegistrationExpired));
+    let opened = wizard.open(&admin, first::made(&prompt, &soft, &device));
+    assert!(opened.is_ok());
     let entries = wizard.core().writer.entries();
     let done = entries.iter().filter(|entry| {
         entry.action.as_str() == "administrator.enroll_member"

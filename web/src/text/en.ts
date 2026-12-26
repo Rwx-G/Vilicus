@@ -68,13 +68,15 @@ export const en = {
     "Vilicus did not answer, and may have stored nothing. Reload this page. If it offers to create the passkey again, do so, and delete the first one from your device.",
   "setup.admin_made": "Go to the server now",
   "setup.admin_made.explanation": "Vilicus has its administrator. Nothing replaces a lost passkey before the next step is done.",
-  "setup.made.sign_in": "Before it asks for a number, close every tab of Vilicus in this browser, this one too. Then open the address of Vilicus in a new tab. Reload it there with the browser’s own button, with the Shift key held if you have one: that gets rid of an old page your browser may have kept. Then sign in, and the page shows the number.",
+  "setup.made.sign_in": "The server first has you check your passkey in a private window. Close every tab of Vilicus here, this one too. At the end, it has you sign in with this browser: open the address of Vilicus in a new tab, and reload it there with the browser’s own button, with the Shift key held if you have one. That gets rid of an old page your browser may have kept.",
   "setup.made.refused": "Vilicus does not accept your passkey",
   "setup.made.refused.explanation":
     "This instance has one administrator, and the server did not confirm yet who that is. If you made this passkey, somebody else may have put theirs in its place: do not go on with this setup. On the server, “sudo vilicus status” says what to do.",
   "setup.server": "Go on at the server",
   "setup.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
+  "setup.signed_in.explanation":
+    "The server only waits for you to sign in here, and you just did. Go on with the command there. If it does not run any more, run it again: it asks for nothing else.",
   "setup.number": "Type this number at the server",
   "setup.number.explanation": "The command that runs at the server asks for the number this page shows. Then it shows you the admin recovery code.",
   "setup.number.words": "{number:text}",
@@ -128,6 +130,16 @@ export const en = {
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
+  "setup.destination_again": "Do your alerts still reach you?",
+  "setup.destination_again.explanation":
+    "You came back with the admin recovery code. Vilicus still alerts you where it did before, perhaps on a phone you lost. Check that place, or choose another one. You can use everything else meanwhile.",
+  "setup.destination_again.else": "Or first",
+  "alerts.there": "The place where your alerts go now",
+  "alerts.there.explanation": "Vilicus sends a test there. If it reaches you, type what it shows.",
+  "alerts.there.send": "Send a test there",
+  "alerts.there.other": "Choose another place",
+  "alerts.there.nothing":
+    "The phone may be lost, or its push server may be away. Go back to try again, or to choose another place. You can also do this later: Vilicus keeps trying to alert you at the place there is.",
   "setup.secret": "Write down the backup secret",
   "setup.secret.explanation":
     "Backups of Vilicus are encrypted. This secret alone opens them if the server is lost, so it has to be somewhere else than on the server.",
@@ -190,6 +202,18 @@ export const en = {
     "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
   "recovery.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
+  "check.title": "Check your passkey",
+  "check.explanation":
+    "This page is for the command “sudo vilicus bootstrap finish”, while it runs at the server. Open it in a private window, and use the passkey you created for Vilicus. You do not sign in here.",
+  "check.use": "Use my passkey",
+  "check.number": "This passkey is the administrator’s. Type this number at the server now:",
+  "check.number.for_whom": "Give it to nobody. Then close this window.",
+  "check.known_browser":
+    "This browser already knows Vilicus, so the check would prove nothing. Close every private window, open a new one, and go to this address there.",
+  "check.not_given":
+    "This window gave no passkey. You cancelled, it took too long, or it does not have your passkey. Try again, or on a device that has it.",
+  "check.refused":
+    "This is not the administrator’s passkey. If it is the one you created for this Vilicus, somebody else may have put theirs in its place: do not go on. If you took another one by mistake, use the right one here.",
   "replace.open": "Replace the admin recovery code",
   "replace.title": "Replace the admin recovery code",
   "replace.explanation": "Do this if its paper is lost, or if somebody else may have read it.",
@@ -463,6 +487,60 @@ export const en = {
     "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told":
     "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "clock.title": "The clock of the server has to be checked",
+  "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
+  "clock.cause.clock_jump.ahead":
+    "The clock of the server jumped ahead. The server may have slept in between, or its clock may have been set, by itself or by hand.",
+  "clock.cause.clock_behind": "When Vilicus started, the clock of the server was behind the time it had last seen.",
+  "clock.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "clock.before": "Before, it showed {when:instant}.",
+  "clock.before.last": "Before, Vilicus last saw it show {when:instant}.",
+  "clock.after": "Then it showed {when:instant}.",
+  "clock.restored": "It has been put back since, within a minute.",
+  "clock.not_measured": "How far it moved is not known: Vilicus did not run all of that time.",
+  "clock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "That is about {minutes:number} minute.",
+      other: "That is about {minutes:number} minutes.",
+    },
+  },
+  "clock.hours": {
+    by: "hours",
+    cases: {
+      one: "That is about {hours:number} hour.",
+      other: "That is about {hours:number} hours.",
+    },
+  },
+  "clock.days": {
+    by: "days",
+    cases: {
+      one: "That is about {days:number} day.",
+      other: "That is about {days:number} days.",
+    },
+  },
+  "clock.held": "Until an adult has looked at it, these do not go on:",
+  "clock.held.none": "No delay waits for it now. One that begins would not end until an adult has looked at the clock.",
+  "clock.held.adult_veto": "The time in which the adults can refuse another adult",
+  "clock.held.recovery_wait": "The wait before an account is recovered",
+  "clock.held.other": "Another delay that protects the household",
+  "clock.own": "One of them is for something that you asked for. Every adult will be told that it was you who checked the clock.",
+  "clock.now": "The server now has {when:instant}.",
+  "clock.here": "This device has {when:instant}.",
+  "clock.differ": "The two are more than a minute apart, so one of them is wrong. Do not confirm before you know which.",
+  "clock.compare":
+    "Compare the time of the server with a watch or a phone that is right. If it is wrong, have the person who looks after the server set it first.",
+  "clock.check": "The time of the server is right",
+  "clock.not_yours":
+    "You cannot confirm this yourself. Show it to another adult, or to the person who looks after the server.",
+  "clock.not_yours.admin":
+    "You cannot confirm this here. Ask an adult of the household to do it on their own device. Or do it at the server, once its clock is right, with this command:",
+  "clock.command": "sudo vilicus clock acknowledge",
+  "clock.confirm": "When you were asked, the clock of the server showed {when:instant}. You confirm that this was right.",
+  "clock.confirm.goes_on":
+    "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
+  "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
+  "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation":
     "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
@@ -583,6 +661,12 @@ export const en = {
   "error.passkey.changed":
     "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.check.of_member":
+    "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
+  "error.check.passkey_copied":
+    "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
+  "error.check.not_awaited":
+    "Your passkey is right, but the server is waiting for no number. Run the command there, and use your passkey here once it asks for the number.",
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",
   "error.registration.refused": "Vilicus cannot take this passkey. Try with another device.",
   "error.session.ended": "Your session is over. Sign in again.",
@@ -635,6 +719,10 @@ export const en = {
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
+  "error.clock.moved_again":
+    "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",
+  "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url":
     "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",

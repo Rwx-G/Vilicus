@@ -67,6 +67,7 @@ pub(crate) fn entry(last: u8) -> AuditEntry {
         identifiers: AuditIdentifiers::default(),
         parameters: ParametersHash([3; 32]),
         destination: None,
+        own_delay: None,
         taint: Taint::Trusted,
         outcome: AuditOutcome::Done,
     }

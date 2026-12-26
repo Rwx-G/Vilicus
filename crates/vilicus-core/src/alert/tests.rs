@@ -66,10 +66,12 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrappersRefused.into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::Adult(ella()),
+            is_own: true,
         }
         .into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         }
         .into(),
         AdultsAlert::WrappersMissing.into(),
@@ -88,6 +90,8 @@ fn samples() -> Vec<Alert> {
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
+        AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
+        InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
         AdultsAlert::MemberEnrolled {
             member: ella(),
             passkeys: 1,
@@ -329,6 +333,7 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced { .. }
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
             )

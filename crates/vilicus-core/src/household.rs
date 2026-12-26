@@ -9,7 +9,9 @@
 //! that ends leaves the partitions open, until [`Household::turn`] finds their time over. The household's partition is
 //! open for as long as that of one member is, since the writers of a member's partition read it, and closes after it.
 //!
-//! The times are of the monotonic clock (AD-30). A restart leaves everybody locked.
+//! The window is over once either clock says so (AD-30, D194): the monotonic one stands still while the host sleeps, and
+//! the wall clock can be put back. A clock that jumps ahead locks early, and none makes a window longer. A restart leaves
+//! everybody locked.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use vilicus_storage::{ModuleFile, Partition};
 use vilicus_types::{Id, ModuleName, UNLOCK_WINDOW_DEFAULT, UtcMillis};
 
 use crate::bus::{Link, LinkTable};
-use crate::clock::Clocks;
+use crate::clock::{ClockReading, Clocks};
 use crate::execution::{Execution, PartitionOpening, ScopeFile};
 use crate::keys::{HeldFileKey, KeyError, create_file, file_key};
 use crate::log;
@@ -46,10 +48,20 @@ struct Place {
 struct Shared {
     place: OnceLock<Place>,
     clocks: Arc<dyn Clocks>,
-    /// Who is unlocked, and when that ends.
-    ends: Mutex<HashMap<Id, Duration>>,
+    /// Who is unlocked, and the clocks as that began.
+    windows: Mutex<HashMap<Id, ClockReading>>,
     /// Held while a partition opens or closes.
     turn: tokio::sync::Mutex<()>,
+}
+
+/// What is left at `now` of the window that began at `from`, by the clock that has gone further.
+fn left_of(from: ClockReading, now: ClockReading) -> Option<Duration> {
+    let by_uptime = now.monotonic.saturating_sub(from.monotonic);
+    // A clock that was put back says nothing here.
+    let by_wall = now.wall.as_millis().saturating_sub(from.wall.as_millis());
+    let by_wall = Duration::from_millis(u64::try_from(by_wall).unwrap_or(0));
+    let left = UNLOCK_WINDOW_DEFAULT.checked_sub(by_uptime.max(by_wall))?;
+    (!left.is_zero()).then_some(left)
 }
 
 /// The unlocked partitions of this Core. Each clone is the same.
@@ -114,7 +126,7 @@ impl Household {
         Self(Arc::new(Shared {
             place: OnceLock::new(),
             clocks,
-            ends: Mutex::default(),
+            windows: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
         }))
     }
@@ -132,15 +144,18 @@ impl Household {
         self.0.place.get().map(|place| place.data.as_path())
     }
 
-    fn ends(&self) -> MutexGuard<'_, HashMap<Id, Duration>> {
-        self.0.ends.lock().unwrap_or_else(PoisonError::into_inner)
+    fn windows(&self) -> MutexGuard<'_, HashMap<Id, ClockReading>> {
+        self.0
+            .windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For how long `member` stays unlocked, if they are.
     pub(crate) fn left(&self, member: Id) -> Option<Duration> {
-        let now = self.0.clocks.read().monotonic;
-        let ends = self.ends().get(&member).copied()?;
-        ends.checked_sub(now).filter(|left| !left.is_zero())
+        let now = self.0.clocks.read();
+        let from = self.windows().get(&member).copied()?;
+        left_of(from, now)
     }
 
     /// Unlocks the member of `dek`, whose household is that of `household_key`, for [`UNLOCK_WINDOW_DEFAULT`]. The keys
@@ -181,8 +196,8 @@ impl Household {
             self.close_unused(&execution).await;
             return Err(locked);
         }
-        let ends = self.0.clocks.read().monotonic + UNLOCK_WINDOW_DEFAULT;
-        self.ends().insert(member, ends);
+        let from = self.0.clocks.read();
+        self.windows().insert(member, from);
         Ok(())
     }
 
@@ -204,8 +219,9 @@ impl Household {
 
     /// Whether somebody's time is over.
     pub(crate) fn is_due(&self) -> bool {
-        let now = self.0.clocks.read().monotonic;
-        self.ends().values().any(|ends| *ends <= now)
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        windows.values().any(|from| left_of(*from, now).is_none())
     }
 
     /// Locks the members whose time is over.
@@ -215,24 +231,25 @@ impl Household {
         let Some(execution) = execution.and_then(|place| place.execution.upgrade()) else {
             return;
         };
-        let now = self.0.clocks.read().monotonic;
+        let now = self.0.clocks.read();
         let over: Vec<Id> = {
-            let ends = self.ends();
-            let over = ends.iter().filter(|(_, ends)| **ends <= now);
+            let windows = self.windows();
+            let over = windows.iter();
+            let over = over.filter(|(_, from)| left_of(**from, now).is_none());
             over.map(|(member, _)| *member).collect()
         };
         for member in over {
             // Locked from its first moment, and closed within the bound.
             let closing = execution.close_partition(Partition::Member(member), CLOSE_BOUND);
             closing.finished().await;
-            self.ends().remove(&member);
+            self.windows().remove(&member);
         }
         self.close_unused(&execution).await;
     }
 
     /// Closes the household's partition when nobody is unlocked.
     async fn close_unused(&self, execution: &Execution) {
-        if self.ends().is_empty() && execution.writers(Partition::Household).is_some() {
+        if self.windows().is_empty() && execution.writers(Partition::Household).is_some() {
             let closing = execution.close_partition(Partition::Household, CLOSE_BOUND);
             closing.finished().await;
         }

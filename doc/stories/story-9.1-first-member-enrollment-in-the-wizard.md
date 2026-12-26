@@ -120,6 +120,12 @@ Nobody can undo a first member in this version, so the administrator confirms it
 
 A recovery ends an enrollment that is under way, with its session: whoever had taken the role may have begun it, and it would make them the first member. The transaction that stores the intent looks at the administrator again, so that nobody is stored either when the recovery came while the keys were derived. The browser of a member can be the one the administrator comes back in: their keys are apart, and R166 is closed.
 
+The first member waits for each step that a recovery opens again: the code, the last sign-in of `vilicus bootstrap finish`, and the destination that is confirmed again (D196). `open_step` is looked at when the enrollment is asked for, when it is confirmed and as the account is stored. A session of the member is not the sign-in that root waits for, and their passkey gives no number on the page `/check`, which says that it is a member's.
+
+## With the clock (Story 11.9)
+
+The times of an enrollment and of its step-up are of the monotonic clock, so a clock jump changes nothing for them. The window of 12 hours is over once either clock says so. The pages of the enrollment leave the notice of a clock jump out on purpose: nobody is a member there who could acknowledge it, and its session asks for nothing else. On the next page the new member, who is an adult, sees it and may.
+
 ## Decision
 
 D193, accepted by the owner on 2026-12-26. New risks R174 to R179, new threats T178 to T183.

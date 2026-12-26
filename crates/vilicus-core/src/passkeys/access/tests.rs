@@ -6,6 +6,8 @@ use std::task::{Context, Poll, Waker};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 mod audit_sink;
+mod checking;
+mod clock;
 mod devices;
 mod enrolling;
 mod finishing;
@@ -451,6 +453,7 @@ impl Access {
             entries: _,
             counters_told: _,
             enrolling,
+            clock_news: _,
         } = &*state;
         (
             sessions.times(),

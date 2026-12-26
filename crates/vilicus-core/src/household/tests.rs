@@ -185,6 +185,32 @@ fn the_household_closes_after_the_last_member() {
     assert_eq!(home.rooms.are_open(noe()), [false, false]);
 }
 
+/// D194: a jump of the wall clock never lengthens a window, and one ahead ends it, as a host that slept does.
+#[test]
+fn a_clock_jump_makes_no_window_longer() {
+    let hour = i64::try_from(Duration::from_secs(3600).as_millis()).expect("an hour");
+    let home = Home::new("jump");
+    home.unlock(&home.dek).expect("unlocked");
+    home.clocks.move_wall(-5 * hour);
+    assert_eq!(home.household.left(ella()), Some(UNLOCK_WINDOW_DEFAULT));
+    home.clocks
+        .pass(UNLOCK_WINDOW_DEFAULT - Duration::from_secs(1));
+    assert!(!home.household.is_due());
+    home.clocks.pass(Duration::from_secs(1));
+    assert!(home.household.is_due());
+    home.turn();
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
+
+    home.unlock(&home.dek).expect("unlocked again");
+    home.clocks.move_wall(11 * hour);
+    assert_eq!(home.household.left(ella()), Some(Duration::from_secs(3600)));
+    home.clocks.move_wall(hour);
+    assert_eq!(home.household.left(ella()), None);
+    assert!(home.household.is_due());
+    home.turn();
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
+}
+
 /// Nothing is open when the files cannot be made, and nobody unlocked.
 #[test]
 fn an_unlock_that_fails_leaves_nothing_open() {

@@ -29,7 +29,7 @@ const SLIPS = [
 const SAME = [
   "name", "page.title", "content.link.words", "setup.address", "setup.command.certificate", "setup.command.finish",
   "setup.command.gateway", "setup.command.key", "setup.command.restart", "setup.command.status", "setup.command.token",
-  "alerts.topic.words", "enroll.language.english", "enroll.language.french", "enroll.papers.admin.title",
+  "alerts.topic.words", "clock.command", "enroll.language.english", "enroll.language.french", "enroll.papers.admin.title",
   "passkey.name.administration", "passkey.name.member", "recovery.command", "setup.number.words", "setup.secret.words", "text.foreign",
 ];
 /** Between a number and its noun a line may not break. These words are no noun: "de 10 à 20". */

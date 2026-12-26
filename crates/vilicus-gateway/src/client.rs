@@ -353,6 +353,8 @@ impl Core {
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)
+            | GatewayRequest::CheckChallenge
+            | GatewayRequest::CheckPasskey(_)
             | GatewayRequest::InSession { .. }
             | GatewayRequest::FramedContent { .. } => &self.peer.of_clients,
         };

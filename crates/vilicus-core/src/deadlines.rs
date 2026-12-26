@@ -43,7 +43,8 @@
 //!
 //! With one pending, no security delay ends from then on. The suspension and its alert are one commit,
 //! and it lasts, over restarts, until it is acknowledged. A further doubt meanwhile raises the alert
-//! again.
+//! again. After a stop meanwhile nothing says any more how far the clock moved in all: nobody measured it. A
+//! stop that lasted longer by the wall clock than [`DELAY_DISAGREEMENT_THRESHOLD`] is such a doubt.
 //!
 //! An adult acknowledges it, or the instance admin as root on the host ([`Acknowledger`]): the only adult
 //! of a household in recovery cannot sign in, and would otherwise wait for ever. Every adult is told who
@@ -77,7 +78,8 @@
 use std::time::Duration;
 
 use vilicus_storage::{
-    Acknowledger, ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
+    Acknowledger, ClockMove, ClockRow, CoreTables, DeadlineId, DeadlineRow, Moment, NewDeadline,
+    Result, SuspensionId,
 };
 use vilicus_types::{
     ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
@@ -115,6 +117,8 @@ pub enum StartDeadline {
     AdultVeto {
         /// The pending change.
         change: Id,
+        /// The adult who asked for it.
+        by: Id,
     },
     /// The life of a pending request.
     RequestExpiry {
@@ -130,16 +134,35 @@ pub enum StartDeadline {
     },
 }
 
+/// What is stored of a deadline beside when it started.
+struct Parts {
+    kind: DeadlineKind,
+    subject: Id,
+    duration: Duration,
+    gained_by: Option<Id>,
+}
+
 impl StartDeadline {
-    fn parts(self) -> (DeadlineKind, Id, Duration) {
-        match self {
-            Self::AdultVeto { change } => (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY),
+    fn parts(self) -> Parts {
+        let (kind, subject, duration, gained_by) = match self {
+            Self::AdultVeto { change, by } => {
+                (DeadlineKind::AdultVeto, change, ADULT_VETO_DELAY, Some(by))
+            }
             Self::RequestExpiry { request } => {
-                (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME)
+                (DeadlineKind::RequestExpiry, request, REQUEST_LIFETIME, None)
             }
-            Self::UnlockWindow { member, length } => {
-                (DeadlineKind::UnlockWindow, member, length.as_duration())
-            }
+            Self::UnlockWindow { member, length } => (
+                DeadlineKind::UnlockWindow,
+                member,
+                length.as_duration(),
+                None,
+            ),
+        };
+        Parts {
+            kind,
+            subject,
+            duration,
+            gained_by,
         }
     }
 }
@@ -184,6 +207,20 @@ fn later(wall: UtcMillis, time: u64) -> UtcMillis {
         .unwrap_or(UtcMillis::MAX)
 }
 
+/// Whether `time` passed from `since` to `now`, for what is told or done once something lasted that long: as soon as
+/// either clock says so.
+///
+/// Whoever sets the wall clock back again and again stops that clock, and not the uptime. The uptime stands still while
+/// the Core does not run, and goes on where it was after that: a crash takes what was not saved, [`SAVE_INTERVAL`] at
+/// most. Where a [`Moment`] has the uptime that was last saved, the time is over early by as much at most. The distance
+/// of the wall clock counts in both directions, so one that is put right after it was far ahead does not begin the
+/// count again.
+pub(crate) fn has_lasted(since: Moment, now: Moment, time: Duration) -> bool {
+    let by_wall = now.wall.as_millis().abs_diff(since.wall.as_millis());
+    let by_uptime = now.uptime.saturating_sub(since.uptime);
+    by_wall.max(by_uptime) >= millis(time)
+}
+
 /// How far `wall` is from `reference` beside `elapsed`, which passed since, in milliseconds.
 fn drift(wall: UtcMillis, reference: UtcMillis, elapsed: u64) -> u128 {
     let moved = i128::from(wall.as_millis()) - i128::from(reference.as_millis());
@@ -225,6 +262,30 @@ pub(crate) struct Turn {
     pub(crate) saved: Option<Duration>,
 }
 
+/// Why the clocks came in doubt, and how the wall clock moved.
+#[derive(Clone, Copy, Debug)]
+struct Doubt {
+    cause: SuspensionCause,
+    moved: ClockMove,
+}
+
+/// Both movements, the later one second. Those that were measured add up, so that a small one does not hide the one
+/// before it, and a clock that was put right again shows that it was.
+fn in_all(earlier: ClockMove, later: ClockMove) -> ClockMove {
+    let by = |moved: ClockMove| {
+        let before = moved.before.filter(|_| moved.is_measured)?;
+        Some(moved.after.as_millis() - before.as_millis())
+    };
+    let total = by(earlier).zip(by(later)).map(|(one, two)| one + two);
+    let measured = total
+        .and_then(|total| UtcMillis::from_millis(later.after.as_millis().checked_sub(total)?).ok());
+    ClockMove {
+        before: measured.or(earlier.before).or(later.before),
+        after: later.after,
+        is_measured: measured.is_some(),
+    }
+}
+
 /// What the Core knows of its clocks beside `core.db`. Nothing here changes for a transaction that
 /// was not committed.
 #[derive(Debug)]
@@ -239,7 +300,10 @@ pub(crate) struct Timekeeper {
     saved: Duration,
     /// Why the clocks came in doubt, from the reading that showed it until a turn that dealt with it is
     /// committed: a failed write does not lose it.
-    doubt: Option<SuspensionCause>,
+    doubt: Option<Doubt>,
+    /// How the wall clock went on from the last time `core.db` saw it to this opening, until a turn is
+    /// committed: a suspension that lasts takes it in, since nobody measured it.
+    across_stop: Option<ClockMove>,
     /// Names the last doubt, for an acknowledgement to say which state it is about: a random number as this
     /// Core opened `core.db`, and one more at each doubt. A state shown before a restart is so not taken
     /// for one shown after it.
@@ -268,12 +332,21 @@ impl Timekeeper {
     pub(crate) fn resume(row: ClockRow, now: ClockReading, first_doubt: u64) -> Self {
         let is_behind = drift(now.wall, row.wall_seen, 0) > CLOCK_JUMP_THRESHOLD.as_millis()
             && now.wall < row.wall_seen;
+        let across_stop = ClockMove {
+            before: Some(row.wall_seen),
+            after: now.wall,
+            is_measured: false,
+        };
         Self {
             resumed_uptime: row.uptime,
             resumed: now,
             trusted: now,
             saved: now.monotonic,
-            doubt: is_behind.then_some(SuspensionCause::ClockBehind),
+            doubt: is_behind.then_some(Doubt {
+                cause: SuspensionCause::ClockBehind,
+                moved: across_stop,
+            }),
+            across_stop: Some(across_stop),
             last_doubt: first_doubt,
         }
     }
@@ -284,7 +357,20 @@ impl Timekeeper {
         let elapsed = millis(now.monotonic.saturating_sub(self.trusted.monotonic));
         let drift = drift(now.wall, self.trusted.wall, elapsed);
         if drift > CLOCK_JUMP_THRESHOLD.as_millis() {
-            self.doubt.get_or_insert(SuspensionCause::ClockJump);
+            let expected = later(self.trusted.wall, elapsed);
+            let moved = ClockMove {
+                before: Some(expected),
+                after: now.wall,
+                is_measured: true,
+            };
+            let doubt = Doubt {
+                cause: SuspensionCause::ClockJump,
+                moved,
+            };
+            self.doubt = Some(self.doubt.map_or(doubt, |earlier| Doubt {
+                moved: in_all(earlier.moved, moved),
+                ..earlier
+            }));
             self.trusted = now;
             self.last_doubt = self.last_doubt.saturating_add(1);
         }
@@ -303,6 +389,14 @@ impl Timekeeper {
     fn uptime(&self, now: ClockReading) -> u64 {
         let since = now.monotonic.saturating_sub(self.resumed.monotonic);
         self.resumed_uptime.saturating_add(millis(since))
+    }
+
+    /// `now`, for a time that is counted from there ([`has_lasted`]).
+    pub(crate) fn moment(&self, now: ClockReading) -> Moment {
+        Moment {
+            wall: now.wall,
+            uptime: self.uptime(now),
+        }
     }
 
     fn save(&self, tables: &CoreTables<'_>, now: ClockReading) -> Result<()> {
@@ -349,19 +443,46 @@ impl Timekeeper {
                 .any(|deadline| {
                     deadline.kind.is_security_delay() && disagrees(deadline, now.wall, uptime)
                 })
-                .then_some(SuspensionCause::DelayDisagreement)
+                .then_some(Doubt {
+                    cause: SuspensionCause::DelayDisagreement,
+                    moved: ClockMove {
+                        before: None,
+                        after: now.wall,
+                        is_measured: false,
+                    },
+                })
+        };
+        // The disagreement that began a suspension lasts as long as it does. What comes to it while the Core is
+        // stopped is new.
+        let long_stop = || {
+            let moved = self.across_stop?;
+            let from = moved.before?;
+            (drift(moved.after, from, 0) > DELAY_DISAGREEMENT_THRESHOLD.as_millis()).then_some(
+                Doubt {
+                    cause: SuspensionCause::DelayDisagreement,
+                    moved,
+                },
+            )
         };
         let doubt = match lasting {
-            Some(_) => self.doubt,
+            Some(_) => self.doubt.or_else(long_stop),
             None => self.doubt.or_else(disagreement),
         };
         let holds = pending
             .iter()
             .any(|row| row.deadline.kind.is_security_delay());
         let suspended = lasting.is_some() || (doubt.is_some() && holds);
-        if let Some(cause) = doubt {
-            if suspended && lasting.is_none() {
-                tables.suspend(cause, now.wall)?;
+        if let Some(row) = lasting {
+            let doubted = doubt.map(|doubt| doubt.moved);
+            let since = self.across_stop.into_iter().chain(doubted);
+            let moved = since.fold(row.moved, in_all);
+            if moved != row.moved {
+                tables.clock_moved(row.id, moved)?;
+            }
+        }
+        if let Some(Doubt { cause, moved }) = doubt {
+            if lasting.is_none() && suspended {
+                tables.suspend(cause, moved)?;
             }
             queue::raise(tables, &doubt_alert(cause, suspended), 1, now.wall)?;
         }
@@ -380,7 +501,7 @@ impl Timekeeper {
         }
         Ok(Turn {
             suspended,
-            doubt,
+            doubt: doubt.map(|doubt| doubt.cause),
             saved: saves.then_some(now.monotonic),
         })
     }
@@ -388,6 +509,7 @@ impl Timekeeper {
     /// The turn was committed.
     pub(crate) fn committed(&mut self, turn: Turn) {
         self.doubt = None;
+        self.across_stop = None;
         if let Some(saved) = turn.saved {
             self.saved = saved;
         }
@@ -401,7 +523,8 @@ impl Timekeeper {
         now: ClockReading,
         start: StartDeadline,
     ) -> Result<Option<DeadlineId>> {
-        let (kind, subject, duration) = start.parts();
+        let parts = start.parts();
+        let Parts { kind, subject, .. } = parts;
         if kind == DeadlineKind::UnlockWindow {
             for row in tables.deadlines()? {
                 if row.deadline.kind == kind && row.deadline.subject == subject {
@@ -409,7 +532,7 @@ impl Timekeeper {
                 }
             }
         }
-        self.insert(tables, now, kind, subject, duration)
+        self.insert(tables, now, parts)
     }
 
     /// Stores both deadlines of the recovery of `member`, from `now`; `None` when one of them is kept, and
@@ -420,14 +543,16 @@ impl Timekeeper {
         now: ClockReading,
         member: Id,
     ) -> Result<Option<RecoveryDeadlines>> {
-        let wait = self.insert(
-            tables,
-            now,
-            DeadlineKind::RecoveryWait,
-            member,
-            RECOVERY_WAIT,
-        )?;
-        let cap = self.insert(tables, now, DeadlineKind::RecoveryCap, member, RECOVERY_CAP)?;
+        let of_member = |kind, duration| Parts {
+            kind,
+            subject: member,
+            duration,
+            gained_by: Some(member),
+        };
+        let wait = of_member(DeadlineKind::RecoveryWait, RECOVERY_WAIT);
+        let wait = self.insert(tables, now, wait)?;
+        let cap = of_member(DeadlineKind::RecoveryCap, RECOVERY_CAP);
+        let cap = self.insert(tables, now, cap)?;
         Ok(wait
             .zip(cap)
             .map(|(wait, cap)| RecoveryDeadlines { wait, cap }))
@@ -437,9 +562,12 @@ impl Timekeeper {
         &self,
         tables: &CoreTables<'_>,
         now: ClockReading,
-        kind: DeadlineKind,
-        subject: Id,
-        duration: Duration,
+        Parts {
+            kind,
+            subject,
+            duration,
+            gained_by,
+        }: Parts,
     ) -> Result<Option<DeadlineId>> {
         let duration = millis(duration);
         tables.insert_deadline(&NewDeadline {
@@ -448,22 +576,24 @@ impl Timekeeper {
             duration,
             wall_deadline: later(now.wall, duration),
             uptime_start: self.uptime(now),
+            gained_by,
         })
     }
 
-    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult; false, and nothing
-    /// changes, when it does not last.
+    /// Ends the suspension `id`, acknowledged at `now` by `by`, and tells every adult, also whether a delay
+    /// that was held up `is_own` of theirs; false, and nothing changes, when it does not last.
     pub(crate) fn acknowledge(
         &self,
         tables: &CoreTables<'_>,
         now: ClockReading,
         id: SuspensionId,
         by: Acknowledger,
+        is_own: bool,
     ) -> Result<bool> {
         if !tables.acknowledge(id, now.wall, by)? {
             return Ok(false);
         }
-        let alert = AdultsAlert::SuspensionAcknowledged { by };
+        let alert = AdultsAlert::SuspensionAcknowledged { by, is_own };
         queue::raise(tables, &alert.into(), 1, now.wall)?;
         let uptime = self.uptime(now);
         for row in tables.deadlines()? {

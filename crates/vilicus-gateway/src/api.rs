@@ -69,10 +69,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DeviceNotPaired
         | ApiError::DeviceOtherMember
         | ApiError::DeviceRefused
+        | ApiError::CheckOfMember
         | ApiError::LoginRefused
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
         | ApiError::InstanceAdminOnly
+        | ApiError::ClockNotTheirs
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound
         | ApiError::StepUpUnknown
@@ -85,6 +87,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SecretOver
         | ApiError::PushTestOver
         | ApiError::LoginExpired
+        | ApiError::CheckNotAwaited
+        | ApiError::CheckPasskeyCopied
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
         | ApiError::RegistrationExpired
@@ -92,6 +96,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpUsed
         | ApiError::StepUpExpired
         | ApiError::StepUpFailed
+        | ApiError::ClockNotSuspended
+        | ApiError::ClockMovedAgain
         | ApiError::DestinationsFull
         | ApiError::OtherHousehold => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,

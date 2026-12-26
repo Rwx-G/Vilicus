@@ -20,6 +20,7 @@ So that I get my partition back while a thief of my secret is slowed down and se
 **Given** root at the host
 **When** `vilicus member recover <member>` runs and the recovery secret is typed at the prompt
 **Then** a correct secret starts the recovery and a wrong one is refused, rate limited and audited
+**And** until the recovery is settled, the account may not acknowledge a clock jump, also not after its wait is over: the deadlines of the recovery are kept until then (D194)
 **And** no web route can start a recovery
 
 **AC2 (FR-14, AD-30)**

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::{AdminCodeHash, NewAdminCode, admit_derivation};
-use vilicus_proto::admin::TokenStatus;
+use vilicus_proto::admin::{OpenStep, TokenStatus};
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
@@ -125,6 +125,7 @@ impl Core {
         let alerts = self.runtime.block_on(self.db().alerts()).expect("read");
         let expected = Alert::from(AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         });
         alerts
             .iter()
@@ -154,7 +155,10 @@ fn the_state_shows_what_the_operator_decides_on() {
     };
     assert_eq!(core.state(), quiet);
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     // Not a security delay: nobody has to know of it to acknowledge.
     core.start(StartDeadline::RequestExpiry { request: ella() });
     let day = i64::try_from(ADULT_VETO_DELAY.as_millis()).expect("a day");
@@ -167,6 +171,12 @@ fn the_state_shows_what_the_operator_decides_on() {
     let suspension = state.suspension.expect("the clock jumped");
     assert_eq!(suspension.cause, SuspensionCause::ClockJump);
     assert_eq!(suspension.since, state.now);
+    let before = after(noon(), HOUR_MILLIS);
+    assert_eq!(
+        (suspension.before, suspension.after),
+        (Some(before), state.now)
+    );
+    assert!(suspension.is_measured);
     assert_eq!(state.delays, veto(after(noon(), day)));
 }
 
@@ -175,7 +185,10 @@ fn the_state_shows_what_the_operator_decides_on() {
 #[test]
 fn an_acknowledgement_shows_the_end_the_delay_then_has() {
     let core = Core::new("admin-acknowledge");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.pass(HOUR);
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let suspension = core.state().suspension.expect("the clock jumped");
@@ -203,7 +216,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
     let core = Core::new("admin-another");
     assert_eq!(core.acknowledge(1), Err(AdminRefused::NotSuspended));
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let state = core.state();
     let shown = state.suspension.expect("the clock jumped");
@@ -226,7 +242,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
 #[test]
 fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
     let core = Core::new("admin-moved-again");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let shown = core.state().suspension.expect("the clock jumped");
     let as_shown = AdminRequest::ClockAcknowledge {
@@ -345,7 +364,10 @@ impl Core {
 
     fn suspended(label: &str) -> (Self, Suspension) {
         let core = Self::new(label);
-        core.start(StartDeadline::AdultVeto { change: ella() });
+        core.start(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        });
         core.clocks.move_wall(48 * HOUR_MILLIS);
         let shown = core.state().suspension.expect("the clock jumped");
         core.writer.forget("clock.state");
@@ -891,9 +913,9 @@ fn a_loss_is_not_acknowledged_without_a_record() {
     core.writer.set(Mode::Records);
     assert_eq!(core.loss().map(|loss| loss.mark), Some(mark));
 
-    let mut core = Core::new("admin-loss-unrecorded");
+    // This writer answers. A short wait would take it for one that is away on a busy host.
+    let core = Core::new("admin-loss-unrecorded");
     core.lose(9, 4);
-    core.wait_no_longer_than(SPOOLING);
     let mark = core.loss().expect("lost").mark;
     core.writer.set(Mode::Refuses(AuditError::NotRecorded));
     let done = core.acknowledge_loss(mark);
@@ -1057,13 +1079,25 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         backup_key: None,
         recovered_at: None,
         replacing_at: None,
+        destination_again_at: None,
+        check_passed_over_at: None,
+        sign_in_due_at: None,
+        sign_in_passed_over_at: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;
         tables.set_recovery_code(&hash.to_bytes(), noon())?;
+        tables.set_sign_in_due(noon())?;
         tables.end_bootstrap(noon())
     });
     core.runtime.block_on(stored).expect("stored");
+    // D196: the step ends by a session of theirs, and not by being asked about.
+    let signed_in = core.answer(AdminRequest::FinishSignedIn);
+    assert_eq!(signed_in, Ok(AdminReply::SignedIn(false)));
+    let SetupStatus::Done(status) = core.setup() else {
+        panic!("it has an administrator");
+    };
+    assert_eq!(status.open, Some(OpenStep::SignIn));
     let (_, other) = NewAdminCode::generate()
         .and_then(|new| new.show(<[u8]>::to_vec))
         .expect("shown");

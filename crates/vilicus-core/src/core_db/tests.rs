@@ -137,10 +137,10 @@ impl Core {
     }
 
     fn veto(&self) -> DeadlineId {
-        self.wait(
-            self.db
-                .start_deadline(StartDeadline::AdultVeto { change: ella() }),
-        )
+        self.wait(self.db.start_deadline(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        }))
         .expect("started")
     }
 
@@ -224,10 +224,10 @@ fn a_deadline_is_cancelled_before_its_end_and_settled_after() {
     let core = Core::new("core-deadline", BesideNewCoreDb::NewWrappers);
     let veto = core.veto();
     assert!(matches!(
-        core.wait(
-            core.db
-                .start_deadline(StartDeadline::AdultVeto { change: ella() })
-        ),
+        core.wait(core.db.start_deadline(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella()
+        })),
         Err(CoreDbError::DeadlineExists)
     ));
     assert!(matches!(
@@ -393,7 +393,10 @@ pub(in crate::core_db) fn keeper_on_a_disk(label: &str, clocks: &Arc<SetClocks>)
 fn a_disagreement_that_cannot_be_written_suspends() {
     let clocks = Arc::new(SetClocks::at(noon()));
     let (mut keeper, seal, suspended) = Doubting::keeper("core-disagree-full", &clocks);
-    let change = StartDeadline::AdultVeto { change: ella() };
+    let change = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     keeper.start_deadline(change).expect("started");
     clocks.restart_after(vilicus_types::DELAY_DISAGREEMENT_THRESHOLD - Duration::from_secs(1));
     let row = keeper
@@ -703,7 +706,10 @@ fn a_busy_writer_refuses_an_operation_and_keeps_every_alert() {
     }
     core.alerts.raise(faulted());
     core.db.tick();
-    let veto = StartDeadline::AdultVeto { change: ella() };
+    let veto = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     let refused = core.wait(core.db.start_deadline(veto));
     assert!(matches!(refused, Err(CoreDbError::Busy)));
     assert_eq!(core.alerts.raised(), [faulted().into()]);
@@ -727,7 +733,10 @@ fn an_operation_that_was_not_begun_in_time_never_runs() {
     });
     assert!(queue.try_send(blocking).is_ok());
     has_started.recv().expect("it runs");
-    let veto = StartDeadline::AdultVeto { change: ella() };
+    let veto = StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    };
     let refused = core.wait(core.db.start_deadline(veto));
     assert!(matches!(refused, Err(CoreDbError::Busy)));
     drop((release, queue));
@@ -1258,6 +1267,37 @@ fn a_clock_that_was_wrong_does_not_silence_a_lost_end() {
     assert_eq!(times(), 2);
     core.pass(LOSS_TOLD_AGAIN);
     assert_eq!(times(), 3);
+}
+
+/// Story 11.9: whoever puts the clock back each hour, over restarts too, silences neither the reminder of a lost end
+/// nor the news of a further one.
+#[test]
+fn a_clock_that_is_put_back_each_hour_does_not_silence_a_lost_end() {
+    let mut core = Core::new("core-loss-put-back", BesideNewCoreDb::NewWrappers);
+    core.lose(9, 4);
+    let times = |core: &Core| {
+        let mut queued = core.queued();
+        queued.retain(|queued| queued.alert == end_lost(9, 4));
+        queued[0].times
+    };
+    for hour in 1..=23 {
+        core.pass(HOUR);
+        core.clocks.move_wall(-HOUR_MILLIS);
+        core.db.tick();
+        core = core.restart();
+        assert_eq!(times(&core), 1, "{hour}");
+    }
+    core.lose(5, 4);
+    assert_eq!(times(&core), 2, "a further one");
+    for told in [2, 3] {
+        assert_eq!(times(&core), told);
+        for _ in 0..24 {
+            core.pass(HOUR);
+            core.clocks.move_wall(-HOUR_MILLIS);
+            core.db.tick();
+        }
+    }
+    assert_eq!(times(&core), 4);
 }
 
 /// What is lost after it was shown waits in its place, as a loss of its own that is told at once. Where the Core does

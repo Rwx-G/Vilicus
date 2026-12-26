@@ -5,8 +5,8 @@
 //! browser takes in its place, so that the code is in no page and passes no Gateway. The Gateway is started again before
 //! the token is shown: one that was taken over could use it for a passkey of its own. That it may still have done so is
 //! what `vilicus bootstrap finish` finds out, which has to come next. Neither cleans the browser: what a Gateway that was
-//! taken over once left there can take the token, and show the number that root types (R165). So the command asks for a
-//! browser that never opened this instance, where there is one.
+//! taken over once left there can take the token, which shows as the passkey is checked in a private window (R165, D196).
+//! So the command asks for a browser that never opened this instance, where there is one.
 //!
 //! The code shows that whoever is root has the paper too. Root can write what the Core compares it with, so it keeps
 //! nobody out who is root and knows how.

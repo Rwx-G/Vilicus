@@ -315,11 +315,18 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
         "admin.finish_not_begun" => {
-            "the Core was started again meanwhile, or the command was, or the administrator came back with the recovery \
-             code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \
+            "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \
+             administrator came back with the recovery code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \
              passkeys there are: if they are yours, run the command again."
         }
-        "admin.other_number" => "no browser that is signed in shows that number.",
+        "admin.other_number" => "no page of this instance shows that number.",
+        "admin.check_refused" => {
+            "the check page refused your passkey, so the check is not passed over now."
+        }
+        "admin.somebody_signed_in" => {
+            "somebody is signed in as the administrator now, so the sign-in is not passed over. Run the command again: \
+             press Enter if it was you. If it was not, bring the administrator back with the code on your paper."
+        }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {
             "the host could not make the code now. A code that was shown is good for nothing. Run the command again."

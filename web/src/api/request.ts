@@ -3,6 +3,7 @@ import type {
   ApiError,
   Call,
   Changed,
+  CheckNumber,
   DestinationNext,
   DeviceNonce,
   EnrollmentStep,
@@ -14,6 +15,7 @@ import type {
   MemberAccount,
   NewPasskey,
   NamedDestinations,
+  ClockStatus,
   PushServer,
   RecoveryStep,
   SinkStatus,
@@ -425,8 +427,10 @@ const isOptionalServer = (value: unknown): value is PushServer | undefined =>
 /** Each kind of a `SetupStep`, or this does not compile. */
 const STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null,
   other_household: null,
 } satisfies Record<SetupStep["kind"], null>;
@@ -468,6 +472,10 @@ const SETUP_KINDS = {
   name_chosen: null,
   named: null,
 } satisfies Record<SetupState["kind"], null>;
+
+export function isCheckNumber(value: unknown): value is CheckNumber {
+  return hasFields(value) && typeof value["number"] === "string";
+}
 
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";
@@ -554,6 +562,25 @@ export function isSinkStatus(value: unknown): value is SinkStatus {
     ["undefined", "string"].includes(typeof sink["taken_at"]) &&
     ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === undefined || isInForce(value["sink"]));
+}
+
+export function isClockStatus(value: unknown): value is ClockStatus {
+  const isOne = (suspended: unknown): boolean =>
+    hasFields(suspended) &&
+    typeof suspended["suspension"] === "string" &&
+    typeof suspended["last_doubt"] === "string" &&
+    typeof suspended["cause"] === "string" &&
+    ["undefined", "string"].includes(typeof suspended["before"]) &&
+    typeof suspended["after"] === "string" &&
+    typeof suspended["is_measured"] === "boolean" &&
+    typeof suspended["is_own"] === "boolean" &&
+    typeof suspended["may_acknowledge"] === "boolean" &&
+    Array.isArray(suspended["delays"]);
+  return (
+    hasFields(value) &&
+    typeof value["now"] === "string" &&
+    (value["suspended"] === undefined || isOne(value["suspended"]))
+  );
 }
 
 export function isLogoutScope(value: unknown): value is LogoutScope {

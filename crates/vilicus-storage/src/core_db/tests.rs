@@ -298,6 +298,7 @@ fn veto(last: u8) -> NewDeadline {
         duration: 500,
         wall_deadline: at(1_500),
         uptime_start: 10,
+        gained_by: Some(subject(last + 1)),
     }
 }
 
@@ -370,22 +371,37 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     let (_, mut store) = created("core-suspensions");
     let by = Acknowledger::Adult(subject(3));
     let first = within(&mut store, |tables| {
-        let first = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        let first = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
         assert_eq!(tables.open_suspension()?.map(|open| open.id), Some(first));
         Ok(first)
     });
     let twice: Result<SuspensionId> =
-        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, at(6)));
+        store.transaction(|tables| tables.suspend(SuspensionCause::ClockBehind, moved(6)));
     assert!(matches!(twice, Err(Error::AlreadySuspended)));
     within(&mut store, |tables| {
         assert!(tables.acknowledge(first, at(7), by)?);
         assert!(!tables.acknowledge(first, at(8), Acknowledger::InstanceAdmin)?);
         assert_eq!(tables.open_suspension()?, None);
-        tables.suspend(SuspensionCause::DelayDisagreement, at(9))?;
+        tables.suspend(SuspensionCause::DelayDisagreement, moved(9))?;
         let all = tables.suspensions()?;
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].acknowledged, Some((at(7), by)));
         assert_eq!(all[1].acknowledged, None);
+        let told: Vec<_> = all
+            .iter()
+            .map(|one| (one.suspended_at, one.moved))
+            .collect();
+        assert_eq!(told, [(at(5), moved(5)), (at(9), moved(9))]);
+        // It moves again, by nobody knows how much, and nothing else of the row changes.
+        let again = ClockMove {
+            before: None,
+            after: at(11),
+            is_measured: false,
+        };
+        tables.clock_moved(all[1].id, again)?;
+        let last = tables.open_suspension()?.expect("it lasts");
+        assert_eq!((last.suspended_at, last.moved), (at(9), again));
+        assert_eq!(tables.suspensions()?[0], all[0]);
         Ok(())
     });
 }
@@ -531,7 +547,7 @@ fn a_value_outside_its_closed_set_is_refused() {
     let (dir, mut store) = created("core-malformed");
     within(&mut store, |tables| {
         tables.insert_deadline(&veto(1))?;
-        tables.suspend(SuspensionCause::ClockJump, at(5))
+        tables.suspend(SuspensionCause::ClockJump, moved(5))
     });
     store.close().expect("closed");
     let connection = raw_connection(&dir.join(CORE_FILE_NAME));
@@ -598,7 +614,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
     let (dir, mut store) = created("core-splice");
     let path = dir.join(CORE_FILE_NAME);
     let kept = within(&mut store, |tables| {
-        let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+        let id = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
         tables.set_wrapper_counter(WrapperCounterRow {
             confirmed: Some(1),
             intended: None,
@@ -852,7 +868,7 @@ fn audit_loss(mark: u64) -> AuditLossRow {
         times: 3,
         first_seen_at: at(5),
         last_seen_at: at(6),
-        told_at: at(7),
+        told: moment(7),
         told_times: 2,
     }
 }
@@ -892,6 +908,22 @@ fn instance_name(text: &str) -> InstanceName {
     InstanceName::new(text).expect("a name")
 }
 
+/// A clock that went on by an hour to `number`, as was measured.
+fn moved(number: i64) -> ClockMove {
+    ClockMove {
+        before: Some(at(number - 3_600_000)),
+        after: at(number),
+        is_measured: true,
+    }
+}
+
+fn moment(number: u8) -> Moment {
+    Moment {
+        wall: at(i64::from(number)),
+        uptime: u64::from(number) + 1,
+    }
+}
+
 fn passkey(number: u8) -> PasskeyRow {
     PasskeyRow {
         member: subject(number),
@@ -901,7 +933,7 @@ fn passkey(number: u8) -> PasskeyRow {
         sign_count: 0,
         backup_eligible: number % 2 == 1,
         backed_up: false,
-        registered_at: at(i64::from(number)),
+        registered_at: moment(number),
         signed_in_at: None,
     }
 }
@@ -929,8 +961,25 @@ fn the_instance_has_one_administrator() {
         Some(expected.clone())
     );
     within(&mut store, |tables| {
+        // There is a code when its check was passed over.
+        assert!(tables.set_check_passed_over(at(9)).is_err());
+        assert!(tables.set_sign_in_due(at(9)).is_err());
         tables.set_recovery_code(&[1; 66], at(10))?;
+        tables.set_check_passed_over(at(10))?;
+        tables.set_sign_in_due(at(10))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.check_passed_over_at, Some(at(10)));
+        assert_eq!(row.sign_in_due_at, Some(at(10)));
         tables.set_recovery_code(&[2; 66], at(11))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.check_passed_over_at, None);
+        assert_eq!(row.sign_in_due_at, None);
+        tables.set_sign_in_due(at(11))?;
+        tables.end_sign_in_due(Some(at(12)))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.sign_in_due_at, None);
+        assert_eq!(row.sign_in_passed_over_at, Some(at(12)));
+        tables.end_sign_in_due(None)?;
         tables.set_destination_confirmed(at(12))?;
         tables.set_backup_key(&[3; 80], at(13))
     });
@@ -981,9 +1030,16 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         assert_eq!(row.recovered_at, Some(at(20)));
         assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
         assert_eq!(row.destination_at, Some(at(12)));
+        assert_eq!(row.destination_again_at, Some(at(20)));
         tables.set_recovery_code(&[2; 66], at(30))?;
         let row = tables.administrator()?.expect("there is one");
         assert_eq!(row.recovered_at, None);
+        // The next code says nothing of where they are alerted.
+        assert_eq!(row.destination_again_at, Some(at(20)));
+        tables.set_destination_confirmed(at(35))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.destination_at, Some(at(35)));
+        assert_eq!(row.destination_again_at, None);
         Ok(())
     });
     // Nobody else comes back in their place.
@@ -1075,11 +1131,15 @@ fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {
     );
     assert_eq!(destination.language, intent.member().language);
     let times = [
-        intent.passkey().registered_at,
+        intent.passkey().registered_at.wall,
         intent.device().registered_at,
         destination.confirmed_at,
     ];
     assert_eq!(times, [at(1); 3]);
+    assert_eq!(
+        intent.passkey().registered_at.uptime,
+        passkey(2).registered_at.uptime
+    );
     within(&mut store, |tables| {
         assert_eq!(tables.enrollment_intent()?, None);
         assert!(tables.insert_enrollment_intent(&intent)?);
@@ -1253,7 +1313,7 @@ fn a_destination_takes_the_place_of_the_one_before() {
         recipient: AlertRecipient::Member(subject(1)),
         token: None,
         language: Language::English,
-        failing_since: Some(at(7)),
+        failing_since: Some(moment(7)),
         ..push_destination(3)
     };
     let second = PushDestinationRow {
@@ -1334,7 +1394,7 @@ fn there_is_one_audit_sink() {
         ..audit_sink("two.example.org")
     };
     let fails = AuditSinkRow {
-        failing_since: Some(at(3)),
+        failing_since: Some(moment(3)),
         is_told: true,
         ..works.clone()
     };
@@ -1498,7 +1558,7 @@ fn who_acknowledged_a_suspension_is_kept() {
     let (_, mut store) = created("core-acknowledger");
     for by in [Acknowledger::InstanceAdmin, Acknowledger::Adult(subject(1))] {
         let kept = within(&mut store, |tables| {
-            let id = tables.suspend(SuspensionCause::ClockJump, at(5))?;
+            let id = tables.suspend(SuspensionCause::ClockJump, moved(5))?;
             assert!(tables.acknowledge(id, at(9), by)?);
             tables.suspensions()
         });

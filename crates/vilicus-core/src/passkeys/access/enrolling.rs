@@ -42,7 +42,7 @@ use vilicus_proto::client::{
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_storage::{
-    EnrollmentIntentRow, KekKind, Partition, PushDestinationRow, WipedText, WrapperChange,
+    EnrollmentIntentRow, KekKind, Moment, Partition, PushDestinationRow, WipedText, WrapperChange,
     WrapperCounterRow,
 };
 use vilicus_types::Language;
@@ -713,7 +713,8 @@ impl Access {
         let (key, proof) = (&made.device_key.0, &made.device_proof.0);
         let bound = device::paired((device, one.member), &registration, key, proof);
         let bound = bound.ok_or_else(|| Failed::new(ApiError::DeviceRefused))?;
-        let (at, now) = (self.0.clocks.read().wall, self.now());
+        let at = self.moment().await.map_err(Failed::new)?;
+        let now = self.now();
         let rows = (
             PasskeyRow {
                 member: one.member,
@@ -730,7 +731,7 @@ impl Access {
                 id: device,
                 member: one.member,
                 public_key: *bound.device().key.as_bytes(),
-                registered_at: at,
+                registered_at: at.wall,
             },
         );
         let mut state = self.state();
@@ -917,8 +918,9 @@ impl Access {
         if self.is_stored(member).await? {
             return Ok(None);
         }
-        let at = self.0.clocks.read().wall;
+        let at = self.moment().await?;
         let (intent, dek, changes) = self.whole(by, at)?;
+        let at = at.wall;
         let data = self.household().data().ok_or_else(unavailable)?.to_owned();
         let log_it = |why: &dyn std::fmt::Display| {
             log::line(format_args!("wrappers.db takes no first member: {why}"));
@@ -964,7 +966,7 @@ impl Access {
     pub(super) fn whole(
         &self,
         by: &Admitted,
-        at: UtcMillis,
+        at: Moment,
     ) -> Result<(EnrollmentIntentRow, Arc<MemberDek>, Vec<WrapperChange>), ApiError> {
         let mut state = self.state();
         let (one, open) = state.enrolling.open(by.handle).ok_or(ApiError::NotFound)?;
@@ -972,10 +974,14 @@ impl Access {
             id: one.member,
             name: one.name.clone(),
             language: one.language,
-            enrolled_at: at,
+            enrolled_at: at.wall,
         };
         let destination = open.destination.clone().ok_or(ApiError::NotFound)?;
-        let (passkey, device) = (open.passkey.clone(), open.device.clone());
+        let passkey = PasskeyRow {
+            registered_at: at,
+            ..open.passkey.clone()
+        };
+        let device = open.device.clone();
         let keys = &open.keys;
         let changes = [&keys.passphrase, &keys.recovery].map(Clone::clone);
         Ok((
@@ -983,6 +989,13 @@ impl Access {
             keys.dek.clone().ok_or(ApiError::NotFound)?,
             changes.into_iter().flatten().collect(),
         ))
+    }
+
+    /// Now, as `core.db` counts from it.
+    async fn moment(&self) -> Result<Moment, ApiError> {
+        let at = self.0.clocks.read().wall;
+        let read = self.core_db()?.passkeys(move |tables| tables.moment(at));
+        read.await.map_err(|_| ApiError::StorageUnavailable)
     }
 
     async fn is_stored(&self, member: Id) -> Result<bool, ApiError> {

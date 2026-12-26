@@ -15,10 +15,14 @@ use super::requests::Page;
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
 use crate::bootstrap::name::NameSetup;
+use crate::deadlines::StartDeadline;
 use crate::household::tests::Rooms;
 use crate::keys::Wrappers;
 use crate::member_keys::found_household;
 use crate::passkeys::access::enrolling::{NAME_MAX_CHARS, fresh_wrappers};
+use crate::push::tests::at_once;
+use crate::suspension;
+use vilicus_proto::admin::OpenStep;
 use vilicus_proto::client::sample::push_destination;
 use vilicus_types::{ENROLLMENT_LIFETIME, PASSPHRASE_MAX_COMBINING_RUN};
 
@@ -617,7 +621,7 @@ impl Wizard {
         let row = destinations.confirm_unstored(recipient, false, &self.made.reference());
         let row = row.expect("confirmed");
         core.access.state().enrolling.confirmed_for_tests(row);
-        let (intent, dek, changes) = core.access.whole(&by, noon()).expect("whole");
+        let (intent, dek, changes) = core.access.whole(&by, at_once(noon())).expect("whole");
         drop(fresh_wrappers(&core.data).expect("made"));
         let copy = core.wait(core.access.intend(intent)).expect("stored");
         assert_eq!(self.counter().intended, Some(1));
@@ -763,7 +767,11 @@ fn nobody_is_enrolled_for_an_administrator_who_is_not_confirmed() {
     let mut state = wizard.core().access.state();
     state.enrolling.confirmed_for_tests(row.expect("confirmed"));
     drop(state);
-    let (intent, ..) = wizard.core().access.whole(&by, noon()).expect("whole");
+    let (intent, ..) = wizard
+        .core()
+        .access
+        .whole(&by, at_once(noon()))
+        .expect("whole");
 
     let other = Made::new("enroll-unconfirmed");
     let stored = other
@@ -787,7 +795,7 @@ fn what_was_good_before_is_checked_again_as_it_is_stored() {
     let row = destinations.confirm_unstored(recipient, false, &wizard.made.reference());
     let confirmed = row.expect("confirmed");
     core.access.state().enrolling.confirmed_for_tests(confirmed);
-    let (good, ..) = core.access.whole(&by, noon()).expect("whole");
+    let (good, ..) = core.access.whole(&by, at_once(noon())).expect("whole");
     let intend = |intent: &EnrollmentIntentRow| core.wait(core.access.intend(intent.clone()));
     let with = |passkey: PasskeyRow, destination: PushDestinationRow| {
         let device = good.device().clone();
@@ -854,7 +862,8 @@ fn nobody_is_enrolled_while_nothing_is_recorded() {
 }
 
 /// An enrollment that somebody began as the administrator ends as the one with the recovery code comes back. It does not go
-/// on once root checked them, and they enroll the member themselves.
+/// on once root checked them, and they enroll the member themselves: once they signed in, and confirmed where they are
+/// alerted (D196).
 #[test]
 fn a_recovery_ends_the_enrollment_that_was_begun_before() {
     let _alone = alone();
@@ -870,14 +879,164 @@ fn a_recovery_ends_the_enrollment_that_was_begun_before() {
     wizard.has_nothing_of(&theirs);
 
     (wizard.made.soft, wizard.made.device) = (soft, device);
-    let admin = wizard.made.login();
-    let refused = wizard.begin(&admin, ella_by_name()).map(drop);
-    assert_eq!(refused, Err(ApiError::NotFound));
-    wizard.made.finish();
+    let is_held_back = |waits_for: OpenStep| {
+        assert_eq!(wizard.made.status().open, Some(waits_for));
+        let admin = wizard.made.login();
+        let refused = wizard.ask(&admin, ella_by_name()).map(drop);
+        assert_eq!(refused, Err(ApiError::NotFound), "{waits_for:?}");
+        let refused = wizard.passkey(&admin).map(drop);
+        assert_eq!(refused, Err(ApiError::RegistrationExpired), "{waits_for:?}");
+        admin
+    };
+    is_held_back(OpenStep::RecoveryCode);
+    wizard.made.awaits_the_sign_in();
+    is_held_back(OpenStep::SignIn);
+    assert_eq!(wizard.made.signs_in_at_the_end(), Ok(true));
+    let admin = is_held_back(OpenStep::DestinationAgain);
+    recovery::test_again(&wizard.made, &admin).expect("sent");
+    is_held_back(OpenStep::DestinationAgain);
+    let reference = wizard.made.reference();
+    let state = wizard.made.type_reference(&wizard.made.login(), &reference);
+    assert!(state.expect("kept").setup == Some(SetupStep::FirstMember));
     let ella = wizard.nearly(4);
     let reference = wizard.made.reference();
     wizard.finish(&ella, &reference).expect("enrolled");
     wizard.has_all_of(&ella);
+}
+
+/// What was asked before a step of the setup opened again is not confirmed after it, and nobody is stored then.
+#[test]
+fn a_step_that_opens_again_holds_back_what_was_asked_before() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-asked-before");
+    let admin = wizard.made.login();
+    let asked = wizard.ask(&admin, ella_by_name()).expect("asked");
+    recovery::replace(&wizard.made, &admin).expect("replaced");
+    let confirmed = confirm(&asked, &wizard.made.soft);
+    assert!(wizard.core().step_up(&admin, &confirmed).is_err());
+    let none = wizard.passkey(&admin).map(drop);
+    assert_eq!(none, Err(ApiError::RegistrationExpired));
+
+    let (admin, code) = wizard.made.finish();
+    let asked = wizard.ask(&admin, ella_by_name()).expect("asked");
+    wizard.made.come_back(&code, 5);
+    let confirmed = confirm(&asked, &wizard.made.soft);
+    let refused = wizard.core().step_up(&admin, &confirmed);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    assert!(wizard.members().is_empty());
+}
+
+/// D196: root waits for the administrator to sign in. A member who does, in the same browser or in another, is not taken
+/// for them, and their passkey gives no number: it is told as what it is.
+#[test]
+fn a_member_is_not_taken_for_the_administrator_whom_root_waits_for() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-last-sign-in");
+    let ella = wizard.nearly(2);
+    let reference = wizard.made.reference();
+    wizard.finish(&ella, &reference).expect("enrolled");
+    let core = wizard.core();
+    recovery::replace(&wizard.made, &wizard.made.login()).expect("replaced");
+
+    wizard.made.begin().expect("begun");
+    let of_member = checking::check(core, &ella.soft);
+    assert_eq!(of_member, Err(ApiError::CheckOfMember));
+    // It is no hint that the passkey of the operator was refused.
+    assert_eq!(wizard.made.status().check_refusal_seen_at, None);
+
+    wizard.made.awaits_the_sign_in();
+    let is_signed_in = || {
+        let told = core.wait(core.access.is_signed_in()).expect("read");
+        assert_eq!(wizard.made.status().is_signed_in, told);
+        told
+    };
+    assert!(!is_signed_in());
+    let state = wizard.login(&ella).expect("signed in");
+    assert!(state.setup.is_none());
+    assert!(!is_signed_in());
+    assert_eq!(wizard.made.status().open, Some(OpenStep::SignIn));
+    wizard.made.login();
+    assert!(is_signed_in());
+    assert_eq!(wizard.made.signs_in_at_the_end(), Ok(true));
+}
+
+const HOUR_MILLIS: i64 = 60 * 60 * 1000;
+
+/// D194: an enrollment lasts as long as it does whatever becomes of the wall clock, forward or back.
+#[test]
+fn a_clock_jump_neither_ends_an_enrollment_nor_makes_it_longer() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-jump");
+    let clocks = &wizard.core().clocks;
+    let ella = wizard.nearly(2);
+    clocks.move_wall(5 * HOUR_MILLIS);
+    assert!(wizard.held().is_some());
+    clocks.move_wall(-10 * HOUR_MILLIS);
+    assert!(wizard.held().is_some());
+    clocks.pass(ENROLLMENT_LIFETIME);
+    assert_eq!(wizard.held(), None);
+    let late = wizard.finish(&ella, &wizard.made.reference()).map(drop);
+    assert_eq!(late, Err(ApiError::SessionEnded));
+
+    let admin = wizard.made.login();
+    wizard.begin(&admin, ella_by_name()).expect("begun");
+    clocks.move_wall(-HOUR_MILLIS);
+    wizard.passkey(&admin).expect("in time");
+    clocks.pass(CEREMONY_LIFETIME);
+    assert_eq!(wizard.held(), None);
+
+    let ella = wizard.nearly(3);
+    clocks.move_wall(2 * HOUR_MILLIS);
+    let reference = wizard.made.reference();
+    wizard.finish(&ella, &reference).expect("enrolled");
+    wizard.has_all_of(&ella);
+}
+
+/// D194: the first member is an adult. They see that the clock is in doubt and say that it is right, which the
+/// administrator may not, and their data is locked no later for it.
+#[test]
+fn the_first_member_acknowledges_a_clock_jump() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-clock");
+    let ella = wizard.nearly(2);
+    let reference = wizard.made.reference();
+    wizard.finish(&ella, &reference).expect("enrolled");
+    let core = wizard.core();
+    let db = core.core_db.get().expect("open");
+    let veto = StartDeadline::AdultVeto {
+        change: new_id(),
+        by: noe(),
+    };
+    core.wait(db.start_deadline(veto)).expect("started");
+    let suspended = |secret: &SessionSecret| {
+        let by = core.admitted(secret).expect("lasts");
+        let told = core.wait(suspension::status(&core.access, &by));
+        told.expect("told").suspended
+    };
+    let secret = core.login_on(&ella.device, &ella.soft);
+    assert!(suspended(&secret).is_none());
+    let left = || core.access.household().left(ella.member);
+    let before = left().expect("unlocked");
+
+    core.clocks.move_wall(2 * HOUR_MILLIS);
+    let shown = suspended(&secret).expect("it jumped");
+    assert!(shown.may_acknowledge);
+    let of_admin = suspended(&wizard.made.login()).expect("it jumped");
+    assert!(!of_admin.may_acknowledge);
+    assert_eq!(left(), Some(before - Duration::from_secs(2 * 60 * 60)));
+
+    let by = core.admitted(&secret).expect("lasts");
+    let asked = vilicus_proto::client::ClockToAcknowledge {
+        suspension: shown.suspension,
+        last_doubt: shown.last_doubt,
+    };
+    let prompt = core.wait(suspension::begin(&core.access, &by, asked));
+    let confirmed = confirm(&prompt.expect("asked"), &ella.soft);
+    core.step_up(&secret, &confirmed).expect("acknowledged");
+    assert!(suspended(&secret).is_none());
+    // Put back, it gives them no more time than there was.
+    core.clocks.move_wall(-20 * HOUR_MILLIS);
+    assert!(left().expect("unlocked") <= before);
 }
 
 /// AC5: the administrator and the member have an account each in the same browser, and neither passkey opens the

@@ -16,6 +16,8 @@ first member (Story 9.1), whose browser has a DIRECTORY of its own.
   enroll FROM JSON           has the administrator, whose browser is that of the directory FROM, confirm the enrollment of
                              the member JSON, and makes the passkey and the key of the member in this one
   sign-in                    signs in with both
+  check                      has the passkey checked, and prints the number alone if there is one
+  enter                      signs in, and prints an empty line
   number                     signs in, and prints the number the page then shows alone
   signed METHOD PATH [JSON]  a request of the session
   confirm JSON               confirms the prompt JSON with the passkey
@@ -287,6 +289,13 @@ class Browser:
             self.keep(session=answer["session"], counter=0)
         return status, answer
 
+    def check(self) -> tuple[int, dict]:
+        """As in a private window: with the passkey, and without the key of the browser."""
+        status, asked = self.ask("/api/v1/check/challenge", method="POST")
+        if status != 200:
+            return status, asked
+        return self.ask("/api/v1/check", json.dumps({"token": asked["token"], "assertion": self.assertion(asked["challenge"])}))
+
     def confirm(self, prompt: str) -> tuple[int, dict]:
         asked = json.loads(prompt)
         step_up = {
@@ -319,6 +328,14 @@ def main() -> None:
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print(answer["state"]["setup"]["value"]["number"])
+        case [directory, base, authority, "enter"]:
+            status, answer = Browser(directory, base, authority).sign_in()
+            if status != 200:
+                sys.exit(f"{status} {answer}")
+            print()
+        case [directory, base, authority, "check"]:
+            status, answer = Browser(directory, base, authority).check()
+            print(answer["number"] if status == 200 else f"{status} {json.dumps(answer)}")
         case [directory, base, authority, "recover"]:
             status, answer = Browser(directory, base, authority).recover(sys.stdin.read())
             if status != 200:

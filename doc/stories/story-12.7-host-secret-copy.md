@@ -155,3 +155,5 @@ Story 12.4 is to seal the keys through the same code, so that a restored host wi
 | AC10, systemd changed | **Pass** | `host_secret_systemd.sh`. With each piece spoiled in the gate it fails and names that one alone, and with a version that the guide does not name it says so |
 
 The gate found what no unit test did: systemd reads a secret of mode 0400 alone, and the copy in memory had another. The systemd of the tests is as strict now.
+
+The CI had only ever booted a guest with a TPM, where nearly all of this is passed over. It boots a second one without, and runs in it the gates that `ci/release_gates.toml` marks `without_tpm`; `ci/release_gates.py run --without-tpm` refuses a guest that has a TPM.

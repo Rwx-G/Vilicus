@@ -305,10 +305,29 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
 topic=vilicus-gate-member-4b6n0z7f3k9q2m5x
+# How the enrollment begins: the administrator confirms it, or root does with the admin recovery code (Story 9.2), whose
+# token is left in `token`.
+confirms() {
+  gets "the administrator confirms the enrollment, and it begins" 200 '"kind":"passphrase"' enroll "$administration" '{"name":"Ella","language":"fr"}'
+}
+root_enrolls() {
+  echo "$kept" >"$work/typed"
+  shown=$(sudo python3 "$here/pty_driver.py" expect "The name of the first member" expect ": " send 'Ella\n' \
+    expect "The language" expect ": " send 'fr\n' expect "not shown as you type it: " echo off answer "cat $work/typed" \
+    expect "Press Enter once" answer "python3 $here/administrator_browser.py $work/member $setup $authority enroll-from-host" \
+    expect "nobody is a member yet" -- /usr/bin/vilicus member enroll-first) || failed "enroll-first: $shown"
+  echo "$shown" | grep -q '^-- exited 1, echo on$' || failed "enroll-first: it did not end as it should"
+  is "the code is not on the terminal" "$(echo "$shown" | grep -cF -- "$kept" || true)" 0
+  token=$(echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' | tail -1)
+  # Root made it, as the one who types at the terminal.
+  sudo chown -R "$(id -u)" "$work/member"
+  gets "root has the enrollment begun" 200 '"kind":"passphrase"' signed GET /api/v1/session
+  gets "the token is good once" 409 setup.code_used ask /api/v1/enrollment/host/open "{\"code\":\"$token\"}"
+}
 # From the beginning to the notification, whose reference is left in `reference`.
 enrolls() {
   browser=("${of_member[@]}")
-  gets "the administrator confirms the enrollment, and it begins" 200 '"kind":"passphrase"' enroll "$administration" '{"name":"Ella","language":"fr"}'
+  "$2"
   gets "a passphrase that is guessed is refused" 400 passphrase.too_guessable signed POST /api/v1/enrollment/passphrase \
     '{"passphrase":"password password password"}'
   gets "a good one is taken" 200 '"kind":"recovery_secret"' signed POST /api/v1/enrollment/passphrase "{\"passphrase\":\"$passphrase\"}"
@@ -321,7 +340,7 @@ enrolls() {
   wait_for "the notification" arrived "$1"
   reference=$(journal_of vilicus-gate-network | sed -n "s/^pushed .$topic .*(\([0-9A-Z]*\))\$/\1/p" | tail -1)
 }
-enrolls 1
+enrolls 1 confirms
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "an enrollment that was cut short is over" 403 session.ended signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
@@ -330,7 +349,10 @@ is "nothing of it is left" "$(files_of_partitions)" "$none"
 browser=("${of_administration[@]}")
 gets "the administrator signs in" 200 '"kind":"first_member"' sign-in
 sudo find "$work/member" -type f -delete
-enrolls 2
+# Story 9.2: root begins it, and what comes after is the same.
+root_runs "without a terminal" 1 member enroll-first
+shows "no terminal"
+enrolls 2 root_enrolls
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
 root_runs "vilicus status" 0 status
 sudo systemctl kill --signal=KILL $core
@@ -339,7 +361,9 @@ gets "the member signs in after a crash" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
-for one in "$passphrase" "$recovery"; do
+root_runs "root enrolls no first member beside one" 1 member enroll-first
+shows "has a member"
+for one in "$passphrase" "$recovery" "$token"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done

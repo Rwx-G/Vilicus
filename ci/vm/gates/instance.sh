@@ -51,11 +51,10 @@ status_at_a_terminal() {
   echo "$shown" | grep -q -- "^-- exited $2, echo on" || failed "$1: it did not end with $2"
   echo "ok: $1"
 }
-# What `vilicus status` says to a script has `1` in it, whatever its status.
+# What `vilicus status` says to a script has `1` in it, whatever its status. A gate that fails shows what it said last.
 is_pending() {
-  local said
-  said=$(sudo /usr/bin/vilicus status </dev/null 2>&1) || true
-  grep -qF -- "$1" <<<"$said"
+  status_said=$(sudo /usr/bin/vilicus status </dev/null 2>&1) || true
+  grep -qF -- "$1" <<<"$status_said"
 }
 
 # The Core opened core.db: the command asks it something only core.db tells.

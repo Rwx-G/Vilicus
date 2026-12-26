@@ -148,6 +148,12 @@ class WithoutTpmTest(unittest.TestCase):
         self.assertTrue(marked)
         self.assertEqual(self.run_without_tpm("no\n")[:2], (0, marked))
 
+    def test_the_gates_that_differ_there_are_marked(self) -> None:
+        """In a guest with a TPM these two pass and leave out what they are for."""
+        for script in ("host_secret", "purge"):
+            tables = [table for table in GATES["gate"].values() if table["command"].endswith(f"/{script}.sh")]
+            self.assertEqual([table.get("without_tpm") for table in tables], [True], script)
+
     def test_a_guest_with_a_tpm_is_refused(self) -> None:
         for answer in ("yes\n", ""):
             with self.subTest(answer=answer):

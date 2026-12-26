@@ -547,6 +547,10 @@ class RulesTest(unittest.TestCase):
         for key in ("LoadCredential", "LoadCredentialEncrypted", "SetCredentialEncrypted", "ImportCredential"):
             self.assertEqual(len(cu.credential_violations({"new.service": {("Service", key): ["key"]}})), 2, key)
 
+    def test_the_check_of_the_units_asks_for_the_check_of_the_host_secret(self) -> None:
+        with mock.patch.object(cu, "credential_violations", return_value=["units: said"]):
+            self.assertIn("units: said", cu.check(cu.UNITS_DIR, CONFIG, ARCHITECTURE, {}))
+
     def test_two_services_never_share_a_user(self) -> None:
         units = copy.deepcopy(DECLARED)
         self.assertEqual(cu.users_violations(units), [])

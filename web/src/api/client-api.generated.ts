@@ -95,6 +95,8 @@ export type ErrorCode =
   | "passkey.changed"
   | "login.expired"
   | "check.not_awaited"
+  | "check.of_member"
+  | "check.passkey_copied"
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
@@ -170,6 +172,8 @@ export type ErrorMessageKey =
   | "error.passkey.changed"
   | "error.login.expired"
   | "error.check.not_awaited"
+  | "error.check.of_member"
+  | "error.check.passkey_copied"
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
@@ -417,6 +421,8 @@ export interface ServerStep {
 export type SetupStep =
   /** The administrator goes on at the server, which makes the admin recovery code. */
   | { readonly kind: "server"; readonly value: ServerStep }
+  /** The command at the server looks whether the administrator signed in with this browser, and ends there. */
+  | { readonly kind: "signed_in" }
   /** Where Vilicus alerts the administrator when no page is open. */
   | { readonly kind: "destination" }
   /** The secret that opens the backups. */

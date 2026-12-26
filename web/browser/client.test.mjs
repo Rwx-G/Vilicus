@@ -1035,6 +1035,7 @@ for (const browser of BROWSERS) {
           [
             { kind: "server", value: {} },
             { kind: "server", value: { number: "012345" } },
+            { kind: "signed_in" },
             { kind: "destination" },
             { kind: "backup_secret" },
             { kind: "destination_again" },

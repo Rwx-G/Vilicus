@@ -92,11 +92,12 @@ sudo vilicus bootstrap finish
 ### The administrator
 
 From the passkey on there is no setup code any more, and nobody can go on with the setup but who signs in with that passkey.
-Nothing replaces the passkey before the admin recovery code exists, so make the code at once. `vilicus bootstrap finish`:
+Nothing replaces the passkey before the admin recovery code exists, so make the code at once. You need two windows for it: first a private one, to show that the passkey is yours, and at the end your own
+browser, the one you made it with, to sign in. `vilicus bootstrap finish`:
 
 - **starts the Gateway again,** so that one that was taken over while the passkey was made is gone;
 - **has you show in a private window that the passkey is yours.** Close every private window, open a new one, go to
-  `https://<the name>/check`, use the passkey, and type the number that the page shows. A private window has nothing that your
+  `https://<the name>/check`, use the passkey you made, and type the number that the page shows. A private window has nothing that your
   browser kept from before the Gateway was started again: a page from then could be false, and show you the number of somebody
   else. It is no session, and nobody signs in there. Type what you see in that window, and nothing that a message or a person
   gave you. A guest window does not do: some browsers use no passkey of the device there;
@@ -109,30 +110,44 @@ Nothing replaces the passkey before the admin recovery code exists, so make the 
 - **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
   the device you sit at. Clear it and close the window; the command does not do that for you.
 
-**If the private window offers no passkey,** press Enter alone. The command first names what is as good:
+**If the private window offers no passkey,** press Enter alone. It may be that your passkey is kept by one browser alone. **It is
+also what you see when the Gateway was somebody else's and stored a passkey of theirs:** the one you have is then not for this
+instance, and no window offers it. The command cannot tell which, and first asks you whether the page refused your passkey. If it
+did not, look once more where the passkey should be:
 
 - allow the extension of your password manager in private windows, in the settings of the browser, and open a new one;
 - use any browser that never opened this instance and has the passkey: that of a phone it is synchronised to, or of another
-  computer with the same security key;
-- in a recovery, recover once more, with a security key or the passkey of a phone.
+  computer with the same security key.
 
-If none of them can be, it can go on without the check, once you typed a sentence that says so. It then takes the number of the
-browser you made the passkey with. If the Gateway was somebody else's before, that number may be theirs, and they would be the
+If it is offered nowhere, take a security key or the passkey of a phone, which any window can use:
+
+- in the setup, set up a new instance ("A new instance" below). There is no household in it yet, so it costs you minutes;
+- when you replace the code or came back, `sudo vilicus admin recover` with the code you have, which is still good.
+
+The last way is not to check it. The command goes on without once you typed a sentence that says so. It then takes the number of
+the browser you made the passkey with. If the Gateway was somebody else's before, that number may be theirs, and they would be the
 administrator without your seeing it. Every adult is told that it was not checked, and so are you, and `vilicus status` says it
 until you ask for another admin recovery code and finish that one with a private window. **No page of Vilicus ever tells you to
 go on without the check. If one does, it is false: stop there.**
 
-If the page says that your passkey is not the administrator's, take it that somebody put theirs in its place. The command does
-not offer to go on without the check any more, and ends once you press Enter alone. Anybody who reaches the instance can cause that
-with a passkey of their own, so it is closed for that run alone: start the command again. The next run says that there was one,
-and when. The Core forgets it when it starts again; the audit log keeps it.
+**If the page says that your passkey is not the administrator's,** take it that somebody put theirs in its place, and answer yes when
+the command asks. It ends then, makes no code, and says at its next run that this happened. If you only took another passkey by
+mistake, run it again. The command also shows when the page last refused a passkey. That alone closes nothing, since anybody who
+reaches the instance can cause it: it is you who know whether it was yours. Two other answers say nothing of the kind: that the
+passkey is a member's, when you have one of each, and that there may be a copy of the administrator's.
+
+**If you do not sign in at the end,** the code is good, and nothing else goes on: `vilicus status` says since when it waits. Run the
+command again, which then asks for that sign-in alone. If the page does not know your browser, come back with the code instead. You
+can also go on without the sign-in, by a sentence of its own. It opens nothing: a browser that is not known stays so, and you would
+find it out at the next step in the browser.
 
 What it does not find: a Gateway that is taken over again after its restart, while the command runs. It can show you a number
 that is not yours. The last sign-in shows less than the private window does: a false page that is left in your own browser can
 pass it on. The Gateway and your browser also see the backup secret as it is shown. That is why the setup is done soon, in one go.
 
 Without a terminal it does nothing, and says so. A second one that runs at the same time is refused. When it is cut short at any
-point, run it again: nothing is stored before its last question, and a code that you wrote down until then is good for nothing.
+point, run it again: nothing is stored before you typed the parts of the code, and one that you wrote down until then is good for
+nothing.
 Its last words say whether the code on your paper is good, opens nothing, or that this is not known and how to find out.
 
 `vilicus status` says at each call, until the setup is finished, that it is not, since when the instance has its administrator, and
@@ -145,7 +160,7 @@ the time of the host. Compare that with what you did.
 | The answer was lost after the passkey was stored | An administrator, you | Sign in with the same browser, and step 8 |
 | The passkey is lost, or the data of the browser is, before the admin recovery code | An instance that nobody can sign in to | A new instance (below) |
 | The check page or the login refuses the passkey you made, or `vilicus status` shows a passkey or a sign-in that is not yours | An instance that may be somebody else's | A new instance (below) |
-| `vilicus bootstrap finish` was cut short | No admin recovery code | The same command again |
+| `vilicus bootstrap finish` was cut short | No admin recovery code, or a good one and a sign-in that is awaited; `vilicus status` says which | The same command again |
 | The passkey is lost after the admin recovery code | The code on your paper | `sudo vilicus admin recover` ("The passkey of the administrator is lost" below) |
 | The paper with the code is lost, or somebody else read it | A passkey that works | Replace the code ("Another admin recovery code" below) |
 | Both are lost | An instance that runs and that nobody can administer | Nothing brings the administrator back |

@@ -64,6 +64,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DeviceNotPaired
         | ApiError::DeviceOtherMember
         | ApiError::DeviceRefused
+        | ApiError::CheckOfMember
         | ApiError::LoginRefused
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
@@ -81,6 +82,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PushTestOver
         | ApiError::LoginExpired
         | ApiError::CheckNotAwaited
+        | ApiError::CheckPasskeyCopied
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
         | ApiError::RegistrationExpired

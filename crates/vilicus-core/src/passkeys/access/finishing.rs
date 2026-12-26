@@ -20,8 +20,12 @@
 //! Where the passkey cannot be used in such a window, root has the check passed over ([`Access::pass_over_check`]). A
 //! session shows a number from then on, in the browser that the old Gateway served too. Nobody can say whose session it
 //! is then, so the adults and the instance admin are told, and `vilicus status` says it until a code is made with the
-//! check. A passkey that was refused in the check closes this way until root begins again: it is what an operator sees
-//! whose passkey is not the one that is stored.
+//! check. An operator who says that the page refused their passkey has no such way until root begins again: it is what
+//! somebody sees whose passkey is not the one that is stored. The Core sees refusals too, and anybody can cause them, so
+//! they are told to root and close nothing.
+//!
+//! The number says nothing of the browser that is stored with the passkey. So the last thing root's command does is to see
+//! the operator sign in with it, and until then, or until root goes on without, the setup waits ([`OpenStep::SignIn`]).
 //!
 //! The number, the code and the backup secret are in memory alone until then: a restart of the Core ends the try.
 //!
@@ -75,7 +79,7 @@ pub(crate) enum CannotFinish {
     NotBegun,
     /// No check and no session that counts has that number.
     OtherNumber,
-    /// The check was given a passkey that is not the administrator's, so it cannot be passed over now.
+    /// The operator's passkey was refused in the check, so it is not passed over now.
     CheckRefused,
     /// What was typed is not what the code has there. It still waits.
     NotCopied,
@@ -178,7 +182,8 @@ pub(super) struct Finishing {
     numbers: Vec<(SessionHandle, String)>,
     /// What root waits for since they began; `None` when nobody finishes anything.
     pub(super) check: Option<Check>,
-    /// When a passkey was last refused in a check. It outlasts the command, and a check that succeeds ends it.
+    /// When the operator last said that their passkey was refused in the check. It outlasts the command, and a check that
+    /// succeeds ends it.
     pub(super) refused_at: Option<UtcMillis>,
     /// When the administrator whom root checks came back, if they did.
     recovered_at: Option<UtcMillis>,
@@ -198,6 +203,11 @@ impl Finishing {
     pub(super) fn keep_of(&mut self, lasts: impl Fn(&SessionHandle) -> bool) {
         self.numbers.retain(|(session, _)| lasts(session));
         self.backup = self.backup.take().filter(|(session, _)| lasts(session));
+    }
+
+    /// Forgets a code that was given for the number of a session.
+    pub(super) fn end_unchecked_code(&mut self) {
+        self.code = self.code.take().filter(|code| !code.is_check_passed_over);
     }
 
     /// The number of `session`, once the check was passed over.
@@ -231,15 +241,21 @@ impl Finishing {
     }
 }
 
-/// Whether root did not look yet at who `administrator` is: there is no code of theirs, or they came back with it.
+/// Whether root did not look yet at who `administrator` is: there is no code of theirs, or they came back with it, or the
+/// browser that is stored with their passkey was not seen since.
 pub(crate) fn is_unchecked(administrator: &AdministratorRow) -> bool {
-    administrator.recovery_code.is_none() || administrator.recovered_at.is_some()
+    administrator.recovery_code.is_none()
+        || administrator.recovered_at.is_some()
+        || administrator.sign_in_due_at.is_some()
 }
 
 /// What the setup of the instance of `administrator` waits for.
 pub(crate) fn open_step(administrator: &AdministratorRow) -> Option<OpenStep> {
-    if is_unchecked(administrator) || administrator.replacing_at.is_some() {
+    let has_code = administrator.recovery_code.is_some();
+    if !has_code || administrator.recovered_at.is_some() || administrator.replacing_at.is_some() {
         Some(OpenStep::RecoveryCode)
+    } else if administrator.sign_in_due_at.is_some() {
+        Some(OpenStep::SignIn)
     } else if administrator.destination_at.is_none() {
         Some(OpenStep::Destination)
     } else if administrator.backup_key.is_none() {
@@ -251,9 +267,9 @@ pub(crate) fn open_step(administrator: &AdministratorRow) -> Option<OpenStep> {
     }
 }
 
-/// Whether `administrator` has a code that is not being replaced already.
+/// Whether `administrator` has a code that is not being replaced already, and nothing at the host waits for them.
 fn can_replace(administrator: &AdministratorRow) -> bool {
-    open_step(administrator) != Some(OpenStep::RecoveryCode)
+    !is_unchecked(administrator) && administrator.replacing_at.is_none()
 }
 
 /// A new secret as it is told, once, and what waits for its groups.
@@ -319,6 +335,7 @@ impl Access {
                 let number = number.map_err(|_| ApiError::StorageUnavailable)?;
                 Some(SetupStep::Server(ServerStep { number, has_code }))
             }
+            Some((Some(OpenStep::SignIn), _)) => Some(SetupStep::SignedIn),
             Some((Some(OpenStep::Destination), _)) => Some(SetupStep::Destination),
             Some((Some(OpenStep::BackupSecret), _)) => Some(SetupStep::BackupSecret),
             Some((Some(OpenStep::DestinationAgain), _)) => Some(SetupStep::DestinationAgain),
@@ -349,10 +366,12 @@ impl Access {
         let read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let read_at = self.0.clocks.read();
         let now = read_at.wall;
-        let (token, check_refused_at) = {
+        let (token, check_refused_at, check_refusal_seen_at) = {
             let mut state = self.state();
             let token = state.redemption.status(read_at.monotonic);
-            (token, state.finishing.refused_at)
+            let check = state.finishing.check.as_ref();
+            let seen_at = check.and_then(Check::refusal_seen_at);
+            (token, state.finishing.refused_at, seen_at)
         };
         Ok(
             read.map(|(administrator, (passkeys, name))| AdministratorStatus {
@@ -373,6 +392,8 @@ impl Access {
                 destination_again_at: administrator.destination_again_at,
                 check_passed_over_at: administrator.check_passed_over_at,
                 check_refused_at,
+                check_refusal_seen_at,
+                sign_in_due_at: administrator.sign_in_due_at,
                 token,
             }),
         )
@@ -421,6 +442,9 @@ impl Access {
         if !is_checked && !is_of_session {
             return Err(CannotFinish::OtherNumber);
         }
+        if !is_checked && check.is_closed() {
+            return Err(CannotFinish::CheckRefused);
+        }
         // The one before gives its place in the key memory back first.
         finishing.code = None;
         let (told, code) = told().map_err(|_| CannotFinish::NoCode)?;
@@ -444,6 +468,15 @@ impl Access {
         };
         let now = self.now();
         Ok(self.state().sessions.has_one_of(member, now))
+    }
+
+    /// Has the setup wait no more for the sign-in of the administrator, with the entry `owed`. False when it did not.
+    pub(crate) async fn end_sign_in(&self, owed: OwedEntry) -> Result<bool, CannotFinish> {
+        let ended = self.does_step(OpenStep::SignIn, owed, |tables| {
+            tables.end_sign_in_due()?;
+            Ok(true)
+        });
+        Ok(ended.await?)
     }
 
     /// Stores the hash of the code that root was shown, whose asked groups `typed` has, with the entry `owed`. It is that
@@ -491,6 +524,9 @@ impl Access {
             if is_check_passed_over {
                 tables.set_check_passed_over(at)?;
                 tell_of_passing_over(tables, at)?;
+            } else {
+                // The number of a session would have been that of somebody who is signed in.
+                tables.set_sign_in_due(at)?;
             }
             // A token that the code before gave is over with it.
             access.state().redemption.end();
@@ -668,13 +704,13 @@ impl Access {
         self.state_in(by.handle, member).await
     }
 
-    /// Whether the administrator `member` has no destination yet. To anybody else, and before the admin recovery code,
-    /// there is no such thing.
+    /// Whether the administrator `member` has no destination yet. To anybody else, and before root checked them, there is
+    /// no such thing.
     async fn has_no_destination(&self, member: Id) -> Result<bool, ApiError> {
         let known = self.known().await?;
         let own = known.administrator.as_ref();
         let own = own.filter(|own| own.member == member);
-        let own = own.filter(|own| own.recovery_code.is_some());
+        let own = own.filter(|own| !is_unchecked(own));
         own.map(|own| own.destination_at.is_none())
             .ok_or(ApiError::NotFound)
     }

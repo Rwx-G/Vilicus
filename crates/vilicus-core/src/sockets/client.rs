@@ -321,7 +321,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "admin.other_number" => "no page of this instance shows that number.",
         "admin.check_refused" => {
-            "the check page was given a passkey that is not the administrator's, so the check is not passed over now."
+            "the check page refused your passkey, so the check is not passed over now."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

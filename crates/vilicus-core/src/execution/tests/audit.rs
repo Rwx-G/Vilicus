@@ -68,7 +68,9 @@ kinds!(
     FinishBegin,
     FinishNumber,
     FinishPassOver,
+    FinishRefused,
     FinishSignedIn,
+    FinishWithoutSignIn,
     FinishCopied,
     Recover,
     AdminRecovery,
@@ -100,7 +102,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
             Some(AdminRequest::FinishNumber { .. }) => Kind::FinishNumber,
             Some(AdminRequest::FinishPassOver) => Kind::FinishPassOver,
+            Some(AdminRequest::FinishRefused) => Kind::FinishRefused,
             Some(AdminRequest::FinishSignedIn) => Kind::FinishSignedIn,
+            Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -380,6 +384,16 @@ impl Core {
                 self.wait(asked).expect_err("not begun");
                 "administrator.pass_over_check"
             }
+            Kind::FinishRefused => {
+                let asked = self.admin.answer(AdminRequest::FinishRefused);
+                self.wait(asked).expect("noted");
+                "administrator.check_refused"
+            }
+            Kind::FinishWithoutSignIn => {
+                let asked = self.admin.answer(AdminRequest::FinishWithoutSignIn);
+                self.wait(asked).expect_err("nothing waits");
+                "administrator.pass_over_sign_in"
+            }
             Kind::FinishSignedIn => {
                 let asked = self.admin.answer(AdminRequest::FinishSignedIn);
                 self.wait(asked).expect_err("not begun");
@@ -481,7 +495,9 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::FinishBegin
             | Kind::FinishNumber
             | Kind::FinishPassOver
+            | Kind::FinishRefused
             | Kind::FinishSignedIn
+            | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
             | Kind::ClockState

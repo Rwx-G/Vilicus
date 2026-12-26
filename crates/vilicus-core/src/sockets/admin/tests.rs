@@ -1059,6 +1059,7 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         replacing_at: None,
         destination_again_at: None,
         check_passed_over_at: None,
+        sign_in_due_at: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;

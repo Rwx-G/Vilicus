@@ -39,7 +39,7 @@ pub(super) fn copied(shown: &ShownSecret) -> RetypedGroups {
 }
 
 /// Another text of the same groups.
-fn misread(shown: &ShownSecret) -> RetypedGroups {
+pub(super) fn misread(shown: &ShownSecret) -> RetypedGroups {
     let mut typed = copied(shown);
     let last = typed.groups.last_mut().expect("a group");
     let other = if last.ends_with('2') { "3" } else { "2" };
@@ -130,6 +130,19 @@ impl Made {
         &self.first.core
     }
 
+    /// The Core is started again: what it had in memory alone is gone.
+    fn restart(&mut self) {
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&self.core().clocks);
+        let core = &mut self.first.core;
+        core.access = Access::new(
+            Arc::clone(&core.core_db),
+            core.trail.clone(),
+            Arc::clone(&core.alerts),
+            on,
+            BlockingPool::for_tests(),
+        );
+    }
+
     pub(super) fn login(&self) -> SessionSecret {
         self.core().login_on(&self.device, &self.soft)
     }
@@ -181,7 +194,14 @@ impl Made {
         let secret = self.login();
         let shown = self.core().access.admin_code(&number).expect("a code");
         self.keep(&copied(&shown)).expect("kept");
+        assert_eq!(self.signs_in_at_the_end(), Ok(true));
         (secret, shown.secret)
+    }
+
+    /// Root was told that the operator signed in, or goes on without.
+    pub(super) fn signs_in_at_the_end(&self) -> Result<bool, CannotFinish> {
+        let owed = self.entry();
+        self.core().wait(self.core().access.end_sign_in(owed))
     }
 
     pub(super) fn confirm_destination(&self, secret: &SessionSecret) {
@@ -272,8 +292,18 @@ fn the_code_comes_once_the_passkey_was_checked() {
     }
     made.keep(&copied(&shown)).expect("kept");
     assert!(made.is_code(&shown.secret));
-    assert!(made.step(&secret) == Some(SetupStep::Destination));
     assert_eq!(made.core().wait(access.is_unconfirmed()), None);
+    // The setup waits until root was told that the operator signed in, with the browser that is stored.
+    assert!(made.step(&secret) == Some(SetupStep::SignedIn));
+    let by = made.core().admitted(&secret).expect("admitted");
+    let is_checked = made.core().wait(access.is_checked(&by));
+    assert_eq!(is_checked, Err(ApiError::NotFound));
+    let begun = made.core().wait(access.begin_to_replace_code(&by));
+    assert_eq!(begun.map(drop), Err(ApiError::NotFound));
+    assert!(made.test(&secret, "a-topic").is_err());
+    assert_eq!(made.signs_in_at_the_end(), Ok(true));
+    assert_eq!(made.signs_in_at_the_end(), Ok(false));
+    assert!(made.step(&secret) == Some(SetupStep::Destination));
     // There is one code, and the numbers are over.
     assert_eq!(made.keep(&copied(&shown)), Err(CannotFinish::NotBegun));
     assert_eq!(
@@ -307,6 +337,45 @@ fn a_number_is_good_while_its_session_lasts() {
     made.core().clocks.pass(SESSION_IDLE);
     let refused = access.admin_code(&number).err();
     assert_eq!(refused, Some(CannotFinish::OtherNumber));
+}
+
+/// D196: only a session of the administrator is their sign-in, not that of a member.
+#[test]
+fn the_sign_in_of_a_member_is_not_the_administrators() {
+    let _alone = alone();
+    let made = Made::new("finish-member");
+    let core = made.core();
+    let member = core.register(noe(), 7);
+    made.begin().expect("begun");
+    core.login(&member);
+    let signed_in = || core.wait(core.access.is_signed_in());
+    assert_eq!(signed_in(), Ok(false));
+    made.login();
+    assert_eq!(signed_in(), Ok(true));
+}
+
+/// D196: the sign-in that root's command did not wait for is still awaited after a restart of the Core, and root need not
+/// begin again for it.
+#[test]
+fn a_sign_in_that_never_came_is_awaited_after_a_restart() {
+    let _alone = alone();
+    let mut made = Made::new("finish-awaited");
+    made.begin().expect("begun");
+    let number = made.check().expect("a number");
+    let shown = made.core().access.admin_code(&number).expect("a code");
+    let at = made.core().clocks.read().wall;
+    made.keep(&copied(&shown)).expect("kept");
+    made.restart();
+    let status = made.status();
+    assert_eq!(status.open, Some(OpenStep::SignIn));
+    assert_eq!(status.sign_in_due_at, Some(at));
+    assert_eq!(made.begin(), Err(CannotFinish::HasCode));
+    let signed_in = || made.core().wait(made.core().access.is_signed_in());
+    assert_eq!(signed_in(), Ok(false));
+    made.login();
+    assert_eq!(signed_in(), Ok(true));
+    assert_eq!(made.signs_in_at_the_end(), Ok(true));
+    assert_eq!(made.status().open, Some(OpenStep::Destination));
 }
 
 /// The operator interrupts the command and runs it again, at each of its points: what was shown before is good for
@@ -347,15 +416,7 @@ fn a_restart_of_the_core_ends_the_try() {
     made.begin().expect("begun");
     let number = made.check().expect("a number");
     let shown = made.core().access.admin_code(&number).expect("a code");
-    let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&made.core().clocks);
-    let core = &mut made.first.core;
-    core.access = Access::new(
-        Arc::clone(&core.core_db),
-        core.trail.clone(),
-        Arc::clone(&core.alerts),
-        on,
-        BlockingPool::for_tests(),
-    );
+    made.restart();
     assert_eq!(made.keep(&copied(&shown)), Err(CannotFinish::NotBegun));
     assert_eq!(made.row().recovery_code, None);
     // AC2: the setup does not begin again, and what is open still is.

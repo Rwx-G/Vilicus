@@ -248,8 +248,11 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   assert.equal(await host({ finish_signed_in: {} }), false);
   await page.goto(`${ORIGIN}/`);
   await button("action.sign_in").click();
-  await title("setup.destination").waitFor();
+  await title("setup.server").waitFor();
+  await says("setup.signed_in.explanation");
+  await shoot("signed-in");
   assert.equal(await host({ finish_signed_in: {} }), true);
+  await title("setup.destination").waitFor(BY_ITSELF);
   await shoot("destination");
 
   // AC3: where the alerts go. The answer to the first test is lost, and the test arrives all the same.
@@ -384,6 +387,8 @@ async function finishAtTheHost({ then, number }) {
   assert.equal(await host({ finish_copied: { groups: typed } }), "done");
   if ((await button("action.sign_in").count()) === 1) {
     await button("action.sign_in").click();
+    await says("setup.signed_in.explanation");
+    assert.equal(await host({ finish_signed_in: {} }), true);
   }
   await title(then).waitFor(BY_ITSELF);
   return secret;

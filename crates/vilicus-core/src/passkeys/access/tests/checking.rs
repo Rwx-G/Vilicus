@@ -4,7 +4,7 @@
 use vilicus_proto::admin::OpenStep;
 use vilicus_proto::client::PasskeyCheck;
 
-use super::finishing::{Made, alone, copied};
+use super::finishing::{Made, alone, copied, misread};
 use super::*;
 use crate::alert::InstanceAdminAlert;
 use crate::passkeys::access::checking::CHECK_LIFETIME;
@@ -95,7 +95,7 @@ fn a_check_and_a_login_are_not_each_other() {
 }
 
 /// Whoever has not the passkey of the administrator reads the same whether the command runs or not, and only who has it
-/// learns that it does not.
+/// learns that it does not. A member is told that theirs is a member's, which only they can bring about.
 #[test]
 fn a_stranger_does_not_learn_whether_the_command_runs() {
     let _alone = alone();
@@ -109,19 +109,27 @@ fn a_stranger_does_not_learn_whether_the_command_runs() {
         .clone_from(&administrator.soft.credential_id);
     forged.user_handle = administrator.soft.user_handle;
     let all_refused = || {
-        for soft in [&member, &stranger, &forged] {
+        for soft in [&stranger, &forged] {
             assert_eq!(check(core, soft), Err(ApiError::LoginRefused));
         }
+        let mut of_member = check_for(&begin(core), &member);
+        assert_eq!(give(core, &of_member), Err(ApiError::CheckOfMember));
+        of_member.assertion.signature.0[8] ^= 1;
+        assert_eq!(give(core, &of_member), Err(ApiError::LoginRefused));
     };
     all_refused();
     // Nobody waits for it, so root is told of nothing.
-    assert_eq!(administrator.status().check_refused_at, None);
+    assert_eq!(administrator.status().check_refusal_seen_at, None);
     assert_eq!(administrator.check(), Err(ApiError::CheckNotAwaited));
 
     replace_code(&administrator);
     administrator.begin().expect("begun");
     all_refused();
-    assert!(administrator.status().check_refused_at.is_some());
+    let status = administrator.status();
+    assert!(status.check_refusal_seen_at.is_some());
+    // Whether it was the operator's is for them to say.
+    assert_eq!(status.check_refused_at, None);
+    core.access.pass_over_check().expect("still open");
     administrator.check().expect("a number");
 }
 
@@ -169,8 +177,7 @@ fn a_check_is_good_once_and_since_root_began() {
     core.clocks.pass(CEREMONY_LIFETIME);
     assert_eq!(give(core, &late), Err(ApiError::LoginExpired));
     // None of these is a passkey that is not theirs.
-    let status = core.wait(core.access.administrator()).expect("read");
-    assert_eq!(status.expect("there is one").check_refused_at, None);
+    assert_eq!(made.status().check_refusal_seen_at, None);
     assert_eq!(made.check(), Ok(number));
 }
 
@@ -186,6 +193,10 @@ fn root_waits_for_a_number_for_a_time() {
     assert_eq!(made.check(), Ok(number.clone()));
     core.clocks.pass(MOMENT);
     assert_eq!(made.check(), Err(ApiError::CheckNotAwaited));
+    // Nor is it told of a refusal then.
+    let refused = check(core, &SoftPasskey::new(INSTANCE, 9));
+    assert_eq!(refused, Err(ApiError::LoginRefused));
+    assert_eq!(made.status().check_refusal_seen_at, None);
     let over = Some(CannotFinish::NotBegun);
     assert_eq!(core.access.admin_code(&number).err(), over);
     assert_eq!(core.access.pass_over_check().err(), over);
@@ -215,10 +226,15 @@ fn a_check_that_was_passed_over_is_told_until_the_next_one() {
     // Nothing is stored or told before the code is.
     assert_eq!(administrator.status().check_passed_over_at, None);
     assert_eq!(told(&administrator), (0, 0));
+    // A group that was mistyped first does not make it a checked one.
+    let mistyped = administrator.keep(&misread(&shown));
+    assert_eq!(mistyped, Err(CannotFinish::NotCopied));
     administrator.keep(&copied(&shown)).expect("kept");
     let status = administrator.status();
     assert!(status.check_passed_over_at.is_some());
-    assert_ne!(status.open, Some(OpenStep::RecoveryCode));
+    // Whoever showed the number was signed in: nothing waits for that.
+    let next = Some(OpenStep::Destination);
+    assert_eq!((status.open, status.sign_in_due_at), (next, None));
     // There is an adult now, so the instance admin is told beside them.
     assert_eq!(told(&administrator), (1, 1));
 
@@ -258,35 +274,59 @@ fn a_number_of_the_check_counts_as_checked() {
     assert_eq!(told(&administrator), (0, 0));
 }
 
-/// A passkey that is not the administrator's closes the way around the check in that run alone. The next one says that it
-/// happened, until a check succeeds.
+/// The operator who says that the page refused their passkey closes the way around the check in that run alone, whatever was
+/// shown on it. The next one says that it happened, until a check succeeds.
 #[test]
-fn a_refused_passkey_closes_the_way_around_until_root_begins_again() {
+fn a_refused_operator_closes_the_way_around_until_root_begins_again() {
     let _alone = alone();
     let made = Made::new("check-refused");
-    let core = made.core();
-    let status = || {
-        let status = core.wait(core.access.administrator()).expect("read");
-        status.expect("there is one").check_refused_at
-    };
+    let access = &made.core().access;
+    let closed = CannotFinish::CheckRefused;
     made.begin().expect("begun");
+    access.pass_over_check().expect("passed over");
+    let number = made.number(&made.login()).expect("a number");
+    let shown = access.admin_code(&number).expect("a code");
+    let at = made.core().clocks.read().wall;
+    access.check_was_refused();
+    assert_eq!(made.keep(&copied(&shown)), Err(CannotFinish::NotBegun));
+    assert_eq!(access.admin_code(&number).err(), Some(closed));
+    assert_eq!(access.pass_over_check(), Err(closed));
+    assert_eq!(made.status().check_refused_at, Some(at));
+    // The right one is not kept out by it.
+    made.check().expect("a number");
+    assert_eq!(access.pass_over_check(), Err(closed));
+
+    made.core().clocks.pass(Duration::from_secs(60));
+    made.begin().expect("begun again");
+    assert_eq!(made.status().check_refused_at, Some(at));
+    access.pass_over_check().expect("open again");
+    let number = made.check().expect("a number");
+    access.admin_code(&number).expect("a code");
+    assert_eq!(made.status().check_refused_at, None);
+}
+
+/// What anybody on the network can do tells root when it was, and closes nothing. Neither does a copy of the administrator's
+/// passkey, which is told what it is, nor a member who took theirs.
+#[test]
+fn what_comes_over_the_network_closes_nothing() {
+    let _alone = alone();
+    let mut made = Made::new("check-network");
+    made.soft.sign_count = 5;
+    made.login();
+    let core = made.core();
+    let member = core.register(noe(), 7);
+    made.begin().expect("begun");
+    let copy = check(core, &made.soft);
+    assert_eq!(copy, Err(ApiError::CheckPasskeyCopied));
+    assert_eq!(check(core, &member), Err(ApiError::CheckOfMember));
+    assert_eq!(made.status().check_refusal_seen_at, None);
     let at = core.clocks.read().wall;
     let refused = check(core, &SoftPasskey::new(INSTANCE, 9));
     assert_eq!(refused, Err(ApiError::LoginRefused));
-    let closed = Err(CannotFinish::CheckRefused);
-    assert_eq!(core.access.pass_over_check(), closed);
-    assert_eq!(status(), Some(at));
-    // The right one is not kept out by it.
-    made.check().expect("a number");
-    assert_eq!(core.access.pass_over_check(), closed);
-
-    core.clocks.pass(Duration::from_secs(60));
-    made.begin().expect("begun again");
-    assert_eq!(status(), Some(at));
-    core.access.pass_over_check().expect("open again");
-    let number = made.check().expect("a number");
-    core.access.admin_code(&number).expect("a code");
-    assert_eq!(status(), None);
+    let status = made.status();
+    assert_eq!(status.check_refusal_seen_at, Some(at));
+    assert_eq!(status.check_refused_at, None);
+    core.access.pass_over_check().expect("open");
 }
 
 /// Checks that fail take no entry from the logins, and lock nobody out.

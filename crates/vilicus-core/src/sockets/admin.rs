@@ -66,7 +66,7 @@ pub(crate) enum AdminRefused {
     FinishNotBegun,
     /// Nothing that counts shows that number.
     OtherNumber,
-    /// The check was given a passkey that is not the administrator's, and is not passed over in this run of the command.
+    /// The check refused the passkey of the operator, as they say, and is not passed over in this run of the command.
     CheckRefused,
     /// What was typed is not what the code has there. Nothing is stored, and the code still waits.
     CodeNotCopied,
@@ -398,9 +398,31 @@ impl AdminService {
                 self.names.access.pass_over_check()?;
                 Ok((AdminReply::CheckPassedOver, None))
             }
+            AdminRequest::FinishRefused => {
+                self.names.access.check_was_refused();
+                Ok((AdminReply::CheckClosed, None))
+            }
             AdminRequest::FinishSignedIn => {
-                let is_signed_in = self.names.access.is_signed_in().await?;
-                Ok((AdminReply::SignedIn(is_signed_in), None))
+                if !self.names.access.is_signed_in().await? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let has_ended = self.names.access.end_sign_in(owed.clone()).await?;
+                Ok((AdminReply::SignedIn(true), has_ended.then_some(owed)))
+            }
+            AdminRequest::FinishWithoutSignIn => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let has_ended = self.names.access.end_sign_in(owed.clone()).await?;
+                let ended = has_ended.then_some((AdminReply::SignInPassedOver, Some(owed)));
+                ended.ok_or(AdminRefused::FinishNotBegun)
             }
             AdminRequest::FinishCopied { groups } => {
                 let owed = self.trail.made(Event::Command {
@@ -614,7 +636,11 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::FinishPassOver => {
             ("administrator.pass_over_check", Tier::HumanOnly, Ordinary)
         }
-        AdminRequest::FinishSignedIn => ("administrator.signed_in", Tier::Read, Ordinary),
+        AdminRequest::FinishRefused => ("administrator.check_refused", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishSignedIn => ("administrator.signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::FinishWithoutSignIn => {
+            ("administrator.pass_over_sign_in", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),

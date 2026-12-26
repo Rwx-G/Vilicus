@@ -247,6 +247,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   const cases = [
     [{ kind: "server", value: { has_code: false } }, "setup.server", "setup_server", "by_itself"],
     [{ kind: "server", value: { number: "004217", has_code: true } }, "setup.number", "setup_server", "by_itself"],
+    [{ kind: "signed_in" }, "setup.server", "setup_server", "by_itself"],
     [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
     [{ kind: "destination_again" }, "setup.destination_again", "destination_again", "never"],
@@ -333,6 +334,8 @@ test("D196: each way in which a check gives no number is told apart, and none na
     [{ kind: "no_answer" }, "error.gateway.core_unavailable"],
     [refusedWith("login.refused"), "check.refused"],
     [refusedWith("check.not_awaited"), "error.check.not_awaited"],
+    [refusedWith("check.of_member"), "error.check.of_member"],
+    [refusedWith("check.passkey_copied"), "error.check.passkey_copied"],
     [refusedWith("login.expired"), "error.login.expired"],
   ];
   for (const [failure, key] of cases) {

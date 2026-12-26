@@ -468,15 +468,14 @@ impl RelyingParty {
         self.verify_assertion(challenge, Some(member), passkeys, assertion)
     }
 
-    /// The same for a check, made with the one of `passkeys` that is of `administrator`, whom nobody named.
+    /// The same for a check, made with any of `passkeys`: the caller looks whose it is.
     pub fn verify_check(
         &self,
         challenge: &Challenge<Checking>,
-        administrator: &UserHandle,
         passkeys: &[Passkey],
         assertion: Assertion<'_>,
     ) -> Result<Accepted<Checking>, Refusal> {
-        self.verify_assertion(challenge, Some(administrator), passkeys, assertion)
+        self.verify_assertion(challenge, None, passkeys, assertion)
     }
 
     fn verify_assertion<P>(

@@ -75,6 +75,8 @@ export const en = {
   "setup.server": "Go on at the server",
   "setup.server.explanation":
     "One step is left at the server, and it comes before all others. It checks that you are the administrator, and gives you the admin recovery code: without it, nothing replaces a lost passkey.",
+  "setup.signed_in.explanation":
+    "The server only waits for you to sign in here, and you just did. Go on with the command there. If it does not run any more, run it again: it asks for nothing else.",
   "setup.number": "Type this number at the server",
   "setup.number.explanation": "The command that runs at the server asks for the number this page shows. Then it shows you the admin recovery code.",
   "setup.number.words": "{number:text}",
@@ -213,7 +215,7 @@ export const en = {
   "check.not_given":
     "This window gave no passkey. You cancelled, it took too long, or it does not have your passkey. Try again, or on a device that has it.",
   "check.refused":
-    "This is not the administrator’s passkey. If it is the one you created for this Vilicus, somebody else may have put theirs in its place: do not go on. If you took another one by mistake, run the command at the server again.",
+    "This is not the administrator’s passkey. If it is the one you created for this Vilicus, somebody else may have put theirs in its place: do not go on. If you took another one by mistake, use the right one here.",
   "replace.open": "Replace the admin recovery code",
   "replace.title": "Replace the admin recovery code",
   "replace.explanation": "Do this if its paper is lost, or if somebody else may have read it.",
@@ -527,6 +529,10 @@ export const en = {
   "error.passkey.changed":
     "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.check.of_member":
+    "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s.",
+  "error.check.passkey_copied":
+    "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
   "error.check.not_awaited":
     "Your passkey is right, but the server is waiting for no number. Run the command there, and use your passkey here once it asks for the number.",
   "error.registration.expired": "This took too long, or this attempt was already used. Start again.",

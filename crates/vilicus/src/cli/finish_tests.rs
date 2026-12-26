@@ -175,6 +175,8 @@ pub(in crate::cli) fn administrator(open: Option<OpenStep>) -> AdministratorStat
         destination_again_at: None,
         check_passed_over_at: None,
         check_refused_at: None,
+        check_refusal_seen_at: None,
+        sign_in_due_at: None,
         token: None,
     }
 }
@@ -281,11 +283,10 @@ fn an_operator_who_has_no_number_is_told_what_that_means() {
     };
     let other = || refused("admin.other_number");
     let mut without = Scripted::new(
-        &["yes", "", "", "", "yes", "", "go on"].map(Some),
+        &["yes", "", "no", "", "", "no", "yes", "", "no", "go on"].map(Some),
         [
             is_open(),
             begun(),
-            is_open(),
             is_open(),
             is_open(),
             is_open(),
@@ -296,15 +297,7 @@ fn an_operator_who_has_no_number_is_told_what_that_means() {
     let begun = Ok(AdminReply::FinishBegun);
     let mut with_others = Scripted::new(
         &wrong,
-        [
-            is_open(),
-            begun,
-            other(),
-            other(),
-            other(),
-            is_open(),
-            theirs(),
-        ],
+        [is_open(), begun, other(), other(), other(), theirs()],
     );
     for host in [&mut without, &mut with_others] {
         let Err(failure) = finish(host) else {
@@ -470,12 +463,16 @@ const GO_ON: &str = " Nobody checked  that this passkey is MINE ";
 #[test]
 fn the_check_is_passed_over_by_who_says_what_they_give_up() {
     let mut host = Scripted::new(
-        &["yes", "", GO_ON, "004217", "", "11111", "33333", "44444"].map(Some),
+        &[
+            "yes", "", "no", GO_ON, "004217", "", "11111", "33333", "44444",
+        ]
+        .map(Some),
         [
             is_open(),
             begun(),
             is_open(),
             Ok(AdminReply::CheckPassedOver),
+            is_open(),
             code(),
             kept(),
         ],
@@ -486,6 +483,7 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
         &AdminRequest::FinishBegin,
         &AdminRequest::Status,
         &AdminRequest::FinishPassOver,
+        &AdminRequest::Status,
         &number("004217"),
         &typed_back(["11111", "33333", "44444"]),
     ];
@@ -498,8 +496,13 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
     let order = [
         "private window",
         "Enter alone if your passkey cannot be used there",
+        "tell YOU that your passkey is not",
+        "IS ALSO WHAT YOU SEE WHEN SOMEBODY HAD THE GATEWAY",
         "password manager",
         "never opened this instance",
+        "Set up a new instance",
+        "sudo apt purge vilicus",
+        "The last way is not to check it",
         "may show you their number",
         "NO PAGE OF VILICUS EVER TELLS YOU",
         "type: nobody checked that this passkey is mine",
@@ -507,14 +510,20 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
     ];
     assert!(order.map(place).is_sorted(), "{questions}");
     // There is nobody to bring back in a setup.
-    assert!(!questions.contains("once more"), "{questions}");
+    assert!(
+        !questions.contains("Bring the administrator back"),
+        "{questions}"
+    );
 }
 
 /// Whoever types something else is asked for the number again, and may have found another window meanwhile.
 #[test]
 fn who_does_not_pass_the_check_over_goes_back_to_the_number() {
     let mut host = Scripted::new(
-        &["yes", "", "", "004217", "", "11111", "33333", "44444", ""].map(Some),
+        &[
+            "yes", "", "what", "No", "", "004217", "", "11111", "33333", "44444", "",
+        ]
+        .map(Some),
         [
             is_open(),
             begun(),
@@ -528,49 +537,153 @@ fn who_does_not_pass_the_check_over_goes_back_to_the_number() {
     assert!(!host.asked().contains(&&AdminRequest::FinishPassOver));
 }
 
-/// D196: a passkey that was refused on the check page closes the way around it in this run, which says so and what it
-/// may mean. It is looked at before the way is offered, and once more by the Core.
+/// An instance whose code is to be made, of which the check page refused a passkey at `seen`, and whose operator said at
+/// `told` that it was theirs.
+fn after_refusals(seen: Option<i64>, told: Option<i64>) -> Result<AdminReply, Failure> {
+    status_of(AdministratorStatus {
+        check_refusal_seen_at: seen.map(at),
+        check_refused_at: told.map(at),
+        ..administrator(Some(OpenStep::RecoveryCode))
+    })
+}
+
+fn closed() -> Result<AdminReply, Failure> {
+    Ok(AdminReply::CheckClosed)
+}
+
+/// D196: whether the page refused the operator is for them to say, and yes ends the run instead of leading around the
+/// check. What came over the network is a hint beside the question, and never an answer.
 #[test]
-fn a_refused_passkey_ends_the_run_instead_of_leading_around_the_check() {
-    let since = |at_: i64| {
-        status_of(AdministratorStatus {
-            check_refused_at: Some(at(at_)),
-            ..administrator(Some(OpenStep::RecoveryCode))
-        })
-    };
-    let mut before = Scripted::new(
-        &["yes", ""].map(Some),
-        [is_open(), begun(), since(7_000), since(7_000)],
-    );
-    let mut meanwhile = Scripted::new(
-        &["yes", "", GO_ON].map(Some),
+fn an_operator_whose_passkey_was_refused_is_not_led_around_the_check() {
+    let mut without_hint = Scripted::new(
+        &["yes", "", "yes"].map(Some),
         [
-            since(6_000),
+            is_open(),
             begun(),
-            since(6_000),
-            refused("admin.check_refused"),
-            since(7_000),
+            is_open(),
+            closed(),
+            after_refusals(None, Some(7_000)),
         ],
     );
-    for host in [&mut before, &mut meanwhile] {
+    let mut with_hint = Scripted::new(
+        &["yes", "", "perhaps", " YES "].map(Some),
+        [
+            after_refusals(None, Some(6_000)),
+            begun(),
+            after_refusals(Some(6_500), Some(6_000)),
+            closed(),
+            after_refusals(Some(6_500), Some(7_000)),
+        ],
+    );
+    for host in [&mut without_hint, &mut with_hint] {
         let told = finish(host).expect_err("closed").to_string();
         for words in [
-            "WAS USED ON THE CHECK PAGE, <7000>",
+            "THE PAGE REFUSED YOUR PASSKEY",
             "somebody else's",
-            "this run alone is closed",
+            "This run alone is closed",
             "NO CODE WAS MADE",
         ] {
             assert!(told.contains(words), "no {words} in {told}");
         }
+        assert!(!host.questions().contains("without the check"));
     }
-    assert!(!before.questions().contains("without the check"));
-    // The next run says when it was.
-    assert!(!before.questions().contains("IN AN EARLIER RUN"));
-    let asked = meanwhile.questions();
-    assert!(
-        asked.contains("IN AN EARLIER RUN of this command, <6000>"),
-        "{asked}"
+    let asked = without_hint.questions();
+    assert!(!asked.contains("IN AN EARLIER RUN"), "{asked}");
+    assert!(!asked.contains("The page refused a passkey"), "{asked}");
+    let asked = with_hint.questions();
+    for words in [
+        "IN AN EARLIER RUN of this command, <6000>",
+        "refused a passkey <6500>",
+        "anybody else who reaches this instance",
+    ] {
+        assert!(asked.contains(words), "no {words} in {asked}");
+    }
+}
+
+/// D196: a refusal that comes once the sentence was typed is asked about before the number of the session is taken. One
+/// that was asked about is not asked about again.
+#[test]
+fn a_passkey_that_is_refused_after_the_sentence_stops_the_code() {
+    let begins = || {
+        [
+            is_open(),
+            begun(),
+            after_refusals(Some(6_000), None),
+            Ok(AdminReply::CheckPassedOver),
+            after_refusals(Some(7_000), None),
+        ]
+    };
+    let mut theirs = Scripted::new(
+        &["yes", "", "no", GO_ON, "004217", "yes"].map(Some),
+        begins(),
     );
+    // The last answer is the first of them.
+    let ends = [after_refusals(Some(7_000), Some(7_500)), closed()];
+    theirs.replies.splice(..0, ends);
+    let told = finish(&mut theirs).expect_err("closed").to_string();
+    assert!(told.contains("THE PAGE REFUSED YOUR PASSKEY"), "{told}");
+    assert!(!theirs.asked().contains(&&number("004217")));
+
+    let mut of_another = Scripted::new(
+        &[
+            "yes", "", "no", GO_ON, "1", "no", "004217", "", "11111", "33333", "44444",
+        ]
+        .map(Some),
+        begins(),
+    );
+    let ends = [
+        kept(),
+        code(),
+        after_refusals(Some(7_000), None),
+        refused("admin.other_number"),
+    ];
+    of_another.replies.splice(..0, ends);
+    finish(&mut of_another).expect("finished");
+}
+
+/// D196: the setup waits for the sign-in at the end. The command run again does that alone, and root can go on without.
+#[test]
+fn a_sign_in_that_is_awaited_is_the_one_thing_left() {
+    let awaited = || {
+        status_of(AdministratorStatus {
+            sign_in_due_at: Some(at(5_000)),
+            destination_again_at: Some(at(4_000)),
+            ..administrator(Some(OpenStep::SignIn))
+        })
+    };
+    let mut comes = Scripted::new(&[Some("")], [awaited(), signs_in(true)]);
+    finish(&mut comes).expect("signed in");
+    assert!(!comes.has_restarted());
+    assert!(
+        comes.said().contains("One step is left"),
+        "{}",
+        comes.said()
+    );
+
+    let mut without = Scripted::new(
+        &["no", "Nobody checked that this browser is mine"].map(Some),
+        [awaited(), Ok(AdminReply::SignInPassedOver)],
+    );
+    finish(&mut without).expect("gone on");
+    assert_eq!(
+        without.asked().last(),
+        Some(&&AdminRequest::FinishWithoutSignIn)
+    );
+    let mut stays = Scripted::new(&["no", ""].map(Some), [awaited()]);
+    assert!(matches!(finish(&mut stays), Err(Failure::NotYours(_))));
+
+    let Ok(AdminReply::Status(SetupStatus::Done(awaited))) = awaited() else {
+        panic!("a status")
+    };
+    let said = status(&mut Scripted::new(&[], []), &awaited);
+    for words in [
+        "THE ADMINISTRATOR DID NOT SIGN IN YET",
+        "<5000>",
+        "sudo vilicus bootstrap finish",
+        "sudo vilicus admin recover",
+    ] {
+        assert!(said.contains(words), "no {words} in {said}");
+    }
 }
 
 /// D196: the number says nothing of the browser that is stored with the passkey. Nobody who signed in is no failure of
@@ -578,9 +691,10 @@ fn a_refused_passkey_ends_the_run_instead_of_leading_around_the_check() {
 #[test]
 fn an_operator_who_cannot_sign_in_at_the_end_is_led_to_the_recovery() {
     let mut tired = ALL_WELL.map(Some).to_vec();
-    tired.extend([Some(""), Some("")]);
-    let mut unable = ALL_WELL.map(Some);
+    tired.extend([Some(""), Some(""), Some("")]);
+    let mut unable = ALL_WELL.map(Some).to_vec();
     unable[6] = Some("No");
+    unable.push(Some("nobody checked"));
     let mut hosts = [
         Scripted::new(
             &tired,
@@ -602,6 +716,7 @@ fn an_operator_who_cannot_sign_in_at_the_end_is_led_to_the_recovery() {
             "THE CODE IS GOOD",
             "sudo vilicus admin recover",
             "theirs in its place",
+            "Nothing goes on before",
         ] {
             assert!(told.contains(words), "no {words} in {told}");
         }
@@ -723,12 +838,11 @@ fn an_administrator_who_came_back_is_told_of_that() {
         assert!(said.contains(words), "no {words} in {said}");
     }
     let mut without = Scripted::new(
-        &["yes", "1", "", "", "", ""].map(Some),
+        &["yes", "1", "", "no", "", "", "no", ""].map(Some),
         [
             status_of(came_back()),
             begun(),
             refused("admin.other_number"),
-            status_of(came_back()),
             status_of(came_back()),
             status_of(came_back()),
             status_of(came_back()),
@@ -742,7 +856,8 @@ fn an_administrator_who_came_back_is_told_of_that() {
     // Bringing them back again is one of the clean ways.
     let asked = without.questions();
     assert!(
-        asked.contains("Bring the administrator back once more"),
+        asked.contains("Bring the administrator back with the recovery code you have")
+            && !asked.contains("new instance"),
         "{asked}"
     );
 
@@ -825,7 +940,6 @@ fn a_code_that_is_replaced_works_until_the_next_one_is_made() {
             refused("admin.other_number"),
             refused("admin.other_number"),
             refused("admin.other_number"),
-            status_of(replacing()),
             status_of(replacing()),
         ],
     );

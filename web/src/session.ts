@@ -32,6 +32,8 @@ function stepView(step: SetupStep, proofMinutes: number): InstanceView {
         ? { title: "setup.server", explanation: has_code ? "recovery.server.explanation" : "setup.server.explanation", again: "by_itself", offer: "setup_server" }
         : { title: "setup.number", explanation: "setup.number.explanation", again: "by_itself", offer: "setup_server", number };
     }
+    case "signed_in":
+      return { title: "setup.server", explanation: "setup.signed_in.explanation", again: "by_itself", offer: "setup_server" };
     case "destination":
       return {
         title: "setup.destination",

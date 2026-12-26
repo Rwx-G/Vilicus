@@ -522,6 +522,8 @@ client_type! {
     SetupStep [
         /// The administrator goes on at the server, which makes the admin recovery code.
         Server(ServerStep) => "server",
+        /// The command at the server looks whether the administrator signed in with this browser, and ends there.
+        SignedIn => "signed_in",
         /// Where Vilicus alerts the administrator when no page is open.
         Destination => "destination",
         /// The secret that opens the backups.

@@ -11,7 +11,8 @@
 //!
 //! Anybody may ask, as for a login, and is told no more than there: a passkey that is not the administrator's is refused
 //! in the same words and by the same steps, whether the command runs or not. Only who has the right one learns whether
-//! it does.
+//! it does. Whoever signs with the passkey of a member, or with a copy of the administrator's, is told that: neither says
+//! that another passkey was stored in the place of the operator's.
 
 use vilicus_proto::client::{CheckNumber, PasskeyCheck};
 
@@ -28,7 +29,10 @@ pub(super) struct Check {
     begun: Duration,
     /// The number of each passkey that was checked, by its credential id.
     numbers: Vec<(Vec<u8>, String)>,
-    is_refused: bool,
+    /// When a passkey was last refused, which anybody can cause.
+    refusal_seen_at: Option<UtcMillis>,
+    /// The operator says that it was theirs.
+    is_closed: bool,
     is_passed_over: bool,
 }
 
@@ -37,7 +41,8 @@ impl Check {
         Self {
             begun,
             numbers: Vec::new(),
-            is_refused: false,
+            refusal_seen_at: None,
+            is_closed: false,
             is_passed_over: false,
         }
     }
@@ -48,6 +53,14 @@ impl Check {
 
     pub(super) const fn is_passed_over(&self) -> bool {
         self.is_passed_over
+    }
+
+    pub(super) const fn is_closed(&self) -> bool {
+        self.is_closed
+    }
+
+    pub(super) const fn refusal_seen_at(&self) -> Option<UtcMillis> {
+        self.refusal_seen_at
     }
 
     /// Whether `number` is that of a passkey that was checked.
@@ -117,8 +130,17 @@ impl Access {
             (administrator, is_known)
         };
         let refused = |(member, refusal)| {
-            self.note_refused_check();
-            self.refused(refusal, member, ApiError::LoginRefused)
+            // Each of these signed.
+            let told = match refusal {
+                Refusal::OtherMember => ApiError::CheckOfMember,
+                Refusal::Counter if member == administrator => ApiError::CheckPasskeyCopied,
+                Refusal::Counter => ApiError::CheckOfMember,
+                _ => {
+                    self.note_refused_check();
+                    ApiError::LoginRefused
+                }
+            };
+            self.refused(refusal, member, told)
         };
         // From memory, as in a login: whoever sends them keeps the writer from nobody.
         let Some(administrator) = administrator.filter(|_| is_known) else {
@@ -128,9 +150,13 @@ impl Access {
         let (member, _) = core_db
             .passkeys(move |tables| {
                 verified(tables, &assertion, |rows, passkeys| {
-                    let own = rows.iter().find(|row| row.member == administrator);
-                    let own = own.ok_or(Refusal::UnknownCredential)?;
-                    party.verify_check(&challenge, &own.user_handle, passkeys, given(&assertion))
+                    let accepted = party.verify_check(&challenge, passkeys, given(&assertion))?;
+                    // Before its counter is stored: nothing is done with it.
+                    let is_theirs = rows.iter().any(|row| {
+                        row.credential_id == assertion.credential_id.0
+                            && row.member == administrator
+                    });
+                    is_theirs.then_some(accepted).ok_or(Refusal::OtherMember)
                 })
             })
             .await?
@@ -158,9 +184,20 @@ impl Access {
         if let Some(check) = &mut finishing.check
             && check.lasts(now.monotonic)
         {
-            check.is_refused = true;
-            finishing.refused_at = Some(now.wall);
+            check.refusal_seen_at = Some(now.wall);
         }
+    }
+
+    /// The operator says that the page refused their passkey. That closes the way around the check in this run, and a code
+    /// that was shown on it is over. The next run is told of it.
+    pub(crate) fn check_was_refused(&self) {
+        let now = self.0.clocks.read();
+        let finishing = &mut self.state().finishing;
+        finishing.refused_at = Some(now.wall);
+        if let Some(check) = &mut finishing.check {
+            check.is_closed = true;
+        }
+        finishing.end_unchecked_code();
     }
 
     /// Root says that the passkey of the operator cannot be used in another window: a session shows its number from now
@@ -171,7 +208,7 @@ impl Access {
         let check = state.finishing.check.as_mut();
         let check = check.filter(|check| check.lasts(now));
         let check = check.ok_or(CannotFinish::NotBegun)?;
-        if check.is_refused {
+        if check.is_closed {
             return Err(CannotFinish::CheckRefused);
         }
         check.is_passed_over = true;

@@ -352,6 +352,7 @@ export function isSessionState(value: unknown): value is SessionState {
 /** Each kind of a `SetupStep`, or this does not compile. */
 const STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
   destination_again: null,

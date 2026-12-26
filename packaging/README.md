@@ -124,22 +124,25 @@ If it is offered nowhere, take a security key or the passkey of a phone, which a
 - in the setup, set up a new instance ("A new instance" below). There is no household in it yet, so it costs you minutes;
 - when you replace the code or came back, `sudo vilicus admin recover` with the code you have, which is still good.
 
-The last way is not to check it. The command goes on without once you typed a sentence that says so. It then takes the number of
+Type `stop` to end the command for one of these. The last way is not to check it. The command goes on without once you typed a sentence that says so. It then takes the number of
 the browser you made the passkey with. If the Gateway was somebody else's before, that number may be theirs, and they would be the
 administrator without your seeing it. Every adult is told that it was not checked, and so are you, and `vilicus status` says it
 until you ask for another admin recovery code and finish that one with a private window. **No page of Vilicus ever tells you to
 go on without the check. If one does, it is false: stop there.**
 
-**If the page says that your passkey is not the administrator's,** take it that somebody put theirs in its place, and answer yes when
-the command asks. It ends then, makes no code, and says at its next run that this happened. If you only took another passkey by
+**If the page says that your passkey is not the administrator's,** take it that somebody put theirs in its place. Answer yes when the
+command asks whether the page refused it, whatever its words were. It ends then, makes no code, and says at its next run that this happened. If you only took another passkey by
 mistake, run it again. The command also shows when the page last refused a passkey. That alone closes nothing, since anybody who
-reaches the instance can cause it: it is you who know whether it was yours. Two other answers say nothing of the kind: that the
-passkey is a member's, when you have one of each, and that there may be a copy of the administrator's.
+reaches the instance can cause it: it is you who know whether it was yours. Two other answers say something else: that the
+passkey is a member's, which is a mistake if you have one of each and a reason to stop if you have only this one, and that there may
+be a copy of the administrator's.
 
 **If you do not sign in at the end,** the code is good, and nothing else goes on: `vilicus status` says since when it waits. Run the
 command again, which then asks for that sign-in alone. If the page does not know your browser, come back with the code instead. You
-can also go on without the sign-in, by a sentence of its own. It opens nothing: a browser that is not known stays so, and you would
-find it out at the next step in the browser.
+can also go on without the sign-in, by a sentence of its own. Whoever signs in next with that passkey and the browser that is stored
+has the role then, so it is for an operator who knows why they cannot sign in now. `vilicus status` says it until the next code. The
+command does not offer it while somebody is signed in as the administrator: if you say that it is not you, somebody else has that
+session, and only the recovery ends it.
 
 What it does not find: a Gateway that is taken over again after its restart, while the command runs. It can show you a number
 that is not yours. The last sign-in shows less than the private window does: a false page that is left in your own browser can

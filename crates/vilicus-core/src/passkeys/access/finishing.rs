@@ -366,12 +366,17 @@ impl Access {
         let read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let read_at = self.0.clocks.read();
         let now = read_at.wall;
-        let (token, check_refused_at, check_refusal_seen_at) = {
+        let member = read.as_ref().map(|(administrator, _)| administrator.member);
+        let (token, check_refused_at, check_refusal_seen_at, is_signed_in) = {
             let mut state = self.state();
             let token = state.redemption.status(read_at.monotonic);
             let check = state.finishing.check.as_ref();
             let seen_at = check.and_then(Check::refusal_seen_at);
-            (token, state.finishing.refused_at, seen_at)
+            let refused_at = state.finishing.refused_at;
+            let sessions = &mut state.sessions;
+            let is_signed_in =
+                member.is_some_and(|member| sessions.has_one_of(member, read_at.monotonic));
+            (token, refused_at, seen_at, is_signed_in)
         };
         Ok(
             read.map(|(administrator, (passkeys, name))| AdministratorStatus {
@@ -394,6 +399,8 @@ impl Access {
                 check_refused_at,
                 check_refusal_seen_at,
                 sign_in_due_at: administrator.sign_in_due_at,
+                sign_in_passed_over_at: administrator.sign_in_passed_over_at,
+                is_signed_in,
                 token,
             }),
         )
@@ -470,10 +477,17 @@ impl Access {
         Ok(self.state().sessions.has_one_of(member, now))
     }
 
-    /// Has the setup wait no more for the sign-in of the administrator, with the entry `owed`. False when it did not.
-    pub(crate) async fn end_sign_in(&self, owed: OwedEntry) -> Result<bool, CannotFinish> {
-        let ended = self.does_step(OpenStep::SignIn, owed, |tables| {
-            tables.end_sign_in_due()?;
+    /// Has the setup wait no more for the sign-in of the administrator, with the entry `owed`: they did, or root goes on
+    /// without. False when it did not wait.
+    pub(crate) async fn end_sign_in(
+        &self,
+        is_passed_over: bool,
+        owed: OwedEntry,
+    ) -> Result<bool, CannotFinish> {
+        let at = self.0.clocks.read().wall;
+        let passed_over_at = is_passed_over.then_some(at);
+        let ended = self.does_step(OpenStep::SignIn, owed, move |tables| {
+            tables.end_sign_in_due(passed_over_at)?;
             Ok(true)
         });
         Ok(ended.await?)

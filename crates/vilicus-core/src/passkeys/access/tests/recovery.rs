@@ -380,6 +380,25 @@ fn the_code_is_good_until_the_next_one_is_written_down() {
     assert!(administrator.core().session(&secret).is_ok());
 }
 
+/// D196: whoever cannot sign in at the end comes back with the code they just wrote down. The check comes first then, and
+/// the sign-in is awaited once more after it.
+#[test]
+fn an_administrator_comes_back_while_their_sign_in_is_awaited() {
+    let _alone = alone();
+    let administrator = Made::new("recovery-awaited");
+    let code = administrator.awaits_the_sign_in();
+    let (soft, device) = administrator.come_back(&code, 2);
+    assert_eq!(administrator.status().open, Some(OpenStep::RecoveryCode));
+    let administrator = Made {
+        soft,
+        device,
+        ..administrator
+    };
+    administrator.awaits_the_sign_in();
+    administrator.login();
+    assert_eq!(administrator.signs_in_at_the_end(), Ok(true));
+}
+
 /// An administrator whom root did not check can use their session, and nothing else.
 #[test]
 fn an_administrator_who_came_back_is_checked_before_they_do_anything() {

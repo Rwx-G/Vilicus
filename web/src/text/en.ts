@@ -530,7 +530,7 @@ export const en = {
     "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
   "error.check.of_member":
-    "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s.",
+    "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
   "error.check.passkey_copied":
     "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
   "error.check.not_awaited":

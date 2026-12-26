@@ -177,6 +177,8 @@ pub(in crate::cli) fn administrator(open: Option<OpenStep>) -> AdministratorStat
         check_refused_at: None,
         check_refusal_seen_at: None,
         sign_in_due_at: None,
+        sign_in_passed_over_at: None,
+        is_signed_in: false,
         token: None,
     }
 }
@@ -474,6 +476,7 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
             Ok(AdminReply::CheckPassedOver),
             is_open(),
             code(),
+            is_open(),
             kept(),
         ],
     );
@@ -485,6 +488,7 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
         &AdminRequest::FinishPassOver,
         &AdminRequest::Status,
         &number("004217"),
+        &AdminRequest::Status,
         &typed_back(["11111", "33333", "44444"]),
     ];
     assert_eq!(host.asked(), asked);
@@ -496,7 +500,7 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
     let order = [
         "private window",
         "Enter alone if your passkey cannot be used there",
-        "tell YOU that your passkey is not",
+        "refuse YOUR passkey, in whatever words",
         "IS ALSO WHAT YOU SEE WHEN SOMEBODY HAD THE GATEWAY",
         "password manager",
         "never opened this instance",
@@ -505,6 +509,7 @@ fn the_check_is_passed_over_by_who_says_what_they_give_up() {
         "The last way is not to check it",
         "may show you their number",
         "NO PAGE OF VILICUS EVER TELLS YOU",
+        "To stop here and do one of the above, type: stop",
         "type: nobody checked that this passkey is mine",
         "close every tab",
     ];
@@ -633,12 +638,61 @@ fn a_passkey_that_is_refused_after_the_sentence_stops_the_code() {
     );
     let ends = [
         kept(),
+        after_refusals(Some(7_000), None),
         code(),
         after_refusals(Some(7_000), None),
         refused("admin.other_number"),
     ];
     of_another.replies.splice(..0, ends);
     finish(&mut of_another).expect("finished");
+
+    // The same while they write the code down, which is not kept then.
+    let mut late = Scripted::new(
+        &[
+            "yes", "", "no", GO_ON, "004217", "no", "", "11111", "33333", "44444", "yes",
+        ]
+        .map(Some),
+        begins(),
+    );
+    let ends = [
+        after_refusals(Some(8_000), Some(8_500)),
+        closed(),
+        after_refusals(Some(8_000), None),
+        code(),
+    ];
+    late.replies.splice(..0, ends);
+    let told = finish(&mut late).expect_err("closed").to_string();
+    assert!(told.contains("it is good for nothing"), "{told}");
+}
+
+/// D196: whoever chose a clean way has an answer for it, which ends the command with what it takes. A household is never
+/// told to begin anew.
+#[test]
+fn who_chooses_a_clean_way_is_let_go() {
+    let replacing = || {
+        status_of(AdministratorStatus {
+            replacing_at: Some(at(5_000)),
+            ..administrator(Some(OpenStep::RecoveryCode))
+        })
+    };
+    for (stands, takes, never) in [
+        (
+            &is_open as &dyn Fn() -> Result<AdminReply, Failure>,
+            "sudo apt purge vilicus",
+            "sudo vilicus admin recover",
+        ),
+        (&replacing, "sudo vilicus admin recover", "sudo apt purge"),
+    ] {
+        let mut host = Scripted::new(
+            &["yes", "", "no", " Stop"].map(Some),
+            [stands(), begun(), stands(), stands()],
+        );
+        let told = finish(&mut host).expect_err("stopped").to_string();
+        for text in [&told, &host.questions()] {
+            assert!(text.contains(takes), "no {takes} in {text}");
+            assert!(!text.contains(never), "{never} in {text}");
+        }
+    }
 }
 
 /// D196: the setup waits for the sign-in at the end. The command run again does that alone, and root can go on without.
@@ -662,14 +716,29 @@ fn a_sign_in_that_is_awaited_is_the_one_thing_left() {
 
     let mut without = Scripted::new(
         &["no", "Nobody checked that this browser is mine"].map(Some),
-        [awaited(), Ok(AdminReply::SignInPassedOver)],
+        [awaited(), awaited(), Ok(AdminReply::SignInPassedOver)],
     );
     finish(&mut without).expect("gone on");
     assert_eq!(
         without.asked().last(),
         Some(&&AdminRequest::FinishWithoutSignIn)
     );
-    let mut stays = Scripted::new(&["no", ""].map(Some), [awaited()]);
+    // Somebody is signed in, and it is not the operator: the way on would give them the role.
+    let another = || {
+        status_of(AdministratorStatus {
+            is_signed_in: true,
+            ..administrator(Some(OpenStep::SignIn))
+        })
+    };
+    let mut theirs = Scripted::new(&[Some("no")], [awaited(), another()]);
+    let told = finish(&mut theirs).expect_err("another").to_string();
+    for words in [
+        "SOMEBODY IS SIGNED IN AS THE ADMINISTRATOR",
+        "sudo vilicus admin recover",
+    ] {
+        assert!(told.contains(words), "no {words} in {told}");
+    }
+    let mut stays = Scripted::new(&["no", ""].map(Some), [awaited(), awaited()]);
     assert!(matches!(finish(&mut stays), Err(Failure::NotYours(_))));
 
     let Ok(AdminReply::Status(SetupStatus::Done(awaited))) = awaited() else {
@@ -706,9 +775,10 @@ fn an_operator_who_cannot_sign_in_at_the_end_is_led_to_the_recovery() {
                 signs_in(false),
                 signs_in(false),
                 signs_in(false),
+                is_open(),
             ],
         ),
-        Scripted::new(&unable, [is_open(), begun(), code(), kept()]),
+        Scripted::new(&unable, [is_open(), begun(), code(), kept(), is_open()]),
     ];
     for host in &mut hosts {
         let told = finish(host).expect_err("nobody signed in").to_string();
@@ -754,6 +824,14 @@ fn the_status_says_that_the_check_was_passed_over() {
         };
         let said = status(&mut Scripted::new(&[], []), &unchecked);
         for words in ["NOBODY CHECKED", "<5000>", "sudo vilicus bootstrap finish"] {
+            assert!(said.contains(words), "no {words} in {said}");
+        }
+        let without = AdministratorStatus {
+            sign_in_passed_over_at: Some(at(6_000)),
+            ..administrator(open)
+        };
+        let said = status(&mut Scripted::new(&[], []), &without);
+        for words in ["NOBODY CHECKED THAT THE BROWSER", "<6000>"] {
             assert!(said.contains(words), "no {words} in {said}");
         }
         let said = status(&mut Scripted::new(&[], []), &administrator(open));

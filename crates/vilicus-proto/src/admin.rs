@@ -41,7 +41,7 @@ pub enum AdminRequest {
     /// Whether the administrator signed in since [`Self::FinishBegin`], with a key of a browser that is paired with them.
     /// If they did, the setup waits for that no more.
     FinishSignedIn,
-    /// Go on without that sign-in.
+    /// Go on without that sign-in, while nobody is signed in as the administrator.
     FinishWithoutSignIn,
     /// The operator wrote the code down. It is good from then on.
     FinishCopied {
@@ -708,6 +708,10 @@ pub struct AdministratorStatus {
     pub check_refusal_seen_at: Option<UtcMillis>,
     /// Since when their sign-in with their own browser is awaited, which the last run ends with (D196).
     pub sign_in_due_at: Option<UtcMillis>,
+    /// When root went on without that sign-in, until the next code.
+    pub sign_in_passed_over_at: Option<UtcMillis>,
+    /// Whether somebody is signed in as the administrator now.
+    pub is_signed_in: bool,
     /// The admin token that was made since the Core started, if no passkey came of it.
     pub token: Option<AdminTokenStatus>,
 }
@@ -736,6 +740,9 @@ impl Wire for AdministratorStatus {
         let seen_at = seen_at.map(|at| ("check_refusal_seen_at", at.to_cbor()));
         let sign_in_due_at = self.sign_in_due_at.as_ref();
         let sign_in_due_at = sign_in_due_at.map(|at| ("sign_in_due_at", at.to_cbor()));
+        let without_at = self.sign_in_passed_over_at.as_ref();
+        let without_at = without_at.map(|at| ("sign_in_passed_over_at", at.to_cbor()));
+        let signed_in = [("is_signed_in", self.is_signed_in.to_cbor())];
         let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
         let when_there = open
             .into_iter()
@@ -747,6 +754,8 @@ impl Wire for AdministratorStatus {
             .chain(refused_at)
             .chain(seen_at)
             .chain(sign_in_due_at)
+            .chain(without_at)
+            .chain(signed_in)
             .chain(token);
         wire::record(fields.into_iter().chain(when_there))
     }
@@ -766,6 +775,8 @@ impl Wire for AdministratorStatus {
             check_refused_at: fields.optional("check_refused_at")?,
             check_refusal_seen_at: fields.optional("check_refusal_seen_at")?,
             sign_in_due_at: fields.optional("sign_in_due_at")?,
+            sign_in_passed_over_at: fields.optional("sign_in_passed_over_at")?,
+            is_signed_in: fields.required("is_signed_in")?,
             token: fields.optional("token")?,
         };
         fields.finish()?;
@@ -1418,6 +1429,8 @@ mod tests {
             check_refused_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             check_refusal_seen_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             sign_in_due_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            sign_in_passed_over_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            is_signed_in: open.is_some(),
             token: open.map(|step| AdminTokenStatus {
                 made_at: UtcMillis::UNIX_EPOCH,
                 state: match step {

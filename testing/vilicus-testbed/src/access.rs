@@ -135,6 +135,7 @@ enum Asked {
     FinishPassOver {},
     FinishRefused {},
     FinishSignedIn {},
+    FinishWithoutSignIn {},
     FinishCopied {
         groups: Vec<String>,
     },
@@ -321,6 +322,9 @@ impl Test {
             Asked::FinishPassOver {} => self.at_the_host(AdminRequest::FinishPassOver).await,
             Asked::FinishRefused {} => self.at_the_host(AdminRequest::FinishRefused).await,
             Asked::FinishSignedIn {} => self.at_the_host(AdminRequest::FinishSignedIn).await,
+            Asked::FinishWithoutSignIn {} => {
+                self.at_the_host(AdminRequest::FinishWithoutSignIn).await
+            }
             Asked::FinishCopied { groups } => {
                 let groups = RetypedGroups { groups };
                 self.at_the_host(AdminRequest::FinishCopied { groups })

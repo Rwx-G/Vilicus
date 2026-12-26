@@ -198,10 +198,21 @@ impl Made {
         (secret, shown.secret)
     }
 
-    /// Root was told that the operator signed in, or goes on without.
+    /// Makes a code as [`Self::finish`] does, for an operator who does not sign in then.
+    pub(super) fn awaits_the_sign_in(&self) -> String {
+        self.begin().expect("begun");
+        let number = self.check().expect("a number");
+        let shown = self.core().access.admin_code(&number).expect("a code");
+        self.keep(&copied(&shown)).expect("kept");
+        assert_eq!(self.status().open, Some(OpenStep::SignIn));
+        shown.secret
+    }
+
+    /// Root was told that the operator signed in.
     pub(super) fn signs_in_at_the_end(&self) -> Result<bool, CannotFinish> {
         let owed = self.entry();
-        self.core().wait(self.core().access.end_sign_in(owed))
+        self.core()
+            .wait(self.core().access.end_sign_in(false, owed))
     }
 
     pub(super) fn confirm_destination(&self, secret: &SessionSecret) {
@@ -360,11 +371,8 @@ fn the_sign_in_of_a_member_is_not_the_administrators() {
 fn a_sign_in_that_never_came_is_awaited_after_a_restart() {
     let _alone = alone();
     let mut made = Made::new("finish-awaited");
-    made.begin().expect("begun");
-    let number = made.check().expect("a number");
-    let shown = made.core().access.admin_code(&number).expect("a code");
     let at = made.core().clocks.read().wall;
-    made.keep(&copied(&shown)).expect("kept");
+    made.awaits_the_sign_in();
     made.restart();
     let status = made.status();
     assert_eq!(status.open, Some(OpenStep::SignIn));
@@ -372,10 +380,32 @@ fn a_sign_in_that_never_came_is_awaited_after_a_restart() {
     assert_eq!(made.begin(), Err(CannotFinish::HasCode));
     let signed_in = || made.core().wait(made.core().access.is_signed_in());
     assert_eq!(signed_in(), Ok(false));
+    assert!(!made.status().is_signed_in);
     made.login();
     assert_eq!(signed_in(), Ok(true));
+    assert!(made.status().is_signed_in);
     assert_eq!(made.signs_in_at_the_end(), Ok(true));
-    assert_eq!(made.status().open, Some(OpenStep::Destination));
+    let status = made.status();
+    assert_eq!(status.open, Some(OpenStep::Destination));
+    assert_eq!(status.sign_in_passed_over_at, None);
+}
+
+/// D196: root went on without the sign-in, which is said until the next code.
+#[test]
+fn a_sign_in_that_was_passed_over_is_told_until_the_next_code() {
+    let _alone = alone();
+    let made = Made::new("finish-without");
+    made.awaits_the_sign_in();
+    let access = &made.core().access;
+    let at = made.core().clocks.read().wall;
+    let without = made.core().wait(access.end_sign_in(true, made.entry()));
+    assert_eq!(without, Ok(true));
+    let status = made.status();
+    assert_eq!(status.open, Some(OpenStep::Destination));
+    assert_eq!(status.sign_in_passed_over_at, Some(at));
+    super::checking::replace_code(&made);
+    made.finish();
+    assert_eq!(made.status().sign_in_passed_over_at, None);
 }
 
 /// The operator interrupts the command and runs it again, at each of its points: what was shown before is good for

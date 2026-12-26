@@ -941,7 +941,11 @@ fn the_instance_has_one_administrator() {
         assert_eq!(row.check_passed_over_at, None);
         assert_eq!(row.sign_in_due_at, None);
         tables.set_sign_in_due(at(11))?;
-        tables.end_sign_in_due()?;
+        tables.end_sign_in_due(Some(at(12)))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.sign_in_due_at, None);
+        assert_eq!(row.sign_in_passed_over_at, Some(at(12)));
+        tables.end_sign_in_due(None)?;
         tables.set_destination_confirmed(at(12))?;
         tables.set_backup_key(&[3; 80], at(13))
     });

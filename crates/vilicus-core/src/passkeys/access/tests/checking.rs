@@ -356,7 +356,7 @@ fn many_failed_checks_hide_no_login() {
 }
 
 /// Has the administrator ask for another code, and confirm it.
-fn replace_code(administrator: &Made) {
+pub(super) fn replace_code(administrator: &Made) {
     let secret = administrator.login();
     super::recovery::replace(administrator, &secret).expect("confirmed");
 }

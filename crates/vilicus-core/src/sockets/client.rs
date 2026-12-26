@@ -323,6 +323,10 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.check_refused" => {
             "the check page refused your passkey, so the check is not passed over now."
         }
+        "admin.somebody_signed_in" => {
+            "somebody is signed in as the administrator now, so the sign-in is not passed over. Run the command again: \
+             press Enter if it was you. If it was not, bring the administrator back with the code on your paper."
+        }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {
             "the host could not make the code now. A code that was shown is good for nothing. Run the command again."

@@ -35,6 +35,9 @@ const TRIES: usize = 3;
 /// What the operator types to have the check passed over: what they give up by it.
 const PASSED_OVER: &str = "nobody checked that this passkey is mine";
 
+/// What they type to do one of the clean ways instead.
+const STOP: &str = "stop";
+
 /// What they type to go on without the sign-in at the end.
 const NOT_SIGNED_IN: &str = "nobody checked that this browser is mine";
 
@@ -180,13 +183,12 @@ Vilicus starts its Gateway again now, and every browser is signed out."
     let AdminReply::FinishBegun = host.ask(AdminRequest::FinishBegin)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
-    let given = code_for_the_operator(host, &administrator)?;
-    let unrecorded = copied(host, &given.code)?;
+    let mut given = code_for_the_operator(host, &administrator)?;
+    let unrecorded = copied(host, &mut given)?;
     // The number of a session is that of somebody who is signed in.
-    let signed_in = if given.is_checked {
-        signed_in(host, &administrator)
-    } else {
-        Ok(())
+    let signed_in = match given.by {
+        By::Check => signed_in(host, &administrator),
+        By::Session(_) => Ok(()),
     };
     let (before, next) = if has_code {
         (
@@ -250,10 +252,18 @@ fn place_of(administrator: &AdministratorStatus) -> String {
         })
 }
 
-/// A code, and whether it was given for a passkey that was checked.
+/// A code, and for what it was given.
 struct Given {
     code: ShownSecret,
-    is_checked: bool,
+    by: By,
+}
+
+/// Whose number a code was given for.
+enum By {
+    /// A passkey that was checked.
+    Check,
+    /// A session, since the check was passed over. The operator was asked about each refusal up to this one.
+    Session(Option<UtcMillis>),
 }
 
 /// The code for the number the operator typed; `None` when nothing shows that one.
@@ -304,13 +314,23 @@ fn code_for_the_operator(
         if let Some(code) = code_for(host, number)? {
             return Ok(Given {
                 code,
-                is_checked: true,
+                by: By::Check,
             });
         }
         question = format!("The check page gave no such number. {ask}");
     }
     let now = to_finish(host)?;
     Err(not_yours(host, &now))
+}
+
+/// Asks about a refusal that came after the one at `seen_at`, if one did.
+fn ask_about_refusals(host: &mut dyn Host, seen_at: &mut Option<UtcMillis>) -> Result<(), Failure> {
+    let now_at = to_finish(host)?.check_refusal_seen_at;
+    if now_at != *seen_at {
+        refuse_if_theirs(host, now_at)?;
+        *seen_at = now_at;
+    }
+    Ok(())
 }
 
 /// Ends the command when the operator says that the page refused their passkey: they are not led around the check. The
@@ -322,9 +342,8 @@ fn refuse_if_theirs(host: &mut dyn Host, seen_at: Option<UtcMillis>) -> Result<(
             host.local_time(at)
         )
     });
-    let question = format!(
-        "\n{hint}Did the page tell YOU that your passkey is not the administrator's? Type yes or no: "
-    );
+    let question =
+        format!("\n{hint}Did the page refuse YOUR passkey, in whatever words? Type yes or no: ");
     loop {
         match host.answer(&question)?.trim().to_lowercase().as_str() {
             "no" => return Ok(()),
@@ -340,8 +359,9 @@ fn refuse_if_theirs(host: &mut dyn Host, seen_at: Option<UtcMillis>) -> Result<(
         return Err(Failure::OtherAnswer(Server::Core));
     };
     Err(Failure::NotYours(format!(
-        "THE PAGE REFUSED YOUR PASSKEY: it is not the one that is stored. If you used the one you made, take it that \
-         somebody else's was stored in its place.\n\n\
+        "THE PAGE REFUSED YOUR PASSKEY. If it said that it is not the administrator's, and you used the one you made, \
+         take it that somebody else's was stored in its place. If you wrote down a code in this run, it is good for \
+         nothing.\n\n\
          If you took another one by mistake, run the command again and use the one you made. This run alone is closed by \
          it, and the next one says that it happened.\n\n{rest}"
     )))
@@ -383,8 +403,14 @@ fn is_passed_over(
          the administrator of this instance. Every adult is told that it was not checked, and so are you, and \
          `vilicus status` says it until it is.\n\n\
          NO PAGE OF VILICUS EVER TELLS YOU TO DO THIS. If a page told you to, it is false: do not go on.\n\n\
-         Enter alone goes back to the number. To go on without the check, type: {PASSED_OVER}\n: "
+         To stop here and do one of the above, type: {STOP}\n\
+         To type a number after all, press Enter alone.\n\
+         To go on without the check, type: {PASSED_OVER}\n: "
     ))?;
+    if is_typed(&typed, STOP) {
+        let now = to_finish(host)?;
+        return Err(not_yours(host, &now));
+    }
     if !is_typed(&typed, PASSED_OVER) {
         return Ok(false);
     }
@@ -426,15 +452,11 @@ fn code_of_a_session(
         if number.is_empty() {
             break;
         }
-        let now_at = to_finish(host)?.check_refusal_seen_at;
-        if now_at != seen_at {
-            refuse_if_theirs(host, now_at)?;
-            seen_at = now_at;
-        }
+        ask_about_refusals(host, &mut seen_at)?;
         if let Some(code) = code_for(host, number)? {
             return Ok(Given {
                 code,
-                is_checked: false,
+                by: By::Session(seen_at),
             });
         }
         question = "No browser that is signed in shows that number. The number, or Enter alone: "
@@ -447,7 +469,8 @@ fn code_of_a_session(
 
 /// That the operator signed in with the browser that is stored beside their passkey. The number of the check says
 /// nothing of that one: a Gateway that was taken over could have stored theirs with the key of a browser of its own. The
-/// setup waits until it is so, or until root goes on without: the browser itself then says whether it is theirs.
+/// setup waits until it is so, or until root goes on without. That is not offered while somebody is signed in: an operator
+/// who cannot sign in says then that it is another, who would have the role.
 fn signed_in(host: &mut dyn Host, administrator: &AdministratorStatus) -> Result<(), Failure> {
     let ask = "Press Enter once you are signed in, or type no if you cannot: ";
     let mut question = format!(
@@ -468,9 +491,20 @@ fn signed_in(host: &mut dyn Host, administrator: &AdministratorStatus) -> Result
             _ => return Err(Failure::OtherAnswer(Server::Core)),
         }
     }
+    if to_finish(host)?.is_signed_in {
+        return Err(Failure::NotYours(format!(
+            "SOMEBODY IS SIGNED IN AS THE ADMINISTRATOR, AND YOU SAY THAT IT IS NOT YOU. Take it that a browser which \
+             is not yours is stored with your passkey, and that a false page used your sign-in for it. It can do nothing \
+             yet. Bring the administrator back with the code on your paper, which ends what is stored, and use a browser \
+             that never opened this instance:\n  sudo {RECOVER_COMMAND}\n\n\
+             If it was you after all, run this again, and press Enter:\n  sudo {FINISH_COMMAND}\n"
+        )));
+    }
     let typed = host.answer(&format!(
         "\nIf the page says that it does not know your browser, somebody may have stored theirs in its place. End this \
          command with Enter alone, and bring the administrator back.\n\
+         If you go on without it, whoever signs in next with that passkey and the browser that is stored has the role. \
+         `vilicus status` says that it was not checked.\n\
          To go on without that sign-in, type: {NOT_SIGNED_IN}\n: "
     ))?;
     if is_typed(&typed, NOT_SIGNED_IN) {
@@ -491,7 +525,8 @@ fn signed_in(host: &mut dyn Host, administrator: &AdministratorStatus) -> Result
 
 /// Shows `code` until the operator wrote it down, and has the Core keep what stands for it. It gives what is to be said
 /// beside when the code is good all the same.
-fn copied(host: &mut dyn Host, code: &ShownSecret) -> Result<Option<Failure>, Failure> {
+fn copied(host: &mut dyn Host, given: &mut Given) -> Result<Option<Failure>, Failure> {
+    let code = &given.code;
     host.answer(&format!(
         "\nThis is the admin recovery code:\n\n  {}\n\n\
          Write it down on paper now. If you lose your passkey, this code and this host are the only way back. It is not \
@@ -506,6 +541,9 @@ fn copied(host: &mut dyn Host, code: &ShownSecret) -> Result<Option<Failure>, Fa
                 "{why}Read group {group} from your paper, and type it: "
             ))?);
             why = "";
+        }
+        if let By::Session(seen_at) = &mut given.by {
+            ask_about_refusals(host, seen_at)?;
         }
         let groups = RetypedGroups { groups };
         match host.ask(AdminRequest::FinishCopied { groups }) {
@@ -579,12 +617,27 @@ fn unchecked_status(host: &mut dyn Host, administrator: &AdministratorStatus) ->
     )
 }
 
+/// That root went on without the sign-in at the end.
+fn without_sign_in_status(host: &mut dyn Host, administrator: &AdministratorStatus) -> String {
+    let Some(at) = administrator.sign_in_passed_over_at else {
+        return String::new();
+    };
+    let at = host.local_time(at);
+    format!(
+        "\nNOBODY CHECKED THAT THE BROWSER OF THE ADMINISTRATOR IS THEIRS: their sign-in was passed over, {at}. If you can \
+         sign in with your own browser, it is. If the page does not know it, somebody else's is stored: come back with the \
+         recovery code. This is said until the next one is made.\n"
+    )
+}
+
 /// What `vilicus status` says of an instance that has its administrator.
 pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -> String {
     let passkeys = passkeys(host, administrator);
     let compare = "Compare these times with what you did. A passkey that is not yours, or a sign-in that was not you, \
                    says that somebody else has this instance.";
-    let token = unchecked_status(host, administrator) + &token_status(host, administrator);
+    let token = unchecked_status(host, administrator)
+        + &without_sign_in_status(host, administrator)
+        + &token_status(host, administrator);
     if let (Some(at), Some(OpenStep::RecoveryCode)) =
         (administrator.recovered_at, administrator.open)
     {

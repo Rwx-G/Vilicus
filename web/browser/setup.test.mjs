@@ -251,6 +251,8 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("setup.server").waitFor();
   await says("setup.signed_in.explanation");
   await shoot("signed-in");
+  // Whoever has that session would have the role.
+  assert.deepEqual(await host({ finish_without_sign_in: {} }), { refused: "admin.somebody_signed_in" });
   assert.equal(await host({ finish_signed_in: {} }), true);
   await title("setup.destination").waitFor(BY_ITSELF);
   await shoot("destination");

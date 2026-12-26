@@ -39,7 +39,7 @@ let held;
 const faults = [];
 /** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
 const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
-const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery"].includes(pages[path]));
+const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
 

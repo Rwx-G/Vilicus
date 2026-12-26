@@ -158,14 +158,14 @@ development_status:
   10-13-encrypted-plugin-state-store: ready-for-dev
   epic-10-retrospective: optional
 
-  epic-11: backlog
+  epic-11: in-progress
   11-1-vilicus-status: ready-for-dev
   11-2-exposure-setting-from-the-host: ready-for-dev
   11-3-rename-the-instance: ready-for-dev
   11-4-unencrypted-swap-guard: ready-for-dev
   11-5-dead-letter-replay-from-the-host: ready-for-dev
   11-6-remote-audit-sink: ready-for-dev
-  11-7-named-private-destination-for-core-traffic: ready-for-dev
+  11-7-named-private-destination-for-core-traffic: done
   11-8-member-list-for-the-instance-admin: ready-for-dev
   11-9-acknowledge-a-wall-clock-jump: ready-for-dev
   11-10-member-audit-view-and-head-hash: ready-for-dev

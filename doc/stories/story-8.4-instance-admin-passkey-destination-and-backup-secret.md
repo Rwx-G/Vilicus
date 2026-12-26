@@ -31,6 +31,8 @@ So that the instance has an administrator, a way to be alerted, and backups that
 **When** the admin configures an out-of-browser destination
 **Then** the step completes only after a test notification sent to it is confirmed by the receipt check of Story 8.1 AC4 (D188: the reference of the notification, typed in the client; the push payload carries no token, D135)
 
+**And** before it, the step asks whether the server is at home: if so, the admin names it as a private destination, with the element, the step-up and the alert of Story 11.7 and no exception for the setup; the page says that no adult is there yet to be told, so the alert goes to the admin (D189, points 2 and 7)
+
 **AC4 (FR-53, AD-52)**
 **Given** the destination is confirmed
 **When** the backup secret step runs
@@ -95,6 +97,7 @@ The key stays in the storage of the page's origin, port included. The passkey is
 - Story 7.6 (passkey registration)
 - Story 7.7 (the key of a paired browser)
 - Story 4.8 (backup key pair)
+- Story 11.7 (`Access::recipient` and `Access::destinations` of the Core, to test and confirm a destination; private destinations: `<vilicus-private-destinations>` of `web/src/private-destinations.ts` has no page yet; the page of the instance admin of this story shows it)
 
 **References:**
 - `doc/prd.md` FR-4, FR-5, FR-53, FR-56, UJ-1

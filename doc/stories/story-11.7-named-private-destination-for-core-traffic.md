@@ -2,7 +2,7 @@
 title: 'Named private destination for Core traffic'
 epic: 11
 story: 7
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-56, FR-50, D105, AD-16, I4, D133]

@@ -1267,7 +1267,8 @@ impl Access {
             }
             _ => None,
         };
-        let row = PasskeyRow {
+        let credential = passkey.credential_id.clone();
+        let row = move |registered_at| PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,
             credential_id: passkey.credential_id,
@@ -1275,11 +1276,10 @@ impl Access {
             sign_count: passkey.sign_count,
             backup_eligible: passkey.backup_eligible,
             backed_up: passkey.backed_up,
-            registered_at: at,
+            registered_at,
             signed_in_at: None,
         };
         let mut known = self.known().await.map_err(Failed::new)?;
-        let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
         let of_setup = first.clone();
@@ -1290,6 +1290,7 @@ impl Access {
                 if access.state().endings != endings {
                     return Ok(Err(ApiError::RegistrationExpired));
                 }
+                let row = row(tables.moment(at)?);
                 let has_ended = tables.has_bootstrap_ended()?;
                 match of_setup.as_deref() {
                     Some((By::Setup(_), _)) if has_ended => return Ok(Err(ApiError::NotFound)),

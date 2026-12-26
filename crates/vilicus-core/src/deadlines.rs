@@ -77,7 +77,8 @@
 use std::time::Duration;
 
 use vilicus_storage::{
-    Acknowledger, ClockRow, CoreTables, DeadlineId, DeadlineRow, NewDeadline, Result, SuspensionId,
+    Acknowledger, ClockRow, CoreTables, DeadlineId, DeadlineRow, Moment, NewDeadline, Result,
+    SuspensionId,
 };
 use vilicus_types::{
     ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
@@ -182,6 +183,19 @@ fn later(wall: UtcMillis, time: u64) -> UtcMillis {
         .and_then(|time| wall.as_millis().checked_add(time))
         .and_then(|millis| UtcMillis::from_millis(millis).ok())
         .unwrap_or(UtcMillis::MAX)
+}
+
+/// Whether `time` passed from `since` to `now`, for what is told or done once something lasted that long: as soon as
+/// either clock says so.
+///
+/// Whoever sets the wall clock back again and again stops that clock, and not the uptime. The uptime stands still while
+/// the Core does not run, and goes on where it was after that: a crash takes what was not saved, [`SAVE_INTERVAL`] at
+/// most. The distance of the wall clock counts in both directions, so one that is put right after it was far ahead
+/// does not begin the count again.
+pub(crate) fn has_lasted(since: Moment, now: Moment, time: Duration) -> bool {
+    let by_wall = now.wall.as_millis().abs_diff(since.wall.as_millis());
+    let by_uptime = now.uptime.saturating_sub(since.uptime);
+    by_wall.max(by_uptime) >= millis(time)
 }
 
 /// How far `wall` is from `reference` beside `elapsed`, which passed since, in milliseconds.

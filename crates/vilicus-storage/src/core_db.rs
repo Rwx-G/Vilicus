@@ -246,6 +246,7 @@ const SCHEMA: &str = "
         backup_eligible INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
         backed_up INTEGER NOT NULL CHECK (backed_up IN (0, 1)),
         registered_at INTEGER NOT NULL,
+        registered_uptime INTEGER NOT NULL CHECK (registered_uptime >= 0),
         signed_in_at INTEGER
     ) STRICT;
     CREATE TABLE devices (
@@ -265,7 +266,9 @@ const SCHEMA: &str = "
         token TEXT,
         language TEXT NOT NULL,
         confirmed_at INTEGER NOT NULL,
-        failing_since INTEGER
+        failing_since INTEGER,
+        failing_uptime INTEGER CHECK (failing_uptime >= 0),
+        CHECK ((failing_since IS NULL) = (failing_uptime IS NULL))
     ) STRICT;
     CREATE TABLE private_destinations (
         seq INTEGER PRIMARY KEY,
@@ -334,6 +337,15 @@ pub struct ClockRow {
     pub uptime: u64,
     /// The wall clock at that moment.
     pub wall_seen: UtcMillis,
+}
+
+/// A moment from which a time is counted that must hold whatever becomes of the wall clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    /// The wall clock.
+    pub wall: UtcMillis,
+    /// The uptime of [`ClockRow`], as it was last saved.
+    pub uptime: u64,
 }
 
 /// A deadline to store.
@@ -543,8 +555,8 @@ pub struct PasskeyRow {
     pub backup_eligible: bool,
     /// Whether it was copied, when last seen.
     pub backed_up: bool,
-    /// When it was registered, on the wall clock.
-    pub registered_at: UtcMillis,
+    /// When it was registered.
+    pub registered_at: Moment,
     /// When it last opened a session, on the wall clock; `None` until it did.
     pub signed_in_at: Option<UtcMillis>,
 }
@@ -649,7 +661,7 @@ pub struct PushDestinationRow {
     /// When a test notification was confirmed, on the wall clock.
     pub confirmed_at: UtcMillis,
     /// Since when no push to it succeeds.
-    pub failing_since: Option<UtcMillis>,
+    pub failing_since: Option<Moment>,
 }
 
 impl std::fmt::Debug for PushDestinationRow {
@@ -1079,6 +1091,14 @@ fn delivery_of(row: &Row<'_>) -> Result<AlertDeliveryRow> {
     })
 }
 
+/// The moment of the columns `wall` and `uptime`.
+fn moment(wall: i64, uptime: i64, malformed: Error) -> Result<Moment> {
+    match (UtcMillis::from_millis(wall), u64::try_from(uptime)) {
+        (Ok(wall), Ok(uptime)) => Ok(Moment { wall, uptime }),
+        _ => Err(malformed),
+    }
+}
+
 fn passkey_of(row: &Row<'_>) -> Result<PasskeyRow> {
     let column = |column| malformed("passkeys", column);
     Ok(PasskeyRow {
@@ -1092,9 +1112,9 @@ fn passkey_of(row: &Row<'_>) -> Result<PasskeyRow> {
         sign_count: row.get(4)?,
         backup_eligible: row.get(5)?,
         backed_up: row.get(6)?,
-        registered_at: instant(row.get(7)?, column("registered_at"))?,
+        registered_at: moment(row.get(7)?, row.get(8)?, column("registered_at"))?,
         signed_in_at: row
-            .get::<_, Option<i64>>(8)?
+            .get::<_, Option<i64>>(9)?
             .map(|at| instant(at, column("signed_in_at")))
             .transpose()?,
     })
@@ -1154,6 +1174,7 @@ fn setup_choice_of(row: &Row<'_>) -> Result<SetupChoiceRow> {
 fn push_destination_of(row: &Row<'_>) -> Result<PushDestinationRow> {
     let column = |column| malformed("push_destinations", column);
     let failing_since: Option<i64> = row.get(8)?;
+    let failing_uptime: Option<i64> = row.get(9)?;
     Ok(PushDestinationRow {
         recipient: recipient_of(row.get(0)?, || column("recipient"))?,
         is_second: row.get(1)?,
@@ -1169,7 +1190,8 @@ fn push_destination_of(row: &Row<'_>) -> Result<PushDestinationRow> {
         )?,
         confirmed_at: instant(row.get(7)?, column("confirmed_at"))?,
         failing_since: failing_since
-            .map(|since| instant(since, column("failing_since")))
+            .zip(failing_uptime)
+            .map(|(wall, uptime)| moment(wall, uptime, column("failing_since")))
             .transpose()?,
     })
 }
@@ -1334,7 +1356,7 @@ impl CoreTables<'_> {
     pub fn passkeys(&self) -> Result<Vec<PasskeyRow>> {
         self.rows(
             "SELECT member, user_handle, credential_id, public_key, sign_count, backup_eligible, backed_up, \
-             registered_at, signed_in_at FROM passkeys ORDER BY seq",
+             registered_at, registered_uptime, signed_in_at FROM passkeys ORDER BY seq",
             [],
             passkey_of,
         )
@@ -1348,7 +1370,8 @@ impl CoreTables<'_> {
         }
         self.change_one(
             "INSERT INTO passkeys (member, user_handle, credential_id, public_key, sign_count, backup_eligible, \
-             backed_up, registered_at, signed_in_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             backed_up, registered_at, registered_uptime, signed_in_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+             ?10)",
             rusqlite::params![
                 passkey.member.to_bytes(),
                 passkey.user_handle,
@@ -1357,7 +1380,11 @@ impl CoreTables<'_> {
                 passkey.sign_count,
                 passkey.backup_eligible,
                 passkey.backed_up,
-                passkey.registered_at.as_millis(),
+                passkey.registered_at.wall.as_millis(),
+                signed(
+                    passkey.registered_at.uptime,
+                    malformed("passkeys", "registered_uptime")
+                )?,
                 passkey.signed_in_at.map(UtcMillis::as_millis),
             ],
         )?;
@@ -1521,8 +1548,8 @@ impl CoreTables<'_> {
     /// Every destination, in the order they were set.
     pub fn push_destinations(&self) -> Result<Vec<PushDestinationRow>> {
         self.rows(
-            "SELECT recipient, place, host, port, topic, token, language, confirmed_at, failing_since \
-             FROM push_destinations ORDER BY seq",
+            "SELECT recipient, place, host, port, topic, token, language, confirmed_at, failing_since, \
+             failing_uptime FROM push_destinations ORDER BY seq",
             [],
             push_destination_of,
         )
@@ -1533,7 +1560,7 @@ impl CoreTables<'_> {
         self.remove_push_destination(destination.recipient, destination.is_second)?;
         self.change_one(
             "INSERT INTO push_destinations (recipient, place, host, port, topic, token, language, confirmed_at, \
-             failing_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             failing_since, failing_uptime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 recipient_bytes(destination.recipient),
                 destination.is_second,
@@ -1543,7 +1570,14 @@ impl CoreTables<'_> {
                 destination.token.as_deref(),
                 destination.language.as_str(),
                 destination.confirmed_at.as_millis(),
-                destination.failing_since.map(UtcMillis::as_millis),
+                destination.failing_since.map(|since| since.wall.as_millis()),
+                destination
+                    .failing_since
+                    .map(|since| signed(
+                        since.uptime,
+                        malformed("push_destinations", "failing_uptime")
+                    ))
+                    .transpose()?,
             ],
         )
     }
@@ -1731,6 +1765,12 @@ impl CoreTables<'_> {
             uptime: unsigned(uptime, malformed("clock", "uptime"))?,
             wall_seen: instant(wall_seen, malformed("clock", "wall_seen"))?,
         })
+    }
+
+    /// `now`, with the uptime that was last saved: what the Core ran since is not in it.
+    pub fn moment(&self, now: UtcMillis) -> Result<Moment> {
+        let ClockRow { uptime, .. } = self.clock()?;
+        Ok(Moment { wall: now, uptime })
     }
 
     /// Saves the clocks.

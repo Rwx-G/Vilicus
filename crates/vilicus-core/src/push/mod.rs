@@ -30,8 +30,8 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use vilicus_crypto::os_random;
 use vilicus_storage::{
-    AlertId, AlertPushRow, AlertRecipient, CoreTables, PrivateDestinationRow, PushDestinationRow,
-    PushId, PushTimeRow, Result,
+    AlertId, AlertPushRow, AlertRecipient, CoreTables, Moment, PrivateDestinationRow,
+    PushDestinationRow, PushId, PushTimeRow, Result,
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, InstanceName, UtcMillis};
 
@@ -39,6 +39,7 @@ use crate::alert::queue::{self, AttemptOutcome, QueuedAlert};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::audit::Trail;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
+use crate::deadlines::has_lasted;
 use crate::execution::Execution;
 use crate::private_destinations;
 use crate::sockets::Stop;
@@ -286,10 +287,11 @@ pub(crate) fn finish(
         }
     }
     let current = tables.push_destinations()?;
+    let moment = tables.moment(now)?;
     for (destination, sent) in push.destinations.iter().zip(tried) {
         let failing_since = match sent {
             Sent::Taken => None,
-            Sent::Refused | Sent::Unknown => destination.failing_since.or(Some(now)),
+            Sent::Refused | Sent::Unknown => destination.failing_since.or(Some(moment)),
         };
         // One that was set meanwhile is not what was tried.
         if failing_since != destination.failing_since && current.contains(destination) {
@@ -313,8 +315,8 @@ pub enum DestinationState {
     Working,
     /// Each of them fails, all of them since then.
     Failing {
-        /// Since when, on the wall clock.
-        since: UtcMillis,
+        /// Since when.
+        since: Moment,
     },
     /// They have none.
     Missing,
@@ -322,9 +324,9 @@ pub enum DestinationState {
 
 impl DestinationState {
     fn of(destinations: &[PushDestinationRow]) -> Self {
-        let since: Option<Vec<UtcMillis>> =
-            destinations.iter().map(|one| one.failing_since).collect();
-        match since.map(|since| since.into_iter().max()) {
+        let since: Option<Vec<Moment>> = destinations.iter().map(|one| one.failing_since).collect();
+        // The last one by the uptime, which nobody sets back.
+        match since.map(|since| since.into_iter().max_by_key(|since| since.uptime)) {
             None => Self::Working,
             Some(Some(since)) => Self::Failing { since },
             Some(None) => Self::Missing,
@@ -334,13 +336,13 @@ impl DestinationState {
     /// Whether an adult in this state, who came in at `joined`, has been without a working destination for
     /// [`WITHOUT_DESTINATION`]. A clock that was put back before that time says nothing of how long it was: then
     /// they have, which lengthens a wait and shortens none.
-    pub fn lasts_too_long(self, joined: UtcMillis, now: UtcMillis) -> bool {
+    pub fn lasts_too_long(self, joined: Moment, now: Moment) -> bool {
         let since = match self {
             Self::Working => return false,
             Self::Failing { since } => since,
             Self::Missing => joined,
         };
-        !limits::is_recent(since, now, WITHOUT_DESTINATION)
+        now.wall < since.wall || has_lasted(since, now, WITHOUT_DESTINATION)
     }
 }
 
@@ -370,9 +372,12 @@ pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Rea
         is_too_long: false,
     }];
     let passkeys = tables.passkeys()?;
+    let now = tables.moment(now)?;
     for member in queue::adults(tables)? {
         let of_member = passkeys.iter().filter(|one| one.member == member);
-        let joined = of_member.map(|one| one.registered_at).min();
+        let joined = of_member
+            .map(|one| one.registered_at)
+            .min_by_key(|joined| joined.uptime);
         let recipient = AlertRecipient::Member(member);
         let state = state(recipient);
         let is_too_long = joined.is_some_and(|joined| state.lasts_too_long(joined, now));

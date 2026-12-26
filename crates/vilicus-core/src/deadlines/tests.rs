@@ -778,3 +778,59 @@ fn an_older_core_db_brings_back_a_cancelled_deadline() {
     host.pass(INSTANT);
     assert!(host.is_over(veto));
 }
+
+/// Story 11.9: something lasted once either clock says so, and neither a clock that is moved nor a restart begins the
+/// count again.
+#[test]
+fn a_time_is_counted_on_either_clock_over_restarts() {
+    let day = 24 * HOUR;
+    let mut host = Host::new("lasted");
+    let moment = |host: &mut Host| host.within(|_, tables, now| tables.moment(now.wall));
+    host.pass(3 * HOUR);
+    host.turn_with(true);
+    let since = moment(&mut host);
+    // Twelve hours, after each of which the Core crashes and starts again on a clock that shows `since`.
+    for _ in 0..12 {
+        host.pass(HOUR);
+        host.turn_with(true);
+        host.crash(Duration::ZERO, -signed(HOUR));
+    }
+    let now = moment(&mut host);
+    assert_eq!(
+        (now.wall, now.uptime - since.uptime),
+        (since.wall, millis(day / 2))
+    );
+    assert!(!has_lasted(since, now, day));
+    host.pass(day / 2 - INSTANT);
+    host.turn_with(true);
+    let now = Moment {
+        wall: since.wall,
+        ..moment(&mut host)
+    };
+    assert!(!has_lasted(since, now, day));
+    host.pass(INSTANT);
+    host.turn_with(true);
+    let now = Moment {
+        wall: since.wall,
+        ..moment(&mut host)
+    };
+    assert!(has_lasted(since, now, day), "by the uptime alone");
+    // By the wall clock alone, in either direction.
+    for wall in [later(since.wall, millis(day)), noon()] {
+        let from = if wall == noon() {
+            later(noon(), millis(day))
+        } else {
+            since.wall
+        };
+        let since = Moment {
+            wall: from,
+            ..since
+        };
+        let now = |wall| Moment {
+            wall,
+            uptime: since.uptime,
+        };
+        assert!(has_lasted(since, now(wall), day));
+        assert!(!has_lasted(since, now(wall), day + INSTANT));
+    }
+}

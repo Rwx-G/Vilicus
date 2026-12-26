@@ -1468,6 +1468,11 @@ impl CoreDb {
         .await
     }
 
+    /// The wall clock now.
+    pub(crate) async fn now(&self) -> Result<UtcMillis, CoreDbError> {
+        self.run(|keeper| Ok(keeper.clocks.read().wall)).await
+    }
+
     /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
     /// first time. For the health of the instance (Story 11.1).
     pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {

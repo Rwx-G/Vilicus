@@ -299,6 +299,7 @@ fn the_records_of_the_sink_are_opened_for_root() {
     let expected = AdminReply::SinkRecordsOpened {
         opened: vec![OpenedSinkRecord { number: 2, note }],
         last_taken: None,
+        now: noon(),
     };
     let before = core.entries().len();
     for goes_on in [false, true, true] {

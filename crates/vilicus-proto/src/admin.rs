@@ -243,6 +243,8 @@ pub enum AdminReply {
         opened: Vec<OpenedSinkRecord>,
         /// The last record that the sink said it took.
         last_taken: Option<Id>,
+        /// The wall clock of the Core.
+        now: UtcMillis,
     },
 }
 
@@ -297,9 +299,13 @@ impl Wire for AdminReply {
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
             ),
-            Self::SinkRecordsOpened { opened, last_taken } => {
+            Self::SinkRecordsOpened {
+                opened,
+                last_taken,
+                now,
+            } => {
                 let last_taken = last_taken.map(|last| ("last_taken", last.to_cbor()));
-                let opened = [("opened", opened.to_cbor())];
+                let opened = [("opened", opened.to_cbor()), ("now", now.to_cbor())];
                 wire::tagged(
                     "sink_records_opened",
                     wire::record(opened.into_iter().chain(last_taken)),
@@ -336,10 +342,13 @@ impl Wire for AdminReply {
             }
             "sink_records_opened" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
-                let opened = fields.required("opened")?;
-                let last_taken = fields.optional("last_taken")?;
+                let reply = Self::SinkRecordsOpened {
+                    opened: fields.required("opened")?,
+                    last_taken: fields.optional("last_taken")?,
+                    now: fields.required("now")?,
+                };
                 fields.finish()?;
-                Ok(Self::SinkRecordsOpened { opened, last_taken })
+                Ok(reply)
             }
             "clock_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -941,10 +950,12 @@ mod tests {
             AdminReply::SinkRecordsOpened {
                 opened: Vec::new(),
                 last_taken: None,
+                now: UtcMillis::UNIX_EPOCH,
             },
             AdminReply::SinkRecordsOpened {
                 opened: vec![OpenedSinkRecord { number: 3, note }],
                 last_taken: Some(note.record),
+                now: UtcMillis::UNIX_EPOCH,
             },
         ];
         let page = SetupPage {

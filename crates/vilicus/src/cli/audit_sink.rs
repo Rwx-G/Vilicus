@@ -46,6 +46,10 @@ const HOLE_MAX: Duration = SINK_RECORD_EVERY.saturating_mul(2);
 /// entries each day. `[ASSUMPTION]`.
 const STANDING_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How many entries a log may have after the last place of the file, without an explanation, however new the file is. A
+/// household makes far fewer in the time between two records. `[ASSUMPTION]`.
+const AFTER_MAX: u64 = 1000;
+
 /// The longest time of a line that is read, by far.
 const TIME_MAX: usize = 64;
 
@@ -63,6 +67,10 @@ fn compare_sink(host: &mut dyn Host) -> Result<(), Failure> {
         broken => return conclude(host, None, broken),
     };
     let compared = Compared::of(host, &mut file, log)?;
+    let compared = Compared {
+        head: head.sequence,
+        ..compared
+    };
     if compared.furthest.is_none() && compared.differing.first.is_none() {
         // Of the chain alone the operator has another command, whose result says no more than it found.
         return Err(Failure::Nothing(
@@ -198,6 +206,45 @@ impl fmt::Display for Seen {
 /// Two records and the time between them.
 type Span = (Seen, Seen);
 
+/// The most of one kind that are told one by one. `[ASSUMPTION]`.
+const TOLD_MAX: usize = 10;
+
+/// Times that were too long: how many, and the longest of them in the order of the file.
+#[derive(Default)]
+struct TooLong {
+    count: u64,
+    longest: Vec<Span>,
+}
+
+impl TooLong {
+    fn add(&mut self, span: Span) {
+        self.count += 1;
+        self.longest.push(span);
+        if self.longest.len() > TOLD_MAX {
+            let lasts = |at: &usize| self.longest[*at].0.until(&self.longest[*at].1);
+            // Of two that are as long, the first one stays.
+            let shortest = (0..self.longest.len()).rev().min_by_key(lasts);
+            shortest.map(|shortest| self.longest.remove(shortest));
+        }
+    }
+
+    fn tell(&self, what: &str, to: &mut String) {
+        if self.count == 0 {
+            return;
+        }
+        let more = if self.count > self.longest.len() as u64 {
+            format!("; the {TOLD_MAX} longest")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(to, "  {what}, {} times{more}:", self.count);
+        for span in &self.longest {
+            let (from, until) = span;
+            let _ = writeln!(to, "    {}, from {from}\n      to {until}", lasted(span));
+        }
+    }
+}
+
 fn longer(before: Option<Span>, other: Span) -> Option<Span> {
     let lasts = |(from, to): &Span| from.until(to);
     before
@@ -209,14 +256,34 @@ fn is_beyond((from, to): &Span, most: Duration) -> bool {
     u64::try_from(from.until(to)).is_ok_and(|lasted| u128::from(lasted) > most.as_millis())
 }
 
-/// Records of one kind: how many, and the first.
+/// Records of one kind: how many, and the first of them.
 #[derive(Default)]
-struct Odd(u64, Option<Seen>);
+struct Odd {
+    count: u64,
+    first: Vec<Seen>,
+}
 
 impl Odd {
     fn add(&mut self, one: Seen) {
-        self.0 += 1;
-        self.1 = self.1.or(Some(one));
+        self.count += 1;
+        if self.first.len() < TOLD_MAX {
+            self.first.push(one);
+        }
+    }
+
+    fn tell(&self, what: &str, to: &mut String) {
+        if self.count == 0 {
+            return;
+        }
+        let more = if self.count > self.first.len() as u64 {
+            format!("; the first {TOLD_MAX}")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(to, "  {what}, {} times{more}:", self.count);
+        for one in &self.first {
+            let _ = writeln!(to, "    {one}");
+        }
     }
 }
 
@@ -228,6 +295,8 @@ struct Trace {
     placed: Option<Span>,
     longest_hole: Option<Span>,
     longest_standing: Option<Span>,
+    holes: TooLong,
+    standing: TooLong,
     back_in_time: Odd,
     back_in_log: Odd,
     place_lost: Odd,
@@ -236,7 +305,11 @@ struct Trace {
 impl Trace {
     fn add(&mut self, one: Seen) {
         if let Some(before) = self.before.replace(one) {
-            self.longest_hole = longer(self.longest_hole, (before, one));
+            let span = (before, one);
+            self.longest_hole = longer(self.longest_hole, span);
+            if is_beyond(&span, HOLE_MAX) {
+                self.holes.add(span);
+            }
             if before.until(&one) < 0 {
                 self.back_in_time.add(one);
             }
@@ -251,12 +324,24 @@ impl Trace {
         if let Some((first, Some(last))) = self.placed.map(|(first, last)| (first, last.place)) {
             if last == place {
                 since = first;
-            } else if last.log == place.log && last.position.sequence > place.position.sequence {
-                self.back_in_log.add(one);
+            } else {
+                self.stood();
+                if last.log == place.log && last.position.sequence > place.position.sequence {
+                    self.back_in_log.add(one);
+                }
             }
         }
         self.placed = Some((since, one));
-        self.longest_standing = longer(self.longest_standing, (since, one));
+    }
+
+    /// The place that the last records named is over, or the file is.
+    fn stood(&mut self) {
+        if let Some(span) = self.placed.take() {
+            self.longest_standing = longer(self.longest_standing, span);
+            if is_beyond(&span, STANDING_MAX) {
+                self.standing.add(span);
+            }
+        }
     }
 }
 
@@ -289,6 +374,10 @@ struct Compared {
     is_recorded: bool,
     /// The last one that the Core knows was taken.
     last_taken: Option<Id>,
+    /// The number of the last entry of the log.
+    head: u64,
+    /// The clock of the Core when it opened the last records.
+    now: Option<UtcMillis>,
 }
 
 impl Compared {
@@ -315,7 +404,24 @@ impl Compared {
                 break;
             }
         }
+        compared.trace.stood();
         Ok(compared)
+    }
+
+    /// How many entries the log has after the last place of the file.
+    fn after(&self) -> Option<u64> {
+        let last = self.furthest?.place.position.sequence;
+        Some(self.head.saturating_sub(last))
+    }
+
+    /// Whether the log goes on long after the file ends.
+    fn ends_early(&self) -> bool {
+        let is_long_ago = self.until.zip(self.now).is_some_and(|(until, now)| {
+            let since = u64::try_from(now.as_millis() - until.as_millis());
+            since.is_ok_and(|since| u128::from(since) > HOLE_MAX.as_millis())
+        });
+        self.after()
+            .is_some_and(|after| after > AFTER_MAX || (after > 0 && is_long_ago))
     }
 
     /// Compares `lines`, which are not more than one request may have.
@@ -326,9 +432,15 @@ impl Compared {
             goes_on: std::mem::replace(&mut self.is_recorded, true),
             records: records.collect(),
         };
-        let AdminReply::SinkRecordsOpened { opened, last_taken } = host.ask(request)? else {
+        let AdminReply::SinkRecordsOpened {
+            opened,
+            last_taken,
+            now,
+        } = host.ask(request)?
+        else {
             return Err(Failure::OtherAnswer(Server::Core));
         };
+        self.now = Some(now);
         let is_in_order = opened.is_sorted_by(|one, next| one.number < next.number);
         let of_lines = opened.iter().map(|one| {
             let line = lines.get(usize::from(one.number))?;
@@ -487,40 +599,36 @@ impl Compared {
     fn unexplained(&self) -> String {
         let mut lines = String::new();
         let trace = &self.trace;
-        for (span, most, what) in [
-            (trace.longest_hole, HOLE_MAX, "No record was taken for"),
-            (
-                trace.longest_standing,
-                STANDING_MAX,
-                "The records name the same entry for",
-            ),
-        ] {
-            if let Some(span) = span.filter(|span| is_beyond(span, most)) {
-                let (from, to) = &span;
-                let _ = writeln!(
-                    lines,
-                    "  {what} {}:\n    from {from}\n    to   {to}",
-                    lasted(&span)
-                );
-            }
-        }
-        for (Odd(count, first), what) in [
+        let minutes = |most: Duration| most.as_secs() / 60;
+        let hole = format!("No record for more than {} min", minutes(HOLE_MAX));
+        trace.holes.tell(&hole, &mut lines);
+        let standing = minutes(STANDING_MAX) / 60;
+        let standing = format!("The same entry for more than {standing} h");
+        trace.standing.tell(&standing, &mut lines);
+        for (odd, what) in [
             (
                 &trace.back_in_log,
-                "records name an earlier entry than the one before them",
+                "A record that names an earlier entry than the one before it",
             ),
             (
                 &trace.back_in_time,
-                "records were taken, by the sink's clock, before the one that they follow",
+                "A record that was taken, by the sink's clock, before the one it follows",
             ),
             (
                 &trace.place_lost,
-                "records name no place, after one that did",
+                "A record that names no place, after one that did",
             ),
         ] {
-            if let Some(first) = first {
-                let _ = writeln!(lines, "  {count} {what}. The first: {first}");
-            }
+            odd.tell(what, &mut lines);
+        }
+        if self.ends_early()
+            && let (Some(after), Some(until), Some(now)) = (self.after(), self.until, self.now)
+        {
+            let _ = writeln!(
+                lines,
+                "  The file ends long before the log: {after} entries come after its last place. Its last record was \
+                 taken {until}, and it is {now} here"
+            );
         }
         let missing = self.named.difference(&self.records).count() as u64;
         for (count, what) in [
@@ -539,8 +647,9 @@ impl Compared {
         }
         lines
             + "A host, a sink or a connection that was off is an explanation, and so is a household that was away, or \
-               data that was put back: compare the times with when that was. Without one, take it that the log of that \
-               time may have been changed: this comparison says no more of it than of what came after the last record.\n"
+               data that was put back, or a copy that was made some time ago: compare each of the times with when that \
+               was. Without one, take it that the log of that time may have been changed: this comparison says no more \
+               of it than of what came after the last record.\n"
     }
 
     /// The counts, and what they do not show.
@@ -559,6 +668,17 @@ impl Compared {
                 lasted(longest),
                 longest.1.line
             );
+        }
+        if let Some(longest) = &self.trace.longest_standing {
+            let _ = writeln!(
+                shown,
+                "  Longest time at one entry: {}, up to line {}",
+                lasted(longest),
+                longest.1.line
+            );
+        }
+        if let Some(after) = self.after() {
+            let _ = writeln!(shown, "  Entries after the last one named: {after}");
         }
         for (count, what) in [
             (

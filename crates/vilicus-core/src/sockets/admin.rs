@@ -465,7 +465,12 @@ impl AdminService {
                 let opened = opened.collect();
                 let sink = core_db.audit_sink().await?;
                 let last_taken = sink.and_then(|sink| sink.taken).map(|(record, _)| record);
-                Ok((AdminReply::SinkRecordsOpened { opened, last_taken }, None))
+                let reply = AdminReply::SinkRecordsOpened {
+                    opened,
+                    last_taken,
+                    now: core_db.now().await?,
+                };
+                Ok((reply, None))
             }
         }
     }

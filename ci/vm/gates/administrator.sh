@@ -272,6 +272,7 @@ spent=$kept
 finishes
 gets "the administrator is back" 200 '"kind":"destination_again"' signed GET /api/v1/session
 gets "with what is theirs" 200 "$push" signed GET /api/v1/private-destinations
+gets "and the first member waits" 404 not_found signed POST /api/v1/enrollment '{"name":"Ella","language":"fr"}'
 root_runs "vilicus status" 0 status
 shows "DID NOT CONFIRM YET WHERE THEY ARE ALERTED"
 is "their passkey was checked this time" "$(echo "$shown" | grep -c "NOBODY CHECKED" || true)" 0

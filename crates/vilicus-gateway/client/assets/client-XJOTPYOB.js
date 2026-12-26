@@ -2708,6 +2708,9 @@ var steps = i`
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
+  button + p {
+    margin-top: 1.25rem;
+  }
   ol,
   ul {
     margin: 1.25rem 0;

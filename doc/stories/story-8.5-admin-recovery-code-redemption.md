@@ -2,7 +2,7 @@
 title: 'Admin recovery code redemption'
 epic: 8
 story: 5
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-5, D101, AD-52, D5, D128]
@@ -50,3 +50,38 @@ So that a lost admin passkey or a rename never locks the instance, without the c
 - `doc/architecture-spine.md` AD-52
 - `doc/capability-matrix.md` section 1
 - `doc/decisions.md` D5, D101, D128
+
+## Results
+
+| Criterion | Where it is shown |
+|---|---|
+| AC1 | `cli/admin_recover_tests.rs`; `passkeys/access/tests/recovery.rs` in the Core; the gate of the VM |
+| AC2 | `passkeys/access/tests/recovery.rs`; `core_db/tests.rs` in the storage; `web/browser/setup.test.mjs` |
+| AC3 | `the_admin_recovery_code_goes_no_further_than_the_gateway` in the Gateway, over every route; `web/browser/setup.test.mjs`, for the page |
+| AC4 | `an_administrator_who_came_back_reads_nothing_of_the_household` in the Core, over every request of a session |
+| AC5 | `passkeys/access/tests/recovery.rs`; `the_tries_of_an_admin_token_are_limited` in the Gateway |
+| AC6 | `a_code_is_replaced_by_the_administrator_and_root_together` and `a_code_is_replaced_for_nobody_else` in the Core; `cli/finish_tests.rs`; `web/browser/setup.test.mjs` |
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-storage`, `core_db` | When the administrator came back, and when they asked for another code, both until the next code is stored |
+| `vilicus-core`, `bootstrap/redemption` | The token, on what the setup code is made of |
+| `vilicus-core`, `passkeys/access/recovery` | The check of the code, the opening by a browser, the transaction, and what a session may do before root checked it |
+| `vilicus-core`, `passkeys/access/finishing` | The replacement of the code |
+| `vilicus`, `cli/admin_recover` and `cli/finish` | The command, and what `vilicus status` and `vilicus bootstrap finish` say |
+| `web/`, `admin-recovery`, `recovery`, `replace-code` | The page, and the replacement |
+
+## Deviations
+
+- **The rename of the instance:** a recovery makes the passkey for the name the instance has at that time, so it is the way back after a rename. The rename itself, and the passkeys of the members after it, are Story 11.3.
+- **AC2, "the previous admin credential":** every passkey, device and session of the administrator, not one credential.
+
+## Choices made without the owner
+
+All are in D191, Proposed, each with what it gives up.
+
+## Decision
+
+D191, **Proposed**. New risks R162 to R167, new threats T166 to T171.

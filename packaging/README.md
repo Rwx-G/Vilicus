@@ -113,7 +113,9 @@ the time of the host. Compare that with what you did.
 | The passkey is lost, or the data of the browser is, before the admin recovery code | An instance that nobody can sign in to | A new instance (below) |
 | You cannot sign in although you made a passkey, or `vilicus status` shows a passkey or a sign-in that is not yours | An instance that may be somebody else's | A new instance (below) |
 | `vilicus bootstrap finish` was cut short | No admin recovery code | The same command again |
-| The passkey is lost after the admin recovery code | The code on your paper | This version cannot take the code yet. Keep the paper; until a later version does, only a new instance |
+| The passkey is lost after the admin recovery code | The code on your paper | `sudo vilicus admin recover` ("The passkey of the administrator is lost" below) |
+| The paper with the code is lost, or somebody else read it | A passkey that works | Replace the code ("Another admin recovery code" below) |
+| Both are lost | An instance that runs and that nobody can administer | Nothing brings the administrator back |
 | No test notification arrives, or the push server does not answer | The alerts wait, and the setup is not finished | Another server or another test, as often as it takes. There is no way around this step: an alert that reaches nobody is none |
 | The browser failed at a later step | The steps before it | Sign in: the page goes on at the first step that is open. A backup secret that you did not type back is good for nothing, and another one is made |
 
@@ -127,6 +129,41 @@ sudo vilicus status
 
 Browsers that were at the name since the passkey was made go there over HTTPS alone. With the same name, the new instance needs a valid
 certificate again before they open it ("HTTPS alone" below).
+
+### The passkey of the administrator is lost
+
+You need the paper with the admin recovery code, root at a terminal of the host, and a device that can make a passkey. Take a
+browser that no member of the household uses: a member would have to pair it again.
+
+```
+sudo vilicus admin recover
+```
+
+1. Type the code at the prompt, which does not show it. It is typed there and nowhere else: a page that asks for it is not this
+   instance.
+2. The command starts the Gateway again and shows the address of a page and a token, which works once, for 15 minutes. Type the token
+   into that page, and make the passkey.
+3. Run `sudo vilicus bootstrap finish`, sign in, and type the number that your browser shows. Then the next recovery code is on the
+   terminal. Until this is done the administrator can do nothing.
+
+Once the new passkey is stored, every passkey, device and session the administrator had is over, and every adult of the household is
+told. Nothing of a member or of the household becomes readable. A member who is the administrator too keeps their own account as it is.
+
+| What happened | What to do |
+|---|---|
+| The code was wrong | Again, after the time the command names. It doubles with each wrong code up to five minutes, and nothing locks for good |
+| The token is over, or another browser brought it | The command again. It takes the token before back |
+| The page did not answer once the passkey was made | Nothing: it asks again by itself, and says whether the passkey is stored |
+| `vilicus bootstrap finish` was cut short, or shows a passkey that is not yours | `vilicus admin recover` again, with the same code: it is good until you typed the next one back |
+
+The code keeps out who has the page or a copy of `core.db`. It does not keep out root, who can replace what is stored of it.
+`vilicus status` shows a token that waits, and a recovery that is not finished.
+
+### Another admin recovery code
+
+If the paper is lost, or somebody may have read it, sign in as the administrator, choose "Replace the admin recovery code", and
+confirm it with your passkey. Every adult is told. Then run `sudo vilicus bootstrap finish` at once: **the code before works until the
+next one is typed back,** and `vilicus status` says so until then.
 
 ### Alerts
 
@@ -468,7 +505,8 @@ that the unit of whom it asks listens on the administration socket: when it refu
 before you try again.
 
 `vilicus status` says whether the instance is set up, and how to open its setup if it is not; `vilicus bootstrap token`
-makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above).
+makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
+and brings the administrator back.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
 suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a

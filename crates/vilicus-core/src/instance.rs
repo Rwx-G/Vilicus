@@ -48,8 +48,8 @@ use vilicus_storage::{
 pub use vilicus_types::TimeZoneName;
 
 pub use host_secret::{
-    Copied, HEAD_LEN, HostSealer, Judged, OnHost, RESTORE_COMMAND, Restoration, RestoreError,
-    Restored, TRIED_SYSTEMD, Told, check, judge, tell,
+    Copied, HEAD_LEN, HostSealer, Judged, Meant, OnHost, RESTORE_COMMAND, Restoration,
+    RestoreError, Restored, TRIED_SYSTEMD, Told, check, has_copy, judge, tell, untried_version,
 };
 
 use crate::bootstrap::{ENDED_FILE, name::SETUP_ENDED_FILE};
@@ -107,7 +107,7 @@ pub struct Places {
     pub scratch: PathBuf,
     /// The secret of the host, which systemd made and reads, and deletes (D197).
     pub host_secret: PathBuf,
-    /// The copy of it, in a directory of root.
+    /// The copy of it, in a directory of root, with those of before beside it.
     pub secret_copy: PathBuf,
     /// A directory in memory for that copy while systemd reads it.
     pub secret_scratch: PathBuf,

@@ -8,6 +8,8 @@
 //! systemd reads another file in its place when it is told to, and deletes that one too if its head does not fit.
 //! It is therefore given a copy in memory, with the head of today, and never the copy itself.
 //!
+//! No secret is given up that may still open something: one of before is kept beside the copy ([`set_aside`]).
+//!
 //! The bytes of the secret pass from file to file in the kernel. This process reads them only to compare two files,
 //! and overwrites what it read.
 
@@ -41,11 +43,26 @@ const SECRET_LEN: u64 = HEAD_LEN as u64 + 4096;
 /// id systemd gives that kind (`CRED_AES256_GCM_BY_HOST`), in Base64.
 const SEALED_UNDER_IT: &[u8] = b"Whxqht+dQJax1aZeCGLx";
 
+/// The same of the kinds that need a TPM: with it alone, with a signed policy, and each of them with the secret of the
+/// host besides.
+const SEALED_TO_A_TPM: [&[u8]; 4] = [
+    b"DHzAexF2RZGcSwvqCLwg",
+    b"+vfrk0HjQSyhpDb5Wik2",
+    b"k6iUCUh0RJCQyvL8k8q1",
+    b"r0lQqEkTTrGnOEYwT/MM",
+];
+
 /// What the names of the credentials of Vilicus begin with.
 const OURS: &str = "vilicus";
 
 /// What the name of a key ends with that is sealed again, until it takes the place of the one before.
 const RESEALED: &str = ".resealed";
+
+/// What follows the name of the copy in that of a secret of before, and then a number.
+const BEFORE: &str = ".before-";
+
+/// The longest file that is copied for a secret of the host.
+const MAX_LEN: u64 = 64 * 1024;
 
 /// systemd, as this module needs it.
 pub trait HostSealer: Sealer {
@@ -82,11 +99,34 @@ pub enum Judged {
 
 /// Looks at the secret of the host without having systemd read it.
 pub fn judge(places: &Places, sealer: &dyn HostSealer) -> Judged {
-    match sealed_under_it(places) {
-        Ok(sealed) if sealed.is_empty() => Judged::Unused,
-        Ok(_) => judge_file(places, sealer),
-        Err(error) => Judged::Unknown(error.to_string()),
+    let credentials = match credentials(places) {
+        Ok(credentials) => credentials,
+        Err(error) => return Judged::Unknown(error.to_string()),
+    };
+    if credentials.iter().any(|(_, _, kind)| *kind == Kind::Host) {
+        return judge_file(places, sealer);
     }
+    match credentials.iter().find(|(_, _, kind)| *kind == Kind::Other) {
+        None => Judged::Unused,
+        Some((_, path, _)) => Judged::Unknown(format!(
+            "it is not known what {} is sealed with, so nothing was looked at: systemd may have another way than when this \
+             was made",
+            path.display()
+        )),
+    }
+}
+
+/// The version of systemd, if anything of Vilicus is sealed under the secret of the host and nobody tried that version.
+pub fn untried_version(places: &Places, sealer: &dyn HostSealer) -> Option<u32> {
+    if !has_any_under_it(places) {
+        return None;
+    }
+    let version = sealer.version().ok()?;
+    (!TRIED_SYSTEMD.contains(&version)).then_some(version)
+}
+
+fn has_any_under_it(places: &Places) -> bool {
+    sealed_under_it(places).is_ok_and(|sealed| !sealed.is_empty())
 }
 
 fn judge_file(places: &Places, sealer: &dyn HostSealer) -> Judged {
@@ -137,8 +177,19 @@ fn open_secret(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// The credentials of Vilicus that are sealed under the secret of the host, each with its name.
-fn sealed_under_it(places: &Places) -> io::Result<Vec<(String, PathBuf)>> {
+/// What a credential is sealed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The secret of the host alone.
+    Host,
+    /// A TPM.
+    Tpm,
+    /// Nothing that is known here.
+    Other,
+}
+
+/// The sealed credentials of Vilicus, each with its name.
+fn credentials(places: &Places) -> io::Result<Vec<(String, PathBuf, Kind)>> {
     let mut found = Vec::new();
     for store in &places.sealed {
         let entries = match fs::read_dir(store) {
@@ -151,24 +202,37 @@ fn sealed_under_it(places: &Places) -> io::Result<Vec<(String, PathBuf)>> {
             let Some(name) = name.filter(|name| name.starts_with(OURS)) else {
                 continue;
             };
-            if !name.ends_with(RESEALED) && is_sealed_under_it(&path)? {
-                found.push((name.to_owned(), path.clone()));
+            let is_file = fs::metadata(&path).is_ok_and(|metadata| metadata.is_file());
+            if is_file && !name.ends_with(RESEALED) {
+                found.push((name.to_owned(), path.clone(), kind_of(&path)?));
             }
         }
     }
-    found.sort();
+    found.sort_by(|one, other| one.1.cmp(&other.1));
     Ok(found)
 }
 
-fn is_sealed_under_it(path: &Path) -> io::Result<bool> {
-    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return Ok(false);
-    }
+fn kind_of(path: &Path) -> io::Result<Kind> {
     let mut start = Vec::new();
     File::open(path)?
         .take(SEALED_UNDER_IT.len() as u64)
         .read_to_end(&mut start)?;
-    Ok(start == SEALED_UNDER_IT)
+    Ok(if start == SEALED_UNDER_IT {
+        Kind::Host
+    } else if SEALED_TO_A_TPM.contains(&&start[..]) {
+        Kind::Tpm
+    } else {
+        Kind::Other
+    })
+}
+
+/// Those that are sealed under the secret of the host.
+fn sealed_under_it(places: &Places) -> io::Result<Vec<(String, PathBuf)>> {
+    let credentials = credentials(places)?.into_iter();
+    Ok(credentials
+        .filter(|(_, _, kind)| *kind == Kind::Host)
+        .map(|(name, path, _)| (name, path))
+        .collect())
 }
 
 /// The instance key and the audit key among them: what the copy is for, and what is sealed again.
@@ -193,21 +257,21 @@ fn is_same(one: &Path, other: &Path) -> io::Result<bool> {
     let (Some(mut one), Some(mut other)) = (open(one)?, open(other)?) else {
         return Ok(false);
     };
-    if one.metadata()?.len() != SECRET_LEN || other.metadata()?.len() != SECRET_LEN {
+    let (first, second) = (one.metadata()?, other.metadata()?);
+    let is_secret = |file: &fs::Metadata| file.is_file() && file.len() <= MAX_LEN;
+    if !is_secret(&first) || !is_secret(&second) || first.len() != second.len() {
         return Ok(false);
     }
     let (mut left, mut right) = ([0_u8; 256], [0_u8; 256]);
     let mut is_same = true;
-    for _ in 0..SECRET_LEN / 256 {
-        one.read_exact(&mut left)?;
-        other.read_exact(&mut right)?;
-        is_same &= left == right;
+    let mut rest = first.len();
+    while rest > 0 {
+        let next = rest.min(256) as usize;
+        one.read_exact(&mut left[..next])?;
+        other.read_exact(&mut right[..next])?;
+        is_same &= left[..next] == right[..next];
+        rest -= next as u64;
     }
-    // The last bytes, which fill no buffer.
-    let rest = (SECRET_LEN % 256) as usize;
-    one.read_exact(&mut left[..rest])?;
-    other.read_exact(&mut right[..rest])?;
-    is_same &= left[..rest] == right[..rest];
     for buffer in [&mut left, &mut right] {
         buffer.fill(0);
         // Or the compiler would leave out what nobody reads.
@@ -222,7 +286,8 @@ const SECRET_MODE: u32 = 0o400;
 /// Copies the secret `from` to the new file `to`, for its owner alone. The kernel moves the bytes.
 fn copy_secret(from: &Path, to: &Path) -> io::Result<File> {
     let mut source = open_secret(from)?;
-    if source.metadata()?.len() != SECRET_LEN {
+    let metadata = source.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_LEN {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut options = OpenOptions::new();
@@ -235,10 +300,9 @@ fn copy_secret(from: &Path, to: &Path) -> io::Result<File> {
     Ok(made)
 }
 
-/// Makes the copy of the secret of the host, in the place of the one before.
-fn write_copy(places: &Places) -> Result<(), InstanceError> {
-    let copy = &places.secret_copy;
-    let directory = copy.parent().unwrap_or(Path::new("/"));
+/// The directory of the copy, which is made if it is not there, locked against another process that writes in it.
+fn directory_of_the_copy(places: &Places) -> Result<(PathBuf, File), InstanceError> {
+    let directory = places.secret_copy.parent().unwrap_or(Path::new("/"));
     if !exists(directory)? {
         DirBuilder::new()
             .mode(0o700)
@@ -246,17 +310,101 @@ fn write_copy(places: &Places) -> Result<(), InstanceError> {
             .map_err(at(directory))?;
         directory.parent().map_or(Ok(()), sync_directory)?;
     }
-    let next = super::staged(copy);
+    let locked = File::open(directory).map_err(at(directory))?;
+    locked.lock().map_err(at(directory))?;
+    Ok((directory.to_owned(), locked))
+}
+
+/// Copies the secret `from` durably beside the copy, and gives it its name there with `name`.
+fn write_beside(
+    places: &Places,
+    from: &Path,
+    name: &mut dyn FnMut(&Path) -> io::Result<()>,
+) -> Result<(), InstanceError> {
+    let next = super::staged(&places.secret_copy);
     remove(&next)?;
-    let written = copy_secret(&places.host_secret, &next)
+    let written = copy_secret(from, &next)
         .and_then(|made| make_durable(&made))
-        .and_then(|()| fs::rename(&next, copy));
-    if let Err(error) = written {
-        // Of a disk that is full, not half a file.
-        let _ = remove(&next);
-        return Err(at(copy)(error));
+        .and_then(|()| name(&next));
+    // Of a disk that is full, not half a file.
+    let removed = remove(&next);
+    written.map_err(at(&places.secret_copy))?;
+    removed
+}
+
+/// Makes the copy of the secret of the host, in the place of the one before.
+fn write_copy(places: &Places) -> Result<(), InstanceError> {
+    let (directory, _locked) = directory_of_the_copy(places)?;
+    let host = &places.host_secret;
+    if head_of(host).map_err(at(host))?.is_none() {
+        return Err(at(host)(io::ErrorKind::InvalidData.into()));
     }
-    sync_directory(directory)
+    write_beside(places, host, &mut |next| {
+        fs::rename(next, &places.secret_copy)
+    })?;
+    sync_directory(&directory)
+}
+
+/// The secrets of before, which [`set_aside`] kept beside the copy.
+fn aside(places: &Places) -> io::Result<Vec<PathBuf>> {
+    let copy = &places.secret_copy;
+    let (Some(directory), Some(name)) = (copy.parent(), copy.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let begins = format!("{}{BEFORE}", name.to_string_lossy());
+    let entries = match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&begins) {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Every secret that is kept: the copy if there is one, and those of before.
+fn kept(places: &Places) -> io::Result<Vec<PathBuf>> {
+    let mut kept = aside(places)?;
+    if fs::symlink_metadata(&places.secret_copy).is_ok() {
+        kept.insert(0, places.secret_copy.clone());
+    }
+    Ok(kept)
+}
+
+/// Copies the secret `from` beside the copy, under a name that no file has, unless one of `already` is the same. Gives
+/// the file that has it.
+fn set_aside(
+    places: &Places,
+    from: &Path,
+    already: impl FnOnce(&Places) -> io::Result<Vec<PathBuf>>,
+) -> Result<PathBuf, InstanceError> {
+    let (directory, _locked) = directory_of_the_copy(places)?;
+    for there in already(places).map_err(at(&directory))? {
+        if is_same(from, &there).map_err(at(&there))? {
+            return Ok(there);
+        }
+    }
+    let mut number = 1_u32;
+    let mut path = PathBuf::new();
+    write_beside(places, from, &mut |next| {
+        loop {
+            let mut name = places.secret_copy.as_os_str().to_owned();
+            name.push(format!("{BEFORE}{number}"));
+            path = name.into();
+            // Unlike a rename, a link takes no name that is there.
+            match fs::hard_link(next, &path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                linked => return linked,
+            }
+        }
+    })?;
+    sync_directory(&directory)?;
+    Ok(path)
 }
 
 /// What the check before a start found.
@@ -268,9 +416,9 @@ pub enum OnHost {
     Copied,
     /// It did not, or could not look, for this reason. That holds no start back.
     Not(String),
-    /// systemd would delete the secret of the host: nothing that has it read may start. Whether there is a copy.
+    /// systemd would delete the secret of the host: nothing that has it read may start.
     Held {
-        /// Whether there is a copy.
+        /// Whether that secret, or another one, is kept beside it.
         has_copy: bool,
     },
 }
@@ -281,20 +429,37 @@ pub fn check(places: &Places, sealer: &dyn HostSealer) -> OnHost {
     match judge(places, sealer) {
         Judged::Unused => OnHost::AsItWas,
         Judged::Fits => copy_if_it_opens(places, sealer).unwrap_or_else(OnHost::Not),
-        Judged::OtherMachine => OnHost::Held {
-            has_copy: places.secret_copy.is_file(),
-        },
+        // Another service can have systemd delete it.
+        Judged::OtherMachine => {
+            let _ = set_aside(places, &places.host_secret, kept);
+            OnHost::Held {
+                has_copy: has_copy(places),
+            }
+        }
         Judged::Gone => OnHost::Not(format!(
             "{} is gone: systemd opens neither key without it. {}",
             places.host_secret.display(),
-            if places.secret_copy.is_file() {
+            if has_copy(places) {
                 format!("There is a copy: `sudo {RESTORE_COMMAND}` uses it")
             } else {
                 "There is no copy of it on this host".to_owned()
             }
         )),
+        // The start goes on, and systemd may delete the file.
+        Judged::Unknown(why) if has_any_under_it(places) => {
+            let host = &places.host_secret;
+            OnHost::Not(match set_aside(places, host, kept) {
+                Ok(there) => format!("{why}. {} is kept as {}", host.display(), there.display()),
+                Err(error) => format!("{why}. {} could not be kept: {error}", host.display()),
+            })
+        }
         Judged::Unknown(why) => OnHost::Not(why),
     }
+}
+
+/// Whether a secret of the host is kept, whatever it opens.
+pub fn has_copy(places: &Places) -> bool {
+    kept(places).is_ok_and(|kept| !kept.is_empty())
 }
 
 fn copy_if_it_opens(places: &Places, sealer: &dyn HostSealer) -> Result<OnHost, String> {
@@ -320,22 +485,36 @@ fn copy_if_it_opens(places: &Places, sealer: &dyn HostSealer) -> Result<OnHost, 
         .map_err(|error| format!("no copy was made of the secret of the host: {error}"))
 }
 
-/// The copy in memory with the head of today, which systemd may read. Whoever has it holds the lock of the copy.
+/// A secret in memory with the head of today.
+struct LentSecret {
+    /// The file it is of.
+    source: PathBuf,
+    /// What that one begins with.
+    head: [u8; HEAD_LEN],
+    /// The one that systemd may read.
+    path: PathBuf,
+}
+
+/// Every secret this host has but the one that fits, in memory with the head of today, so that systemd may read them.
 struct Lent {
     directory: PathBuf,
-    secret: PathBuf,
+    secrets: Vec<LentSecret>,
+    /// The directory of the keys, so that no other such process has the same one in memory.
     _locked: File,
 }
 
 impl Lent {
-    /// `None` where there is no copy, or one that has not its form.
-    fn of(places: &Places, today: &[u8; HEAD_LEN]) -> Result<Option<Self>, InstanceError> {
-        let copy = &places.secret_copy;
-        if !exists(copy)? || head_of(copy).map_err(at(copy))?.is_none() {
-            return Ok(None);
+    /// The secret of the host if it does not fit, the copy, and those of before. The keys are in the directory `keys`.
+    fn of(places: &Places, today: &[u8; HEAD_LEN], keys: &Path) -> Result<Self, InstanceError> {
+        let host = &places.host_secret;
+        let mut sources = Vec::new();
+        if fs::symlink_metadata(host).is_ok() {
+            sources.push(host.clone());
         }
-        let locked = open_secret(copy).map_err(at(copy))?;
-        locked.lock().map_err(at(copy))?;
+        sources.extend(kept(places).map_err(at(&places.secret_copy))?);
+
+        let locked = File::open(keys).map_err(at(keys))?;
+        locked.lock().map_err(at(keys))?;
         let directory = &places.secret_scratch;
         match fs::remove_dir_all(directory) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -347,20 +526,44 @@ impl Lent {
             .mode(0o700)
             .create(directory)
             .map_err(at(directory))?;
-        let lent = Self {
+        let mut lent = Self {
             directory: directory.clone(),
-            secret: directory.join("secret"),
+            secrets: Vec::new(),
             _locked: locked,
         };
-        copy_secret(copy, &lent.secret)
-            .and_then(|made| made.write_all_at(today, 0))
-            .map_err(at(&lent.secret))?;
-        Ok(Some(lent))
+        for source in sources {
+            let Some(head) = head_of(&source).map_err(at(&source))? else {
+                continue;
+            };
+            if source == *host && head == *today {
+                continue;
+            }
+            let path = directory.join(lent.secrets.len().to_string());
+            copy_secret(&source, &path)
+                .and_then(|made| made.write_all_at(today, 0))
+                .map_err(at(&path))?;
+            lent.secrets.push(LentSecret { source, head, path });
+        }
+        Ok(lent)
     }
 
+    /// The first secret that opens the key.
+    fn that_opens(
+        &self,
+        sealer: &dyn HostSealer,
+        name: &str,
+        sealed: &Path,
+    ) -> Option<&LentSecret> {
+        self.secrets
+            .iter()
+            .find(|secret| secret.opens(sealer, name, sealed))
+    }
+}
+
+impl LentSecret {
     fn opens(&self, sealer: &dyn HostSealer, name: &str, sealed: &Path) -> bool {
         sealer
-            .open_with(&self.secret, name, sealed, &mut |_| Ok(()))
+            .open_with(&self.path, name, sealed, &mut |_| Ok(()))
             .is_ok()
     }
 }
@@ -377,9 +580,9 @@ impl Drop for Lent {
 pub enum RestoreError {
     /// Neither key is sealed under the secret of the host.
     NothingSealed,
-    /// There is no copy, and these keys do not open.
+    /// These keys do not open, and this host has no other secret to try.
     NoCopy(Vec<PathBuf>),
-    /// Neither the copy nor the secret of the host opens these keys.
+    /// No secret that this host has opens these keys.
     NotOfCopy(Vec<PathBuf>),
     /// systemd did not tell the hash of the machine id.
     NoMachineId(io::Error),
@@ -416,7 +619,7 @@ impl fmt::Display for RestoreError {
             Self::NotOfCopy(files) => {
                 listed(files)?;
                 formatter.write_str(
-                    "does not open with the copy of the secret of the host either: the copy is of another secret. Keep every \
+                    "does not open with any secret this host has, the copy included: they are of another one. Keep every \
                      file, the copy too: a backup may still have the right one",
                 )
             }
@@ -443,9 +646,32 @@ pub enum Restored {
     Sealed {
         /// Why there is no copy of the new secret, which the next start makes then.
         without_copy: Option<String>,
+        /// The secrets of before, which this host still has.
+        aside: Vec<PathBuf>,
     },
     /// Both keys opened already.
     NothingToDo,
+}
+
+/// What sealing the keys again means on this host, for the operator to know before the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meant {
+    /// The secrets that open the keys.
+    pub with: Vec<PathBuf>,
+    /// Whether one of them was made under another machine id.
+    pub is_other_machine: bool,
+    /// The secret of the host, if systemd may delete it as it seals.
+    pub ends: Option<PathBuf>,
+    /// Credentials of Vilicus under a secret of before, which are not sealed again here.
+    pub left: Vec<PathBuf>,
+}
+
+/// A key that the secret of the host does not open.
+struct Closed {
+    name: &'static str,
+    sealed: PathBuf,
+    /// The secret in memory that does.
+    secret: PathBuf,
 }
 
 /// The keys of a host whose secret changed or is gone, before they are sealed again. The data directory is locked: no
@@ -453,15 +679,11 @@ pub enum Restored {
 pub struct Restoration<'a> {
     creation: Creation,
     sealer: &'a dyn HostSealer,
-    lent: Option<Lent>,
-    /// Those that only the copy opens.
-    closed: Vec<(&'static str, PathBuf)>,
-    /// Whether the copy was made under another machine id.
-    pub is_other_machine: bool,
-    /// Whether systemd deletes a secret of the host that is still there as it seals.
-    pub ends_a_secret: bool,
-    /// Credentials of Vilicus under the secret that is lost, which are not sealed again here.
-    pub left: Vec<PathBuf>,
+    /// Those that only a secret in memory opens.
+    closed: Vec<Closed>,
+    _lent: Option<Lent>,
+    /// What it means.
+    pub meant: Meant,
 }
 
 impl<'a> Restoration<'a> {
@@ -471,57 +693,67 @@ impl<'a> Restoration<'a> {
         let places = &creation.places;
         let looked = |error| InstanceError::File(places.sealed[0].clone(), error);
         let keys = keys_under_it(places).map_err(looked)?;
-        if keys.is_empty() {
+        let Some(directory) = keys.first().and_then(|(_, sealed)| sealed.parent()) else {
             return Err(RestoreError::NothingSealed);
-        }
+        };
         let today = sealer.head().map_err(RestoreError::NoMachineId)?;
         let host = &places.host_secret;
-        let head = match head_of(host) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            head => head.map_err(at(host))?,
+        let (is_there, fits) = match head_of(host) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (false, false),
+            head => (true, head.map_err(at(host))? == Some(today)),
         };
-        let fits = head == Some(today);
         let opens = |name: &str, sealed: &Path| {
             fits && sealer
                 .open_with(host, name, sealed, &mut |_| Ok(()))
                 .is_ok()
         };
-        let is_closed = |(name, sealed): &(&'static str, PathBuf)| !opens(name, sealed);
-        let closed: Vec<_> = keys.into_iter().filter(is_closed).collect();
-        let lent = if closed.is_empty() {
-            None
-        } else {
-            Lent::of(places, &today)?
+        let mut meant = Meant {
+            with: Vec::new(),
+            is_other_machine: false,
+            ends: (is_there && !fits).then(|| host.clone()),
+            left: Vec::new(),
         };
-        let paths = |keys: &[(&'static str, PathBuf)]| -> Vec<PathBuf> {
-            keys.iter().map(|(_, sealed)| sealed.clone()).collect()
-        };
-        match &lent {
-            None if !closed.is_empty() => return Err(RestoreError::NoCopy(paths(&closed))),
-            Some(lent) => {
-                let is_lost =
-                    |(name, sealed): &&(&'static str, PathBuf)| !lent.opens(sealer, name, sealed);
-                let lost: Vec<_> = closed.iter().filter(is_lost).cloned().collect();
-                if !lost.is_empty() {
-                    return Err(RestoreError::NotOfCopy(paths(&lost)));
+        let shut: Vec<_> = keys
+            .iter()
+            .filter(|(name, sealed)| !opens(name, sealed))
+            .collect();
+        let mut closed = Vec::new();
+        let mut lent = None;
+        if !shut.is_empty() {
+            let lent = lent.insert(Lent::of(places, &today, directory)?);
+            let mut lost = Vec::new();
+            for (name, sealed) in shut {
+                let Some(secret) = lent.that_opens(sealer, name, sealed) else {
+                    lost.push(sealed.clone());
+                    continue;
+                };
+                meant.is_other_machine |= secret.head != today;
+                if !meant.with.contains(&secret.source) {
+                    meant.with.push(secret.source.clone());
                 }
+                closed.push(Closed {
+                    name,
+                    sealed: sealed.clone(),
+                    secret: secret.path.clone(),
+                });
             }
-            None => {}
+            if !lost.is_empty() {
+                return Err(if lent.secrets.is_empty() {
+                    RestoreError::NoCopy(lost)
+                } else {
+                    RestoreError::NotOfCopy(lost)
+                });
+            }
         }
-        let mut left = Vec::new();
         for (name, sealed) in sealed_under_it(places).map_err(looked)? {
             if ![INSTANCE_KEY, AUDIT_KEY].contains(&name.as_str()) && !opens(&name, &sealed) {
-                left.push(sealed);
+                meant.left.push(sealed);
             }
         }
-        let copy = &places.secret_copy;
-        let is_other_machine = lent.is_some() && head_of(copy).map_err(at(copy))? != Some(today);
         Ok(Self {
-            is_other_machine,
-            ends_a_secret: head.is_some() && !fits,
-            left,
+            meant,
             sealer,
-            lent,
+            _lent: lent,
             closed,
             creation,
         })
@@ -532,21 +764,25 @@ impl<'a> Restoration<'a> {
         !self.closed.is_empty()
     }
 
-    /// Seals the keys that only the copy opens under the secret the host has now, and copies that one.
+    /// Seals the keys that the secret of the host does not open under the one it has now, and copies that one.
     ///
-    /// Each key is first sealed beside the one in place, and takes its place once it opened as the same key. So a run
-    /// that is cut off leaves keys of which each opens with the secret of the host or with the copy, which is
-    /// replaced last, and the next run takes the rest.
+    /// Each key is first sealed beside the one in place, and takes its place once it opened as the same key. No secret
+    /// that opened a key is without a copy meanwhile: that of the host is set aside before systemd can delete it, and the
+    /// copy is replaced last, once it is set aside too. So a run that is cut off can be run again.
     ///
     /// The process has its key memory ([`start_command_key_memory`](super::start_command_key_memory)).
     pub fn run(self) -> Result<Restored, RestoreError> {
-        let Some(lent) = &self.lent else {
+        if self.closed.is_empty() {
             return Ok(Restored::NothingToDo);
-        };
+        }
+        let places = &self.creation.places;
+        if let Some(ended) = &self.meant.ends {
+            set_aside(places, ended, kept)?;
+        }
         let mut again = Vec::new();
-        for (name, sealed) in &self.closed {
-            match self.seal_again(lent, name, sealed) {
-                Ok(resealed) => again.push((sealed, resealed)),
+        for closed in &self.closed {
+            match self.seal_again(closed) {
+                Ok(resealed) => again.push((&closed.sealed, resealed)),
                 Err(error) => {
                     for (_, resealed) in &again {
                         let _ = remove(resealed);
@@ -559,19 +795,20 @@ impl<'a> Restoration<'a> {
             fs::rename(&resealed, sealed).map_err(at(sealed))?;
             sealed.parent().map_or(Ok(()), sync_directory)?;
         }
-        let copied = write_copy(&self.creation.places);
+        let copied = replace_copy(places);
         Ok(Restored::Sealed {
             without_copy: copied.err().map(|error| error.to_string()),
+            aside: aside(places).unwrap_or_default(),
         })
     }
 
-    /// Seals the key `name` of the file `sealed` under the secret of the host, and gives the file that has it.
-    fn seal_again(
-        &self,
-        lent: &Lent,
-        name: &'static str,
-        sealed: &Path,
-    ) -> Result<PathBuf, RestoreError> {
+    /// Seals the key under the secret of the host, and gives the file that has it.
+    fn seal_again(&self, closed: &Closed) -> Result<PathBuf, RestoreError> {
+        let Closed {
+            name,
+            sealed,
+            secret,
+        } = closed;
         let not_sealed = |error| InstanceError::NotSealed(name, error);
         let not_opened = |error| InstanceError::NotOpened(name, error);
         let opened = |secret: &Path, sealed: &Path| {
@@ -585,7 +822,7 @@ impl<'a> Restoration<'a> {
                 .and_then(|()| key.ok_or(io::ErrorKind::InvalidData.into()))
                 .map_err(not_opened)
         };
-        let mut key = Some(opened(&lent.secret, sealed)?);
+        let mut key = Some(opened(secret, sealed)?);
         let mut write = |pipe: &mut dyn Write| {
             let key = key.take().ok_or(io::ErrorKind::InvalidInput)?;
             key.hand_to(pipe).map_err(io::Error::other)
@@ -598,7 +835,7 @@ impl<'a> Restoration<'a> {
         let is_same = write_new(&resealed, &content, None)
             .and_then(|()| {
                 let again = opened(&self.creation.places.host_secret, &resealed)?;
-                let before = opened(&lent.secret, sealed)?;
+                let before = opened(secret, sealed)?;
                 again
                     .is_same_as(&before)
                     .map_err(|error| not_opened(io::Error::other(error)))
@@ -617,6 +854,14 @@ impl<'a> Restoration<'a> {
     }
 }
 
+/// Copies the secret of the host, after the copy of before was set aside.
+fn replace_copy(places: &Places) -> Result<(), InstanceError> {
+    if exists(&places.secret_copy)? {
+        set_aside(places, &places.secret_copy, aside)?;
+    }
+    write_copy(places)
+}
+
 /// What `vilicus status` tells of the secret of the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
@@ -626,6 +871,10 @@ pub struct Told {
     pub closed: Vec<PathBuf>,
     /// What the copy is.
     pub copy: Copied,
+    /// Whether each key opens with a secret that this host has, so that [`Restoration`] helps.
+    pub has_way: bool,
+    /// The version of systemd, if nobody tried it.
+    pub untried: Option<u32>,
 }
 
 /// The copy, as [`tell`] finds it.
@@ -643,41 +892,53 @@ pub enum Copied {
 pub fn tell(places: &Places, sealer: &dyn HostSealer) -> Told {
     let judged = judge(places, sealer);
     let keys = keys_under_it(places).unwrap_or_default();
-    if judged == Judged::Unused || keys.is_empty() {
-        return Told {
-            judged,
-            closed: Vec::new(),
-            copy: Copied::None,
-        };
-    }
-    let opens = |(name, sealed): &(&'static str, PathBuf)| {
-        sealer
-            .open_with(&places.host_secret, name, sealed, &mut |_| Ok(()))
-            .is_ok()
+    let mut told = Told {
+        judged,
+        closed: Vec::new(),
+        copy: Copied::None,
+        has_way: false,
+        untried: untried_version(places, sealer),
     };
-    let may_read = judged == Judged::Fits;
-    let closed = keys.iter().filter(|key| may_read && !opens(key));
-    let closed: Vec<PathBuf> = closed.map(|(_, sealed)| sealed.clone()).collect();
+    let Some(directory) = keys.first().and_then(|(_, sealed)| sealed.parent()) else {
+        return told;
+    };
+    let may_read = told.judged == Judged::Fits;
+    let opens = |(name, sealed): &&(&'static str, PathBuf)| {
+        may_read
+            && sealer
+                .open_with(&places.host_secret, name, sealed, &mut |_| Ok(()))
+                .is_ok()
+    };
+    let (open, shut): (Vec<_>, Vec<_>) = keys.iter().partition(opens);
+    if may_read {
+        told.closed = shut.iter().map(|(_, sealed)| sealed.clone()).collect();
+    }
     let lent = sealer
         .head()
         .ok()
-        .and_then(|today| Lent::of(places, &today).ok().flatten());
-    let copy = match lent {
-        None => Copied::None,
-        Some(lent)
-            if keys
-                .iter()
-                .all(|(name, sealed)| lent.opens(sealer, name, sealed)) =>
-        {
-            Copied::OpensThem
-        }
-        Some(_) => Copied::OpensThemNot,
+        .and_then(|today| Lent::of(places, &today, directory).ok());
+    let Some(lent) = lent else {
+        return told;
     };
-    Told {
-        judged,
-        closed,
-        copy,
+    told.has_way = shut
+        .iter()
+        .all(|(name, sealed)| lent.that_opens(sealer, name, sealed).is_some());
+    let copy = lent
+        .secrets
+        .iter()
+        .find(|secret| secret.source == places.secret_copy);
+    if let Some(copy) = copy {
+        let is_whole = open
+            .iter()
+            .chain(&shut)
+            .all(|(name, sealed)| copy.opens(sealer, name, sealed));
+        told.copy = if is_whole {
+            Copied::OpensThem
+        } else {
+            Copied::OpensThemNot
+        };
     }
+    told
 }
 
 #[cfg(test)]

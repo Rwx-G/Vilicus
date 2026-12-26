@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use vilicus_core::instance::{
     AUDIT_KEY, CREATE_COMMAND, Creation, Found, INSTANCE_KEY, Judged, OnHost, Places, TimeZoneName,
-    check, judge, start_command_key_memory,
+    check, has_copy, judge, start_command_key_memory,
 };
 
 use super::HostCommand;
@@ -32,7 +32,8 @@ fn create(host: &mut dyn Host) -> Result<(), Failure> {
     // systemd would delete the secret of the host as it opens the keys below.
     if judge(&Places::installed(), &creds) == Judged::OtherMachine {
         return Err(Failure::NoInstance(host_secret::held(
-            Places::installed().secret_copy.is_file(),
+            has_copy(&Places::installed()),
+            true,
         )));
     }
     // Tried before anything is asked: nothing is made beside a key that does not open.

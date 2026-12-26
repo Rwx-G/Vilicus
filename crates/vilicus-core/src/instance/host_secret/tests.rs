@@ -176,6 +176,17 @@ fn secret(host: &Host) -> Option<Vec<u8>> {
     fs::read(&host.places.host_secret).ok()
 }
 
+/// The secrets of before that are kept.
+fn before(host: &Host) -> Vec<Vec<u8>> {
+    let aside = aside(&host.places).expect("read").into_iter();
+    aside
+        .map(|path| {
+            assert_eq!(mode_of(&path).expect("metadata"), SECRET_MODE);
+            fs::read(path).expect("read")
+        })
+        .collect()
+}
+
 fn restore(host: &Host, systemd: &Systemd) -> Result<Restored, RestoreError> {
     Restoration::begin(host.places.clone(), systemd)?.run()
 }
@@ -188,7 +199,8 @@ fn the_first_start_makes_the_copy_and_later_ones_open_nothing() {
     assert_eq!(copied(&host), secret(&host));
     let mode = |path: &Path| mode_of(path).expect("metadata");
     let copy = &host.places.secret_copy;
-    assert_eq!(mode(copy), SECRET_MODE);
+    // systemd's own mode of the file, whatever the constant says.
+    assert_eq!((mode(copy), SECRET_MODE), (0o400, 0o400));
     assert_eq!(mode(copy.parent().expect("a parent")), 0o700);
 
     systemd.read.take();
@@ -232,23 +244,36 @@ fn a_secret_that_does_not_open_both_keys_is_not_copied() {
 #[test]
 fn a_secret_of_another_machine_id_is_never_read() {
     let (host, systemd) = host("secret-machine");
-    let held = |has_copy| OnHost::Held { has_copy };
+    let held = OnHost::Held { has_copy: true };
     systemd.machine.set(2);
-    let before = host.files();
+    let of_the_host = secret(&host).expect("a secret");
+    let mut files = host.files();
     for _ in 0..3 {
-        assert_eq!(check(&host.places, &systemd), held(false));
+        assert_eq!(check(&host.places, &systemd), held);
     }
+    // It is kept once, since another service may have it deleted. That is not the copy yet: nothing opened a key.
+    assert_eq!(before(&host), [of_the_host]);
+    assert_eq!(copied(&host), None);
+    files.extend(
+        host.files()
+            .into_iter()
+            .filter(|(path, _)| path.parent() == host.places.secret_copy.parent()),
+    );
     assert_eq!(judge(&host.places, &systemd), Judged::OtherMachine);
     let told = tell(&host.places, &systemd);
     assert_eq!((told.closed.len(), told.copy), (0, Copied::None));
-    assert!(systemd.read.borrow().is_empty(), "it was read");
-    assert_eq!(host.files(), before);
+    assert!(told.has_way);
+    assert!(
+        !systemd.read.borrow().contains(&host.places.host_secret),
+        "it was read"
+    );
+    assert_eq!(host.files(), files);
 
     systemd.machine.set(1);
     assert_eq!(check(&host.places, &systemd), OnHost::Copied);
     assert_eq!(opened(&host, &systemd), [true; 2]);
     systemd.machine.set(2);
-    assert_eq!(check(&host.places, &systemd), held(true));
+    assert_eq!(check(&host.places, &systemd), held);
 }
 
 /// AC3: a sealed key of the certificate alone is enough, since the Gateway has it read as well.
@@ -263,13 +288,56 @@ fn any_credential_of_vilicus_under_the_secret_counts() {
     systemd.machine.set(2);
     assert_eq!(
         check(&host.places, &systemd),
-        OnHost::Held { has_copy: false }
+        OnHost::Held { has_copy: true }
     );
     // One of another service, one in clear, and one that a TPM opens.
     fs::rename(host.sealed("vilicus.tls-key"), host.sealed("other.key")).expect("moved");
-    fs::write(host.sealed(INSTANCE_KEY), b"k6iUCUh0RJCQyvL8k8q1UyAAAAA").expect("written");
-    assert_eq!(judge(&host.places, &systemd), Judged::Unused);
-    assert_eq!(check(&host.places, &systemd), OnHost::AsItWas);
+    for kind in SEALED_TO_A_TPM {
+        fs::write(host.sealed(INSTANCE_KEY), [kind, b"AAAA"].concat()).expect("written");
+        assert_eq!(judge(&host.places, &systemd), Judged::Unused);
+        assert_eq!(check(&host.places, &systemd), OnHost::AsItWas);
+        assert_eq!(untried_version(&host.places, &systemd), None);
+    }
+}
+
+/// R200: a systemd that seals in a way nobody knows here is said, and does not pass for a host with a TPM.
+#[test]
+fn a_credential_of_a_kind_that_is_not_known_is_said() {
+    let (host, systemd) = host("secret-kind");
+    for name in KEYS {
+        fs::write(host.sealed(name), b"AAAAAAAAAAAAAAAAAAAAAAAA").expect("written");
+    }
+    let files = host.files();
+    let OnHost::Not(said) = check(&host.places, &systemd) else {
+        panic!("it is silent");
+    };
+    assert!(said.contains(AUDIT_KEY), "{said}");
+    assert!(systemd.read.borrow().is_empty());
+    assert_eq!(host.files(), files);
+}
+
+/// R200: on a systemd nobody tried the start goes on, and may cost the secret. It is kept before, once, and what is kept
+/// brings the keys back.
+#[test]
+fn an_untried_systemd_does_not_take_the_only_secret() {
+    let (host, mut systemd) = host("secret-untried");
+    assert_eq!(untried_version(&host.places, &systemd), None);
+    systemd.version = 999;
+    assert_eq!(untried_version(&host.places, &systemd), Some(999));
+    assert_eq!(tell(&host.places, &systemd).untried, Some(999));
+    let of_the_host = secret(&host).expect("a secret");
+    systemd.machine.set(2);
+    for _ in 0..2 {
+        let OnHost::Not(said) = check(&host.places, &systemd) else {
+            panic!("it held the start back");
+        };
+        assert!(said.contains("credential.secret.before-1"), "{said}");
+        assert_eq!(before(&host), std::slice::from_ref(&of_the_host));
+    }
+    assert_eq!(opened(&host, &systemd), [false; 2]);
+    assert_eq!(secret(&host), None, "the start did not go on");
+    restore(&host, &systemd).expect("restored");
+    assert_eq!(opened(&host, &systemd), [true; 2]);
 }
 
 /// AC3: whatever is wrong with the check itself holds no start back.
@@ -338,24 +406,32 @@ fn the_keys_are_sealed_again_from_the_copy() {
         // Held back in time: systemd deletes the one of before as it seals.
         ("held", true, true, |_, systemd| systemd.machine.set(2)),
     ];
-    for (label, is_other_machine, ends_a_secret, lose) in cases {
+    for (label, is_other_machine, ends, lose) in cases {
         let (host, systemd) = host(&format!("secret-restore-{label}"));
         check(&host.places, &systemd);
+        let of_before = copied(&host).expect("a copy");
         lose(&host, &systemd);
         let had = (label == "other-secret").then(|| secret(&host));
         systemd.read.take();
-        let before = host.files();
+        let files = host.files();
         let restoration = Restoration::begin(host.places.clone(), &systemd).expect("begun");
         assert!(restoration.is_needed(), "{label}");
-        assert_eq!(restoration.is_other_machine, is_other_machine, "{label}");
-        assert_eq!(restoration.ends_a_secret, ends_a_secret, "{label}");
+        let meant = &restoration.meant;
+        assert_eq!(meant.is_other_machine, is_other_machine, "{label}");
+        assert_eq!(meant.ends.is_some(), ends, "{label}");
         // Before the answer nothing changed but what is in memory.
         let mut now = host.files();
         now.retain(|path, _| !path.starts_with(&host.places.secret_scratch));
-        assert_eq!(now, before, "{label}");
+        assert_eq!(now, files, "{label}");
 
         let done = restoration.run().expect("restored");
-        assert_eq!(done, Restored::Sealed { without_copy: None }, "{label}");
+        let expected = Restored::Sealed {
+            without_copy: None,
+            aside: aside(&host.places).expect("read"),
+        };
+        assert_eq!(done, expected, "{label}");
+        // What opened other things until now is still there, once.
+        assert_eq!(before(&host), [of_before], "{label}");
         assert_eq!(opened(&host, &systemd), [true; 2], "{label}");
         assert_eq!(copied(&host), secret(&host), "{label}");
         if let Some(had) = had {
@@ -427,6 +503,104 @@ fn a_run_that_was_cut_off_is_ended_by_the_next() {
         assert_eq!(opened(&host, &systemd), [true; 2], "{in_place}");
         assert_eq!(copied(&host), secret(&host), "{in_place}");
     }
+}
+
+/// The secret that is still in its place opens the keys too: on a host that had no copy yet as its machine id changed.
+#[test]
+fn a_secret_of_another_machine_is_as_good_as_its_copy() {
+    let (host, systemd) = host("secret-no-copy");
+    let of_before = secret(&host).expect("a secret");
+    systemd.machine.set(2);
+    let restoration = Restoration::begin(host.places.clone(), &systemd).expect("begun");
+    assert!(restoration.meant.is_other_machine);
+    assert_eq!(
+        restoration.meant.with,
+        std::slice::from_ref(&host.places.host_secret)
+    );
+    restoration.run().expect("restored");
+    assert_eq!(opened(&host, &systemd), [true; 2]);
+    assert_eq!(copied(&host), secret(&host));
+    assert_eq!(before(&host), [of_before]);
+}
+
+/// Each key takes the secret that opens it: a run under another machine id was cut off between the two, and the first
+/// machine id was put back.
+#[test]
+fn keys_under_two_secrets_are_both_sealed_again() {
+    let (host, systemd) = host("secret-two");
+    check(&host.places, &systemd);
+    systemd.machine.set(2);
+    systemd.draw();
+    seal(&host, &systemd, INSTANCE_KEY, 0x41);
+    systemd.machine.set(1);
+    let (first, second) = (copied(&host).expect("a copy"), secret(&host).expect("one"));
+    assert!(tell(&host.places, &systemd).has_way);
+    restore(&host, &systemd).expect("restored");
+    assert_eq!(opened(&host, &systemd), [true; 2]);
+    assert_eq!(copied(&host), secret(&host));
+    let mut kept = before(&host);
+    kept.sort();
+    assert_eq!(kept, [first, second]);
+}
+
+/// The copy is replaced last, and the secret of the host is kept before systemd deletes it: whatever a run that fails did
+/// to that one, the next still finds what opens the keys.
+#[test]
+fn a_run_that_fails_leaves_every_secret() {
+    for (label, seals) in [("none", 0), ("one", 1)] {
+        for has_copy in [true, false] {
+            let (host, systemd) = host(&format!("secret-last-{label}-{has_copy}"));
+            let first = secret(&host);
+            if has_copy {
+                check(&host.places, &systemd);
+            }
+            systemd.machine.set(2);
+            if has_copy {
+                systemd.draw();
+            }
+            let copy = copied(&host);
+            systemd.seals.set(seals);
+            assert!(restore(&host, &systemd).is_err());
+            assert_eq!(copied(&host), copy, "{label}");
+            let kept = kept(&host.places).expect("read").into_iter();
+            assert!(
+                kept.map(|path| fs::read(path).ok())
+                    .any(|kept| kept == first)
+            );
+            systemd.seals.set(usize::MAX);
+            restore(&host, &systemd).expect("restored");
+            assert_eq!(opened(&host, &systemd), [true; 2], "{label}");
+        }
+    }
+}
+
+/// No secret of before takes the place of another one, and a copy that cannot be set aside is not replaced.
+#[test]
+fn what_is_set_aside_is_never_overwritten() {
+    let (host, systemd) = host("secret-aside");
+    check(&host.places, &systemd);
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        all.push(copied(&host).expect("a copy"));
+        systemd.draw();
+        restore(&host, &systemd).expect("restored");
+        assert_eq!(before(&host), all);
+    }
+    // A name that is taken by something else is passed over.
+    let copy = host.places.secret_copy.clone();
+    let taken = copy.with_file_name("credential.secret.before-4");
+    std::os::unix::fs::symlink("/nowhere", &taken).expect("linked");
+    systemd.draw();
+    let done = restore(&host, &systemd);
+    assert!(done.is_err(), "a link is no secret: {done:?}");
+    fs::remove_file(&taken).expect("removed");
+    write_secret(&taken, b"something else");
+    let restored = restore(&host, &systemd).expect("restored");
+    assert_eq!(fs::read(&taken).expect("read"), b"something else");
+    let Restored::Sealed { aside, .. } = restored else {
+        panic!("nothing was sealed");
+    };
+    assert_eq!(aside.len(), 5);
 }
 
 /// A key that opens as another one once it was sealed never takes the place of the one before.
@@ -504,7 +678,7 @@ fn a_credential_that_is_not_a_key_of_the_instance_is_named() {
     check(&host.places, &systemd);
     fs::remove_file(&host.places.host_secret).expect("removed");
     let restoration = Restoration::begin(host.places.clone(), &systemd).expect("begun");
-    assert_eq!(restoration.left, [host.sealed("vilicus.tls-key")]);
+    assert_eq!(restoration.meant.left, [host.sealed("vilicus.tls-key")]);
 }
 
 /// The text a credential begins with is that of the id systemd gives it.
@@ -512,11 +686,19 @@ fn a_credential_that_is_not_a_key_of_the_instance_is_named() {
 fn the_text_of_a_sealed_credential_is_that_of_its_id() {
     // CRED_AES256_GCM_BY_HOST of systemd's creds-util.h, its first 15 bytes: 20 letters of Base64.
     const ID: u128 = 0x5a1c_6a86_df9d_4096_b1d5_a65e_0862_f19a;
+    // CRED_AES256_GCM_BY_TPM2_HMAC, the same _WITH_PK, and both BY_HOST_AND_.
+    const OF_A_TPM: [u128; 4] = [
+        0x0c7c_c07b_1176_4591_9c4b_0bea_08bc_20fe,
+        0xfaf7_eb93_41e3_412c_a1a4_36f9_5a29_362f,
+        0x93a8_9409_4874_4490_90ca_f2fc_93ca_b553,
+        0xaf49_50a8_4913_4eb1_a738_4630_4ff3_0c05,
+    ];
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bits = ID >> 8;
-    let text: Vec<u8> = (0..20)
-        .rev()
-        .map(|place| LETTERS[usize::try_from((bits >> (6 * place)) & 63).expect("six bits")])
-        .collect();
-    assert_eq!(text, SEALED_UNDER_IT);
+    let text = |id: u128| -> Vec<u8> {
+        let letter =
+            |place: u32| usize::try_from(((id >> 8) >> (6 * place)) & 63_u128).expect("six bits");
+        (0..20).rev().map(|place| LETTERS[letter(place)]).collect()
+    };
+    assert_eq!(text(ID), SEALED_UNDER_IT);
+    assert_eq!(OF_A_TPM.map(text), SEALED_TO_A_TPM);
 }

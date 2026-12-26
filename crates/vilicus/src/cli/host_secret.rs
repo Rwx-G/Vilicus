@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 pub(super) use vilicus_core::instance::{Copied, Judged, RESTORE_COMMAND, Told};
 use vilicus_core::instance::{
-    HostSealer, OnHost, Places, Restoration, Restored, start_command_key_memory,
+    HostSealer, Meant, OnHost, Places, Restoration, Restored, start_command_key_memory,
 };
 
 use super::HostCommand;
@@ -34,46 +34,74 @@ pub(crate) fn check() -> ExitCode {
     if let Err(error) = vilicus_core::host_cli::harden_process() {
         log(&format!("this process could not be protected: {error}"));
     }
-    let creds = SystemdCreds::installed(Protection::HostFile);
-    match vilicus_core::instance::check(&Places::installed(), &creds) {
-        OnHost::AsItWas => ExitCode::SUCCESS,
-        OnHost::Copied => {
-            log(&format!(
-                "a copy of the secret of the host was made, {}: whoever has it and the sealed keys has the keys. {SECTION}",
-                Places::installed().secret_copy.display()
-            ));
-            ExitCode::SUCCESS
-        }
-        OnHost::Not(why) => {
-            log(&format!("{why}. This holds no start back. {SECTION}"));
-            ExitCode::SUCCESS
-        }
-        OnHost::Held { has_copy } => {
-            log(&format!("Vilicus is not started. {}", held(has_copy)));
-            ExitCode::FAILURE
-        }
+    let (places, creds) = (
+        Places::installed(),
+        SystemdCreds::installed(Protection::HostFile),
+    );
+    let untried = vilicus_core::instance::untried_version(&places, &creds);
+    let (said, may_start) = found(&vilicus_core::instance::check(&places, &creds), untried);
+    said.iter().for_each(|line| log(line));
+    if may_start {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
-/// Why nothing may have systemd read the secret of the host, and what to do.
-pub(super) fn held(has_copy: bool) -> String {
-    let places = Places::installed();
-    let way = if has_copy {
+/// What the journal says of the check, and whether the start goes on.
+fn found(on_host: &OnHost, untried: Option<u32>) -> (Vec<String>, bool) {
+    let mut said: Vec<String> = untried.map(not_tried).into_iter().collect();
+    let may_start = match on_host {
+        OnHost::AsItWas => true,
+        OnHost::Copied => {
+            said.push(format!(
+                "a copy of the secret of the host was made, {}: whoever has it and the sealed keys has the keys. {SECTION}",
+                Places::installed().secret_copy.display()
+            ));
+            true
+        }
+        OnHost::Not(why) => {
+            said.push(format!("{why}. This holds no start back. {SECTION}"));
+            true
+        }
+        OnHost::Held { has_copy } => {
+            said.push(format!("Vilicus is not started. {}", held(*has_copy, true)));
+            false
+        }
+    };
+    (said, may_start)
+}
+
+fn not_tried(version: u32) -> String {
+    format!(
+        "Nobody tried with systemd {version} what Vilicus knows of the secret of the host. While the machine id stays as it \
+         is, nothing depends on it. {SECTION}"
+    )
+}
+
+/// Why nothing may have systemd read the secret of the host, and what to do. `has_way` unless it is known that no secret
+/// of this host opens the keys.
+pub(super) fn held(has_copy: bool, has_way: bool) -> String {
+    let secret = Places::installed().host_secret;
+    let secret = secret.display();
+    let first = if has_copy {
+        String::new()
+    } else {
+        format!("There is no second copy of that file: first copy {secret} to another machine. ")
+    };
+    let way = if has_way {
         format!(
             "If this host is to keep the machine id it has now: sudo systemctl stop vilicus.target; sudo {RESTORE_COMMAND}"
         )
     } else {
-        format!(
-            "There is no copy of that file on this host: keep one, with the machine id of before, away from it, and do \
-             nothing else first. There is no {}",
-            places.secret_copy.display()
-        )
+        "Under the machine id it has now, no secret of this host opens the keys. Keep every file"
+            .to_owned()
     };
     format!(
-        "The machine id of this host is not the one its keys were sealed under. systemd would delete {} as it reads it, \
-         and with it what opens the keys. Nothing is lost yet. If the machine id changed by mistake, put the one of \
-         before back in /etc/machine-id, and start the host again. {way}. {SECTION}",
-        places.host_secret.display()
+        "The machine id of this host is not the one its keys were sealed under. systemd would delete {secret} as it reads \
+         it, and with it what opens the keys. Nothing is lost yet. {first}If the machine id changed by mistake, put the \
+         former one back in /etc/machine-id, and start the host again: the directory in /var/log/journal has it as its \
+         name. {way}. {SECTION}"
     )
 }
 
@@ -82,19 +110,23 @@ pub(super) fn told() -> Told {
     vilicus_core::instance::tell(&Places::installed(), &creds)
 }
 
-/// What `vilicus status` says of it: nothing while both keys and the copy are as they should be.
+/// What `vilicus status` says of it: nothing while both keys and the copy are as they should be, on a systemd that was
+/// tried.
 pub(super) fn text(told: &Told) -> String {
+    let mut said = wrong(told);
+    if let Some(version) = told.untried {
+        said.push_str(&format!("{}\n", not_tried(version)));
+    }
+    said
+}
+
+fn wrong(told: &Told) -> String {
     let secret = Places::installed().host_secret;
     let secret = secret.display();
-    let has_way = told.copy == Copied::OpensThem;
     let wrong = match &told.judged {
         Judged::Unused => return String::new(),
         Judged::OtherMachine => {
-            let held = held(has_way);
-            return match told.copy {
-                Copied::OpensThemNot => format!("{held} {}\n", help(told.copy)),
-                Copied::OpensThem | Copied::None => format!("{held}\n"),
-            };
+            return format!("{}\n", held(told.copy != Copied::None, told.has_way));
         }
         Judged::Gone => {
             format!("{secret} is gone, and the keys of this host were sealed under it.")
@@ -123,19 +155,21 @@ pub(super) fn text(told: &Told) -> String {
             };
         }
     };
-    format!("{wrong} {}\n", help(told.copy))
+    format!("{wrong} {}\n", help(told))
 }
 
-/// What the copy is good for where a key does not open.
-fn help(copy: Copied) -> String {
-    match copy {
-        Copied::OpensThem => format!(
-            "The copy of the secret of the host opens the keys: sudo systemctl stop vilicus.target; sudo {RESTORE_COMMAND}"
-        ),
+/// What helps where a key does not open.
+fn help(told: &Told) -> String {
+    if told.has_way {
+        return format!(
+            "This host still has what opens the keys: sudo systemctl stop vilicus.target; sudo {RESTORE_COMMAND}"
+        );
+    }
+    match told.copy {
         Copied::None => format!(
             "There is no copy of the secret of the host that could help. Keep every file. {SECTION}"
         ),
-        Copied::OpensThemNot => format!(
+        Copied::OpensThem | Copied::OpensThemNot => format!(
             "The copy of the secret of the host does not open all of them either. Keep every file, the copy too. {SECTION}"
         ),
     }
@@ -167,13 +201,21 @@ fn restore_with(
             "Both keys open with the secret this host has. Nothing was changed: systemctl start vilicus.target\n",
         );
     }
-    host.confirm(&question(
-        restoration.is_other_machine,
-        restoration.ends_a_secret,
-    ))?;
-    start_key_memory()?;
-    let left = restoration.left.clone();
-    let said = outcome(restoration.run()?, &left);
+    let meant = restoration.meant.clone();
+    confirmed(host, &meant, || {
+        start_key_memory()?;
+        Ok(restoration.run()?)
+    })
+}
+
+/// Seals the keys again once the operator said yes, and says what was done.
+fn confirmed(
+    host: &mut dyn Host,
+    meant: &Meant,
+    seal: impl FnOnce() -> Result<Restored, Failure>,
+) -> Result<(), Failure> {
+    host.confirm(&question(meant))?;
+    let said = outcome(seal()?, &meant.left);
     host.say(&said).map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the keys were sealed again", error),
         other => other,
@@ -184,16 +226,28 @@ fn restore_with(
 fn outcome(restored: Restored, left: &[PathBuf]) -> String {
     let mut said = match restored {
         Restored::NothingToDo => String::new(),
-        Restored::Sealed { without_copy } => {
+        Restored::Sealed {
+            without_copy,
+            aside,
+        } => {
             let copy = match without_copy {
                 None => "The copy is now of that secret.".to_owned(),
                 Some(why) => {
                     format!("No copy was made of that secret: {why}. The next start makes it.")
                 }
             };
+            let aside = if aside.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "What the keys were sealed under before is kept as {}. Something else may still be sealed under it: the \
+                     guide says when to delete it.\n",
+                    listed(&aside)
+                )
+            };
             format!(
                 "The keys are sealed under the secret this host has now. {copy} Take a new copy of both files away from this \
-                 host too.\n{SECTION}\nThe Core opens the instance at its next start: systemctl start vilicus.target\n"
+                 host too.\n{aside}{SECTION}\nThe Core opens the instance at its next start: systemctl start vilicus.target\n"
             )
         }
     };
@@ -207,27 +261,38 @@ fn outcome(restored: Restored, left: &[PathBuf]) -> String {
 }
 
 /// What it does and what that means on this host, before anything is done.
-fn question(is_other_machine: bool, ends_a_secret: bool) -> String {
-    let mut asked = String::from(
-        "The copy of the secret of the host opens the keys that do not open here. They are sealed again, under the secret \
-         this host has now, or a new one. The instance stays as it is.\n",
+fn question(meant: &Meant) -> String {
+    let mut asked = format!(
+        "The keys that do not open here can be opened with {}. They are sealed again, under the secret this host has now, or \
+         a new one. The instance stays as it is.\n",
+        listed(&meant.with)
     );
-    if is_other_machine {
+    if meant.is_other_machine {
         asked.push_str(TWICE);
     }
-    if ends_a_secret {
-        asked.push_str(
-            "systemd deletes the secret of before as it seals: what another service of this host sealed under it does not \
-             open any more. To keep that, answer no, and put the machine id of before back.\n",
-        );
+    match &meant.ends {
+        Some(ended) => asked.push_str(&format!(
+            "systemd deletes {} as it seals, unless it is of this machine id: what another service of this host sealed under \
+             it then opens no more. To keep that as it is, answer no, and put the former machine id back.\n",
+            ended.display()
+        )),
+        None => asked.push_str(
+            "What another service of this host sealed under the secret of before opens no more, and this does not change it.\n",
+        ),
     }
-    asked.push_str("Seal the keys again?");
+    if !meant.left.is_empty() {
+        asked.push_str(&format!(
+            "This of Vilicus opens no more either, and is not sealed again: {}. Have it at hand from elsewhere.\n",
+            listed(&meant.left)
+        ));
+    }
+    asked.push_str("The secrets of before are kept beside the copy.\nSeal the keys again?");
     asked
 }
 
 /// What a clone that starts means (T202). No program can tell whether the other host still runs.
 const TWICE: &str = "
-THIS HOST HAS ANOTHER MACHINE ID THAN THE ONE THE COPY WAS MADE ON. If it is a clone, and the host it was made from still
+THIS HOST HAS ANOTHER MACHINE ID THAN THE ONE ITS KEYS WERE SEALED ON. If it is a clone, and the host it was made from still
 runs, or will run again, this household then runs twice:
   - both send to the same push destination, and both write to the same remote audit sink, whose file then shows two logs
   - the passkeys and the recovery codes of the members work at both, and what is changed at one is not at the other
@@ -238,14 +303,17 @@ Go on only if the other one is gone for good, or never starts Vilicus again.
 
 #[cfg(test)]
 mod tests {
+    use super::super::finish::tests::Scripted;
     use super::*;
 
-    fn told(judged: Judged, is_closed: bool, copy: Copied) -> String {
+    fn told(judged: Judged, is_closed: bool, copy: Copied, has_way: bool) -> String {
         let closed = is_closed.then(|| PathBuf::from("/a/store/vilicus.audit-key"));
         text(&Told {
             judged,
             closed: closed.into_iter().collect(),
             copy,
+            has_way,
+            untried: None,
         })
     }
 
@@ -254,6 +322,7 @@ mod tests {
     fn the_status_names_what_is_wrong_and_the_command_that_helps() {
         const NEXT: &str = "The next start of Vilicus makes";
         const KEEP: &str = "Keep every file";
+        const FIRST: &str = "There is no second copy of that file: first copy";
         let unknown = || Judged::Unknown("a reason".to_owned());
         let cases: [(Judged, bool, Copied, &[&str]); 15] = [
             (Judged::Unused, false, Copied::None, &[]),
@@ -301,7 +370,7 @@ mod tests {
                 Judged::OtherMachine,
                 false,
                 Copied::None,
-                &["The machine id", "There is no copy"],
+                &["The machine id", FIRST, KEEP],
             ),
             (
                 Judged::OtherMachine,
@@ -322,16 +391,41 @@ mod tests {
                 &["a reason", "If a key does not open", RESTORE_COMMAND],
             ),
         ];
-        for (judged, is_closed, copy, words) in cases {
-            let said = told(judged.clone(), is_closed, copy);
+        // What helps is whether any secret opens the keys, and not only the copy.
+        let cases = cases
+            .into_iter()
+            .flat_map(|(judged, is_closed, copy, words)| {
+                let says = words
+                    .iter()
+                    .any(|word| [KEEP, RESTORE_COMMAND].contains(word));
+                let swapped: Vec<_> = words
+                    .iter()
+                    .map(|word| {
+                        if *word == KEEP {
+                            RESTORE_COMMAND
+                        } else {
+                            *word
+                        }
+                    })
+                    .collect();
+                let is_open = copy == Copied::OpensThem;
+                let other =
+                    (says && !is_open).then(|| (judged.clone(), is_closed, copy, true, swapped));
+                [
+                    Some((judged, is_closed, copy, is_open, words.to_vec())),
+                    other,
+                ]
+            });
+        for (judged, is_closed, copy, has_way, words) in cases.flatten() {
+            let said = told(judged.clone(), is_closed, copy, has_way);
             assert_eq!(said.is_empty(), words.is_empty(), "{said}");
-            for word in words {
+            for word in &words {
                 assert!(
                     said.contains(word),
                     "{judged:?} {copy:?}, no {word}: {said}"
                 );
             }
-            for word in [NEXT, KEEP, RESTORE_COMMAND] {
+            for word in [NEXT, KEEP, FIRST, RESTORE_COMMAND] {
                 assert_eq!(
                     said.contains(word),
                     words.contains(&word),
@@ -341,29 +435,114 @@ mod tests {
         }
     }
 
-    /// The texts lead to a section that is there, and the guide names the versions this was tried with.
+    /// A version nobody tried is told while all is well too, there and in the journal, and holds nothing back.
+    #[test]
+    fn an_untried_systemd_is_told_before_it_matters() {
+        let mut told = Told {
+            judged: Judged::Fits,
+            closed: Vec::new(),
+            copy: Copied::OpensThem,
+            has_way: true,
+            untried: None,
+        };
+        assert_eq!(text(&told), "");
+        assert_eq!(found(&OnHost::AsItWas, None), (Vec::new(), true));
+        told.untried = Some(999);
+        assert!(text(&told).contains("systemd 999"), "{}", text(&told));
+        let (said, may_start) = found(&OnHost::AsItWas, Some(999));
+        assert!(may_start && said.len() == 1 && said[0].contains("systemd 999"));
+    }
+
+    /// AC3: of all that the check finds, a secret of another machine alone holds the start back.
+    #[test]
+    fn only_a_secret_of_another_machine_holds_a_start_back() {
+        for (on_host, word) in [
+            (OnHost::Copied, "a copy of the secret of the host was made"),
+            (
+                OnHost::Not("a reason".to_owned()),
+                "a reason. This holds no start back",
+            ),
+        ] {
+            let (said, may_start) = found(&on_host, None);
+            assert!(may_start && said[0].contains(word), "{said:?}");
+        }
+        let (said, may_start) = found(&OnHost::Held { has_copy: true }, None);
+        assert!(!may_start && said[0].contains("Vilicus is not started"));
+    }
+
     #[test]
     fn the_question_says_what_it_means_on_this_host_and_no_more() {
         for is_other_machine in [false, true] {
-            for ends_a_secret in [false, true] {
-                let asked = question(is_other_machine, ends_a_secret);
-                assert_eq!(asked.contains(TWICE), is_other_machine, "{asked}");
-                assert_eq!(
-                    asked.contains("another service of this host sealed under it does not open"),
-                    ends_a_secret,
-                    "{asked}"
-                );
-                assert!(asked.ends_with("Seal the keys again?"), "{asked}");
+            for ends in [None, Some(PathBuf::from("/a/secret"))] {
+                for left in [Vec::new(), vec![PathBuf::from("/a/store/vilicus.tls-key")]] {
+                    let asked = question(&Meant {
+                        with: vec!["/a/copy".into(), "/a/copy.before-1".into()],
+                        is_other_machine,
+                        ends: ends.clone(),
+                        left: left.clone(),
+                    });
+                    assert!(asked.contains("with /a/copy, /a/copy.before-1."), "{asked}");
+                    assert_eq!(asked.contains(TWICE), is_other_machine, "{asked}");
+                    assert_eq!(
+                        asked.contains("systemd deletes /a/secret as it seals"),
+                        ends.is_some(),
+                        "{asked}"
+                    );
+                    assert_eq!(
+                        asked.contains("and this does not change it"),
+                        ends.is_none(),
+                        "{asked}"
+                    );
+                    assert_eq!(
+                        asked.contains("is not sealed again: /a/store/vilicus.tls-key"),
+                        !left.is_empty(),
+                        "{asked}"
+                    );
+                    assert!(asked.ends_with("Seal the keys again?"), "{asked}");
+                }
             }
+        }
+    }
+
+    /// AC4: no key is sealed before the answer, and none after another one than yes.
+    #[test]
+    fn nothing_is_sealed_without_a_yes() {
+        let meant = Meant {
+            with: vec!["/a/copy".into()],
+            is_other_machine: true,
+            ends: None,
+            left: Vec::new(),
+        };
+        for (typed, is_sealed) in [("yes", true), ("y", false), ("", false)] {
+            let mut host = Scripted::new(&[Some(typed)], []);
+            let mut was_sealed = false;
+            let done = confirmed(&mut host, &meant, || {
+                was_sealed = true;
+                Ok(Restored::Sealed {
+                    without_copy: None,
+                    aside: Vec::new(),
+                })
+            });
+            assert_eq!(
+                (was_sealed, done.is_ok()),
+                (is_sealed, is_sealed),
+                "{typed}"
+            );
+            assert!(host.questions().contains(TWICE));
+            assert_eq!(host.said().contains("The keys are sealed"), is_sealed);
         }
     }
 
     #[test]
     fn what_stays_closed_and_a_copy_that_failed_are_said_once_the_keys_are_sealed() {
-        let sealed = |without_copy| Restored::Sealed { without_copy };
+        let sealed = |without_copy| Restored::Sealed {
+            without_copy,
+            aside: vec!["/a/copy.before-1".into()],
+        };
         let whole = outcome(sealed(None), &[]);
         assert!(whole.contains("The copy is now of that secret."), "{whole}");
         assert!(!whole.contains("Seal it again"), "{whole}");
+        assert!(whole.contains("is kept as /a/copy.before-1."), "{whole}");
         let left = [PathBuf::from("/a/store/vilicus.tls-key")];
         let said = outcome(sealed(None), &left);
         assert!(
@@ -378,6 +557,7 @@ mod tests {
         assert!(!failed.contains("The copy is now"), "{failed}");
     }
 
+    /// The texts lead to a section that is there, and the guide names the versions this was tried with.
     #[test]
     fn the_guide_has_the_section_and_the_versions() {
         let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
@@ -403,9 +583,10 @@ mod tests {
     fn a_start_that_is_held_back_says_what_to_do() {
         assert_eq!(RESTORE.to_string(), RESTORE_COMMAND.replace("vilicus ", ""));
         for has_copy in [true, false] {
-            let said = held(has_copy);
+            let said = held(has_copy, true);
             assert!(said.contains("Nothing is lost yet") && said.contains("/etc/machine-id"));
-            assert_eq!(said.contains(RESTORE_COMMAND), has_copy, "{said}");
+            assert!(said.contains(RESTORE_COMMAND), "{said}");
+            assert_eq!(!said.contains("first copy"), has_copy, "{said}");
         }
     }
 }

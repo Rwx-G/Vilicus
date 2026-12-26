@@ -200,6 +200,8 @@ mod tests {
                 judged: Judged::Unused,
                 closed: Vec::new(),
                 copy: Copied::None,
+                has_way: false,
+                untried: None,
             },
         }
     }

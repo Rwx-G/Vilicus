@@ -73,6 +73,7 @@ mod link;
 pub(crate) mod outcome;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod watch;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};
 pub(crate) use entry::{Authentication, Event, Share, Standing};

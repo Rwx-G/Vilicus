@@ -47,6 +47,7 @@ use vilicus_types::{
 
 use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
+use crate::audit::watch;
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
@@ -959,6 +960,7 @@ impl Keeper {
                 let joined = loss.joins(waiting_with(tables, loss)?, mark, now);
                 let (kept, _) = told_of_loss(tables, joined, now)?;
                 tables.set_audit_loss(&kept)?;
+                watch::lost(tables, loss.is_replaced(), now)?;
                 losses.push((loss, mark));
             }
             Ok::<_, vilicus_storage::Error>(losses)
@@ -1427,20 +1429,61 @@ impl CoreDb {
     ) -> Result<(), CoreDbError> {
         self.run(move |keeper| {
             let checked_at = keeper.clocks.read().wall;
-            Ok(keeper.store.transaction(|tables| {
+            let alerts = keeper.store.transaction(|tables| {
+                let mut alerts = Vec::new();
                 if let Some(result) = &found {
                     tables.set_audit_check(&AuditCheckRow {
                         checked_at,
                         result: result.clone(),
                     })?;
+                    alerts = watch::checked(tables, result, checked_at)?;
                 }
-                keep_entry(tables, &owed)
-            })?)
+                keep_entry(tables, &owed)?;
+                Ok::<_, vilicus_storage::Error>(alerts)
+            })?;
+            for alert in alerts {
+                log::line(format_args!("{alert}"));
+            }
+            Ok(())
         })
         .await
     }
 
-    /// How the audit chain stood when `vilicus audit verify` last had it checked, and when; `None` before the
+    /// Whether the weekly check of the audit chain is due ([`watch`]).
+    pub(crate) async fn is_chain_check_due(&self) -> Result<bool, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| watch::is_due(tables, now))?)
+        })
+        .await
+    }
+
+    /// What is known of the checks of the audit chain beside what the last one found.
+    #[cfg(test)]
+    pub(crate) async fn audit_watch(
+        &self,
+    ) -> Result<Option<vilicus_storage::AuditWatchRow>, CoreDbError> {
+        self.read(|tables| tables.audit_watch()).await
+    }
+
+    /// Keeps that the weekly check did not end.
+    pub(crate) async fn chain_check_failed(&self) -> Result<(), CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            let alert = keeper
+                .store
+                .transaction(|tables| watch::failed(tables, now))?;
+            if let Some(alert) = alert {
+                log::line(format_args!("{alert}"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// How the audit chain stood when it was last checked, and when; `None` before the
     /// first time. For the health of the instance (Story 11.1).
     pub async fn audit_check(&self) -> Result<Option<AuditCheckRow>, CoreDbError> {
         self.read(|tables| tables.audit_check()).await

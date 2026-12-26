@@ -15,15 +15,15 @@ use vilicus_proto::admin::{
     AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, PendingSetup, SetupStatus,
     Suspension,
 };
-use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
+use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditCheckResult, SuspensionId};
+use vilicus_storage::{Acknowledger, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
 
 use super::connection::{Connection, Service};
-use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
+use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome, watch};
 use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
@@ -437,38 +437,13 @@ impl AdminService {
                 Ok((reply, Some(owed)))
             }
             AdminRequest::AuditChecked { finding } => {
-                let outcome = match &finding {
-                    Some(AuditFinding::Whole { .. }) => AuditOutcome::Done,
-                    Some(AuditFinding::NotAsNoted { .. }) => {
-                        AuditOutcome::Failed(ErrorCode::from_static("audit.note_differs"))
-                    }
-                    Some(AuditFinding::Broken { flaw, .. })
-                        if flaw.is_against_an_earlier_place() =>
-                    {
-                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_changed"))
-                    }
-                    Some(AuditFinding::Broken { .. }) => {
-                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_broken"))
-                    }
-                    None => AuditOutcome::Failed(AuditError::NotChecked.code()),
-                };
+                let outcome = watch::outcome_of(finding.as_ref());
                 let owed = self.trail.made(Event::Command {
                     audited,
                     standing,
                     outcome,
                 })?;
-                let found = match finding {
-                    Some(AuditFinding::Whole { log, head }) => Some(AuditCheckResult::Whole {
-                        log,
-                        sequence: head.sequence,
-                        hash: head.hash.0.to_vec(),
-                    }),
-                    Some(AuditFinding::Broken { sequence, flaw }) => {
-                        Some(AuditCheckResult::Broken { sequence, flaw })
-                    }
-                    // A note may be mistyped, so it says nothing of how the chain stands.
-                    Some(AuditFinding::NotAsNoted { .. }) | None => None,
-                };
+                let found = finding.as_ref().and_then(watch::result_of);
                 core_db.note_audit_check(found, owed.clone()).await?;
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
             }

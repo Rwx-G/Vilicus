@@ -74,6 +74,7 @@ kinds!(
     Confirmed,
     Intrusion,
     NotificationHeld,
+    ChainCheck,
     EgressRefusal,
 );
 
@@ -120,6 +121,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
         Recorded::NotificationHeld { .. } => Kind::NotificationHeld,
+        Recorded::ChainChecked { .. } => Kind::ChainCheck,
         Recorded::EgressRefused { .. } => Kind::EgressRefusal,
     }
 }
@@ -362,6 +364,15 @@ impl Core {
                 self.wait(trail.notification_held(Some(ella())));
                 "notification.send"
             }
+            Kind::ChainCheck => {
+                let audited = audited();
+                let recorded = trail.record(Recorded::ChainChecked {
+                    audited: &audited,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "test.act"
+            }
             Kind::EgressRefusal => {
                 let unit = PeerUnit::parse("vilicus-plugin@a.service").expect("a unit");
                 self.wait(trail.egress_refused(&unit, EgressRefusalReason::NotAllowed));
@@ -403,7 +414,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::DeviceAdded
             | Kind::DeviceRemoved
             | Kind::Confirmed => Principal::Member,
-            Kind::Reaction | Kind::NotificationHeld => Principal::Event,
+            Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
             Kind::EgressRefusal => Principal::Plugin,
             Kind::Status
             | Kind::BootstrapToken

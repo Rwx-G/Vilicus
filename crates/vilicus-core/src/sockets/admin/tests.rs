@@ -7,11 +7,12 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use vilicus_proto::admin::TokenStatus;
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
+    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditFinding, AuditHash, AuditPosition, AuditReceipt,
 };
 use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
+use vilicus_storage::AuditCheckResult;
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
     UtcMillis,

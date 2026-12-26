@@ -91,7 +91,8 @@ use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Over};
-use crate::audit::Trail;
+use crate::audit::watch::{ChainWatch, Times};
+use crate::audit::{APPEND_SOCKET, Trail};
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
 use crate::bootstrap::name::NameSetup;
@@ -547,8 +548,10 @@ fn serve(
     initialise_storage().map_err(StartError::Storage)?;
     let states = Arc::new(ModuleStates::new());
     let spool = settings.audit_spool_entries();
-    let (runtime, execution) =
-        Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
+    let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
+    let append = audit.clone();
+    let (runtime, execution) = Execution::start_on_host(handlers, states, Some(audit), spool)
+        .map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let names = setup_of(&execution, &paths, &settings);
     let started = |runtime: &Runtime| {
@@ -572,6 +575,15 @@ fn serve(
         if let Some(sockets) = &sockets {
             listen(sockets, &execution, &names);
             runtime.spawn(names.clone().begin());
+            ChainWatch::start(
+                runtime.handle(),
+                append,
+                execution.core_db_opening(),
+                execution.trail().clone(),
+                Times::CORE,
+                sockets_stop.clone(),
+            )
+            .map_err(StartError::Runtime)?;
         }
         // Without a runtime directory there is no systemd, which makes the proxy's.
         let egress = sockets.as_ref().map(|_| {

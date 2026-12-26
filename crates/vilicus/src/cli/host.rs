@@ -389,7 +389,10 @@ mod tests {
         let first = only_one(&path).expect("held");
         assert!(matches!(only_one(&path), Err(Failure::Nothing(_))));
         drop(first);
-        only_one(&path).expect("held");
+        // A program that another test starts has the lock too, until it runs.
+        while only_one(&path).is_err() {
+            std::thread::yield_now();
+        }
         std::fs::remove_file(path).expect("removed");
     }
 }

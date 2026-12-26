@@ -80,7 +80,7 @@ class SetupDestination extends Component {
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
-    isOwn: { state: true },
+    server: { state: true },
     error: { state: true },
     isTrying: { state: true },
   };
@@ -94,8 +94,11 @@ class SetupDestination extends Component {
   declare private asked: StepUpPrompt | null;
   /** The administrator names the servers of their own network. */
   declare private isNaming: boolean;
-  /** Whether their server is their own, once they said it: that one of the internet carries the alerts is their choice. */
-  declare private isOwn: boolean | null;
+  /**
+   * Whose server it is, once they said it: that one of the internet carries the alerts is their choice. One at home is
+   * asked about here, since the Core does not say why a test did not go.
+   */
+  declare private server: "home" | "own" | "app" | null;
   declare private error: TextKey | null;
   declare private isTrying: boolean;
 
@@ -105,7 +108,7 @@ class SetupDestination extends Component {
     this.isSent = sessionStorage.getItem(SENT) !== null;
     this.asked = null;
     this.isNaming = false;
-    this.isOwn = null;
+    this.server = null;
     this.error = null;
     this.isTrying = false;
   }
@@ -117,7 +120,7 @@ class SetupDestination extends Component {
   /** What is typed, or that of the app. A port that is none is refused as one that there is not. */
   private place(): PushDestination {
     const common = { topic: this.topic, language: language() };
-    if (this.isOwn !== true) {
+    if (this.server === "app") {
       return { host: HOST, port: PORT, ...common };
     }
     const host = understood(this.typed("host"));
@@ -178,12 +181,16 @@ class SetupDestination extends Component {
     this.isNaming = true;
   };
 
-  private readonly takeApp = (): void => {
-    this.isOwn = false;
+  private readonly takeHome = (): void => {
+    this.server = "home";
   };
 
   private readonly takeOwn = (): void => {
-    this.isOwn = true;
+    this.server = "own";
+  };
+
+  private readonly takeApp = (): void => {
+    this.server = "app";
   };
 
   private async showFrom(selector: string): Promise<void> {
@@ -239,18 +246,23 @@ class SetupDestination extends Component {
         <h2 tabindex="-1">${text("alerts.server")}</h2>
         <fieldset>
           <legend>${text("alerts.server.explanation")}</legend>
+          <label class="choice" for="home">
+            <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
+            <span>${text("alerts.server.home")}</span>
+          </label>
           <label class="choice" for="own">
-            <input id="own" type="radio" name="server" ?checked=${this.isOwn === true} @change=${this.takeOwn} />
+            <input id="own" type="radio" name="server" ?checked=${this.server === "own"} @change=${this.takeOwn} />
             <span>${text("alerts.server.own")}</span>
           </label>
           <p class="quiet">${text("alerts.server.own.explanation")}</p>
           <label class="choice" for="app">
-            <input id="app" type="radio" name="server" ?checked=${this.isOwn === false} @change=${this.takeApp} />
+            <input id="app" type="radio" name="server" ?checked=${this.server === "app"} @change=${this.takeApp} />
             <span>${text("alerts.server.app")}</span>
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.isOwn === null ? nothing : this.onPhone(this.isOwn)}
+        ${this.server === "home" ? this.home() : nothing}
+        ${this.server === null ? nothing : this.onPhone(this.server !== "app")}
       </form>
     `;
   }
@@ -287,7 +299,14 @@ class SetupDestination extends Component {
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
       </p>
-      <p>${text("alerts.home")}</p>
+    `;
+  }
+
+  /** What comes before all else for a server at home. */
+  private home(): TemplateResult {
+    return html`
+      <h2>${text("alerts.home")}</h2>
+      <p>${text("alerts.home.explanation")}</p>
       <button type="button" class="other" @click=${this.nameServers}>${text("alerts.home.name")}</button>
     `;
   }

@@ -135,8 +135,7 @@ fn finish(host: &mut dyn Host) -> Result<(), Failure> {
   - paper and a pen, for a code that is shown here once.
 
 {shown}
-Vilicus starts its Gateway again now, and every browser is signed out.
-"
+Vilicus starts its Gateway again now, and every browser is signed out."
     ))?;
     host.restart_gateway()?;
     let AdminReply::FinishBegun = host.ask(AdminRequest::FinishBegin)? else {

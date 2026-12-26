@@ -388,9 +388,13 @@ fn the_backup_secret_is_shown_once_and_its_public_key_is_stored() {
     assert!(made.step(&secret) == Some(SetupStep::BackupSecret));
 
     let lost = made.backup_secret(&secret).expect("shown");
+    let over = Some(ApiError::SecretOver);
+    let device = made.core().pair(ella()).expect("paired");
+    let elsewhere = made.core().login_on(&device, &made.soft);
+    let kept = made.keep_backup_secret(&elsewhere, &copied(&lost));
+    assert_eq!(kept.err(), over);
     // The browser is closed, and signs in again.
     let secret = made.login();
-    let over = Some(ApiError::SecretOver);
     assert_eq!(made.keep_backup_secret(&secret, &copied(&lost)).err(), over);
     let replaced = made.backup_secret(&secret).expect("shown");
     let shown = made.backup_secret(&secret).expect("shown");
@@ -411,6 +415,23 @@ fn the_backup_secret_is_shown_once_and_its_public_key_is_stored() {
     assert!(opens.matches(&key));
     assert_eq!(open_step(&made.row()), None);
     assert_eq!(made.backup_secret(&secret).err(), not_there);
+}
+
+/// Two that do one step at once both found it open: the second changes nothing.
+#[test]
+fn a_step_that_is_not_open_any_more_is_not_done() {
+    let _alone = alone();
+    let made = Made::new("finish-not-open");
+    let at = made.row().made_at;
+    let does = |step| {
+        let change = move |tables: &CoreTables<'_>| tables.set_backup_key(&[7], at);
+        let access = &made.core().access;
+        made.core()
+            .wait(access.does_step(step, made.entry(), change))
+    };
+    assert_eq!(does(OpenStep::BackupSecret), Ok(false));
+    assert_eq!(made.row().backup_key, None);
+    assert_eq!(does(OpenStep::RecoveryCode), Ok(true));
 }
 
 /// Somebody who is no administrator is told of no setup.

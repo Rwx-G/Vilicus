@@ -422,7 +422,7 @@ impl Access {
 
     /// Has `change` do the step `due` of the administrator, with the entry `owed`, in one transaction. False when it is
     /// not the open one.
-    async fn does_step(
+    pub(super) async fn does_step(
         &self,
         due: OpenStep,
         owed: OwedEntry,

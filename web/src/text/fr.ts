@@ -104,11 +104,14 @@ export const fr = {
   "alerts.server.app": "ntfy.sh, le serveur de l’application",
   "alerts.server.app.explanation":
     "Un serveur sur internet\u202f: il apprend aussi l’adresse de ta connexion à internet. Rien à installer chez toi.",
-  "alerts.server.own": "Un serveur à moi, le meilleur choix si tu en as un",
-  "alerts.server.own.explanation": "Il doit comprendre ce que comprend ntfy, en HTTPS avec TLS 1.3.",
+  "alerts.server.home": "Un serveur à moi, à la maison",
+  "alerts.server.own": "Un serveur à moi, sur internet",
+  "alerts.server.own.explanation": "Un serveur à toi est le meilleur choix si tu en as un. Il doit comprendre ce que comprend ntfy, en HTTPS avec TLS 1.3.",
   "alerts.host": "Nom du serveur",
   "alerts.token": "Jeton d’accès, si le serveur en demande un",
-  "alerts.home": "Est-il sur le réseau du foyer\u202f? Alors nomme-le d’abord, sinon Vilicus ne l’atteint pas.",
+  "alerts.home": "Nomme d’abord ton serveur",
+  "alerts.home.explanation":
+    "Sur le réseau de la maison, Vilicus ne joint que les serveurs que tu nommes. Si c’est déjà fait, continue.",
   "alerts.home.name": "Nommer un serveur de mon réseau",
   "alerts.send": "Envoyer un test",
   "alerts.trying": "Un instant. Cela peut prendre une demi-minute.",
@@ -390,7 +393,7 @@ export const fr = {
   "private.port.is": "Numéro de port\u202f: {port:text}",
   "private.range": "Plage d’adresses",
   "private.range.hint":
-    "La plus petite qui contient l’adresse du serveur, comme 192.168.1.0/24, ou 192.168.1.20/32 pour cette seule adresse. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+    "L’adresse du serveur seule, comme 192.168.1.20/32. Ou la plus petite plage où elle reste quand elle change, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
   "private.name_it": "Nommer ce serveur",
   "private.remove": "Retirer ce serveur",
   "private.back": "Revenir à la liste",
@@ -535,7 +538,7 @@ export const fr = {
   "error.push.too_many":
     "Vilicus a envoyé beaucoup de tests depuis une heure. Attends un peu, puis envoies-en un autre.",
   "error.push.not_sent":
-    "Le serveur n’a pas pris le test. Vérifie son nom, et s’il est sur le réseau du foyer. Puis envoies-en un autre.",
+    "Le test n’est pas parti. Le nom du serveur est peut-être faux, ou son certificat. Un serveur à la maison doit d’abord être nommé. Ou Vilicus vient de démarrer. Vérifie cela, puis envoies-en un autre.",
   "error.push.over":
     "Ce test est terminé. Envoies-en un autre.",
   "error.push.reference":

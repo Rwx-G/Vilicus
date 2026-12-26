@@ -97,11 +97,14 @@ export const en = {
   "alerts.server.app": "ntfy.sh, the server of the app",
   "alerts.server.app.explanation":
     "A server on the internet: it also learns the address of your internet connection. Nothing to install at home.",
-  "alerts.server.own": "A server of my own, the better choice if you have one",
-  "alerts.server.own.explanation": "It has to understand what ntfy understands, over HTTPS with TLS 1.3.",
+  "alerts.server.home": "A server of my own, at home",
+  "alerts.server.own": "A server of my own, on the internet",
+  "alerts.server.own.explanation": "A server of your own is the better choice if you have one. It has to understand what ntfy understands, over HTTPS with TLS 1.3.",
   "alerts.host": "Name of the server",
   "alerts.token": "Access token, if the server asks for one",
-  "alerts.home": "Is it on the network of the household? Then name it first, or Vilicus does not reach it.",
+  "alerts.home": "Name your server first",
+  "alerts.home.explanation":
+    "Vilicus reaches nothing on your own network but the servers you name. If you did it already, go on.",
   "alerts.home.name": "Name a server on my network",
   "alerts.send": "Send a test",
   "alerts.trying": "One moment. This can take half a minute.",
@@ -367,7 +370,7 @@ export const en = {
   "private.port.is": "Port {port:text}",
   "private.range": "Range of addresses",
   "private.range.hint":
-    "The smallest one the address of the server is in, such as 192.168.1.0/24, or 192.168.1.20/32 for that address alone. If the name leads anywhere else, Vilicus does not connect.",
+    "The address of the server alone, such as 192.168.1.20/32. Or the smallest range it stays in when it changes, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
   "private.name_it": "Name this server",
   "private.remove": "Remove this server",
   "private.back": "Back to the list",
@@ -511,7 +514,7 @@ export const en = {
   "error.push.too_many":
     "Vilicus sent many tests in the last hour. Wait a while, then send another.",
   "error.push.not_sent":
-    "The server did not take the test. Check its name, and whether it is on the network of the household. Then send another.",
+    "The test did not go out. The name of the server may be wrong, or its certificate. A server at home has to be named first. Or Vilicus has just started. Check this, then send another.",
   "error.push.over":
     "This test is over. Send another one.",
   "error.push.reference":

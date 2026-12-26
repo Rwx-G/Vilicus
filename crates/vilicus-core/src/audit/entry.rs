@@ -195,6 +195,8 @@ pub(crate) enum Authentication {
     Request,
     /// They showed with a passkey that it is still them, or failed to.
     SessionProof,
+    /// They became a member of the household.
+    Enrolled,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -214,6 +216,7 @@ impl Authentication {
         Self::Setup,
         Self::Request,
         Self::SessionProof,
+        Self::Enrolled,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -230,6 +233,7 @@ impl Authentication {
             Self::Setup => "bootstrap.open",
             Self::Request => "member.use_session",
             Self::SessionProof => "member.prove_session",
+            Self::Enrolled => "member.enroll",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -250,6 +254,7 @@ impl Authentication {
             Self::Recovery
             | Self::StepUp
             | Self::PasskeyAdded
+            | Self::Enrolled
             | Self::Setup
             | Self::Request
             | Self::DeviceAdded => Standing::Ordinary,

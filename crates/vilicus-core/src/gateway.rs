@@ -441,6 +441,36 @@ impl GatewayService {
                 .to_its_end(async move { access.keep_destination(&by, &typed).await })
                 .await
                 .map(GatewayReply::DestinationKept),
+            SessionRequest::BeginEnrollment(new) => access
+                .begin_enrollment(&by, new)
+                .await
+                .map(GatewayReply::EnrollmentBegun)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::OpenEnrollment(made) => self
+                .to_its_end(async move { access.open_enrollment(&by, made).await })
+                .await
+                .map(GatewayReply::LoggedIn),
+            SessionRequest::SetPassphrase(chosen) => self
+                .to_its_end(async move { access.set_passphrase(&by, chosen).await })
+                .await
+                .map(GatewayReply::Enrolling),
+            SessionRequest::BeginRecoverySecret => access
+                .begin_recovery_secret(&by)
+                .await
+                .map(GatewayReply::SecretShown)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ConfirmRecoverySecret(typed) => self
+                .to_its_end(async move { access.keep_recovery_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::Enrolling),
+            SessionRequest::TestMemberDestination(given) => self
+                .to_its_end(async move { access.test_member_destination(&by, &given).await })
+                .await
+                .map(GatewayReply::DestinationTaken),
+            SessionRequest::FinishEnrollment(typed) => self
+                .to_its_end(async move { access.finish_enrollment(&by, &typed).await })
+                .await
+                .map(GatewayReply::Enrolling),
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;
                 content

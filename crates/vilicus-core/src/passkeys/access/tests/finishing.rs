@@ -22,14 +22,14 @@ use vilicus_proto::client::{
 use vilicus_storage::PrivateDestinationRow;
 
 /// So few written secrets are shown at once that these tests take turns.
-fn alone() -> MutexGuard<'static, ()> {
+pub(super) fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
     crate::keys::tests::key_memory();
     ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The groups that `shown` asks for.
-fn copied(shown: &ShownSecret) -> RetypedGroups {
+pub(super) fn copied(shown: &ShownSecret) -> RetypedGroups {
     let all: Vec<&str> = shown.secret.split('-').collect();
     let asked = shown.groups.iter().map(|group| usize::from(*group) - 1);
     RetypedGroups {
@@ -38,7 +38,7 @@ fn copied(shown: &ShownSecret) -> RetypedGroups {
 }
 
 /// Another text of the same groups.
-fn misread(shown: &ShownSecret) -> RetypedGroups {
+pub(super) fn misread(shown: &ShownSecret) -> RetypedGroups {
     let mut typed = copied(shown);
     let last = typed.groups.last_mut().expect("a group");
     let other = if last.ends_with('2') { "3" } else { "2" };
@@ -47,21 +47,32 @@ fn misread(shown: &ShownSecret) -> RetypedGroups {
 }
 
 /// An instance whose administrator is made, with what they sign in with.
-struct Made {
-    first: First,
-    soft: SoftPasskey,
-    device: SoftDevice,
-    phone: PushServer,
+pub(super) struct Made {
+    pub(super) first: First,
+    pub(super) soft: SoftPasskey,
+    pub(super) device: SoftDevice,
+    pub(super) phone: PushServer,
 }
 
 impl Made {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let first = First::new(label);
         let (soft, device) = first.set_up(ella(), 1);
-        let phone = PushServer::default();
-        let core = &first.core;
+        let made = Self {
+            first,
+            soft,
+            device,
+            phone: PushServer::default(),
+        };
+        made.pushes();
+        made
+    }
+
+    /// Has the service of its Core send to the phone.
+    pub(super) fn pushes(&self) {
+        let core = self.core();
         let stage = Stage::new(
-            phone.clone(),
+            self.phone.clone(),
             Arc::clone(&core.core_db),
             Arc::clone(&core.alerts),
             core.trail.clone(),
@@ -69,15 +80,13 @@ impl Made {
             Stop::default(),
         );
         core.access.destinations().are_of(&Arc::new(stage));
-        Self {
-            first,
-            soft,
-            device,
-            phone,
-        }
     }
 
-    fn test(&self, secret: &SessionSecret, topic: &str) -> Result<DestinationNext, ApiError> {
+    pub(super) fn test(
+        &self,
+        secret: &SessionSecret,
+        topic: &str,
+    ) -> Result<DestinationNext, ApiError> {
         let by = self.core().admitted(secret)?;
         let given = PushDestination {
             topic: topic.to_owned(),
@@ -88,14 +97,14 @@ impl Made {
     }
 
     /// The reference of the last notification.
-    fn reference(&self) -> String {
+    pub(super) fn reference(&self) -> String {
         let pushed = self.phone.pushed();
         let text = &pushed.last().expect("a notification").text;
         let (_, end) = text.split_once('(').expect("a reference");
         end.trim_end_matches(')').to_owned()
     }
 
-    fn type_reference(
+    pub(super) fn type_reference(
         &self,
         secret: &SessionSecret,
         typed: &str,
@@ -109,58 +118,58 @@ impl Made {
     }
 
     /// The topics of the destinations that are stored.
-    fn topics(&self) -> Vec<String> {
+    pub(super) fn topics(&self) -> Vec<String> {
         let core_db = self.core().core_db.get().expect("open");
         let rows = core_db.passkeys(|tables| tables.push_destinations());
         let rows = self.core().wait(rows).expect("read");
         rows.into_iter().map(|row| row.topic).collect()
     }
 
-    fn core(&self) -> &Core {
+    pub(super) fn core(&self) -> &Core {
         &self.first.core
     }
 
-    fn login(&self) -> SessionSecret {
+    pub(super) fn login(&self) -> SessionSecret {
         self.core().login_on(&self.device, &self.soft)
     }
 
-    fn step(&self, secret: &SessionSecret) -> Option<SetupStep> {
+    pub(super) fn step(&self, secret: &SessionSecret) -> Option<SetupStep> {
         self.core().session(secret).expect("lasts").setup
     }
 
     /// The number that the browser of `secret` shows.
-    fn number(&self, secret: &SessionSecret) -> Option<String> {
+    pub(super) fn number(&self, secret: &SessionSecret) -> Option<String> {
         match self.step(secret) {
             Some(SetupStep::Server(ServerStep { number })) => number,
             other => panic!("{:?}", other.is_some()),
         }
     }
 
-    fn begin(&self) -> Result<(), CannotFinish> {
+    pub(super) fn begin(&self) -> Result<(), CannotFinish> {
         self.core().wait(self.core().access.begin_to_finish())
     }
 
-    fn keep(&self, typed: &RetypedGroups) -> Result<(), CannotFinish> {
+    pub(super) fn keep(&self, typed: &RetypedGroups) -> Result<(), CannotFinish> {
         let owed = self.entry();
         let access = &self.core().access;
         self.core().wait(access.keep_admin_code(typed, owed))
     }
 
-    fn entry(&self) -> OwedEntry {
+    pub(super) fn entry(&self) -> OwedEntry {
         let action = ActionName::from_static("test.act");
         let member = ella();
         let made = self.core().access.entry_of_step(member, action, &member);
         self.core().wait(made).expect("made")
     }
 
-    fn row(&self) -> AdministratorRow {
+    pub(super) fn row(&self) -> AdministratorRow {
         let core_db = self.core().core_db.get().expect("open");
         let row = core_db.passkeys(|tables| tables.administrator());
         self.core().wait(row).expect("read").expect("there is one")
     }
 
     /// Has the operator sign in, type the number and write the code down, which it gives.
-    fn finish(&self) -> (SessionSecret, String) {
+    pub(super) fn finish(&self) -> (SessionSecret, String) {
         self.begin().expect("begun");
         let secret = self.login();
         let number = self.number(&secret).expect("a number");
@@ -169,20 +178,20 @@ impl Made {
         (secret, shown.secret)
     }
 
-    fn confirm_destination(&self, secret: &SessionSecret) {
+    pub(super) fn confirm_destination(&self, secret: &SessionSecret) {
         let sent = self.test(secret, "a-topic").expect("sent");
         assert!(sent == DestinationNext::Typed);
         self.type_reference(secret, &self.reference())
             .expect("confirmed");
     }
 
-    fn backup_secret(&self, secret: &SessionSecret) -> Result<ShownSecret, ApiError> {
+    pub(super) fn backup_secret(&self, secret: &SessionSecret) -> Result<ShownSecret, ApiError> {
         let by = self.core().admitted(secret)?;
         self.core()
             .wait(self.core().access.begin_backup_secret(&by))
     }
 
-    fn keep_backup_secret(
+    pub(super) fn keep_backup_secret(
         &self,
         secret: &SessionSecret,
         typed: &RetypedGroups,
@@ -193,7 +202,7 @@ impl Made {
     }
 
     /// Whether `code` is the one whose hash is stored.
-    fn is_code(&self, code: &str) -> bool {
+    pub(super) fn is_code(&self, code: &str) -> bool {
         let (hash, _) = self.row().recovery_code.expect("a code");
         let hash = AdminCodeHash::from_bytes(&hash).expect("a hash");
         let cost = hash.cost();

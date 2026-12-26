@@ -69,7 +69,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// administrator (D185), as without the row of who that is it would be nobody (D190). An older device key may be one that
 /// was removed since (D184). An older destination would have the alerts pushed where nobody reads them any more (D188).
 /// With an older private destination the Core would reach a host of the household that was taken back since (D189).
-/// An older intent of an enrolment would be finished again, with the passkey and the device it was made with (D193).
+/// An older intent of an enrollment would be finished again, with the passkey and the device it was made with (D193).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -89,7 +89,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("bootstrap", "SELECT * FROM bootstrap"),
     ("administrator", "SELECT * FROM administrator"),
     ("members", "SELECT * FROM members"),
-    ("enrolment_intent", "SELECT * FROM enrolment_intent"),
+    ("enrollment_intent", "SELECT * FROM enrollment_intent"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
@@ -244,7 +244,7 @@ const SCHEMA: &str = "
         language TEXT NOT NULL,
         enrolled_at INTEGER NOT NULL
     ) STRICT;
-    CREATE TABLE enrolment_intent (
+    CREATE TABLE enrollment_intent (
         one INTEGER PRIMARY KEY CHECK (one = 1),
         id BLOB NOT NULL CHECK (length(id) = 16),
         name TEXT NOT NULL,
@@ -620,16 +620,16 @@ pub struct MemberRow {
 /// A whole account that is to be stored once `wrappers.db` has its keys (D193). It holds nothing that opens a key.
 ///
 /// Its rows are of one member and of one moment, so only what tells them apart is stored:
-/// [`EnrolmentIntentRow::new`] makes the others the same.
+/// [`EnrollmentIntentRow::new`] makes the others the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnrolmentIntentRow {
+pub struct EnrollmentIntentRow {
     member: MemberRow,
     passkey: PasskeyRow,
     device: DeviceRow,
     destination: PushDestinationRow,
 }
 
-impl EnrolmentIntentRow {
+impl EnrollmentIntentRow {
     /// The account of `member`, with their first passkey, the device they are paired with, and where their
     /// notifications go. Whose these are, since when and in which language is taken from `member`.
     pub fn new(
@@ -1250,9 +1250,9 @@ fn household_member_of(row: &Row<'_>, table: &'static str) -> Result<MemberRow> 
     })
 }
 
-fn enrolment_intent_of(row: &Row<'_>) -> Result<EnrolmentIntentRow> {
-    let column = |column| malformed("enrolment_intent", column);
-    let member = household_member_of(row, "enrolment_intent")?;
+fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
+    let column = |column| malformed("enrollment_intent", column);
+    let member = household_member_of(row, "enrollment_intent")?;
     let (id, at, language) = (member.id, member.enrolled_at, member.language);
     let passkey = PasskeyRow {
         member: id,
@@ -1288,7 +1288,7 @@ fn enrolment_intent_of(row: &Row<'_>) -> Result<EnrolmentIntentRow> {
         confirmed_at: at,
         failing_since: None,
     };
-    Ok(EnrolmentIntentRow::new(
+    Ok(EnrollmentIntentRow::new(
         member,
         passkey,
         device,
@@ -1603,29 +1603,29 @@ impl CoreTables<'_> {
     }
 
     /// The account that is to be stored once `wrappers.db` has its keys, if one is.
-    pub fn enrolment_intent(&self) -> Result<Option<EnrolmentIntentRow>> {
+    pub fn enrollment_intent(&self) -> Result<Option<EnrollmentIntentRow>> {
         let rows = self.rows(
             "SELECT id, name, language, enrolled_at, user_handle, credential_id, public_key, sign_count, \
-             backup_eligible, backed_up, device, device_key, host, port, topic, token FROM enrolment_intent",
+             backup_eligible, backed_up, device, device_key, host, port, topic, token FROM enrollment_intent",
             [],
-            enrolment_intent_of,
+            enrollment_intent_of,
         )?;
         Ok(rows.into_iter().next())
     }
 
     /// Stores the account that is to be stored; false when there is one already.
-    pub fn insert_enrolment_intent(&self, intent: &EnrolmentIntentRow) -> Result<bool> {
-        if self.enrolment_intent()?.is_some() {
+    pub fn insert_enrollment_intent(&self, intent: &EnrollmentIntentRow) -> Result<bool> {
+        if self.enrollment_intent()?.is_some() {
             return Ok(false);
         }
-        let EnrolmentIntentRow {
+        let EnrollmentIntentRow {
             member,
             passkey,
             device,
             destination,
         } = intent;
         self.change_one(
-            "INSERT INTO enrolment_intent (one, id, name, language, enrolled_at, user_handle, credential_id, \
+            "INSERT INTO enrollment_intent (one, id, name, language, enrolled_at, user_handle, credential_id, \
              public_key, sign_count, backup_eligible, backed_up, device, device_key, host, port, topic, token) \
              VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             rusqlite::params![
@@ -1651,8 +1651,8 @@ impl CoreTables<'_> {
     }
 
     /// Forgets the account that was to be stored; fails when there is none.
-    pub fn remove_enrolment_intent(&self) -> Result<()> {
-        self.change_one("DELETE FROM enrolment_intent WHERE one = 1", [])
+    pub fn remove_enrollment_intent(&self) -> Result<()> {
+        self.change_one("DELETE FROM enrollment_intent WHERE one = 1", [])
     }
 
     /// Stores what an assertion says of the passkey of that credential id; fails when none has it.

@@ -159,6 +159,16 @@ client_errors! {
         SecretNotCopied: "setup.secret_not_copied", NotRetryable;
         /// The secret that was shown is over: another one was made, or the server was started again. Nothing was stored.
         SecretOver: "setup.secret_over", NotRetryable;
+        /// Nobody can be shown by this name: it is empty, too long, or has characters that show nothing.
+        MemberNameRefused: "member.name", NotRetryable;
+        /// The passphrase is too short.
+        PassphraseTooShort: "passphrase.too_short", NotRetryable;
+        /// The passphrase is longer than one may be.
+        PassphraseTooLong: "passphrase.too_long", NotRetryable;
+        /// The passphrase has a character that cannot be typed again for certain.
+        PassphraseCharacter: "passphrase.character", NotRetryable;
+        /// The passphrase would be guessed.
+        PassphraseGuessable: "passphrase.too_guessable", NotRetryable;
         /// The push server has no name of the DNS, or a port that is none.
         PushHostRefused: "push.host", NotRetryable;
         /// The topic has characters that no topic has, or too many.

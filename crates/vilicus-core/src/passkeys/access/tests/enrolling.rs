@@ -1,0 +1,759 @@
+//! Story 9.1: the first member is enrolled whole, or not at all (AC1 to AC6). Each test of a crash is a row of the
+//! story's table of what is written.
+
+use vilicus_proto::client::{
+    Account, DestinationNext, EnrollmentStep, NewMember, NewPassphrase, PushDestination, ROUTES,
+    ShownSecret, sample,
+};
+use vilicus_storage::{Partition, WrapperCounterRow};
+use vilicus_types::{Language, UNLOCK_WINDOW_DEFAULT};
+
+use super::finishing::{Made, alone, copied, misread};
+use super::requests::Page;
+use super::*;
+use crate::alert::{Alert, InstanceAdminAlert};
+use crate::household::tests::Rooms;
+use crate::keys::Wrappers;
+use crate::member_keys::found_household;
+use crate::passkeys::access::enrolling::{NAME_MAX_CHARS, fresh_wrappers};
+use crate::passkeys::sessions::ENROLLMENT_LIFETIME;
+use vilicus_proto::client::sample::push_destination;
+
+const PASSPHRASE: &str = "quartz umbrella ninety lantern";
+
+/// An instance whose administrator finished the setup, and the browser in which the first member is enrolled.
+struct Wizard {
+    made: Made,
+    rooms: Rooms,
+}
+
+/// Who is enrolled, with what their browser made.
+struct Newcomer {
+    session: SessionSecret,
+    page: Page,
+    soft: SoftPasskey,
+    device: SoftDevice,
+    member: Id,
+}
+
+fn ella_by_name() -> NewMember {
+    NewMember {
+        name: " Ella ".to_owned(),
+        language: Language::French,
+    }
+}
+
+impl Wizard {
+    fn new(label: &str) -> Self {
+        let made = Made::new(label);
+        let (secret, _) = made.finish();
+        made.confirm_destination(&secret);
+        let shown = made.backup_secret(&secret).expect("shown");
+        made.keep_backup_secret(&secret, &copied(&shown))
+            .expect("kept");
+        let wizard = Self {
+            made,
+            rooms: Rooms::new(),
+        };
+        wizard.is_wired();
+        wizard
+    }
+
+    /// Does what the start of the Core does: its service knows where the partitions are, and what sends.
+    fn is_wired(&self) {
+        let core = self.core();
+        let household = core.access.household();
+        household.is_of(&self.rooms.execution, &core.data);
+        self.made.pushes();
+    }
+
+    fn core(&self) -> &Core {
+        self.made.core()
+    }
+
+    /// Ends the Core as a crash does, and starts it.
+    fn crash(&mut self) {
+        self.made.first.core.again(PATIENT);
+        self.is_wired();
+    }
+
+    fn begin(&self, admin: &SessionSecret, new: NewMember) -> Result<RegistrationPrompt, ApiError> {
+        self.begin_on(admin, new).map(|(prompt, _)| prompt)
+    }
+
+    fn begin_on(
+        &self,
+        admin: &SessionSecret,
+        new: NewMember,
+    ) -> Result<(RegistrationPrompt, Id), ApiError> {
+        let core = self.core();
+        let by = core.admitted(admin)?;
+        let told = core.wait(core.access.begin_enrollment(&by, new))?;
+        let state = core.access.state();
+        let prompt = state.enrolling.prompt_for_tests(told.rp_id);
+        Ok((prompt.expect("one is under way"), told.device))
+    }
+
+    fn open(&self, admin: &SessionSecret, made: MadePasskey) -> Result<NewSession, ApiError> {
+        let core = self.core();
+        let by = core.admitted(admin)?;
+        core.wait(core.access.open_enrollment(&by, made))
+    }
+
+    /// Someone with a passkey, the number `number`, and a browser of their own.
+    fn newcomer(&self, number: u8) -> Newcomer {
+        let admin = self.made.login();
+        let (prompt, id) = self.begin_on(&admin, ella_by_name()).expect("begun");
+        let (soft, device) = (first::soft_for(&prompt, number), SoftDevice::new());
+        let opened = self.open(&admin, first::made(&prompt, &soft, &device));
+        let opened = opened.expect("opened");
+        assert_eq!(
+            opened.told.state.enrollment,
+            Some(EnrollmentStep::Passphrase)
+        );
+        let device = SoftDevice { id, ..device };
+        Newcomer {
+            session: opened.secret.clone(),
+            soft,
+            member: opened.told.state.member,
+            page: Page::of(device.clone(), opened),
+            device,
+        }
+    }
+
+    fn passphrase(&self, of: &Newcomer, passphrase: &str) -> Result<SessionState, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&of.session)?;
+        let chosen = NewPassphrase {
+            passphrase: passphrase.to_owned(),
+        };
+        core.wait(core.access.set_passphrase(&by, chosen))
+    }
+
+    fn secret(&self, of: &Newcomer) -> Result<ShownSecret, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&of.session)?;
+        core.wait(core.access.begin_recovery_secret(&by))
+    }
+
+    fn keep(
+        &self,
+        of: &Newcomer,
+        typed: &vilicus_proto::client::RetypedGroups,
+    ) -> Result<SessionState, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&of.session)?;
+        core.wait(core.access.keep_recovery_secret(&by, typed))
+    }
+
+    fn test(&self, of: &Newcomer) -> Result<DestinationNext, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&of.session)?;
+        let given = PushDestination {
+            topic: "of-ella".to_owned(),
+            ..push_destination()
+        };
+        core.wait(core.access.test_member_destination(&by, &given))
+    }
+
+    fn finish(&self, of: &Newcomer, typed: &str) -> Result<SessionState, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&of.session)?;
+        let typed = vilicus_proto::client::TypedReference {
+            reference: typed.to_owned(),
+        };
+        core.wait(core.access.finish_enrollment(&by, &typed))
+    }
+
+    /// Someone who has everything but the reference of the test.
+    fn nearly(&self, number: u8) -> Newcomer {
+        let newcomer = self.newcomer(number);
+        self.passphrase(&newcomer, PASSPHRASE).expect("taken");
+        let shown = self.secret(&newcomer).expect("shown");
+        self.keep(&newcomer, &copied(&shown)).expect("kept");
+        self.test(&newcomer).expect("sent");
+        newcomer
+    }
+
+    fn login(&self, of: &Newcomer) -> Result<SessionState, ApiError> {
+        let core = self.core();
+        let login = login_for(&core.begin_login(), &of.soft, core.proof_of(&of.device));
+        let opened = core.wait(core.access.login(&login))?;
+        Ok(opened.told.state)
+    }
+
+    fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<T> + Send + 'static,
+    ) -> T {
+        let core_db = self.core().core_db.get().expect("open");
+        self.core().wait(core_db.passkeys(read)).expect("read")
+    }
+
+    fn members(&self) -> Vec<MemberRow> {
+        self.read(|tables| tables.members())
+    }
+
+    fn counter(&self) -> WrapperCounterRow {
+        self.read(|tables| tables.wrapper_counter())
+    }
+
+    /// `wrappers.db` is empty, or was not made yet.
+    fn has_no_keys(&self) -> bool {
+        let data = &self.core().data;
+        !data.join("wrappers.db").exists()
+            || Wrappers::open(data)
+                .expect("opened")
+                .is_fresh()
+                .expect("read")
+    }
+
+    /// Nothing of `newcomer` is anywhere, and nobody is a member.
+    fn has_nothing_of(&self, newcomer: &Newcomer) {
+        let member = newcomer.member;
+        assert!(self.members().is_empty());
+        let left = self.read(move |tables| {
+            Ok((
+                tables.enrollment_intent()?.is_none(),
+                tables.household_key_version(member)?,
+                tables.passkeys()?.iter().any(|row| row.member == member),
+                tables.devices()?.iter().any(|row| row.member == member),
+                tables.push_destinations()?.len(),
+            ))
+        });
+        assert_eq!(left, (true, None, false, false, 1));
+        assert_eq!(self.counter().intended, None);
+        assert!(self.has_no_keys());
+        assert_eq!(self.rooms.are_open(member), [false, false]);
+        assert!(self.login(newcomer).is_err());
+    }
+
+    /// `newcomer` is a member with all that they need, and once.
+    fn has_all_of(&self, newcomer: &Newcomer) {
+        let member = newcomer.member;
+        let members = self.members();
+        assert_eq!(members.len(), 1);
+        assert_eq!(
+            (members[0].id, &*members[0].name, members[0].language),
+            (member, "Ella", Language::French)
+        );
+        let stored = self.read(move |tables| {
+            Ok((
+                tables.enrollment_intent()?.is_none(),
+                tables.household_key_version(member)?,
+                tables
+                    .passkeys()?
+                    .iter()
+                    .filter(|row| row.member == member)
+                    .count(),
+                tables
+                    .devices()?
+                    .iter()
+                    .filter(|row| row.member == member)
+                    .count(),
+                tables.push_destinations()?.len(),
+            ))
+        });
+        assert_eq!(stored, (true, Some(1), 1, 1, 2));
+        let counter = self.counter();
+        assert_eq!((counter.confirmed, counter.intended), (Some(1), None));
+        let wrappers = Wrappers::open(&self.core().data).expect("opened");
+        assert!(!wrappers.is_fresh().expect("read"));
+        for (told, times) in self.told_of(member) {
+            assert_eq!(times, 1, "{told:?}");
+        }
+    }
+
+    /// Each alert that says that `member` is there, and how often it was raised.
+    fn told_of(&self, member: Id) -> [(Alert, usize); 2] {
+        let core_db = self.core().core_db.get().expect("open");
+        let queued = self.core().wait(core_db.alerts()).expect("read");
+        let to_adults = AdultsAlert::MemberEnrolled {
+            member,
+            passkeys: 1,
+            devices: 1,
+        };
+        let to_admin = InstanceAdminAlert::MemberEnrolled { member };
+        [to_adults.into(), to_admin.into()].map(|alert: Alert| {
+            let times = queued.iter().filter(|one| one.alert == alert).count();
+            (alert, times)
+        })
+    }
+
+    fn actions_of(&self, member: Id) -> Vec<String> {
+        let entries = self.core().writer.entries();
+        let of = entries.iter().filter(|entry| entry.member == Some(member));
+        of.map(|entry| entry.action.as_str().to_owned()).collect()
+    }
+}
+
+fn name_and_language(state: &SessionState) -> (&str, Language, Option<u16>) {
+    match &state.account {
+        Account::Member(own) => (&own.name, own.language, own.unlocked_minutes),
+        Account::Administrator => panic!("the administrator"),
+    }
+}
+
+/// AC1 to AC6: from the name to somebody who is signed in and unlocked, with the entries and the alerts of it.
+#[test]
+fn the_first_member_is_enrolled_whole() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-whole");
+    let ella = wizard.newcomer(2);
+    let state = wizard.core().session(&ella.session).expect("lasts");
+    assert_eq!(name_and_language(&state), ("Ella", Language::French, None));
+    let state = wizard.passphrase(&ella, PASSPHRASE).expect("taken");
+    assert_eq!(state.enrollment, Some(EnrollmentStep::RecoverySecret));
+    let shown = wizard.secret(&ella).expect("shown");
+    let state = wizard.keep(&ella, &copied(&shown)).expect("kept");
+    let Some(EnrollmentStep::Destination(step)) = state.enrollment else {
+        panic!("the destination is due");
+    };
+    let of_admin = push_destination();
+    let server = step.server.expect("that of the administrator");
+    assert_eq!((server.host, server.port), (of_admin.host, of_admin.port));
+    wizard.test(&ella).expect("sent");
+    // Nothing is stored before the reference.
+    assert!(wizard.members().is_empty() && wizard.has_no_keys());
+    let state = wizard.finish(&ella, &wizard.made.reference());
+    let state = state.expect("enrolled");
+
+    assert!(state.enrollment.is_none() && state.setup.is_none());
+    let minutes = u16::try_from(UNLOCK_WINDOW_DEFAULT.as_secs() / 60).expect("small");
+    let expected = ("Ella", Language::French, Some(minutes));
+    assert_eq!(name_and_language(&state), expected);
+    wizard.has_all_of(&ella);
+    assert_eq!(wizard.rooms.are_open(ella.member), [true, true]);
+    let mut actions = wizard.actions_of(ella.member);
+    actions.sort();
+    assert_eq!(
+        actions,
+        ["member.add_device", "member.enroll", "member.unlock"]
+    );
+    // The session is that of a member from now on, and lasts as one.
+    wizard.core().clocks.pass(ENROLLMENT_LIFETIME);
+    let state = wizard.login(&ella).expect("signed in");
+    assert_eq!(state.member, ella.member);
+}
+
+/// AC1: a passphrase that is easy to guess is refused with its reason, as often as it takes, and nothing else is due.
+#[test]
+fn a_passphrase_is_taken_once_it_is_good() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-passphrase");
+    let ella = wizard.newcomer(2);
+    for (refused, why) in [
+        ("short", ApiError::PassphraseTooShort),
+        ("motdepasse motdepasse", ApiError::PassphraseGuessable),
+        ("password password", ApiError::PassphraseGuessable),
+        (&"quartz umbrella ".repeat(200), ApiError::PassphraseTooLong),
+        (
+            "quartz umbrella\u{0} ninety lantern",
+            ApiError::PassphraseCharacter,
+        ),
+    ] {
+        let answer = wizard.passphrase(&ella, refused).map(drop);
+        assert_eq!(answer, Err(why));
+    }
+    assert_eq!(wizard.secret(&ella).map(drop), Err(ApiError::NotFound));
+    assert_eq!(wizard.test(&ella).map(drop), Err(ApiError::NotFound));
+    assert_eq!(wizard.finish(&ella, "x").map(drop), Err(ApiError::NotFound));
+    wizard.passphrase(&ella, PASSPHRASE).expect("taken");
+    // It is not changed by whoever comes back.
+    let again = wizard.passphrase(&ella, PASSPHRASE).map(drop);
+    assert_eq!(again, Err(ApiError::NotFound));
+}
+
+/// AC1: an enrollment has one passkey. AC3: the session of the administrator ended with it.
+#[test]
+fn an_enrollment_has_one_passkey() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-one-passkey");
+    let admin = wizard.made.login();
+    let prompt = wizard.begin(&admin, ella_by_name()).expect("begun");
+    let (soft, device) = (first::soft_for(&prompt, 2), SoftDevice::new());
+    let opened = wizard.open(&admin, first::made(&prompt, &soft, &device));
+    let opened = opened.expect("opened").secret;
+    assert_eq!(
+        wizard.core().session(&admin).map(drop),
+        Err(ApiError::SessionEnded)
+    );
+    let second = first::made(&prompt, &first::soft_for(&prompt, 3), &device);
+    let refused = wizard.open(&opened, second).map(drop);
+    assert_eq!(refused, Err(ApiError::RegistrationExpired));
+    // Nor does it begin another enrollment: that is the administrator's.
+    let begun = wizard.begin(&opened, ella_by_name()).map(drop);
+    assert_eq!(begun, Err(ApiError::NotFound));
+}
+
+/// AC2: a secret that was misread is asked for again, and is told to nobody. Another is made when it is asked for.
+#[test]
+fn a_recovery_secret_that_was_misread_is_not_kept() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-misread");
+    let ella = wizard.newcomer(2);
+    wizard.passphrase(&ella, PASSPHRASE).expect("taken");
+    let shown = wizard.secret(&ella).expect("shown");
+    let refused = wizard.keep(&ella, &misread(&shown)).map(drop);
+    assert_eq!(refused, Err(ApiError::SecretNotCopied));
+    assert_eq!(wizard.test(&ella).map(drop), Err(ApiError::NotFound));
+    let other = wizard.secret(&ella).expect("shown");
+    assert!(other.secret != shown.secret);
+    let refused = wizard.keep(&ella, &copied(&shown)).map(drop);
+    assert_eq!(refused, Err(ApiError::SecretNotCopied));
+    wizard.keep(&ella, &copied(&other)).expect("kept");
+    assert_eq!(wizard.secret(&ella).map(drop), Err(ApiError::NotFound));
+}
+
+/// AC3: an enrollment that is left leaves nothing: whoever goes away, and when.
+#[test]
+fn an_enrollment_that_was_left_leaves_nothing() {
+    let _alone = alone();
+    let mut wizard = Wizard::new("enroll-left");
+    // The page is closed, and its time is over.
+    let ella = wizard.nearly(2);
+    let reference = wizard.made.reference();
+    wizard.core().clocks.pass(SESSION_IDLE);
+    let refused = wizard.finish(&ella, &reference).map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    wizard.has_nothing_of(&ella);
+    // The member leaves it.
+    let ella = wizard.nearly(3);
+    wizard.core().logout(&ella.session);
+    wizard.has_nothing_of(&ella);
+    // The Core stops.
+    let ella = wizard.nearly(4);
+    wizard.crash();
+    wizard.has_nothing_of(&ella);
+    // The administrator begins another.
+    let ella = wizard.nearly(5);
+    let admin = wizard.made.login();
+    let _begun = wizard.begin(&admin, ella_by_name()).expect("begun");
+    let refused = wizard.finish(&ella, &wizard.made.reference()).map(drop);
+    assert_eq!(refused, Err(ApiError::NotFound));
+    wizard.has_nothing_of(&ella);
+    // And after all of it one is enrolled.
+    let ella = wizard.nearly(6);
+    wizard
+        .finish(&ella, &wizard.made.reference())
+        .expect("enrolled");
+    wizard.has_all_of(&ella);
+}
+
+/// AC3: the enrollment has an end of its own, whatever its member does meanwhile.
+#[test]
+fn an_enrollment_ends_with_its_time() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-time");
+    let mut ella = wizard.nearly(2);
+    let step = SESSION_IDLE / 2;
+    // What the page reads by itself is no use of the session.
+    let used = ROUTES.iter().find(|route| route.name == "setPassphrase");
+    let (proof, step_up) = (sample::session_proof(), sample::step_up());
+    for _ in 0..ENROLLMENT_LIFETIME.as_secs() / step.as_secs() {
+        let asked = ella.page.asks(used.expect("there"), &proof, &step_up);
+        assert_eq!(wizard.core().admit(&asked).map(drop), Ok(()));
+        wizard.core().clocks.pass(step);
+    }
+    let refused = wizard.finish(&ella, &wizard.made.reference()).map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    wizard.has_nothing_of(&ella);
+}
+
+/// AC3: another reference completes nothing, and the right one does afterwards.
+#[test]
+fn another_reference_completes_nothing() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-reference");
+    let ella = wizard.nearly(2);
+    let reference = wizard.made.reference();
+    assert!(wizard.finish(&ella, "0000").is_err());
+    assert!(wizard.members().is_empty() && wizard.has_no_keys());
+    wizard.finish(&ella, &reference).expect("enrolled");
+    wizard.has_all_of(&ella);
+}
+
+/// The first two rows: `core.db` has the intent, with or without the empty file, and no key is written. The next start
+/// forgets the account, and the administrator enrolls the member again.
+#[test]
+fn a_crash_before_the_keys_leaves_no_account() {
+    let _alone = alone();
+    for is_file_there in [true, false] {
+        let mut wizard = Wizard::new(&format!("enroll-crash-intent-{is_file_there}"));
+        let ella = wizard.nearly(2);
+        let _keys = wizard.intends(&ella);
+        if !is_file_there {
+            let path = wizard.core().data.join("wrappers.db");
+            std::fs::remove_file(path).expect("it was there");
+        }
+        wizard.crash();
+        assert!(wizard.login(&ella).is_err());
+        wizard.has_nothing_of(&ella);
+        let ella = wizard.nearly(3);
+        wizard
+            .finish(&ella, &wizard.made.reference())
+            .expect("enrolled");
+        wizard.has_all_of(&ella);
+    }
+}
+
+type Keys = (
+    Option<u64>,
+    Arc<vilicus_crypto::MemberDek>,
+    Vec<vilicus_storage::WrapperChange>,
+);
+
+impl Wizard {
+    /// Has the reference typed, and the Core go as far as the intent.
+    fn intends(&self, of: &Newcomer) -> Keys {
+        let core = self.core();
+        let by = core.admitted(&of.session).expect("lasts");
+        let recipient = AlertRecipient::Member(of.member);
+        let destinations = core.access.destinations();
+        let row = destinations.confirm_unstored(recipient, false, &self.made.reference());
+        let row = row.expect("confirmed");
+        core.access.state().enrolling.confirmed_for_tests(row);
+        let (intent, dek, changes) = core.access.whole(&by, noon()).expect("whole");
+        drop(fresh_wrappers(&core.data).expect("made"));
+        let copy = core.wait(core.access.intend(intent)).expect("stored");
+        assert_eq!(self.counter().intended, Some(1));
+        (copy, dek, changes)
+    }
+
+    /// The same, as far as the keys.
+    fn has_keys(&self, of: &Newcomer) {
+        let (copy, dek, changes) = self.intends(of);
+        let mut wrappers = fresh_wrappers(&self.core().data).expect("opened");
+        let founded = found_household(&mut wrappers, copy, &dek, changes, noon());
+        drop(founded.expect("founded"));
+        wrappers.close().expect("closed");
+    }
+}
+
+/// The third row: the keys are written, and the recovery secret is on paper. The next start makes the account, and the
+/// member signs in with the passkey they made.
+#[test]
+fn a_crash_after_the_keys_leaves_the_whole_account() {
+    let _alone = alone();
+    let mut wizard = Wizard::new("enroll-crash-keys");
+    let ella = wizard.nearly(2);
+    wizard.has_keys(&ella);
+    assert!(wizard.members().is_empty());
+    wizard.crash();
+    let state = wizard.login(&ella).expect("signed in");
+    assert_eq!(state.member, ella.member);
+    // Locked: nobody typed the passphrase since.
+    assert_eq!(name_and_language(&state), ("Ella", Language::French, None));
+    wizard.has_all_of(&ella);
+    let actions = wizard.actions_of(ella.member);
+    for action in ["member.enroll", "member.add_device"] {
+        let times = actions.iter().filter(|one| *one == action).count();
+        assert_eq!(times, 1, "{action}");
+    }
+    // It is settled once.
+    wizard.crash();
+    wizard.login(&ella).expect("signed in");
+    wizard.has_all_of(&ella);
+}
+
+/// The last rows: the account is stored, and the partitions were not open yet.
+#[test]
+fn a_crash_after_the_account_leaves_a_member_who_signs_in() {
+    let _alone = alone();
+    let mut wizard = Wizard::new("enroll-crash-account");
+    let ella = wizard.nearly(2);
+    // A service that knows no partition stores the member and opens nothing.
+    wizard
+        .finish(&ella, &wizard.made.reference())
+        .expect("enrolled");
+    wizard.crash();
+    let state = wizard.login(&ella).expect("signed in");
+    assert_eq!(name_and_language(&state), ("Ella", Language::French, None));
+    wizard.has_all_of(&ella);
+}
+
+/// What cannot be read now is not settled now: nobody is enrolled meanwhile, and the administrator signs in.
+#[test]
+fn keys_that_cannot_be_read_settle_nothing() {
+    let _alone = alone();
+    let mut wizard = Wizard::new("enroll-unreadable");
+    let ella = wizard.nearly(2);
+    wizard.has_keys(&ella);
+    let path = wizard.core().data.join("wrappers.db");
+    let whole = std::fs::read(&path).expect("read");
+    std::fs::write(&path, vec![0x5a; whole.len()]).expect("written");
+    wizard.crash();
+    let admin = wizard.made.login();
+    let refused = wizard.begin(&admin, ella_by_name()).map(drop);
+    assert_eq!(refused, Err(ApiError::StorageUnavailable));
+    assert!(wizard.members().is_empty());
+    assert!(wizard.read(|tables| Ok(tables.enrollment_intent()?.is_some())));
+
+    std::fs::write(&path, whole).expect("written");
+    // It is looked at again as somebody is to be enrolled, and they are there.
+    let refused = wizard.begin(&admin, ella_by_name()).map(drop);
+    assert_eq!(refused, Err(ApiError::NotFound));
+    wizard.login(&ella).expect("signed in");
+    wizard.has_all_of(&ella);
+}
+
+/// AC5: the administrator and the member have an account each in the same browser, and neither passkey opens the
+/// session of the other, whichever key signs beside it.
+#[test]
+fn one_account_never_opens_the_session_of_the_other() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-two-accounts");
+    let ella = wizard.nearly(2);
+    wizard
+        .finish(&ella, &wizard.made.reference())
+        .expect("enrolled");
+    let core = wizard.core();
+    let (admin, own) = (&wizard.made, &ella);
+    for (soft, device) in [(&admin.soft, &own.device), (&own.soft, &admin.device)] {
+        let login = login_for(&core.begin_login(), soft, core.proof_of(device));
+        let refused = core.wait(core.access.login(&login)).map(drop);
+        assert_eq!(refused, Err(ApiError::DeviceOtherMember));
+    }
+    let state = wizard.login(&ella).expect("signed in");
+    assert_eq!(name_and_language(&state).0, "Ella");
+    let session = core.session(&admin.login()).expect("signed in");
+    assert!(session.account == Account::Administrator);
+    assert_ne!(session.member, ella.member);
+}
+
+/// Only the administrator enrolls the first member, once the setup is finished, and once.
+#[test]
+fn the_first_member_is_enrolled_by_the_administrator_and_once() {
+    let _alone = alone();
+    let early = Made::new("enroll-early");
+    let core = early.core();
+    let by = core.admitted(&early.login()).expect("lasts");
+    let refused = core.wait(core.access.begin_enrollment(&by, ella_by_name()));
+    assert_eq!(refused.map(drop), Err(ApiError::NotFound));
+
+    let wizard = Wizard::new("enroll-once");
+    let ella = wizard.nearly(2);
+    wizard
+        .finish(&ella, &wizard.made.reference())
+        .expect("enrolled");
+    for secret in [&wizard.made.login(), &ella.session] {
+        let refused = wizard.begin(secret, ella_by_name()).map(drop);
+        assert_eq!(refused, Err(ApiError::NotFound));
+    }
+}
+
+#[test]
+fn a_name_shows_something_and_all_of_it() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-names");
+    let admin = wizard.made.login();
+    let begin = |name: &str| {
+        let new = NewMember {
+            name: name.to_owned(),
+            language: Language::English,
+        };
+        wizard.begin(&admin, new).map(drop)
+    };
+    let longest = "\u{e9}".repeat(NAME_MAX_CHARS);
+    for refused in [
+        "",
+        "  ",
+        "El\u{202e}la",
+        "El\u{200b}la",
+        "Ella\n",
+        &format!("{longest}e"),
+    ] {
+        // A line break at its end is no part of a name.
+        let expected = match refused {
+            "Ella\n" => Ok(()),
+            _ => Err(ApiError::MemberNameRefused),
+        };
+        assert_eq!(begin(refused), expected, "{refused:?}");
+    }
+    for taken in [
+        "Ella",
+        "No\u{eb}l",
+        "Marie-Ange",
+        "\u{41c}\u{438}\u{440}",
+        &longest,
+    ] {
+        assert_eq!(begin(taken), Ok(()), "{taken:?}");
+    }
+}
+
+/// A session in which somebody is enrolled does that and ends, and does nothing of the administrator's or of a member's.
+/// No other session has a step of it.
+#[test]
+fn the_session_of_an_enrollment_does_nothing_else() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-session");
+    let core = wizard.core();
+    let mut ella = wizard.newcomer(2);
+    let mut admin = Page::of(
+        wizard.made.device.clone(),
+        core.wait({
+            let device = core.proof_of(&wizard.made.device);
+            let login = login_for(&core.begin_login(), &wizard.made.soft, device);
+            async move { core.access.login(&login).await }
+        })
+        .expect("signed in"),
+    );
+    let (proof, step_up) = (sample::session_proof(), sample::step_up());
+    let mut told = [Vec::new(), Vec::new()];
+    for route in ROUTES.iter().filter(|route| route.needs_session) {
+        // It is the last thing that a session asks.
+        if route.name == "logout" {
+            continue;
+        }
+        for (page, names) in [&mut ella.page, &mut admin].into_iter().zip(&mut told) {
+            match core.admit(&page.asks(route, &proof, &step_up)) {
+                Ok(_) => names.push(route.name),
+                Err(refused) => assert_eq!(refused, ApiError::NotFound, "{}", route.name),
+            }
+        }
+    }
+    let [of_ella, of_admin] = told;
+    let shared: Vec<_> = of_ella
+        .iter()
+        .filter(|name| of_admin.contains(name))
+        .collect();
+    assert_eq!(shared, [&"session", &"sessionId"]);
+    let own: Vec<_> = of_ella
+        .iter()
+        .filter(|name| !of_admin.contains(name))
+        .collect();
+    assert_eq!(
+        own,
+        [
+            &"setPassphrase",
+            &"beginRecoverySecret",
+            &"confirmRecoverySecret",
+            &"testMemberDestination",
+            &"finishEnrollment"
+        ]
+    );
+}
+
+/// The partition of a member stays open when their session ends, and until its time is over (D113).
+#[test]
+fn a_session_that_ends_leaves_the_partitions_to_their_time() {
+    let _alone = alone();
+    let wizard = Wizard::new("enroll-window");
+    let ella = wizard.nearly(2);
+    wizard
+        .finish(&ella, &wizard.made.reference())
+        .expect("enrolled");
+    let core = wizard.core();
+    core.logout(&ella.session);
+    assert_eq!(wizard.rooms.are_open(ella.member), [true, true]);
+    core.clocks.pass(UNLOCK_WINDOW_DEFAULT);
+    assert!(core.access.household().is_due());
+    core.access.turn(core.runtime.handle());
+    let deadline = std::time::Instant::now() + LONG;
+    while wizard.rooms.are_open(ella.member) != [false, false] {
+        assert!(std::time::Instant::now() < deadline, "they stay open");
+        core.wait(async { tokio::time::sleep(MOMENT).await });
+    }
+    let writers = wizard.rooms.execution.writers(Partition::Household);
+    assert!(writers.is_none());
+}

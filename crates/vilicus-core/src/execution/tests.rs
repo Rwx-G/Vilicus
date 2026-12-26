@@ -284,7 +284,8 @@ fn declare(
     }
 }
 
-fn handlers() -> Handlers {
+/// The code of two modules.
+pub(crate) fn handlers() -> Handlers {
     let tasks = ModuleDeclaration {
         consumers: CONSUMERS,
         ..declare("tasks", TASKS, &["2"], &[ADD, CRASH, BLOCK])

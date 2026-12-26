@@ -209,6 +209,16 @@ pub enum AdultsAlert {
         /// The range its addresses must fall in.
         range: PrivateRange,
     },
+    /// Somebody is a member of the household now (FR-56). Whose device it was is seen by the numbers: a passkey or a
+    /// browser more than they know of is that of somebody else.
+    MemberEnrolled {
+        /// The member.
+        member: Id,
+        /// How many passkeys they have.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+    },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
         /// Its name.
@@ -268,6 +278,14 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "the instance admin let the Core reach {host}, port {port}, at the addresses of {range} on \
                  the household's own network"
+            ),
+            Self::MemberEnrolled {
+                member,
+                passkeys,
+                devices,
+            } => write!(
+                formatter,
+                "member {member} was enrolled, with {passkeys} passkey(s) and {devices} paired device(s)"
             ),
             Self::PrivateDestinationRemoved { host, port } => write!(
                 formatter,
@@ -486,6 +504,12 @@ pub enum InstanceAdminAlert {
     CertificateExpiring {
         /// When it ends.
         not_after: UtcMillis,
+    },
+    /// Somebody is a member of the household now. The members are told of it as well, with more
+    /// ([`AdultsAlert::MemberEnrolled`]).
+    MemberEnrolled {
+        /// The member.
+        member: Id,
     },
     /// More was to be told to somebody than the cap on their notifications allows: the next one tells of what
     /// waits (I11). Each alert is in the queue all the same. Raised once in a while for each recipient.
@@ -791,6 +815,9 @@ impl fmt::Display for InstanceAdminAlert {
                 "the Gateway has no socket of the Core, and nobody is served over the network; see the logs of \
                  the Core and of vilicus-gateway-directory.service, then restart vilicus.target",
             ),
+            Self::MemberEnrolled { member } => {
+                write!(formatter, "member {member} was enrolled")
+            }
             Self::CertificateExpiring { not_after } => write!(
                 formatter,
                 "the certificate of the instance ends at {not_after}, and browsers refuse the instance after it: \

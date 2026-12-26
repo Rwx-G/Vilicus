@@ -19,7 +19,7 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
+    Account, ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
     NamedDestinations, NewPasskey, PasskeyAlgorithm, SessionId, SessionState, SetupEnd, SetupMark,
     SetupState, StepUpResult,
 };
@@ -351,14 +351,38 @@ pub(crate) fn in_session(
 pub(crate) fn state() -> SessionState {
     SessionState {
         member: member(),
+        account: Account::Administrator,
         proof_minutes: 15,
         setup: None,
+        enrollment: None,
     }
 }
 
 /// Who that is.
 pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
+}
+
+fn new_passkey() -> NewPasskey {
+    NewPasskey {
+        registration: ByteString(vec![1; 16]),
+        challenge: ByteString(vec![2; 32]),
+        rp_id: "home.example.org".to_owned(),
+        user_handle: ByteString(vec![3; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256],
+        device: member(),
+        timeout_seconds: 300,
+    }
+}
+
+fn new_session() -> NewSession {
+    NewSession {
+        secret: secret(),
+        told: LoggedIn {
+            session: ByteString(vec![4; SESSION_ID_LEN]),
+            state: state(),
+        },
+    }
 }
 
 fn login_challenge() -> LoginChallenge {
@@ -399,15 +423,7 @@ impl FakeCore {
                     mark: ByteString(vec![7; 32]),
                 }),
                 GatewayRequest::BeginAdministrator(_) => {
-                    GatewayReply::AdministratorBegun(NewPasskey {
-                        registration: ByteString(vec![1; 16]),
-                        challenge: ByteString(vec![2; 32]),
-                        rp_id: "home.example.org".to_owned(),
-                        user_handle: ByteString(vec![3; 32]),
-                        algorithms: vec![PasskeyAlgorithm::Es256],
-                        device: self::state().member,
-                        timeout_seconds: 300,
-                    })
+                    GatewayReply::AdministratorBegun(new_passkey())
                 }
                 GatewayRequest::MakeAdministrator { .. } => {
                     GatewayReply::AdministratorMade(SetupEnd::Ended)
@@ -417,26 +433,30 @@ impl FakeCore {
                     state: SetupState::NameNeeded,
                 }),
                 GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
-                GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
-                    secret: secret(),
-                    told: LoggedIn {
-                        session: ByteString(vec![4; SESSION_ID_LEN]),
-                        state: self::state(),
-                    },
-                }),
+                GatewayRequest::Login(_) => GatewayReply::LoggedIn(new_session()),
                 GatewayRequest::DeviceNonce(_) => GatewayReply::DeviceNonce(DeviceNonce {
                     token: ByteString(vec![1; 24]),
                     nonce: ByteString(vec![2; 32]),
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
                     SessionRequest::State => GatewayReply::Session(self::state()),
-                    SessionRequest::BeginBackupSecret => {
+                    SessionRequest::BeginEnrollment(_) => {
+                        GatewayReply::EnrollmentBegun(new_passkey())
+                    }
+                    SessionRequest::OpenEnrollment(_) => GatewayReply::LoggedIn(new_session()),
+                    SessionRequest::SetPassphrase(_)
+                    | SessionRequest::ConfirmRecoverySecret(_)
+                    | SessionRequest::FinishEnrollment(_) => {
+                        GatewayReply::Enrolling(self::state())
+                    }
+                    SessionRequest::BeginBackupSecret | SessionRequest::BeginRecoverySecret => {
                         GatewayReply::SecretShown(vilicus_proto::client::ShownSecret {
                             secret: "K0000".to_owned(),
                             groups: vec![1],
                         })
                     }
-                    SessionRequest::TestDestination(_) => {
+                    SessionRequest::TestDestination(_)
+                    | SessionRequest::TestMemberDestination(_) => {
                         GatewayReply::DestinationTaken(DestinationNext::Typed)
                     }
                     SessionRequest::ConfirmDestination(_) => {

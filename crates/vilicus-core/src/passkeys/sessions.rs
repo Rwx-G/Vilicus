@@ -15,7 +15,8 @@
 //!
 //! A session says who asks, and opens no partition: what a member unlocked has an end of its own, and neither ends
 //! the other. It ends when its member logs out, [`SESSION_IDLE`] after its last use, [`SESSION_LIFETIME`] after its
-//! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). Its times are of the monotonic clock
+//! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). One in which somebody is being enrolled
+//! lasts [`ENROLLMENT_LIFETIME`] at most, until they are a member ([`Sessions::is_of_a_member`]). Its times are of the monotonic clock
 //! (AD-30), which stands still while the host sleeps.
 
 use std::time::Duration;
@@ -25,12 +26,16 @@ use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_types::{Id, SESSION_IDLE, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN};
 
-use super::ceremony::{SignIn, Stored};
+use super::ceremony::{Passkey, SignIn, Stored};
 use super::device::{Bound, Device};
 
 /// The most sessions of one member. The one used longest ago ends for another. `[ASSUMPTION]`: a member has fewer
 /// browsers.
 pub(super) const SESSIONS_OF_ONE_MEMBER: usize = 16;
+
+/// The longest an enrollment lasts (Story 9.1). `[ASSUMPTION]`: it is done in a few minutes, by somebody who has paper
+/// and a phone at hand, and finds an application for it at worst.
+pub(super) const ENROLLMENT_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 /// The domain of the handle, which the digest starts with (D124).
 const HANDLE_DOMAIN: &[u8] = b"vilicus/v1/session-handle";
@@ -68,12 +73,22 @@ pub(crate) struct Session {
     last_used: Duration,
     /// When its member has to use a passkey in it again.
     proof_ends: Duration,
+    /// Whether its member is being enrolled, and is none yet.
+    pub(super) is_enrolling: bool,
 }
 
 impl Session {
     fn is_over(&self, now: Duration) -> bool {
         now.saturating_sub(self.last_used) >= SESSION_IDLE
-            || now.saturating_sub(self.opened) >= SESSION_LIFETIME
+            || now.saturating_sub(self.opened) >= self.lifetime()
+    }
+
+    const fn lifetime(&self) -> Duration {
+        if self.is_enrolling {
+            ENROLLMENT_LIFETIME
+        } else {
+            SESSION_LIFETIME
+        }
     }
 
     /// The ids that a signature may be for: this one, and the one before.
@@ -86,7 +101,7 @@ impl Session {
     /// When it ends if it is not used, or its member has to show again that it is them.
     pub(super) fn ends(&self) -> Duration {
         (self.last_used + SESSION_IDLE)
-            .min(self.opened + SESSION_LIFETIME)
+            .min(self.opened + self.lifetime())
             .min(self.proof_ends)
     }
 
@@ -153,6 +168,33 @@ impl Sessions {
         _shown: Stored<SignIn>,
         now: Duration,
     ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
+        self.push(bound, false, now)
+    }
+
+    /// Opens the session in which the member of the device of `bound` is enrolled, whose passkey `_registered` is. It
+    /// is to do nothing else before [`is_of_a_member`](Self::is_of_a_member).
+    pub(super) fn open_enrolling(
+        &mut self,
+        bound: &Bound,
+        _registered: &Passkey,
+        now: Duration,
+    ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
+        self.push(bound, true, now)
+    }
+
+    /// The one who was enrolled in the session of `handle` is a member: it is a session as any other from now on.
+    pub(super) fn is_of_a_member(&mut self, handle: SessionHandle, now: Duration) {
+        if let Some(session) = self.find(handle, now) {
+            session.is_enrolling = false;
+        }
+    }
+
+    fn push(
+        &mut self,
+        bound: &Bound,
+        is_enrolling: bool,
+        now: Duration,
+    ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
         let device = *bound.device();
         let member = device.member;
         let mut secret = [0; SESSION_SECRET_LEN];
@@ -178,6 +220,7 @@ impl Sessions {
             opened: now,
             last_used: now,
             proof_ends: now + SESSION_PROOF,
+            is_enrolling,
         });
         Ok((secret, id))
     }

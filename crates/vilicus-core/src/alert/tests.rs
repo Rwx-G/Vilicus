@@ -84,6 +84,12 @@ fn samples() -> Vec<Alert> {
             range: PrivateRange::parse("fd00:1::/64").expect("a range"),
         }
         .into(),
+        AdultsAlert::MemberEnrolled {
+            member: ella(),
+            passkeys: 1,
+            devices: 1,
+        }
+        .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
@@ -149,6 +155,7 @@ fn samples() -> Vec<Alert> {
         end_lost(9, 4),
         InstanceAdminAlert::AuditEndUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
+        InstanceAdminAlert::MemberEnrolled { member: ella() }.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NotificationsHeld { member: None }.into(),
         InstanceAdminAlert::NotificationsHeld {
@@ -299,7 +306,12 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
             alert,
             Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { .. })
         );
+        let of_a_member = matches!(
+            alert,
+            Alert::InstanceAdmin(InstanceAdminAlert::MemberEnrolled { .. })
+        );
         let is_security = told_to_adults
+            || of_a_member
             || counts_losses
             || of_a_socket
             || of_the_audit_log

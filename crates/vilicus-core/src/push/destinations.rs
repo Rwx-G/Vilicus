@@ -45,6 +45,8 @@ impl From<NewDestination> for PushDestinationRow {
     }
 }
 
+type Confirmed = Result<PushDestinationRow, NotConfirmed>;
+
 type Ended<'a> = Pin<Box<dyn Future<Output = Result<(), NotConfirmed>> + Send + 'a>>;
 
 /// A [`Stage`], whatever its pushes go by.
@@ -57,6 +59,13 @@ trait Tested: Send + Sync {
         is_second: bool,
         typed: &'a str,
     ) -> Ended<'a>;
+
+    fn confirm_unstored(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> Confirmed;
 }
 
 impl<T: Transport> Tested for Stage<T> {
@@ -71,6 +80,15 @@ impl<T: Transport> Tested for Stage<T> {
         typed: &'a str,
     ) -> Ended<'a> {
         Box::pin(self.confirm(recipient, is_second, typed))
+    }
+
+    fn confirm_unstored(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> Confirmed {
+        self.confirm_unstored(recipient, is_second, typed)
     }
 }
 
@@ -112,5 +130,22 @@ impl Destinations {
     ) -> Result<(), NotConfirmed> {
         let stage = self.0.get().ok_or(NotConfirmed::NoTest)?;
         stage.confirm(recipient, is_second, typed).await
+    }
+
+    /// The destination whose test had the reference that `recipient` typed, and ends that test. Nothing is stored of
+    /// it: `recipient` is about to be, and the caller stores both in one transaction, or neither. It looks there
+    /// whether the server is private still ([`check`](super::check)), and sets when it was confirmed.
+    ///
+    /// # Errors
+    ///
+    /// [`NotConfirmed::NoTest`] also after a restart of the Core: the test is begun anew.
+    pub(crate) fn confirm_unstored(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> Confirmed {
+        let stage = self.0.get().ok_or(NotConfirmed::NoTest)?;
+        stage.confirm_unstored(recipient, is_second, typed)
     }
 }

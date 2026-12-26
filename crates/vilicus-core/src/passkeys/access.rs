@@ -25,7 +25,7 @@
 //! # A registration
 //!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
-//! to them.** Whoever calls them has settled that the member may have another passkey: by an enrolment token (Stories
+//! to them.** Whoever calls them has settled that the member may have another passkey: by an enrollment token (Stories
 //! 9.1, 9.9), or a step-up. Nothing here can tell.
 //!
 //! The first passkey of the instance, that of its first administrator (Story 8.4), has two calls of its own:
@@ -51,7 +51,7 @@ use tokio::sync::MappedMutexGuard;
 use vilicus_crypto::{CryptoError, LOGIN_NONCE_LEN, LoginChallengeKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{
-    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, NewAdministrator,
+    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, MadePasskey,
     PasskeyAssertion, SessionState, StepUp, StepUpPrompt,
 };
 use vilicus_proto::gateway::NewSession;
@@ -59,7 +59,9 @@ use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
-use vilicus_storage::{AdministratorRow, AlertRecipient, CoreTables, DeviceRow, PasskeyRow};
+use vilicus_storage::{
+    AdministratorRow, AlertRecipient, CoreTables, DeviceRow, MemberRow, PasskeyRow,
+};
 use vilicus_types::{
     ActionName, CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName,
     PASSKEY_PROMPT_TIMEOUT, SESSION_PROOF, Tier, UtcMillis,
@@ -82,12 +84,15 @@ use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry};
 use crate::execution::BlockingPool;
+use crate::household::Household;
 use crate::log;
 use crate::push::destinations::Destinations;
 
+use enrolling::Enrolling;
 use finishing::Finishing;
 
 mod devices;
+pub(crate) mod enrolling;
 pub(crate) mod finishing;
 mod requests;
 mod streams;
@@ -144,6 +149,9 @@ struct Known {
     credentials: HashSet<Vec<u8>>,
     devices: Vec<Device>,
     administrator: Option<AdministratorRow>,
+    members: Vec<MemberRow>,
+    /// Whether an account waits to be stored still: `wrappers.db` could not be read ([`enrolling`]).
+    is_unsettled: bool,
 }
 
 struct Begun {
@@ -260,6 +268,7 @@ struct State {
     streams: Streams,
     registering: VecDeque<Begun>,
     finishing: Finishing,
+    enrolling: Enrolling,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -289,6 +298,8 @@ impl State {
         self.tickets.keep_of(|session| lasting.contains(session));
         self.streams.keep_of(|session| lasting.contains(session));
         self.finishing.keep_of(|session| lasting.contains(session));
+        self.enrolling
+            .keep_of(|session| lasting.contains(session), now);
     }
 }
 
@@ -305,6 +316,9 @@ struct Shared {
     /// Held while the first passkey is stored, and while its registration begins.
     first: tokio::sync::Mutex<()>,
     destinations: Destinations,
+    household: Household,
+    /// Held while a step of an enrollment is done: there is one enrollment, and its steps come one after the other.
+    step: tokio::sync::Mutex<()>,
 }
 
 /// The logins, the sessions and the step-ups of the Core. Each clone is the same one.
@@ -379,14 +393,6 @@ fn read_token(token: &ByteString) -> Option<(LoginNonce, u64)> {
     Some((nonce.try_into().ok()?, u64::from_be_bytes(at)))
 }
 
-fn state_of(member: Id) -> SessionState {
-    SessionState {
-        member,
-        proof_minutes: u16::try_from(SESSION_PROOF.as_secs() / 60).unwrap_or(u16::MAX),
-        setup: None,
-    }
-}
-
 fn timeout_seconds() -> u16 {
     u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX)
 }
@@ -458,8 +464,10 @@ impl Access {
             core_db,
             trail,
             alerts,
+            household: Household::new(Arc::clone(&clocks)),
             clocks,
             pool,
+            step: tokio::sync::Mutex::default(),
             known: tokio::sync::Mutex::default(),
             first: tokio::sync::Mutex::default(),
             destinations: Destinations::default(),
@@ -474,6 +482,7 @@ impl Access {
                 streams: Streams::default(),
                 registering: VecDeque::new(),
                 finishing: Finishing::default(),
+                enrolling: Enrolling::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -495,6 +504,11 @@ impl Access {
     /// Where a destination for notifications is tested and confirmed.
     pub fn destinations(&self) -> &Destinations {
         &self.0.destinations
+    }
+
+    /// What the members unlocked.
+    pub(crate) fn household(&self) -> &Household {
+        &self.0.household
     }
 
     /// Whom the notifications for `by` are addressed to: the instance admin has a destination of their own.
@@ -520,7 +534,9 @@ impl Access {
         let core_db = self.core_db()?;
         let mut known = self.0.known.lock().await;
         if known.is_none() {
-            let read = core_db.passkeys(|tables| {
+            // Before anything is read: an account that was about to be stored is, or is not.
+            let is_unsettled = !self.settle_enrollment(core_db).await?;
+            let read = core_db.passkeys(move |tables| {
                 let rows = tables.passkeys()?;
                 Ok(Known {
                     name: tables.instance_name()?,
@@ -528,6 +544,8 @@ impl Access {
                     // One that is not read back can sign nothing.
                     devices: tables.devices()?.iter().filter_map(Device::of).collect(),
                     administrator: tables.administrator()?,
+                    members: tables.members()?,
+                    is_unsettled,
                 })
             });
             *known = Some(read.await.map_err(|_| ApiError::StorageUnavailable)?);
@@ -542,7 +560,7 @@ impl Access {
     }
 
     /// Gives the instance its name (Story 8.3), to which every passkey is bound from then on. Those made for another
-    /// name are refused by their relying party: a renaming has each member enrol again (Story 8.x, `vilicus
+    /// name are refused by their relying party: a renaming has each member enroll again (Story 8.x, `vilicus
     /// instance rename`).
     pub async fn name_instance(&self, name: InstanceName) -> Result<(), ApiError> {
         self.renamed(move |tables| tables.set_instance_name(&name))
@@ -662,13 +680,12 @@ impl Access {
                     .trail
                     .authenticated(Some(member), Authentication::Login, done)
                     .await;
-                // The client asks again for what cannot be read now.
-                let state = self.state_in(SessionHandle::of(&secret), member).await;
+                let state = self.state_in(SessionHandle::of(&secret), member).await?;
                 Ok(NewSession {
                     secret,
                     told: LoggedIn {
                         session: ByteString(id.to_vec()),
-                        state: state.unwrap_or_else(|_| state_of(member)),
+                        state,
                     },
                 })
             }
@@ -808,7 +825,8 @@ impl Access {
             state.forget_ended(now);
             ended
         };
-        if let Some(session) = ended {
+        // Nobody logged in to be enrolled.
+        if let Some(session) = ended.filter(|session| !session.is_enrolling) {
             let done = AuditOutcome::Done;
             self.0
                 .trail
@@ -819,7 +837,7 @@ impl Access {
 
     /// Ends every session of `member`, with the requests that wait in them, and what was begun and is not done: a
     /// login and the registration of a passkey, by which whoever is thrown out would come back. It is for a
-    /// suspension, a new enrolment, a recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it
+    /// suspension, a new enrollment, a recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it
     /// records why. It bars no login that comes after: a member who may have none is refused where one is verified
     /// (Story 9.10).
     pub fn end_sessions_of(&self, member: Id) -> usize {
@@ -1080,7 +1098,7 @@ impl Access {
         &self,
         bootstrap: &Bootstrap,
         secret: &SessionSecret,
-        made: NewAdministrator,
+        made: MadePasskey,
     ) -> Result<(), ApiError> {
         let hold = bootstrap.hold(secret).await?;
         let first = First {

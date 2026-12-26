@@ -50,7 +50,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DestinationPortRefused
         | ApiError::DestinationRangeRefused
         | ApiError::SetupNameRefused
-        | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
+        | ApiError::SetupNameIsAddress
+        | ApiError::MemberNameRefused
+        | ApiError::PassphraseTooShort
+        | ApiError::PassphraseTooLong
+        | ApiError::PassphraseCharacter
+        | ApiError::PassphraseGuessable => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded

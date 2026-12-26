@@ -948,9 +948,16 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         assert_eq!(row.recovered_at, Some(at(20)));
         assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
         assert_eq!(row.destination_at, Some(at(12)));
+        assert_eq!(row.destination_again_at, Some(at(20)));
         tables.set_recovery_code(&[2; 66], at(30))?;
         let row = tables.administrator()?.expect("there is one");
         assert_eq!(row.recovered_at, None);
+        // The next code says nothing of where they are alerted.
+        assert_eq!(row.destination_again_at, Some(at(20)));
+        tables.set_destination_confirmed(at(35))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.destination_at, Some(at(35)));
+        assert_eq!(row.destination_again_at, None);
         Ok(())
     });
     // Nobody else comes back in their place.

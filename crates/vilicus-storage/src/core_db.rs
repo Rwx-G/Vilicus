@@ -231,6 +231,7 @@ const SCHEMA: &str = "
         recovery_code BLOB,
         recovery_code_at INTEGER CHECK ((recovery_code IS NULL) = (recovery_code_at IS NULL)),
         destination_at INTEGER,
+        destination_again_at INTEGER CHECK (destination_again_at IS NULL OR destination_at IS NOT NULL),
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
         recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
@@ -560,6 +561,9 @@ pub struct AdministratorRow {
     pub recovery_code: Option<(Vec<u8>, UtcMillis)>,
     /// When their out-of-browser destination was confirmed.
     pub destination_at: Option<UtcMillis>,
+    /// When they came back with their recovery code, until they confirmed that destination again, or another (D196). They
+    /// are alerted there meanwhile.
+    pub destination_again_at: Option<UtcMillis>,
     /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
     pub backup_key: Option<(Vec<u8>, UtcMillis)>,
     /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
@@ -1118,6 +1122,7 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         backup_key: made(5, "backup_key_at")?,
         recovered_at: at(7, "recovered_at")?,
         replacing_at: at(8, "replacing_at")?,
+        destination_again_at: at(9, "destination_again_at")?,
     })
 }
 
@@ -1194,6 +1199,7 @@ impl AdministratorRow {
             backup_key: None,
             recovered_at: None,
             replacing_at: None,
+            destination_again_at: None,
         }
     }
 }
@@ -1376,7 +1382,7 @@ impl CoreTables<'_> {
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
             "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
-             recovered_at, replacing_at FROM administrator",
+             recovered_at, replacing_at, destination_again_at FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1401,8 +1407,8 @@ impl CoreTables<'_> {
     }
 
     /// Has the administrator come back at `at` with `passkey` and `device`, which are theirs and take the place of every
-    /// passkey and device they had. Whatever else is stored of them stays. False, and nothing changes, when `passkey` or
-    /// `device` is there already.
+    /// passkey and device they had. Whatever else is stored of them stays, and a destination that they had is to be
+    /// confirmed again. False, and nothing changes, when `passkey` or `device` is there already.
     pub fn recover_administrator(
         &self,
         passkey: &PasskeyRow,
@@ -1432,7 +1438,8 @@ impl CoreTables<'_> {
         self.insert_passkey(passkey)?;
         self.insert_device(device)?;
         self.change_one(
-            "UPDATE administrator SET recovered_at = ?2 WHERE member = ?1",
+            "UPDATE administrator SET recovered_at = ?2, \
+             destination_again_at = CASE WHEN destination_at IS NULL THEN NULL ELSE ?2 END WHERE member = ?1",
             rusqlite::params![member, at.as_millis()],
         )?;
         Ok(true)
@@ -1441,7 +1448,7 @@ impl CoreTables<'_> {
     /// Stores that the out-of-browser destination of the administrator was confirmed at `at`.
     pub fn set_destination_confirmed(&self, at: UtcMillis) -> Result<()> {
         self.change_one(
-            "UPDATE administrator SET destination_at = ?1",
+            "UPDATE administrator SET destination_at = ?1, destination_again_at = NULL",
             rusqlite::params![at.as_millis()],
         )
     }

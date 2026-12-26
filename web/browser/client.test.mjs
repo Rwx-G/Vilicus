@@ -310,7 +310,7 @@ for (const browser of BROWSERS) {
       // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token, nor
       // that of the check before somebody uses their passkey.
       // Those of the instance admin say what the home page does, until somebody is signed in.
-      const SHOWN = { admin_recovery: "recovery.title", check: "check.title", not_found: "page.not_found" };
+      const SHOWN = { admin_recovery: "recovery.title", enroll_from_host: "enroll_host.title", check: "check.title", not_found: "page.not_found" };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
           const asked = [];

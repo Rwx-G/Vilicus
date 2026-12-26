@@ -370,7 +370,30 @@ export const en = {
   "enroll.confirmed.explanation": "You confirmed as the administrator. The passkey your browser makes next is a new one: it begins with “Member” and their name, and signs them in.",
   "enroll.make": "Create this member’s passkey",
   "enroll.leave": "Stop adding this member",
-  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again from the administration, and delete the new passkey from your device.",
+  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again the way you began, from the administration or with a new token from the server, and delete the new passkey from your device.",
+  "enroll_host.title": "Become the first member",
+  "enroll_host.explanation":
+    "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
+  "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
+  "enroll_host.token": "Enrollment token",
+  "enroll_host.token.mistyped":
+    "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "enroll_host.token.refused":
+    "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member enroll-first” gives you one.",
+  "enroll_host.token.expired":
+    "This token no longer works. On the server, “sudo vilicus member enroll-first” gives you a new one.",
+  "enroll_host.token.used":
+    "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
+  "enroll_host.ended":
+    "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+  "enroll_host.not_due":
+    "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
+  "enroll_host.passkey": "Create your passkey, {name:text}",
+  "enroll_host.passkey.self":
+    "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
+  "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
+  "enroll_host.make": "Create my passkey",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",

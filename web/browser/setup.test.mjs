@@ -1,5 +1,5 @@
 // Story 8.4 in a real browser, with a virtual authenticator (web/browser/run.sh): the whole way from the setup code to an
-// instance that is set up, and Story 8.5: another recovery code, and the way back with it. All of it goes through the
+// instance that is set up, and Story 8.5: another recovery code, the way back with it, and Story 9.2: a first member whom root lets in. All of it goes through the
 // shipped Gateway, before a Core of the testbed that plays root at the host. An instance is set up once, so each browser
 // has a Gateway and a Core of its own.
 import assert from "node:assert/strict";
@@ -39,7 +39,7 @@ let held;
 const faults = [];
 /** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
 const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
-const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "check"].includes(pages[path]));
+const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
 
@@ -85,8 +85,8 @@ const shoot = (name) => {
 };
 
 /** The next answer of `path` is lost on its way, after the Core did what was asked. */
-const lose = (path) =>
-  page.evaluate((lost) => {
+const lose = (path, where = page) =>
+  where.evaluate((lost) => {
     const real = globalThis.fetch;
     globalThis.fetch = async (path, options) => {
       const answer = await real(path, options);
@@ -99,8 +99,8 @@ const lose = (path) =>
   }, path);
 
 /** The next `count` requests to `path` do not reach the Core. */
-const cut = (path, count) =>
-  page.evaluate(
+const cut = (path, count, where = page) =>
+  where.evaluate(
     ([lost, times]) => {
       const real = globalThis.fetch;
       let left = times;
@@ -558,6 +558,115 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.2: the first member makes their passkey with a token of the server, in ${browser?.name}`, async () => {
+  const other = await launched.newContext({ locale: language });
+  // Firefox has one set of authenticators for all its windows, and Chrome one for each page.
+  const [administrates] = await held.passkeys();
+  await held.unplug();
+  try {
+    const where = await other.newPage();
+    const own = await authenticators(browser.engine, where);
+    await enrollFromHost(where, own);
+    await own.unplug();
+  } finally {
+    await other.close();
+    await held.plug();
+    await held.holds(administrates);
+  }
+  assert.deepEqual(faults, []);
+});
+
+/** Story 9.2, in the page `where` of a browser that has nothing of the instance. */
+async function enrollFromHost(where, own) {
+  await own.plug();
+  const sent = [];
+  where.on("request", (request) => sent.push(request.postData() ?? ""));
+  await where.addInitScript(withAnotherTab);
+  const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
+  const told = (key) => where.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+  const shootThere = (name) => where.screenshot({ path: `/tmp/shots/host-${browser.name}-${language}-${name}.png`, fullPage: true });
+  const token = async () => {
+    const given = await host({ enroll_first: { name: " Ella ", language, code: recoveryCode } });
+    assert.match(given, /^(\w{4}-){6}\w{4}$/);
+    return given;
+  };
+  await where.goto(`${ORIGIN}/enroll`);
+  await title("enroll_host.title", where).waitFor();
+  await where.getByText(text("recovery.code_never_here"), { exact: true }).waitFor();
+  const field = where.getByRole("textbox", { name: text("enroll_host.token"), exact: true });
+  const give = async (typed) => {
+    await field.fill(typed);
+    await pressed("recovery.token.give").click();
+  };
+  const named = text("enroll_host.passkey", { name: "Ella" });
+  const isOpen = () => where.getByRole("heading", { level: 2, name: named, exact: true }).waitFor();
+  // The recovery code does not leave this page either.
+  await give(recoveryCode);
+  await told("recovery.token.is_code");
+  assert.equal(await field.inputValue(), "");
+  assert.ok(!sent.some((body) => body.includes(recoveryCode.slice(2, 12))), "it left the page");
+  await give("000G-40R4-0M30-E209-185G-R38E-1XHC");
+  await told("enroll_host.token.refused");
+  await shootThere("token");
+
+  // AC2: the answer to the token is lost, and this browser has it all the same. It is good once.
+  const first = await token();
+  await lose(routes.openHostEnrollment.path, where);
+  await give(first.toLowerCase());
+  await isOpen();
+  await shootThere("passkey");
+  const elsewhere = await launched.newContext({ locale: language });
+  try {
+    const stranger = await elsewhere.newPage();
+    await stranger.goto(`${ORIGIN}/enroll`);
+    await stranger.getByRole("textbox").fill(first);
+    await stranger.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+    await stranger.getByRole("status").getByText(text("enroll_host.token.used"), { exact: true }).waitFor();
+  } finally {
+    await elsewhere.close();
+  }
+
+  // Another tab begins, and has its key kept, while the dialog of this one is open. The Core refuses the late passkey, and
+  // this tab overwrites nothing.
+  await where.evaluate(anotherTabBegins, routes.beginHostEnrollment.path);
+  await pressed("enroll_host.make").click();
+  await told("error.registration.expired");
+  const kept = () => where.evaluate(memberKey);
+  assert.deepEqual(await kept(), { id: "theirs", isUnsettled: true });
+  // Nor does one that does not reach the Core.
+  await cut(routes.enrollFromHost.path, 1, where);
+  await pressed("enroll_host.make").click();
+  await told("recovery.in_doubt");
+  assert.equal((await kept()).id, "theirs");
+  // Root has another token made, which takes it from this browser.
+  const next = await token();
+  await pressed("enroll_host.make").click();
+  await told("enroll_host.ended");
+  await give(first);
+  await told("enroll_host.token.refused");
+  await shootThere("ended");
+
+  await give(next);
+  await isOpen();
+  // The authenticator of Chrome has room for three.
+  await own.plug();
+  await pressed("enroll_host.make").click();
+  await title("enroll.passphrase", where).waitFor();
+  assert.equal(new URL(where.url()).pathname, "/");
+  const { id, isUnsettled } = await kept();
+  assert.match(id, /^\w{8}-/);
+  assert.equal(isUnsettled, true);
+  // It is the enrollment that the administration begins, and goes on in this session.
+  await where.reload();
+  await title("enroll.passphrase", where).waitFor();
+  await shootThere("passphrase");
+  await pressed("enroll.leave").click();
+  await title("session.signed_out", where).waitFor();
+  const log = String(await host({ audited: {} }));
+  assert.ok(log.includes("member.enroll_first Done") && log.includes("member.open_enrollment Done"), log);
+  assert.ok(!log.includes("member.enroll_from_host Done") && !log.includes(first) && !log.includes(next));
+}
+
 test(`Story 9.1: the administrator becomes the first member too, in ${browser?.name}`, async () => {
   await enrollFirstMember();
   assert.deepEqual(faults, []);
@@ -828,6 +937,28 @@ function anotherTabGoesOnFirst(path) {
     return answer;
   };
 }
+
+/**
+ * Runs in the page: once the next passkey is made, another tab of this browser asked `path` for one too, and the key of a
+ * member is theirs.
+ */
+function anotherTabBegins(path) {
+  const { create } = CredentialsContainer.prototype;
+  CredentialsContainer.prototype.create = async function overtaken(options) {
+    CredentialsContainer.prototype.create = create;
+    const made = await create.call(this, options);
+    await fetch(path, { method: "POST" });
+    await globalThis.inKept((store, done) => done(store.put({ id: "theirs", isUnsettled: true }, "device_member")));
+    return made;
+  };
+}
+
+/** Runs in the page: what there is of the key of a member. */
+const memberKey = () =>
+  globalThis.inKept(async (store, done) => {
+    const { id, isUnsettled } = (await done(store.get("device_member"))) ?? {};
+    return { id, isUnsettled };
+  });
 
 /** Runs in the page: whose session and key there are. The session is that of this tab again. */
 function mineAgain() {

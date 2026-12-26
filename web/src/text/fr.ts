@@ -392,7 +392,30 @@ export const fr = {
   "enroll.confirmed.explanation": "Tu as confirmé pour l’administration. La clé d’accès que ton navigateur crée ensuite est nouvelle\u202f: elle commence par «\u202fMembre\u202f» et son nom, et sert à le connecter.",
   "enroll.make": "Créer la clé d’accès de ce membre",
   "enroll.leave": "Ne plus ajouter ce membre",
-  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence depuis l’administration, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence comme tu as commencé, depuis l’administration ou avec un nouveau jeton du serveur, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll_host.title": "Devenir le premier membre",
+  "enroll_host.explanation":
+    "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
+  "enroll_host.token": "Jeton d’inscription",
+  "enroll_host.token.mistyped":
+    "Ce n’est pas un jeton d’inscription\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "enroll_host.token.refused":
+    "Vilicus n’attend pas ce jeton. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un.",
+  "enroll_host.token.expired":
+    "Ce jeton n’est plus valable. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau.",
+  "enroll_host.token.used":
+    "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "enroll_host.ended":
+    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» te donne un nouveau jeton.",
+  "enroll_host.not_due":
+    "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, «\u202fsudo vilicus status\u202f» dit où en est l’installation.",
+  "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
+  "enroll_host.passkey.self":
+    "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
+  "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
+  "enroll_host.make": "Créer ma clé d’accès",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",

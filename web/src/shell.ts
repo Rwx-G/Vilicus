@@ -21,6 +21,7 @@ import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } fro
 import { type Page, pageAt, type pages } from "./pages.ts";
 import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices } from "./device.ts";
 import "./enroll.ts";
+import "./enroll-from-host.ts";
 import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
@@ -202,7 +203,7 @@ class Shell extends Component {
 
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   private get isOfInstance(): boolean {
-    return this.page !== "admin_recovery" && this.page !== "check" && this.page !== "not_found";
+    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -372,6 +373,13 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
+  /** The passkey of the first member is made, and their session says what comes next. */
+  private readonly memberIsHere = (): void => {
+    history.pushState(null, "", "/");
+    this.page = "home";
+    this.tryAgain();
+  };
+
   private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
 
   private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
@@ -454,6 +462,8 @@ class Shell extends Component {
         return this.instance.title;
       case "admin_recovery":
         return "recovery.title";
+      case "enroll_from_host":
+        return "enroll_host.title";
       case "check":
         return "check.title";
       case "not_found":
@@ -513,6 +523,15 @@ class Shell extends Component {
     `;
   }
 
+  /** Nor does this one, for the same reason. */
+  private enrollingFromHost(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("enroll_host.title")}</h1>
+      <p>${text("enroll_host.explanation")}</p>
+      <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
+    `;
+  }
+
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   private checking(): TemplateResult {
     return html`
@@ -528,6 +547,8 @@ class Shell extends Component {
         return this.home();
       case "admin_recovery":
         return this.recovery();
+      case "enroll_from_host":
+        return this.enrollingFromHost();
       case "check":
         return this.checking();
       case "not_found":

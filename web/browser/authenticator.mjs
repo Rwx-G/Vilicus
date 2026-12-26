@@ -58,5 +58,16 @@ export async function authenticators(engine, page) {
       }
     },
     verifies: (isUserVerified) => send("SetUserVerified", { authenticatorId, isUserVerified }),
+    /** The passkeys it has, each with its key. */
+    async passkeys() {
+      const { credentials, value } = await send("GetCredentials", { authenticatorId });
+      return credentials ?? value ?? [];
+    },
+    /** Has no other passkey than `passkey` from then on. */
+    async holds(passkey) {
+      await send(engine === chromium ? "ClearCredentials" : "RemoveAllCredentials", { authenticatorId });
+      const added = engine === chromium ? { credential: passkey } : { credentials: passkey };
+      await send("AddCredential", { authenticatorId, ...added });
+    },
   };
 }

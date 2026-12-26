@@ -610,7 +610,7 @@ for (const browser of BROWSERS) {
       const taken = await page.evaluate(async () => {
         const opening = indexedDB.open("vilicus");
         await new Promise((resolve) => opening.addEventListener("success", resolve));
-        const asked = opening.result.transaction("kept").objectStore("kept").get("device");
+        const asked = opening.result.transaction("kept").objectStore("kept").get("device_member");
         await new Promise((resolve) => asked.addEventListener("success", resolve));
         opening.result.close();
         const { key } = asked.result;

@@ -2,7 +2,7 @@
 // instance that is set up, through the shipped Gateway, before a Core of the testbed that plays root at the host. An
 // instance is set up once, so each browser has a Gateway and a Core of its own.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import { after, before, test } from "node:test";
 
@@ -256,5 +256,122 @@ test(`the whole setup in ${browser?.name}: from the code to an instance that is 
   await title("session.signed_out").waitFor();
   await button("action.sign_in").click();
   await title("setup.finished").waitFor();
+
+  await enrollFirstMember();
   assert.deepEqual(faults, []);
 });
+
+/** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
+async function enrollFirstMember() {
+  const [ofAdministration] = await held.passkeys();
+  const other = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(other, key, ...given);
+  const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
+  const shown = (key) => page.getByRole("heading", { level: 1, name: said(key), exact: true });
+  const told = (key) => page.getByRole("status").getByText(said(key), { exact: true }).waitFor();
+  const begin = async () => {
+    await button("enroll.start").click();
+    await title("enroll.begin").waitFor();
+    await page.getByRole("textbox", { name: text("enroll.name"), exact: true }).fill(" Ella ");
+    await page.getByRole("radio", { name: text(other === "fr" ? "enroll.language.french" : "enroll.language.english"), exact: true }).check();
+    await shoot("enroll");
+    await button("enroll.make").click();
+    // AC6: the page is in the language of the member from the first thing it says to them.
+    await shown("enroll.passphrase").waitFor();
+  };
+  await begin();
+  assert.equal(await page.locator("html").getAttribute("lang"), other);
+  // AC3: who stops leaves nothing, and is no member. The browser is the administrator's again.
+  await pressed("enroll.leave").click();
+  await title("session.signed_out").waitFor();
+  assert.ok(!String(await host({ audited: {} })).includes("member.enroll Done"));
+  await held.holds(ofAdministration);
+  assert.equal(await button("action.administer").count(), 1, "there are two keys until the administration is open");
+  await button("action.administer").click();
+  await title("setup.finished").waitFor();
+  await begin();
+  await shoot("enroll-passphrase");
+
+  // AC1: a passphrase that would be guessed is refused with a reason, and nothing goes on.
+  const passphrase = async (first, second = first) => {
+    await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(first);
+    await page.getByLabel(said("enroll.passphrase.again"), { exact: true }).fill(second);
+    await pressed("enroll.passphrase.give").click();
+  };
+  await passphrase("a", "b");
+  await told("enroll.passphrase.differ");
+  await passphrase("short");
+  await told("error.passphrase.too_short");
+  await passphrase("password password password");
+  await told("error.passphrase.too_guessable");
+  await shoot("enroll-passphrase-refused");
+  const chosen = randomBytes(24).toString("hex").match(/.{8}/g).join(" ");
+  await passphrase(chosen);
+  await shown("enroll.secret").waitFor();
+  await shoot("enroll-papers");
+
+  // AC2: shown once, and typed back.
+  await pressed("enroll.secret.show").click();
+  await page.getByRole("heading", { level: 2, name: said("enroll.papers.new.title", { name: "Ella" }), exact: true }).waitFor();
+  const secret = await page.locator(".secret").textContent();
+  assert.match(secret, /^R/);
+  await shoot("enroll-secret");
+  await pressed("setup.secret.written").click();
+  const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret)));
+  const typed = page.getByRole("textbox");
+  for (const right of [false, true]) {
+    for (const [each, group] of groups.entries()) {
+      await typed.nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
+    }
+    await pressed("setup.secret.confirm").click();
+    await (right ? shown("enroll.destination").waitFor() : told("error.setup.secret_not_copied"));
+  }
+  assert.equal(answers.filter((answer) => answer.includes(secret)).length, 1);
+
+  // AC3: the server of the administrator is offered, and nothing is stored before the reference is typed.
+  const before = (await host({ pushed: {} })).length;
+  await page.getByRole("radio", { name: said("alerts.server.offered", { host: "push.example.org" }), exact: true }).check();
+  const topic = await page.locator("code").textContent();
+  await shoot("enroll-destination");
+  await pressed("alerts.send").click();
+  const reference = page.getByRole("textbox", { name: said("alerts.reference"), exact: true });
+  await reference.fill("22222222");
+  await pressed("alerts.check").click();
+  await told("error.push.reference");
+  assert.ok(!String(await host({ audited: {} })).includes("member.enroll Done"));
+  await reference.fill(await arrivedAt(topic, before + 1));
+  await pressed("alerts.check").click();
+  await shown("session.signed_in").waitFor();
+  await told("member.unlocked");
+  await shoot("enrolled");
+
+  // AC5: what the log has of it, and that no secret is in it.
+  const log = String(await host({ audited: {} }));
+  assert.ok(log.includes("member.enroll Done"), log);
+  for (const each of [chosen, secret]) {
+    assert.ok(!log.includes(each));
+  }
+
+  // One passkey for each account, on one device. Each is used alone, as whoever picks one in the dialog of the browser
+  // does: a button opens its own account or none.
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await shoot("two-accounts");
+  const passkeys = await held.passkeys();
+  assert.equal(passkeys.length, 2);
+  const isOfAdministration = ({ credentialId }) => credentialId === ofAdministration.credentialId;
+  const ofMember = passkeys.find((one) => !isOfAdministration(one));
+  await held.holds(ofMember);
+  await button("action.administer").click();
+  await says("passkey.of_member");
+  await shoot("other-account");
+  await button("action.sign_in").click();
+  await shown("session.signed_in").waitFor();
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(passkeys.find(isOfAdministration));
+  await button("action.sign_in").click();
+  await says("passkey.of_administration");
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+}

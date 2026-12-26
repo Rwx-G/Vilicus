@@ -1,5 +1,6 @@
-import type { ChosenName, InstanceState } from "./api/client-api.generated.ts";
+import type { ChosenName, InstanceState, MemberAccount, PushServer } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
+import type { Language } from "./language.ts";
 import { errorTextKey, type TextKey } from "./text.ts";
 
 /** What the shell shows of the instance. */
@@ -12,7 +13,7 @@ export interface InstanceView {
    */
   readonly again: "by_itself" | "when_seen" | "on_demand" | "never";
   /** What the member can do here, beside asking again. */
-  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code" | "setup_name" | "setup_check" | "setup_moved" | "setup_admin" | "setup_made" | "setup_server" | "setup_secret" | "setup_destination" | "change_destination" | "finished";
+  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code" | "setup_name" | "setup_check" | "setup_moved" | "setup_admin" | "setup_made" | "setup_server" | "setup_secret" | "setup_destination" | "change_destination" | "finished" | "administers" | "enroll" | "enroll_passphrase" | "enroll_secret" | "enroll_destination";
   /** How often a member who is signed in is asked for their passkey again. */
   readonly proofMinutes?: number;
   /** The name that was chosen for the instance, to be checked. */
@@ -21,6 +22,14 @@ export interface InstanceView {
   readonly number?: string;
   /** What the member had better do, and need not. */
   readonly advice?: TextKey;
+  /** The member this is shown to. */
+  readonly member?: MemberAccount;
+  /** The push server that a new member is offered. */
+  readonly server?: PushServer;
+  /** Until when the data of the member is open. */
+  readonly unlockedUntil?: Date;
+  /** The language this is told in: that of the member, or the one the browser prefers. The one there is, without it. */
+  readonly language?: Language | "of_browser";
   /** The name the instance has, for whoever set it up at its address. */
   readonly host?: string;
 }

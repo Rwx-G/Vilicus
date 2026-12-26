@@ -396,7 +396,7 @@ for (const browser of BROWSERS) {
         }
         answer = json(200, { bootstrap_complete: true });
         for (const [given, heading, action] of [
-          [json(200, { member: "a", proof_minutes: 240 }), "session.signed_in", "action.sign_out"],
+          [json(200, { member: "a", account: { kind: "member", value: { name: "Ella", language: "en" } }, proof_minutes: 240 }), "session.signed_in", "action.sign_out"],
           [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
         ]) {
           session = given;
@@ -538,7 +538,7 @@ for (const browser of BROWSERS) {
       });
 
       test("Story 8.4: a backup secret that was replaced or not kept is said to be good for nothing", async () => {
-        const inSetup = (step) => json(200, { member: "a", proof_minutes: 240, setup: step });
+        const inSetup = (step) => json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: step });
         answer = json(200, { bootstrap_complete: true });
         session = inSetup({ kind: "backup_secret" });
         await page.goto(`${ANSWERED}/`);
@@ -1027,6 +1027,17 @@ for (const browser of BROWSERS) {
             { kind: "first_member" },
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );
+        /** What an enrollment waits for, and what a member finds after it. */
+        const server = { host: "push.example.org", port: 443 };
+        const ofMember = new Map(
+          [
+            { enrollment: { kind: "passphrase" } },
+            { enrollment: { kind: "recovery_secret" } },
+            { enrollment: { kind: "destination", value: { server } } },
+            { unlocked_minutes: 720 },
+            {},
+          ].map((step) => [json(200, { bootstrap_complete: true }), step]),
+        );
         const inSetup = new Map([...steps.keys()].map((step) => [json(200, { bootstrap_complete: false }), step]));
         const isSignedIn = json(200, { bootstrap_complete: true });
         const nobody = session;
@@ -1038,6 +1049,7 @@ for (const browser of BROWSERS) {
           json(200, { bootstrap_complete: true }),
           isSignedIn,
           ...ofSession.keys(),
+          ...ofMember.keys(),
           null,
         ];
         for (const language of languages) {
@@ -1047,12 +1059,17 @@ for (const browser of BROWSERS) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
               setup = steps.get(inSetup.get(state)) ?? refusal("gateway.not_found", "not_retryable");
-              const signedIn = { member: "a", proof_minutes: 240, setup: ofSession.get(state) };
+              const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: ofSession.get(state) };
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
+              if (ofMember.has(state)) {
+                const { enrollment, ...unlocked } = ofMember.get(state);
+                const account = { kind: "member", value: { name: "Ella", language, ...unlocked } };
+                session = json(200, { member: "a", account, proof_minutes: 240, enrollment });
+              }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
               await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
-              if (ofSession.get(state)?.kind === "destination") {
+              if (ofSession.get(state)?.kind === "destination" || ofMember.get(state)?.enrollment?.kind === "destination") {
                 // With a server at home there is the most to say.
                 await page.getByRole("radio", { name: textIn(language, "alerts.server.home"), exact: true }).check();
               }
@@ -1072,7 +1089,7 @@ for (const browser of BROWSERS) {
                   help.open = true;
                 }
                 const all = (names) => [shadowRoot, form].flatMap((root) => [...(root?.querySelectorAll(names) ?? [])]);
-                const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input").filter((element) => {
+                const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input, strong").filter((element) => {
                   range.selectNodeContents(element);
                   const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
                   return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);

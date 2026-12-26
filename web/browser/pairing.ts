@@ -14,10 +14,10 @@ const tools = {
     made = await newDevice(Uint8Array.fromHex(context));
     return { key: hexOf(made.key), proof: hexOf(made.proof) };
   },
-  keep: (id: Id): Promise<void> => made.keep(id),
+  keep: (id: Id): Promise<void> => made.keep("member", { id, userHandle: "" as string as Base64Url }),
   /** Keeps the session `id`, as after a login. */
   open: async (id: Base64Url): Promise<void> => {
-    await openSession(async () => id, (own) => own);
+    await openSession(async () => id, (own) => own, "member");
   },
   /** Reads `path` once, whatever comes of it. */
   async read(path: string): Promise<{ status: number; body: unknown }> {

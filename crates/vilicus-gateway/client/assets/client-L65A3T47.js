@@ -644,6 +644,26 @@ var routes = {
   beginBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret", takesId: false, changesState: false, inSession: true },
   /** Shows that it was written down. Only then backups are made for it. */
   confirmBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /**
+   * Begins the enrollment of a member, for the administrator, once the setup waits for it. One that was begun before and
+   * not finished is over, and leaves nothing.
+   */
+  beginEnrollment: { method: "POST", path: "/api/v1/enrollment", takesId: false, changesState: true, inSession: true },
+  /**
+   * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+   * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+   */
+  openEnrollment: { method: "POST", path: "/api/v1/enrollment/passkey", takesId: false, changesState: true, inSession: true },
+  /** Chooses the passphrase of the new member. */
+  setPassphrase: { method: "POST", path: "/api/v1/enrollment/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Makes the recovery secret of the new member. One that was shown before and not confirmed is over. */
+  beginRecoverySecret: { method: "POST", path: "/api/v1/enrollment/recovery-secret", takesId: false, changesState: false, inSession: true },
+  /** Shows that it was written down. */
+  confirmRecoverySecret: { method: "POST", path: "/api/v1/enrollment/recovery-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /** Has a test notification sent to where the new member wants to be alerted. */
+  testMemberDestination: { method: "POST", path: "/api/v1/enrollment/destination", takesId: false, changesState: true, inSession: true },
+  /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
+  finishEnrollment: { method: "POST", path: "/api/v1/enrollment/finish", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -800,10 +820,12 @@ var unkept = (error) => ({
   kind: "unsigned",
   why: error instanceof DOMException && error.name === LATE ? "busy" : "no_storage"
 });
+var DEVICES = { administrator: "device_administrator", member: "device_member" };
 var kept = {
-  device: () => inStore("readonly", (store) => store.get("device")),
+  device: (owner) => inStore("readonly", (store) => store.get(DEVICES[owner])),
   session: () => inStore("readonly", (store) => store.get("session")),
-  keepDevice: (device) => inStore("readwrite", (store) => store.put(device, "device")),
+  keepDevice: (owner, device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
+  forgetDevice: (owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
   keepSession: (session) => inStore("readwrite", (store) => store.put(session, "session"))
 };
 var digestOf = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -829,9 +851,14 @@ async function alone(act) {
 }
 async function sign(method, path, body) {
   try {
-    const [device, session] = [await kept.device(), await kept.session()];
-    if (device === void 0 || session === void 0) {
-      return { kind: "unsigned", why: device === void 0 ? "not_paired" : "no_session" };
+    const session = await kept.session();
+    if (session === void 0) {
+      const devices = [await kept.device("member"), await kept.device("administrator")];
+      return { kind: "unsigned", why: devices.some((device2) => device2 !== void 0) ? "no_session" : "not_paired" };
+    }
+    const device = await kept.device(session.owner);
+    if (device === void 0) {
+      return { kind: "unsigned", why: "not_paired" };
     }
     const counter = session.counter + 1n;
     await kept.keepSession({ ...session, counter });
@@ -849,17 +876,27 @@ async function sign(method, path, body) {
   }
 }
 function inTurn(act) {
-  const renew = async (id) => {
-    await kept.keepSession({ id, counter: 0n });
+  const openAs = async (id, owner) => {
+    await kept.keepSession({ id, counter: 0n, owner });
   };
-  return alone(() => act({ sign, renew }));
+  const renew = async (id) => {
+    const { owner } = await kept.session();
+    await openAs(id, owner);
+  };
+  return alone(() => act({ sign, renew, open: openAs }));
 }
-async function ownDevice() {
+async function ownDevices() {
   try {
-    const device = await kept.device();
-    return device === void 0 ? { kind: "unsigned", why: "not_paired" } : { kind: "paired", id: device.id };
+    const [administrator, member] = [await kept.device("administrator"), await kept.device("member")];
+    return { kind: "read", devices: { ...administrator && { administrator }, ...member && { member } } };
   } catch (error) {
     return unkept(error);
+  }
+}
+async function forgetMember() {
+  try {
+    await kept.forgetDevice("member");
+  } catch {
   }
 }
 async function keepsAnything() {
@@ -870,16 +907,16 @@ async function keepsAnything() {
     return unkept(error);
   }
 }
-async function proofFor({ token, nonce }) {
-  const { id, key } = await kept.device();
+async function proofFor(owner, { token, nonce }) {
+  const { id, key } = await kept.device(owner);
   return { device: id, token, signature: await signatureOf(key, openingBytes(id, bytesFromBase64Url(nonce))) };
 }
-function openSession(login, idOf) {
+function openSession(login, idOf, owner) {
   return alone(async () => {
     const result = await login();
     const id = idOf(result);
     if (id !== null) {
-      await kept.keepSession({ id, counter: 0n });
+      await kept.keepSession({ id, counter: 0n, owner });
     }
     return result;
   });
@@ -890,8 +927,8 @@ async function newDevice(context) {
   return {
     key: base64UrlFromBytes(key),
     proof: await signatureOf(privateKey, possessionBytes(context, key)),
-    keep: async (id) => {
-      await kept.keepDevice({ id, key: privateKey });
+    keep: async (owner, { id, userHandle }) => {
+      await kept.keepDevice(owner, { id, userHandle, key: privateKey });
       void navigator.storage.persist();
     }
   };
@@ -975,6 +1012,25 @@ async function change(route, body, isAnswer, callId = newCallId()) {
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
+async function changeSession({ method, path }, body, isAnswer, owner) {
+  const call = { call_id: newCallId(), body };
+  const limit = () => within(never, ANSWER_MS);
+  try {
+    return await inTurn(async (turn) => {
+      const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind === "answered") {
+        await turn.open(outcome.answer.session, owner);
+      }
+      return outcome;
+    });
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
 async function sendInTurn(turn, method, path, json, limit) {
   const send = (signature) => sendOnce(method, path, json, signature, limit());
   let mayRepeat = json === null;
@@ -1055,8 +1111,29 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && (value["setup"] === void 0 || isSetupStep(value["setup"]));
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"]));
 }
+function isAccount(value) {
+  if (!hasFields(value)) {
+    return false;
+  }
+  return value["kind"] === "administrator" || value["kind"] === "member" && isMemberAccount(value["value"]);
+}
+function isMemberAccount(value) {
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && (value["unlocked_minutes"] === void 0 || typeof value["unlocked_minutes"] === "number");
+}
+var ENROLLMENT_KINDS = {
+  passphrase: null,
+  recovery_secret: null,
+  destination: null
+};
+function isEnrollmentStep(value) {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(ENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  return value["kind"] !== "destination" || hasFields(value["value"]) && isOptionalServer(value["value"]["server"]);
+}
+var isOptionalServer = (value) => value === void 0 || hasFields(value) && typeof value["host"] === "string" && typeof value["port"] === "number";
 var STEP_KINDS = {
   server: null,
   destination: null,
@@ -1526,7 +1603,7 @@ var en = {
   "setup.secret.trying": "One moment. This can take a few seconds.",
   "setup.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a backup secret again, the one on your paper is good for nothing: start again with a new one.",
   "setup.finished": "Vilicus is set up",
-  "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next come the members of the household. This version cannot add them yet.",
+  "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next comes the first member of the household.",
   "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back, and this version cannot take it yet. A second passkey on another device would be a safer one. It cannot add one yet either.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
@@ -1608,6 +1685,65 @@ var en = {
       other: "This page tries again by itself after {seconds:number} seconds."
     }
   },
+  "passkey.name.administration": "Administration ({host:text})",
+  "passkey.name.member": "{name:text} ({host:text})",
+  "passkey.of_administration": "The passkey you chose is the one for the administration. Yours as a member begins with your name. Try again with that one.",
+  "passkey.of_member": "The passkey you chose is yours as a member. The one for the administration begins with “Administration”. Try again with that one.",
+  "sign_in.two": "You have two passkeys here. The one that begins with your name is yours as a member. The one that begins with “Administration” only administers Vilicus.",
+  "action.administer": "Administer Vilicus",
+  "member.unlocked": "This version of Vilicus has nothing more to show yet.",
+  "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
+  "member.locked": "Your data is locked. It is all there, but this version of Vilicus cannot unlock it again yet: a later one asks for your passphrase here.",
+  "enroll.start": "Add the first member",
+  "enroll.not_now": "Not now",
+  "enroll.begin": "Add the first member",
+  "enroll.begin.explanation": "So far there is an account that administers Vilicus, and nobody who lives with it. If you are both, make an account for yourself now, in this browser.",
+  "enroll.name": "The name the others will know you by",
+  "enroll.name.hint": "It need not be your real name. Whoever has the server can read it.",
+  "enroll.language": "Your language",
+  "enroll.language.french": "Français",
+  "enroll.language.english": "English",
+  "enroll.before": "Before you go on",
+  "enroll.before.time": "It takes about ten minutes. Have pen, paper and your phone ready.",
+  "enroll.before.two": "You make a second passkey. It begins with this name, the one you have begins with “Administration”.",
+  "enroll.before.administration": "The session of the administration ends. You can open it again from the sign-in page.",
+  "enroll.make": "Create this member’s passkey",
+  "enroll.leave": "Stop adding this member",
+  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again from the administration, and delete the new passkey from your device.",
+  "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
+  "enroll.passphrase": "Choose your passphrase",
+  "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
+  "enroll.passphrase.method": "Let chance choose: open a dictionary five times without looking and take a word each time, or have a password manager draw 16 characters. What you think up yourself is easier to guess than it seems.",
+  "enroll.passphrase.own": "Take one that you use nowhere else.",
+  "enroll.passphrase.nobody": "Nobody can give it back to you, not even whoever administers Vilicus.",
+  "enroll.passphrase.field": "Passphrase",
+  "enroll.passphrase.again": "The same again",
+  "enroll.passphrase.differ": "The two are not the same. Look at what you typed.",
+  "enroll.passphrase.see": "Show what I type",
+  "enroll.passphrase.hide": "Hide what I type",
+  "enroll.passphrase.give": "Use this passphrase",
+  "enroll.secret": "Write down your recovery secret",
+  "enroll.secret.explanation": "It opens your data if you forget your passphrase. If you lose both, your data is lost for good.",
+  "enroll.papers.new": "This paper",
+  "enroll.papers.new.head": "At the top, write:",
+  "enroll.papers.new.title": "Vilicus - recovery - {name:text}",
+  "enroll.papers.new.opens": "It is yours alone. Whoever has it can open your data and that of the household: show it to nobody, not even to whoever administers Vilicus.",
+  "enroll.papers.new.place": "Keep it at home, where you keep your own papers, and never with the backup secret.",
+  "enroll.papers.before": "The papers from the setup",
+  "enroll.papers.before.explanation": "If you set Vilicus up, you have two others. Look at the first letter of the code, and write at the top what is missing:",
+  "enroll.papers.backup.title": "Vilicus - backups",
+  "enroll.papers.backup": "begins with K. It opens the backups if the server is lost. It belongs outside your home.",
+  "enroll.papers.admin.title": "Vilicus - administration",
+  "enroll.papers.admin": "begins with A. It gives the administration back, and opens nobody’s data. It belongs near the server.",
+  "enroll.secret.show": "Show my recovery secret",
+  "enroll.secret.once": "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, Vilicus makes another secret, and this one is good for nothing.",
+  "enroll.secret.type": "Type these groups from the paper that begins with R",
+  "enroll.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a recovery secret again, the one on your paper is good for nothing: start again with a new one.",
+  "enroll.destination": "Choose where Vilicus alerts you",
+  "enroll.destination.explanation": "This is the last step. Vilicus alerts you there as a member, for example when somebody adds a passkey to your account. It stays apart from the alerts of the administration.",
+  "alerts.server.offered": "The server that the administration uses: {host:text}",
+  "alerts.server.offered.explanation": "There is nothing to install. Subscribe to a topic of your own there.",
+  "alerts.home.by_administrator": "Vilicus reaches only servers that the administration has named. If yours is not among them, take another one.",
   "session.signed_out": "You are not signed in",
   "session.signed_out.explanation": "Sign in with the passkey you have for Vilicus.",
   "session.signed_in": "You are signed in",
@@ -1752,6 +1888,7 @@ var en = {
   "error.request.refused": "Vilicus did not recognise this browser. Sign in again: that also ends the session it had, if somebody copied it.",
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
+  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
   "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
@@ -1900,7 +2037,7 @@ var fr = {
   "setup.secret.trying": "Un instant. Cela peut prendre quelques secondes.",
   "setup.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
   "setup.finished": "Vilicus est prêt",
-  "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter les membres du foyer. Cette version ne sait pas encore le faire.",
+  "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
   "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir, et cette version ne l’accepte pas encore. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Elle ne sait pas non plus encore l’ajouter.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
@@ -1983,6 +2120,65 @@ var fr = {
       other: "Nouvel essai automatique après {seconds:number} secondes."
     }
   },
+  "passkey.name.administration": "Administration ({host:text})",
+  "passkey.name.member": "{name:text} ({host:text})",
+  "passkey.of_administration": "La clé d’accès que tu as choisie est celle de l’administration. La tienne, comme membre, commence par ton nom. Réessaie avec elle.",
+  "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par « Administration ». Réessaie avec elle.",
+  "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par ton nom est la tienne comme membre. Celle qui commence par « Administration » ne sert qu’à administrer Vilicus.",
+  "action.administer": "Administrer Vilicus",
+  "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
+  "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
+  "member.locked": "Tes données sont verrouillées. Rien n’est perdu, mais cette version de Vilicus ne sait pas encore les déverrouiller à nouveau : une prochaine te demandera ta phrase secrète ici.",
+  "enroll.start": "Ajouter le premier membre",
+  "enroll.not_now": "Pas maintenant",
+  "enroll.begin": "Ajoute le premier membre",
+  "enroll.begin.explanation": "Pour l’instant, un compte administre Vilicus, et personne du foyer n’en a un. Si tu es les deux, crée maintenant ton propre compte, dans ce navigateur.",
+  "enroll.name": "Le nom sous lequel les autres te connaîtront",
+  "enroll.name.hint": "Pas besoin que ce soit ton vrai nom. Qui a le serveur peut le lire.",
+  "enroll.language": "Ta langue",
+  "enroll.language.french": "Français",
+  "enroll.language.english": "English",
+  "enroll.before": "Avant de continuer",
+  "enroll.before.time": "Il faut une dizaine de minutes. Prépare un stylo, du papier et ton téléphone.",
+  "enroll.before.two": "Tu crées une deuxième clé d’accès. Elle commence par ce nom, celle que tu as déjà commence par « Administration ».",
+  "enroll.before.administration": "La session de l’administration se ferme. Tu peux la rouvrir depuis la page de connexion.",
+  "enroll.make": "Créer la clé d’accès de ce membre",
+  "enroll.leave": "Ne plus ajouter ce membre",
+  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence depuis l’administration, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
+  "enroll.passphrase": "Choisis ta phrase secrète",
+  "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
+  "enroll.passphrase.method": "Laisse le hasard choisir : ouvre un dictionnaire cinq fois sans regarder et prends un mot à chaque fois, ou fais tirer 16 caractères par un gestionnaire de mots de passe. Ce qu’on invente soi-même est plus facile à deviner qu’il n’y paraît.",
+  "enroll.passphrase.own": "Prends-en une que tu n’utilises nulle part ailleurs.",
+  "enroll.passphrase.nobody": "Personne ne peut te la redonner, pas même qui administre Vilicus.",
+  "enroll.passphrase.field": "Phrase secrète",
+  "enroll.passphrase.again": "La même, encore une fois",
+  "enroll.passphrase.differ": "Les deux ne sont pas identiques. Relis ce que tu as tapé.",
+  "enroll.passphrase.see": "Montrer ce que je tape",
+  "enroll.passphrase.hide": "Cacher ce que je tape",
+  "enroll.passphrase.give": "Prendre cette phrase secrète",
+  "enroll.secret": "Note ton secret de secours",
+  "enroll.secret.explanation": "Il ouvre tes données si tu oublies ta phrase secrète. Sans l’un ni l’autre, tes données sont perdues pour de bon.",
+  "enroll.papers.new": "Ce papier",
+  "enroll.papers.new.head": "En haut, écris :",
+  "enroll.papers.new.title": "Vilicus - secours - {name:text}",
+  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et celles du foyer : ne le montre à personne, pas même à qui administre Vilicus.",
+  "enroll.papers.new.place": "Garde-le à la maison, avec tes papiers à toi, et jamais avec le secret de sauvegarde.",
+  "enroll.papers.before": "Les papiers de la configuration",
+  "enroll.papers.before.explanation": "Si c’est toi qui as configuré Vilicus, tu en as deux autres. Regarde la première lettre du code, et écris en haut ce qui manque :",
+  "enroll.papers.backup.title": "Vilicus - sauvegardes",
+  "enroll.papers.backup": "commence par K. Il ouvre les sauvegardes si le serveur est perdu. Sa place est hors de chez toi.",
+  "enroll.papers.admin.title": "Vilicus - administration",
+  "enroll.papers.admin": "commence par A. Il rend l’administration, et n’ouvre les données de personne. Sa place est près du serveur.",
+  "enroll.secret.show": "Montrer mon secret de secours",
+  "enroll.secret.once": "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, Vilicus fait un autre secret, et celui-ci ne sert plus à rien.",
+  "enroll.secret.type": "Tape ces groupes depuis le papier qui commence par R",
+  "enroll.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose à nouveau de montrer un secret de secours, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
+  "enroll.destination": "Choisis où Vilicus t’alerte",
+  "enroll.destination.explanation": "C’est la dernière étape. Vilicus t’y alerte comme membre, par exemple quand quelqu’un ajoute une clé d’accès à ton compte. Ces alertes sont à part de celles de l’administration.",
+  "alerts.server.offered": "Le serveur de l’administration : {host:text}",
+  "alerts.server.offered.explanation": "Rien à installer. Abonne-toi là-bas à un sujet à toi.",
+  "alerts.home.by_administrator": "Vilicus ne joint que les serveurs nommés par l’administration. Si le tien n’en est pas, prends-en un autre.",
   "session.signed_out": "Aucune session ouverte",
   "session.signed_out.explanation": "Connecte-toi avec ta clé d’accès pour Vilicus.",
   "session.signed_in": "Ta session est ouverte",
@@ -2129,6 +2325,7 @@ var fr = {
   "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi : cela met aussi fin à la session qu’il avait, si quelqu’un l’a copiée.",
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
+  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40 caractères.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
   "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
@@ -2292,15 +2489,15 @@ async function assertionFor(asked, options = {}) {
       return { kind: "not_given" };
     }
     const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response;
-    const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+    const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
     return {
       kind: "given",
       assertion: {
-        credential_id: text2(credential.rawId),
-        client_data: text2(clientDataJSON),
-        authenticator_data: text2(authenticatorData),
-        signature: text2(signature),
-        user_handle: text2(userHandle)
+        credential_id: encoded(credential.rawId),
+        client_data: encoded(clientDataJSON),
+        authenticator_data: encoded(authenticatorData),
+        signature: encoded(signature),
+        user_handle: encoded(userHandle)
       }
     };
   } catch (error) {
@@ -2308,10 +2505,15 @@ async function assertionFor(asked, options = {}) {
     return { kind: isOfAddress ? "other_address" : "not_given" };
   }
 }
-async function signIn() {
-  const device = await ownDevice();
-  if (device.kind === "unsigned") {
-    return device;
+var deviceOf = ({ administrator, member }, owner) => owner === "member" ? member : administrator;
+async function signIn(owner) {
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  const device = deviceOf(own.devices, owner);
+  if (device === void 0) {
+    return { kind: "unsigned", why: "not_paired" };
   }
   const begun = await read(routes.loginChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
@@ -2321,16 +2523,21 @@ async function signIn() {
   if (given.kind !== "given") {
     return given;
   }
+  const other = owner === "member" ? "administrator" : "member";
+  if (given.assertion.user_handle === deviceOf(own.devices, other)?.userHandle) {
+    return { kind: "other_account", given: other };
+  }
   const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
   if (nonce.kind !== "answered") {
     return nonce;
   }
   const { token } = begun.answer;
   try {
-    const login = { token, assertion: given.assertion, device: await proofFor(nonce.answer) };
+    const login = { token, assertion: given.assertion, device: await proofFor(owner, nonce.answer) };
     const opened2 = await openSession(
       () => change(routes.login, login, isLoggedIn),
-      (outcome) => outcome.kind === "answered" ? outcome.answer.session : null
+      (outcome) => outcome.kind === "answered" ? outcome.answer.session : null,
+      owner
     );
     return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
   } catch {
@@ -2338,7 +2545,7 @@ async function signIn() {
   }
 }
 var algorithms = { es256: -7, rs256: -257 };
-async function created(asked) {
+async function created(asked, label) {
   try {
     const credential = await navigator.credentials.create({
       publicKey: {
@@ -2346,8 +2553,8 @@ async function created(asked) {
         rp: { id: asked.rp_id, name: "Vilicus" },
         user: {
           id: bytesFromBase64Url(asked.user_handle),
-          name: `Vilicus (${asked.rp_id})`,
-          displayName: `Vilicus (${asked.rp_id})`
+          name: label,
+          displayName: label
         },
         pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
         timeout: asked.timeout_seconds * 1e3,
@@ -2361,7 +2568,7 @@ async function created(asked) {
     return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
   }
 }
-async function makeAdministrator() {
+async function makePasskey(owner, begin, nameAt) {
   if (typeof PublicKeyCredential === "undefined") {
     return { kind: "no_passkeys" };
   }
@@ -2369,30 +2576,52 @@ async function makeAdministrator() {
   if (refused !== null) {
     return refused;
   }
-  const begun = await read(routes.beginAdministrator, isNewPasskey);
+  const begun = await begin();
   if (begun.kind !== "answered") {
     return begun;
   }
-  const { registration, device: id } = begun.answer;
-  const made = await created(begun.answer);
+  const { registration, device: id, user_handle: userHandle, rp_id: host } = begun.answer;
+  const made = await created(begun.answer, nameAt(host));
   if ("kind" in made) {
     return made;
   }
   const device = await newDevice(bytesFromBase64Url(registration));
   try {
-    await device.keep(id);
+    await device.keep(owner, { id, userHandle });
   } catch {
     return { kind: "unsigned", why: "no_storage" };
   }
-  const text2 = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
-  const administrator = {
-    registration,
-    client_data: text2(made.clientDataJSON),
-    attestation_object: text2(made.attestationObject),
-    device_key: device.key,
-    device_proof: device.proof
+  const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+  return {
+    kind: "made",
+    made: {
+      registration,
+      client_data: encoded(made.clientDataJSON),
+      attestation_object: encoded(made.attestationObject),
+      device_key: device.key,
+      device_proof: device.proof
+    }
   };
-  return change(routes.makeAdministrator, administrator, isSetupEnd);
+}
+async function makeAdministrator() {
+  const given = await makePasskey(
+    "administrator",
+    () => read(routes.beginAdministrator, isNewPasskey),
+    (host) => text("passkey.name.administration", { host })
+  );
+  return given.kind === "made" ? change(routes.makeAdministrator, given.made, isSetupEnd) : given;
+}
+async function beginMember(member) {
+  const given = await makePasskey(
+    "member",
+    () => change(routes.beginEnrollment, member, isNewPasskey),
+    (host) => text("passkey.name.member", { name: member.name.trim(), host })
+  );
+  if (given.kind !== "made") {
+    return given;
+  }
+  const opened2 = await changeSession(routes.openEnrollment, given.made, isLoggedIn, "member");
+  return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
 }
 async function proveSession() {
   const begun = await read(routes.proofChallenge, isLoginChallenge);
@@ -2436,14 +2665,46 @@ var signedOut = {
   title: "session.signed_out",
   explanation: "session.signed_out.explanation",
   again: "when_seen",
-  offer: "sign_in"
+  offer: "sign_in",
+  language: "of_browser"
 };
-var signedIn = ({ proof_minutes, setup }) => setup ? stepView(setup, proof_minutes) : {
-  title: "session.signed_in",
-  explanation: "session.signed_in.explanation",
-  again: "when_seen",
-  offer: "sign_out",
-  proofMinutes: proof_minutes
+function signedIn({ account, proof_minutes, setup, enrollment }) {
+  if (account.kind === "member") {
+    const member = account.value;
+    const spoken = isLanguage(member.language) ? member.language : "of_browser";
+    const view2 = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
+    return { ...view2, member, language: spoken };
+  }
+  const view = setup ? stepView(setup, proof_minutes) : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
+  return { ...view, language: "of_browser" };
+}
+function memberView({ unlocked_minutes }, proofMinutes) {
+  const view = { title: "session.signed_in", again: "when_seen", offer: "sign_out", proofMinutes };
+  return unlocked_minutes === void 0 ? { ...view, explanation: "member.locked" } : { ...view, explanation: "member.unlocked", unlockedUntil: new Date(Date.now() + unlocked_minutes * 6e4) };
+}
+function enrollmentView(step) {
+  switch (step.kind) {
+    case "passphrase":
+      return { title: "enroll.passphrase", explanation: "enroll.passphrase.explanation", again: "never", offer: "enroll_passphrase" };
+    case "recovery_secret":
+      return { title: "enroll.secret", explanation: "enroll.secret.explanation", again: "never", offer: "enroll_secret" };
+    case "destination": {
+      const { server } = step.value;
+      return {
+        title: "enroll.destination",
+        explanation: "enroll.destination.explanation",
+        again: "never",
+        offer: "enroll_destination",
+        ...server && { server }
+      };
+    }
+  }
+}
+var newMember = {
+  title: "enroll.begin",
+  explanation: "enroll.begin.explanation",
+  again: "never",
+  offer: "enroll"
 };
 function stepView(step, proofMinutes) {
   switch (step.kind) {
@@ -2534,6 +2795,12 @@ function signInView(outcome) {
         default:
           return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
       }
+    case "other_account":
+      return {
+        ...failed,
+        explanation: outcome.given === "member" ? "passkey.of_member" : "passkey.of_administration",
+        offer: "sign_in"
+      };
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":
@@ -2654,6 +2921,21 @@ function mayHaveOpened(outcome) {
   return isUsed || isInDoubt(outcome);
 }
 var secretErrorKey = (outcome) => refusedKey(outcome);
+var passphraseErrorKey = (outcome) => refusedKey(outcome);
+function enrollErrorKey(failure) {
+  switch (failure.kind) {
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    case "unsigned":
+      return unsignedTextKey(failure);
+    default:
+      return isInDoubt(failure) ? "enroll.in_doubt" : refusedKey(failure);
+  }
+}
 var SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
 var GROUPS = 5;
 var GROUP = 5;
@@ -2791,6 +3073,183 @@ var steps = i`
     color: var(--accent-text);
   }
 `;
+
+// src/enroll.ts
+var Enroll = class extends Component {
+  static properties = {
+    chosen: { state: true },
+    error: { state: true },
+    isMaking: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=text] {
+        font-family: inherit;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.chosen = language();
+    this.error = null;
+    this.isMaking = false;
+  }
+  takeFrench = () => {
+    this.chosen = "fr";
+  };
+  takeEnglish = () => {
+    this.chosen = "en";
+  };
+  make = async (submit) => {
+    submit.preventDefault();
+    if (this.isMaking) {
+      return;
+    }
+    this.isMaking = true;
+    this.error = null;
+    const typed = this.renderRoot.querySelector("input")?.value ?? "";
+    const made = await beginMember({ name: typed, language: this.chosen });
+    this.isMaking = false;
+    if (made.kind === "answered") {
+      this.dispatchEvent(new Event("made"));
+      return;
+    }
+    this.error = enrollErrorKey(made);
+  };
+  render() {
+    return b2`
+      <form @submit=${this.make}>
+        <p>
+          <label for="name">${text("enroll.name")}</label>
+          <input id="name" type="text" required autocomplete="off" spellcheck="false" aria-describedby="name-hint" />
+        </p>
+        <p id="name-hint" class="quiet">${text("enroll.name.hint")}</p>
+        <fieldset>
+          <legend>${text("enroll.language")}</legend>
+          <label class="choice" for="fr">
+            <input id="fr" type="radio" name="language" ?checked=${this.chosen === "fr"} @change=${this.takeFrench} />
+            <span>${text("enroll.language.french")}</span>
+          </label>
+          <label class="choice" for="en">
+            <input id="en" type="radio" name="language" ?checked=${this.chosen === "en"} @change=${this.takeEnglish} />
+            <span>${text("enroll.language.english")}</span>
+          </label>
+        </fieldset>
+        <h2>${text("enroll.before")}</h2>
+        <ul>
+          <li>${text("enroll.before.time")}</li>
+          <li>${text("enroll.before.two")}</li>
+          <li>${text("enroll.before.administration")}</li>
+        </ul>
+        <div class="said" role="status">${this.said()}</div>
+        <button ?disabled=${this.isMaking}>${text("enroll.make")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isMaking) {
+      return b2`<p class="quiet">${text("passkey.asking")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-enroll", Enroll);
+
+// src/enroll-passphrase.ts
+var EnrollPassphrase = class extends Component {
+  static properties = {
+    isSeen: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=password] {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.isSeen = false;
+    this.error = null;
+    this.isTrying = false;
+  }
+  turn = () => {
+    this.isSeen = !this.isSeen;
+  };
+  give = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    const fields = Array.from(this.renderRoot.querySelectorAll("input"));
+    const [passphrase = "", again = ""] = fields.map((field) => field.value);
+    if (passphrase !== again) {
+      this.error = "enroll.passphrase.differ";
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const outcome = await change(routes.setPassphrase, { passphrase }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      for (const field of fields) {
+        field.value = "";
+      }
+      this.dispatchEvent(new Event("kept"));
+      return;
+    }
+    this.error = isInDoubt(outcome) ? "enroll.in_doubt" : passphraseErrorKey(outcome);
+    await this.updateComplete;
+    fields[0]?.focus();
+  };
+  render() {
+    const type = this.isSeen ? "text" : "password";
+    return b2`
+      <form @submit=${this.give}>
+        <ul>
+          <li>${text("enroll.passphrase.method")}</li>
+          <li>${text("enroll.passphrase.own")}</li>
+          <li>${text("enroll.passphrase.nobody")}</li>
+        </ul>
+        <p>
+          <label for="passphrase">${text("enroll.passphrase.field")}</label>
+          <input id="passphrase" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <p>
+          <label for="again">${text("enroll.passphrase.again")}</label>
+          <input id="again" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <div class="said" role="status">${this.said()}</div>
+        <button ?disabled=${this.isTrying}>${text("enroll.passphrase.give")}</button>
+        <button type="button" class="other" @click=${this.turn}>
+          ${this.isSeen ? text("enroll.passphrase.hide") : text("enroll.passphrase.see")}
+        </button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-enroll-passphrase", EnrollPassphrase);
 
 // src/setup-admin.ts
 var SetupAdmin = class extends Component {
@@ -3723,15 +4182,15 @@ customElements.define("vilicus-private-destinations", PrivateDestinations);
 // src/setup-destination.ts
 var HOST = "ntfy.sh";
 var PORT = 443;
-var TOPIC = "vilicus-topic";
-var SENT = "vilicus-test-sent";
-function keptTopic() {
-  const kept2 = sessionStorage.getItem(TOPIC);
+var TOPICS = { administrator: "vilicus-topic", member: "vilicus-topic-member" };
+var SENT = { administrator: "vilicus-test-sent", member: "vilicus-test-sent-member" };
+function keptTopic(owner) {
+  const kept2 = sessionStorage.getItem(TOPICS[owner]);
   if (kept2 !== null) {
     return kept2;
   }
   const topic = newTopic();
-  sessionStorage.setItem(TOPIC, topic);
+  sessionStorage.setItem(TOPICS[owner], topic);
   return topic;
 }
 var ConfirmDestination = class extends Confirm {
@@ -3761,6 +4220,8 @@ var ConfirmDestination = class extends Confirm {
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 var SetupDestination = class extends Component {
   static properties = {
+    isEnrolling: {},
+    offered: {},
     isSent: { state: true },
     asked: { state: true },
     isNaming: { state: true },
@@ -3769,16 +4230,24 @@ var SetupDestination = class extends Component {
     isTrying: { state: true }
   };
   static styles = [controls, steps];
-  topic;
+  topic = "";
   constructor() {
     super();
-    this.topic = keptTopic();
-    this.isSent = sessionStorage.getItem(SENT) !== null;
+    this.isEnrolling = false;
+    this.isSent = false;
     this.asked = null;
     this.isNaming = false;
     this.server = null;
     this.error = null;
     this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.topic = keptTopic(this.owner());
+    this.isSent = sessionStorage.getItem(SENT[this.owner()]) !== null;
+  }
+  owner() {
+    return this.isEnrolling ? "member" : "administrator";
   }
   typed(id) {
     return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
@@ -3789,16 +4258,22 @@ var SetupDestination = class extends Component {
     if (this.server === "app") {
       return { host: HOST, port: PORT, ...common };
     }
+    if (this.server === "offered" && this.offered !== void 0) {
+      return { host: this.offered.host, port: this.offered.port, ...common, ...this.token() };
+    }
     const host = understood(this.typed("host"));
     const port = Number(this.typed("port") || PORT);
-    const token = this.typed("token");
     return {
       // What is no name goes as it is typed, and the Core says so.
       host: host.kind === "name" ? host.host : this.typed("host"),
       port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0,
       ...common,
-      ...token === "" ? {} : { token }
+      ...this.token()
     };
+  }
+  token() {
+    const token = this.typed("token");
+    return token === "" ? {} : { token };
   }
   sendTest = async (submit) => {
     submit.preventDefault();
@@ -3807,7 +4282,8 @@ var SetupDestination = class extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.testDestination, this.place(), isDestinationNext);
+    const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
+    const outcome = await change(route, this.place(), isDestinationNext);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
@@ -3825,13 +4301,13 @@ var SetupDestination = class extends Component {
     this.error = alertsErrorKey(outcome);
   };
   testWent = async () => {
-    sessionStorage.setItem(SENT, "");
+    sessionStorage.setItem(SENT[this.owner()], "");
     this.asked = null;
     this.isSent = true;
     await this.showFrom("input");
   };
   startAgain = async () => {
-    sessionStorage.removeItem(SENT);
+    sessionStorage.removeItem(SENT[this.owner()]);
     this.asked = null;
     this.isNaming = false;
     this.isSent = false;
@@ -3840,6 +4316,9 @@ var SetupDestination = class extends Component {
   };
   nameServers = () => {
     this.isNaming = true;
+  };
+  takeOffered = () => {
+    this.server = "offered";
   };
   takeHome = () => {
     this.server = "home";
@@ -3861,11 +4340,12 @@ var SetupDestination = class extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.confirmDestination, { reference: this.typed("reference") }, isSessionState);
+    const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
+    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
-      sessionStorage.removeItem(TOPIC);
-      sessionStorage.removeItem(SENT);
+      sessionStorage.removeItem(TOPICS[this.owner()]);
+      sessionStorage.removeItem(SENT[this.owner()]);
       this.dispatchEvent(new Event("kept"));
       return;
     }
@@ -3900,6 +4380,7 @@ var SetupDestination = class extends Component {
         <h2 tabindex="-1">${text("alerts.server")}</h2>
         <fieldset>
           <legend>${text("alerts.server.explanation")}</legend>
+          ${this.offered === void 0 || this.offered.host === HOST ? A : this.asAdministrator(this.offered)}
           <label class="choice" for="home">
             <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
             <span>${text("alerts.server.home")}</span>
@@ -3915,14 +4396,14 @@ var SetupDestination = class extends Component {
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.server === "home" ? this.home() : A}
+        ${this.server === "home" ? this.isEnrolling ? this.namedByAdministrator() : this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
     `;
   }
   onPhone(isOwn) {
     return b2`
-      ${isOwn ? this.own() : A}
+      ${isOwn ? this.own(this.server === "offered") : A}
       <h2>${text("alerts.app")}</h2>
       <ol>
         <li>${text("alerts.app.install")}</li>
@@ -3936,7 +4417,20 @@ var SetupDestination = class extends Component {
       <button ?disabled=${this.isTrying}>${text("alerts.send")}</button>
     `;
   }
-  own() {
+  /** The server that the administrator uses, which a new member need not type. */
+  asAdministrator({ host }) {
+    return b2`
+      <label class="choice" for="offered">
+        <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
+        <span>${text("alerts.server.offered", { host })}</span>
+      </label>
+      <p class="quiet">${text("alerts.server.offered.explanation")}</p>
+    `;
+  }
+  namedByAdministrator() {
+    return b2`<p>${text("alerts.home.by_administrator")}</p>`;
+  }
+  address() {
     return b2`
       <p>
         <label for="host">${text("alerts.host")}</label>
@@ -3947,6 +4441,11 @@ var SetupDestination = class extends Component {
         <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
       </p>
       <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
+    `;
+  }
+  own(isKnown) {
+    return b2`
+      ${isKnown ? A : this.address()}
       <p>
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
@@ -4104,8 +4603,23 @@ var SetupName = class extends Component {
 customElements.define("vilicus-setup-name", SetupName);
 
 // src/setup-secret.ts
+var TEXTS = {
+  backup: {
+    showing: "setup.secret.show",
+    warning: "setup.secret.once",
+    typing: "setup.secret.type",
+    in_doubt: "setup.secret.in_doubt"
+  },
+  member: {
+    showing: "enroll.secret.show",
+    warning: "enroll.secret.once",
+    typing: "enroll.secret.type",
+    in_doubt: "enroll.secret.in_doubt"
+  }
+};
 var SetupSecret = class extends Component {
   static properties = {
+    member: {},
     shown: { state: true },
     isWritten: { state: true },
     error: { state: true },
@@ -4143,7 +4657,8 @@ var SetupSecret = class extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await read(routes.beginBackupSecret, isShownSecret);
+    const route = this.member === void 0 ? routes.beginBackupSecret : routes.beginRecoverySecret;
+    const outcome = await read(route, isShownSecret);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       this.shown = outcome.answer;
@@ -4172,7 +4687,8 @@ var SetupSecret = class extends Component {
     this.isTrying = true;
     this.error = null;
     const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
-    const outcome = await change(routes.confirmBackupSecret, { groups }, isSessionState);
+    const route = this.member === void 0 ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
+    const outcome = await change(route, { groups }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       this.shown = null;
@@ -4182,9 +4698,12 @@ var SetupSecret = class extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
       this.shown = null;
     }
-    this.error = isInDoubt(outcome) ? "setup.secret.in_doubt" : secretErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
     await this.showFrom("input");
   };
+  texts() {
+    return this.member === void 0 ? TEXTS.backup : TEXTS.member;
+  }
   render() {
     return b2`
       ${this.shownStep()}
@@ -4194,28 +4713,59 @@ var SetupSecret = class extends Component {
   shownStep() {
     if (this.shown === null) {
       return b2`
-        <ul>
-          <li>${text("setup.secret.paper")}</li>
-          <li>${text("setup.secret.what_for")}</li>
-          <li>${text("setup.secret.not_admin_code")}</li>
-        </ul>
-        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text("setup.secret.show")}</button>
+        ${this.member === void 0 ? this.beforeBackup() : this.beforeMember(this.member)}
+        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
       `;
     }
     return this.isWritten ? this.asked(this.shown) : this.secret(this.shown);
   }
+  beforeBackup() {
+    return b2`
+      <ul>
+        <li>${text("setup.secret.paper")}</li>
+        <li>${text("setup.secret.what_for")}</li>
+        <li>${text("setup.secret.not_admin_code")}</li>
+      </ul>
+    `;
+  }
+  /**
+   * Whoever set the instance up has two papers by now. Which one is which, what each opens and where it goes is said
+   * before the third is written, since nobody finds that out from the papers later.
+   */
+  beforeMember(ofWhom) {
+    return b2`
+      <h2>${text("enroll.papers.new")}</h2>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+      </ul>
+      <h2>${text("enroll.papers.before")}</h2>
+      <p>${text("enroll.papers.before.explanation")}</p>
+      <ul>
+        <li>
+          <strong>${text("enroll.papers.backup.title")}</strong>
+          ${text("enroll.papers.backup")}
+        </li>
+        <li>
+          <strong>${text("enroll.papers.admin.title")}</strong>
+          ${text("enroll.papers.admin")}
+        </li>
+      </ul>
+    `;
+  }
   secret({ secret }) {
     return b2`
-      <h2 tabindex="-1">${text("setup.secret.write")}</h2>
+      <h2 tabindex="-1">${this.member === void 0 ? text("setup.secret.write") : text("enroll.papers.new.title", { name: this.member })}</h2>
       <p class="secret" translate="no">${text("setup.secret.words", { secret })}</p>
-      <p>${text("setup.secret.once")}</p>
+      <p>${text(this.texts().warning)}</p>
       <button type="button" @click=${this.putOnPaper}>${text("setup.secret.written")}</button>
     `;
   }
   asked({ groups }) {
     return b2`
       <form @submit=${this.giveGroups}>
-        <h2>${text("setup.secret.type")}</h2>
+        <h2>${text(this.texts().typing)}</h2>
         ${groups.map(
       (group) => b2`<p>
             <label>
@@ -4238,15 +4788,27 @@ var SetupSecret = class extends Component {
 };
 customElements.define("vilicus-setup-secret", SetupSecret);
 
+// src/set-language.ts
+var served;
+function setLanguage(chosen) {
+  served ??= language();
+  document.documentElement.lang = chosen ?? served;
+}
+
 // src/shell.ts
-var OFFERS = { sign_in: "action.sign_in", sign_out: "action.sign_out", prove: "action.prove" };
+var OFFERS = { sign_out: "action.sign_out", prove: "action.prove" };
+var OWNERS = ["member", "administrator"];
+function ownersOf({ administrator, member }) {
+  return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== void 0);
+}
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
     instance: { state: true },
     isTrying: { state: true },
     isSigning: { state: true },
-    isSilent: { state: true }
+    isSilent: { state: true },
+    owners: { state: true }
   };
   static styles = [
     controls,
@@ -4255,6 +4817,9 @@ var Shell = class extends Component {
         display: flex;
         flex-direction: column;
         min-height: 100dvh;
+      }
+      .leaving {
+        margin-top: 2.5rem;
       }
       header {
         border-top: 0.25rem solid var(--accent);
@@ -4314,6 +4879,7 @@ var Shell = class extends Component {
     this.instance = asking;
     this.isTrying = false;
     this.isSigning = false;
+    this.owners = [];
     this.isSilent = this.page === "home" && performance.now() <= SILENCE_MS2;
   }
   connectedCallback() {
@@ -4369,7 +4935,7 @@ var Shell = class extends Component {
     const { signings } = this;
     const view = await this.viewNow(isByItself);
     if (signings === this.signings) {
-      this.instance = view;
+      await this.present(view);
     }
     this.endSilence();
     this.isAsking = false;
@@ -4412,7 +4978,7 @@ var Shell = class extends Component {
     const { signings } = this;
     const view = sessionView(await this.readSessionAgain());
     if (signings === this.signings && view.again === "when_seen") {
-      this.instance = view;
+      await this.present(view);
     }
   };
   readSessionAgain() {
@@ -4430,7 +4996,7 @@ var Shell = class extends Component {
     clearTimeout(this.next);
     this.signings += 1;
     this.isSigning = true;
-    this.instance = await act();
+    await this.present(await act());
     this.isSigning = false;
     if (this.instance.again === "by_itself" && this.isConnected) {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
@@ -4438,10 +5004,26 @@ var Shell = class extends Component {
     await this.updateComplete;
     this.focusTitle();
   }
-  signIn = () => {
+  /** Shows `view`, in the language it is told in, and nothing of it before that. */
+  async present(view) {
+    if (view.offer === "sign_in") {
+      const own = await ownDevices();
+      this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
+    }
+    if (view.offer === "finished") {
+      await forgetMember();
+    }
+    if (view.language !== void 0) {
+      setLanguage(view.language === "of_browser" ? void 0 : view.language);
+    }
+    this.instance = view;
+  }
+  signInAs(owner) {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
-    return this.runSigning(async () => viewOfIt(await signIn()));
-  };
+    return this.runSigning(async () => viewOfIt(await signIn(owner)));
+  }
+  signInFirst = () => this.signInAs(this.owners[0] ?? "member");
+  signInAdministrator = () => this.signInAs("administrator");
   prove = () => this.runSigning(async () => proofView(await proveSession()));
   signOut = () => this.runSigning(async () => {
     const ended = await change(routes.logout, { kind: "this_session" }, isLogoutScope);
@@ -4457,9 +5039,10 @@ var Shell = class extends Component {
   };
   administratorIsMade = () => this.showSetup(async () => administratorMade);
   changeDestination = () => this.showSetup(async () => otherDestination);
+  enroll = () => this.showSetup(async () => newMember);
   async showSetup(next) {
     this.signings += 1;
-    this.instance = await next();
+    await this.present(await next());
     await this.updateComplete;
     this.focusTitle();
   }
@@ -4470,7 +5053,7 @@ var Shell = class extends Component {
       case "prove":
         return this.prove();
       default:
-        return this.signIn();
+        return this.signInFirst();
     }
   };
   /** Shows the page of the address. As after a load, a reader starts at its title, not where the link was. */
@@ -4498,7 +5081,8 @@ var Shell = class extends Component {
     void this.arrive();
   };
   updated() {
-    followChanges(this.isConnected && (this.instance.offer === "sign_out" || this.instance.offer === "finished"));
+    const { offer } = this.instance;
+    followChanges(this.isConnected && (offer === "sign_out" || offer === "finished" || offer === "administers"));
     const title = this.page === "home" ? this.instance.title : "page.not_found";
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(title) });
   }
@@ -4520,12 +5104,13 @@ var Shell = class extends Component {
     if (this.isSilent) {
       return b2`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(explanation)}</p>
         ${number === void 0 ? A : b2`<p class="number">${text("setup.number.words", { number })}</p>`}
+        ${unlockedUntil === void 0 ? A : b2`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === void 0 ? A : b2`<p>${text(advice)}</p>`}
         ${proofMinutes === void 0 ? A : b2`<p class="quiet">${proofMinutes % 60 === 0 ? text("session.proof_every.hours", { hours: proofMinutes / 60 }) : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
@@ -4559,6 +5144,29 @@ var Shell = class extends Component {
         return this.atServer();
       case "setup_secret":
         return b2`<vilicus-setup-secret @kept=${this.tryAgain}></vilicus-setup-secret>`;
+      case "enroll":
+        return b2`
+          <vilicus-enroll @made=${this.tryAgain}></vilicus-enroll>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("enroll.not_now")}</button>
+        `;
+      case "enroll_passphrase":
+        return b2`<vilicus-enroll-passphrase @kept=${this.tryAgain}></vilicus-enroll-passphrase>${this.leave()}`;
+      case "enroll_secret":
+        return b2`
+          <vilicus-setup-secret .member=${this.instance.member?.name} @kept=${this.tryAgain}></vilicus-setup-secret>
+          ${this.leave()}
+        `;
+      case "enroll_destination":
+        return b2`
+          <vilicus-setup-destination
+            .isEnrolling=${true}
+            .offered=${this.instance.server}
+            @kept=${this.tryAgain}
+          ></vilicus-setup-destination>
+          ${this.leave()}
+        `;
+      case "sign_in":
+        return this.signingIn();
       case "setup_destination":
         return b2`
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
@@ -4571,12 +5179,37 @@ var Shell = class extends Component {
         `;
       case "finished":
         return b2`
-          <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
-          <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+          <button type="button" @click=${this.enroll}>${text("enroll.start")}</button>
+          ${this.administering()}
         `;
+      case "administers":
+        return this.administering();
       default:
         return b2`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
+  }
+  /** The page is that of a member. Whoever set the instance up in this browser finds its administration beside it. */
+  signingIn() {
+    const hasBoth = this.owners.length === OWNERS.length;
+    return b2`
+      ${hasBoth ? b2`<p class="quiet">${text("sign_in.two")}</p>` : A}
+      <button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>
+      ${hasBoth ? b2`<button type="button" class="other" @click=${this.signInAdministrator}>${text("action.administer")}</button>` : A}
+    `;
+  }
+  /** What the administrator can do besides. */
+  administering() {
+    return b2`
+      <button type="button" class="other" @click=${this.changeDestination}>${text("alerts.change")}</button>
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
+    `;
+  }
+  /** The end of an enrollment that is not finished. */
+  leave() {
+    return b2`
+      <p class="quiet leaving">${text("enroll.leave.explanation")}</p>
+      <button type="button" class="other" @click=${this.signOut}>${text("enroll.leave")}</button>
+    `;
   }
   /** Where the setup goes on, and what is needed there. */
   moved(host) {

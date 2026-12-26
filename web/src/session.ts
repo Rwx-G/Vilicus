@@ -1,8 +1,9 @@
-import type { SessionState, SetupStep } from "./api/client-api.generated.ts";
+import type { EnrollmentStep, MemberAccount, SessionState, SetupStep } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import type { Unsigned } from "./device.ts";
 import { type InstanceView, unavailable } from "./instance.ts";
-import type { NoAssertion } from "./passkey.ts";
+import { isLanguage } from "./language.ts";
+import type { NoAssertion, OtherAccount } from "./passkey.ts";
 import { errorTextKey } from "./text.ts";
 
 export const signedOut: InstanceView = {
@@ -10,18 +11,59 @@ export const signedOut: InstanceView = {
   explanation: "session.signed_out.explanation",
   again: "when_seen",
   offer: "sign_in",
+  language: "of_browser",
 };
 
-const signedIn = ({ proof_minutes, setup }: SessionState): InstanceView =>
-  setup
+/** Whoever is signed in, in their language. */
+function signedIn({ account, proof_minutes, setup, enrollment }: SessionState): InstanceView {
+  if (account.kind === "member") {
+    const member = account.value;
+    // A newer Vilicus may have a language that this page has not.
+    const spoken = isLanguage(member.language) ? member.language : "of_browser";
+    const view = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
+    return { ...view, member, language: spoken };
+  }
+  const view: InstanceView = setup
     ? stepView(setup, proof_minutes)
-    : {
-        title: "session.signed_in",
-        explanation: "session.signed_in.explanation",
-        again: "when_seen",
-        offer: "sign_out",
-        proofMinutes: proof_minutes,
+    : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
+  return { ...view, language: "of_browser" };
+}
+
+/** A member who is signed in, and whether their data is open. This version opens it as they are enrolled alone. */
+function memberView({ unlocked_minutes }: MemberAccount, proofMinutes: number): InstanceView {
+  const view = { title: "session.signed_in", again: "when_seen", offer: "sign_out", proofMinutes } as const;
+  return unlocked_minutes === undefined
+    ? { ...view, explanation: "member.locked" }
+    : { ...view, explanation: "member.unlocked", unlockedUntil: new Date(Date.now() + unlocked_minutes * 60_000) };
+}
+
+/** What the enrollment waits for. What is typed, or on paper by halves, does not go when the page is seen again. */
+function enrollmentView(step: EnrollmentStep): InstanceView {
+  switch (step.kind) {
+    case "passphrase":
+      return { title: "enroll.passphrase", explanation: "enroll.passphrase.explanation", again: "never", offer: "enroll_passphrase" };
+    case "recovery_secret":
+      return { title: "enroll.secret", explanation: "enroll.secret.explanation", again: "never", offer: "enroll_secret" };
+    case "destination": {
+      const { server } = step.value;
+      return {
+        title: "enroll.destination",
+        explanation: "enroll.destination.explanation",
+        again: "never",
+        offer: "enroll_destination",
+        ...(server && { server }),
       };
+    }
+  }
+}
+
+/** The administrator enrolls the first member. */
+export const newMember: InstanceView = {
+  title: "enroll.begin",
+  explanation: "enroll.begin.explanation",
+  again: "never",
+  offer: "enroll",
+};
 
 /** What the setup waits for, for the administrator: nothing else comes before it. */
 function stepView(step: SetupStep, proofMinutes: number): InstanceView {
@@ -115,7 +157,7 @@ export function sessionView(outcome: Outcome<SessionState>): InstanceView {
 }
 
 /** What came of a sign-in. Each that failed can be tried again, but where the browser cannot do it. */
-export function signInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+export function signInView(outcome: Outcome<SessionState> | NoAssertion | OtherAccount): InstanceView {
   const failed = { title: "sign_in.failed", again: "never" } as const;
   switch (outcome.kind) {
     case "answered":
@@ -130,6 +172,12 @@ export function signInView(outcome: Outcome<SessionState> | NoAssertion): Instan
         default:
           return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
       }
+    case "other_account":
+      return {
+        ...failed,
+        explanation: outcome.given === "member" ? "passkey.of_member" : "passkey.of_administration",
+        offer: "sign_in",
+      };
     case "not_given":
       return { ...failed, explanation: "passkey.not_given", offer: "sign_in" };
     case "other_address":

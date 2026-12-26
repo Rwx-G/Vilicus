@@ -688,6 +688,7 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::PasskeyAdded
             | Authentication::Setup
             | Authentication::AdminRecovery
+            | Authentication::PasskeyCheck
             | Authentication::Request
             | Authentication::DeviceAdded => false,
         };
@@ -732,6 +733,7 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::PasskeyAdded
                     | Authentication::Setup
                     | Authentication::AdminRecovery
+                    | Authentication::PasskeyCheck
                     | Authentication::Request
                     | Authentication::DeviceAdded => core
                         .trail

@@ -94,7 +94,16 @@ pub struct Audited {
     action: ActionName,
     tier: Tier,
     parameters: Digest,
-    destination: Option<AuditDestination>,
+    says: Said,
+}
+
+/// What the entry of an action that a person confirmed says of its parameters, beside their hash.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// The private destination or the audit sink it names or takes back.
+    pub(crate) destination: Option<AuditDestination>,
+    /// For the acknowledgement of a clock jump: whether a delay that was held up is for a change of their own.
+    pub(crate) own_delay: Option<bool>,
 }
 
 impl Audited {
@@ -116,22 +125,18 @@ impl Audited {
             action,
             tier,
             parameters: Digest(vilicus_crypto::sha256(canonical.as_bytes())),
-            destination: None,
+            says: Said::default(),
         })
     }
 
     /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for. What
-    /// those say of a private destination is in the entry as it is.
-    pub(crate) fn of_canonical(
-        action: ActionName,
-        canonical: &[u8],
-        destination: Option<AuditDestination>,
-    ) -> Self {
+    /// they say beside that is in the entry as it is.
+    pub(crate) fn of_canonical(action: ActionName, canonical: &[u8], says: Said) -> Self {
         Self {
             action,
             tier: Tier::HumanOnly,
             parameters: Digest(vilicus_crypto::sha256(canonical)),
-            destination,
+            says,
         }
     }
 
@@ -204,6 +209,8 @@ pub(crate) enum Authentication {
     /// An admin token was given, which lets a browser make the administrator another passkey. Whoever gives it shows
     /// no member.
     AdminRecovery,
+    /// The passkey of the administrator was checked while `vilicus bootstrap finish` ran, and opened no session (D196).
+    PasskeyCheck,
     /// A request came in their session, and not as their device signs them.
     Request,
     /// They showed with a passkey that it is still them, or failed to.
@@ -226,6 +233,7 @@ impl Authentication {
         Self::PasskeyAdded,
         Self::Setup,
         Self::AdminRecovery,
+        Self::PasskeyCheck,
         Self::Request,
         Self::SessionProof,
         Self::DeviceAdded,
@@ -243,6 +251,7 @@ impl Authentication {
             Self::PasskeyAdded => "member.add_passkey",
             Self::Setup => "bootstrap.open",
             Self::AdminRecovery => "administrator.open_recovery",
+            Self::PasskeyCheck => "administrator.check_passkey",
             Self::Request => "member.use_session",
             Self::SessionProof => "member.prove_session",
             Self::DeviceAdded => "member.add_device",
@@ -267,6 +276,7 @@ impl Authentication {
             | Self::PasskeyAdded
             | Self::Setup
             | Self::AdminRecovery
+            | Self::PasskeyCheck
             | Self::Request
             | Self::DeviceAdded => Standing::Ordinary,
         }
@@ -421,6 +431,7 @@ impl Event<'_> {
                     .of(id, Digest(vilicus_crypto::sha256(&[EMPTY_MAP])))
                     .map_err(NotMade::Parameters)?,
                 destination: None,
+                own_delay: None,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -497,7 +508,8 @@ fn plain(
         tier: audited.tier,
         identifiers: AuditIdentifiers::default(),
         parameters,
-        destination: audited.destination.clone(),
+        destination: audited.says.destination.clone(),
+        own_delay: audited.says.own_delay,
         taint: Taint::Trusted,
         outcome,
     })

@@ -75,7 +75,7 @@ pub(crate) mod outcome;
 pub(crate) mod tests;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};
-pub(crate) use entry::{Authentication, Event, Share, Standing};
+pub(crate) use entry::{Authentication, Event, Said, Share, Standing};
 use held::{Held, Losses, Ticket};
 use link::{Ask, Asked, Fate, Link, Need, NotKept, Room};
 

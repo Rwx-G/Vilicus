@@ -177,6 +177,8 @@ pub enum AdultsAlert {
     SuspensionAcknowledged {
         /// Who ended it.
         by: Acknowledger,
+        /// Whether one of the delays holds back something of theirs.
+        is_own: bool,
     },
     /// There is no `wrappers.db`, and `core.db` knows that there was one: nobody can unlock until it
     /// is put back.
@@ -262,6 +264,11 @@ pub enum AdultsAlert {
         /// When they confirmed it.
         at: UtcMillis,
     },
+    /// Root made the recovery code of the administrator, and the passkey they have was not checked (D196).
+    AdministratorUnchecked {
+        /// When the code was stored.
+        at: UtcMillis,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -279,7 +286,7 @@ impl fmt::Display for AdultsAlert {
                 "the clocks of the host cannot be trusted ({cause}): the security delays are \
                  suspended until an adult acknowledges it"
             ),
-            Self::SuspensionAcknowledged { by } => {
+            Self::SuspensionAcknowledged { by, is_own } => {
                 match by {
                     Acknowledger::Adult(adult) => write!(formatter, "member {adult}")?,
                     Acknowledger::InstanceAdmin => formatter.write_str("the instance admin")?,
@@ -287,7 +294,11 @@ impl fmt::Display for AdultsAlert {
                 formatter.write_str(
                     " ended the suspension of the security delays: each goes on for the time it \
                      still lacks",
-                )
+                )?;
+                if *is_own {
+                    formatter.write_str(". One of them is for a change of their own")?;
+                }
+                Ok(())
             }
             Self::WrappersMissing => formatter
                 .write_str("wrappers.db is missing: nobody can unlock until it is put back"),
@@ -375,8 +386,20 @@ impl fmt::Display for AdultsAlert {
                  has the browser and the passkey of the instance admin: bring the instance admin back at the host with \
                  the code there is, which ends what they had"
             ),
+            Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
         }
     }
+}
+
+/// That the passkey of the administrator was not checked, which the adults and the instance admin are told alike.
+fn unchecked(formatter: &mut fmt::Formatter<'_>, at: UtcMillis) -> fmt::Result {
+    write!(
+        formatter,
+        "the admin recovery code was made at {at}, and it was passed over at the host to check that the passkey of the \
+         administrator is theirs: it may be somebody else's, who is then the administrator of this instance. Whoever made \
+         the code can have it checked: ask as the administrator for another code, and run `sudo vilicus bootstrap finish` \
+         with a private window. If nobody of you made it, somebody is root on the host"
+    )
 }
 
 /// An alert to the instance admin.
@@ -593,6 +616,12 @@ pub enum InstanceAdminAlert {
     NotificationsHeld {
         /// The member; `None` for the instance admin.
         member: Option<Id>,
+    },
+    /// The same as [`AdultsAlert::AdministratorUnchecked`], once there are adults: what is for them is not for the
+    /// instance admin then.
+    AdministratorUnchecked {
+        /// When the code was stored.
+        at: UtcMillis,
     },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
@@ -907,6 +936,7 @@ impl fmt::Display for InstanceAdminAlert {
                      nothing is lost",
                 )
             }
+            Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }

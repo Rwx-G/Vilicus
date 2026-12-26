@@ -75,8 +75,8 @@ impl Stream {
         self.number += 1;
         self.records.retain(|record| record.id != id);
         if self.records.len() >= MAX_CHANGED_RECORDS {
-            self.records.clear();
             self.everything = Some(self.number);
+            self.records.clear();
             return;
         }
         self.records.push(ToTell {
@@ -84,6 +84,12 @@ impl Stream {
             number: self.number,
             readers: Arc::clone(readers),
         });
+    }
+
+    fn read_everything(&mut self) {
+        self.number += 1;
+        self.records.clear();
+        self.everything = Some(self.number);
     }
 
     fn forget_told(&mut self, told: u64) {
@@ -164,14 +170,20 @@ impl Streams {
         });
     }
 
+    /// Something that every page shows changed: each reads everything again.
+    pub(super) fn everything_changed(&mut self) {
+        self.change(|stream| {
+            stream.read_everything();
+            true
+        });
+    }
+
     /// What `member` may read is not what it was.
     pub(super) fn rights_changed(&mut self, member: Id) {
         self.change(|stream| {
             let is_theirs = stream.member == member;
             if is_theirs {
-                stream.number += 1;
-                stream.records.clear();
-                stream.everything = Some(stream.number);
+                stream.read_everything();
             }
             is_theirs
         });

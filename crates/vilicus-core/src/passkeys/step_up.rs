@@ -26,7 +26,7 @@ use vilicus_types::{ActionName, CallId, Id};
 use super::CEREMONY_LIFETIME;
 use super::ceremony::{Challenge, StepUp as Confirming, Stored};
 use super::sessions::{Session, SessionHandle};
-use crate::audit::Audited;
+use crate::audit::{Audited, Said};
 
 /// The most requests of one session that wait or are remembered. The oldest goes for another. `[ASSUMPTION]`: a
 /// member confirms one at a time.
@@ -56,6 +56,11 @@ pub trait StepUpAction: Wire + Send + 'static {
         None
     }
 
+    /// Whether it is told to end the suspension of a delay of the member's own, which its audit entry then has.
+    fn own_delay(&self) -> Option<bool> {
+        None
+    }
+
     /// Does it, for `member`.
     fn run(self, member: Id, context: Self::Context) -> Done<'static>;
 }
@@ -67,7 +72,7 @@ type Run = Box<dyn FnOnce(&[u8], Id) -> Done<'static> + Send>;
 struct Runner {
     run: Run,
     /// What its audit entry says of them.
-    destination: fn(&[u8]) -> Option<AuditDestination>,
+    says: fn(&[u8]) -> Said,
 }
 
 /// The runner of an `A`. It never sees the value the request was made of: only its context comes from here.
@@ -80,7 +85,15 @@ fn runner<A: StepUpAction>(context: A::Context) -> Runner {
                 Err(_) => Box::pin(std::future::ready(Err(NotDone))),
             },
         ),
-        destination: |parameters| wire::decode::<A>(parameters).ok()?.destination(),
+        says: |parameters| {
+            wire::decode::<A>(parameters).map_or_else(
+                |_| Said::default(),
+                |action| Said {
+                    destination: action.destination(),
+                    own_delay: action.own_delay(),
+                },
+            )
+        },
     }
 }
 
@@ -128,8 +141,8 @@ impl Taken {
     /// What its audit entry says of it.
     pub(super) fn audited(&self) -> Audited {
         let parameters = &self.request.parameters;
-        let destination = (self.runner.destination)(parameters);
-        Audited::of_canonical(self.request.action.clone(), parameters, destination)
+        let says = (self.runner.says)(parameters);
+        Audited::of_canonical(self.request.action.clone(), parameters, says)
     }
 }
 

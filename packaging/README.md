@@ -43,13 +43,16 @@ key and the `wrappers.db` of a household that lost its `core.db`, it makes `core
 put a backup of `core.db` back instead if you have one. It makes nothing beside a key that does not open.
 
 **On a host without a TPM, never change `/etc/machine-id` once the instance is made, and keep a copy of two files away
-from the host.** A clone that gets a machine id of its own, and a system that was installed again, can lose both keys
-for good ("The machine id" below).
+from the host.** systemd then deletes what opens both keys. Vilicus keeps a second copy on the same disk, and a command brings
+the keys back from it, but a lost disk takes both ("The machine id" below).
 
 There is no repository and no automatic upgrade: `apt install` of a newer file upgrades, and keeps the data, the
 keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again. As with any
 package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
 Vilicus stays stopped until you start it.
+
+On a host without a TPM, the first start of a version that has it makes a second copy of the secret the keys are sealed
+under, and says so in the journal ("The machine id" below). There is nothing to do for it.
 
 ## Setting up a new instance
 
@@ -329,29 +332,75 @@ Each is sealed by `systemd-creds`, and systemd gives each to its own unit alone.
 
 This is for a host without a TPM. `/var/lib/systemd/credential.secret` belongs to the machine id under which systemd made
 it, that of `/etc/machine-id`. When systemd reads it under another one, it takes it for a file that was left over from
-another machine, and **deletes it**. Both keys are then lost, also once the first machine id is back. The start of Vilicus
-reads it, and so does any other service of the host that has a sealed credential.
+another machine, and **deletes it**, also when the first machine id is back later. Two things stand against that:
 
-As soon as the instance is made, copy these two together to a place away from the host, and keep them as you would keep the
-keys, since with a copy of the disk they open them:
+- **No start of Vilicus has it deleted.** `vilicus-host-secret.service` runs before the Core, the audit writer and the
+  Gateway, and compares the file with the machine id without having systemd read it. When they do not fit, none of the three
+  starts, nothing is lost, and `journalctl -u vilicus-host-secret` says why. Whatever else that check finds wrong, a full
+  disk for one, is said there and holds no start back. If the check itself is cut off or cannot run, the three do not start
+  either: `systemctl status vilicus-host-secret` shows it.
+- **There is a second copy**, `/var/lib/vilicus-host/credential.secret`, for root alone. `vilicus instance create` makes it, or
+  the first start of an instance from before, once both keys opened. A secret that does not open them never takes its place.
+  As the check finds a file that does not fit, it keeps that one too, as `credential.secret.before-1` beside the copy.
+
+Neither helps against another service of the host that has a sealed credential: systemd deletes the file as it starts. The copy
+is for that. `sudo vilicus status` says what is wrong, and works without the Core. Then there are two ways:
+
+- **The machine id changed by mistake, or `/etc/machine-id` is empty or gone.** Put the one of before back, and start the host again.
+  If you do not know it any more, the directory of the journal in `/var/log/journal` has it as its name. If Vilicus then
+  says that the secret is gone, go on with the next way.
+- **The host keeps its new machine id, or the secret is gone.** As root, at a terminal:
+
+  ```
+  systemctl stop vilicus.target
+  vilicus host-secret restore
+  systemctl start vilicus.target
+  ```
+
+  It opens each key with whichever secret this host still has for it, the copy or the file of systemd, and seals it again
+  under the secret the host has now. The household and the audit log stay as they are. It can be run again if it was cut off.
+  Before it asks, it says what will not open any more: what other services sealed under a secret that systemd deleted, or
+  deletes now, and the key of a certificate that you sealed yourself (`vilicus.tls-key`), which you seal again.
+
+**The secrets of before are kept**, as `/var/lib/vilicus-host/credential.secret.before-1` and so on, for root alone. None is
+overwritten, and a purge erases them with the copy. With one of them you can still open what another service sealed. Never
+name the file itself to systemd, which would delete it, but a copy with the head of the secret of now, as root:
+
+```
+umask 077
+{ head -c 16 /var/lib/systemd/credential.secret; tail -c +17 /var/lib/vilicus-host/credential.secret.before-1; } >/run/secret-of-before
+chmod 0400 /run/secret-of-before
+SYSTEMD_CREDENTIAL_SECRET=/run/secret-of-before systemd-creds decrypt --name=<name> <sealed file> -
+shred -u /run/secret-of-before
+```
+
+The name is mostly that of the sealed file. It writes the credential in clear to the terminal. If the secret of now is gone,
+`systemd-creds setup` makes one. Delete a secret of before once Vilicus starts, `sudo vilicus status` says nothing of the secret of
+the host, and every other credential you need opens: with it and a copy of the disk of then, the keys open.
+
+**A clone of a virtual machine is a second host with the keys of the household.** With a machine id of its own it does not start
+Vilicus by itself. After `vilicus host-secret restore` it does, and the household runs twice: both send to one push destination
+and to one remote audit sink, and the passkeys work at both. Nothing notices a clone that keeps its machine id.
+
+The copy is on the disk of this host, and is lost with it, or with a new installation that does not bring
+`/var/lib/vilicus-host` back. So as soon as the instance is made, copy these two together to a place away from the host, and
+again after each `vilicus host-secret restore`. Keep them as you would keep the keys, since with a copy of the disk they open them:
 
 ```
 /etc/machine-id
 /var/lib/systemd/credential.secret
 ```
 
-- **A clone of a virtual machine** that is given a machine id of its own, as the tools for templates do, loses the keys at the
-  first start. The machine it was made from keeps them.
 - **A system that was installed again** has another machine id. Put both files back together with the data and
-  `/etc/credstore.encrypted`, before Vilicus is started for the first time.
-- **`/etc/machine-id` that is empty or gone** closes the keys, and loses nothing yet: systemd makes another one at the next start of
-  the host, and the first read after that deletes the secret. Put the old one back first. If you do not know it any more, the
-  directory of the journal in `/var/log/journal` has it as its name.
-- **If the secret is gone already**, stop Vilicus, put both files of the copy back, the secret with the owner root and the mode
-  0400, and start it again. Without a copy the keys are lost ("When a key does not open" below).
+  `/etc/credstore.encrypted`, before Vilicus is started for the first time. With `/var/lib/vilicus-host` in place of the two,
+  `vilicus host-secret restore` does it as well.
+- **If both the secret and the copy are gone**, stop Vilicus, put both files back from away, the secret with the owner root and the
+  mode 0400, and start it again. Without them the keys are lost ("When a key does not open" below).
 
-Read in the source of systemd 257.13 and tried with that version, the one of Debian 13: the start under another machine id,
-and the two files put back.
+What the file of systemd looks like is no promise of systemd's. All this was tried with systemd 257, the one of Debian 13. On any
+other version a file that does not fit holds no start back, since nobody knows what it means there. It is kept as
+`credential.secret.before-1` first, for `vilicus host-secret restore`. The journal and `vilicus status` name such a version also
+while all is well.
 
 **With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
 which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer
@@ -371,9 +420,9 @@ too. Delete nothing, and move nothing away, before you know it.
 - *The TPM is off:* enable it in the firmware.
 - *The disk is in another host, or the TPM or the mainboard was replaced:* the keys are lost here. Take them from a
   backup.
-- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* put your copy of it back, with the machine id it
-  belongs to. systemd deletes it itself when the machine id changed ("The machine id" above). Without a copy, the same as
-  in another host.
+- *`/var/lib/systemd/credential.secret` is lost or another one, on a host without a TPM:* `sudo vilicus status` says which, and
+  whether the copy on this host opens the keys. If it does, `vilicus host-secret restore` seals them again ("The machine id"
+  above). If not, put your copy from away back, with the machine id it belongs to. Without any, the same as in another host.
 
 This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
 
@@ -563,7 +612,8 @@ at a terminal, once you know the reason.
 
   The package has to be there first: its users have other numbers on each host, and `tar` gives the files to the users of those
   **names**, which it can only if there are any. Unpack the whole file before the first start, with the machine id in it: without it
-  that start deletes the secret that opens the keys ("The machine id" above). Unpack the file again if that happened. That
+  Vilicus does not start, and another service of that host can have the secret deleted that opens the keys ("The machine id" above).
+  Unpack the file again if that happened. That
   the file ends some time before the log is to be expected here: the time since the copy of it was made is the explanation.
 - **A comparison on the suspect host itself** can only accuse. A difference, or a hole that nobody can explain, is a reason to
   act on, since nobody who hides a change shows one. That it finds nothing proves nothing.
@@ -583,7 +633,7 @@ at a terminal, once you know the reason.
 - `apt remove vilicus` stops Vilicus and removes the programs. The data, the keys and the settings stay, and
   an installation takes them up again.
 - `apt purge vilicus` **erases the household**, once you confirmed it twice at a terminal: the data of every member,
-  the audit log, both keys, `/etc/vilicus` and the users `vilicus-*` with their groups. It shows what the host has
+  the audit log, both keys with the copy of the secret of the host, `/etc/vilicus` and the users `vilicus-*` with their groups. It shows what the host has
   first. The first answer is `yes`, the second `erase everything`, typed in full. Without a backup nothing brings the
   household back, and this version makes none.
 - Any other answer, Enter, the end of the input or an interrupt keeps the household, and the purge still ends. Under
@@ -602,7 +652,7 @@ later, install the package again and purge it at a terminal. There is no command
 
 A purge refuses, and erases nothing, when `/var/lib/vilicus` is a link, when something is mounted inside a directory
 it would erase, or on a key, or cannot be ruled out, as in a chroot without `/proc`, while the lock of the data is
-held, by the Core or by `vilicus instance create`, or while a process of one of the four users runs. It does not look
+held, by the Core, by `vilicus instance create` or by `vilicus host-secret restore`, or while a process of one of the four users runs. It does not look
 for another process that has a file of the data open, such as a backup run by root. It says what it found; set that
 right and run it again. It looks before the questions and once more after them. Then it erases in a view of the mounts
 of its own: something mounted in that last moment is unmounted by it, and not erased. The data may have a file system
@@ -627,7 +677,7 @@ What stays, and is named at the end:
 What an erasure is, and is not:
 
 - **It overwrites nothing.** The blocks of the files can stay on an SSD, in a snapshot, on a file system that copies on
-  write, and in any copy of the disk, the two sealed keys included.
+  write, and in any copy of the disk, the two sealed keys and the copy of the secret of the host included.
 - Without the instance key, `core.db` does not open, and without the audit key the audit log does not. The files of a
   member do not depend on either: they stay as strong as the passphrase and the recovery secret of that member.
 - Whoever finds a sealed key again can open it on this machine with its TPM, in the same state of Secure Boot, or
@@ -703,12 +753,13 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 ## The host's CLI
 
 `vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
-first; `vilicus instance create` alone works without the Core, and wants it stopped. A command needs a terminal when it
+first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped. A command needs a terminal when it
 has a question, and takes no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
-`vilicus status` says whether the instance is set up, and how to open its setup if it is not; `vilicus bootstrap token`
+`vilicus status` says whether the instance is set up, and how to open its setup if it is not. On a host without a TPM it also says
+what is wrong with the secret the keys are sealed under, Core or not. `vilicus bootstrap token`
 makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
 and brings the administrator back.
 
@@ -784,7 +835,16 @@ systemctl reload-or-restart vilicus-gateway
 
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
-  `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
+  To have the key sealed instead, put it in `/etc/credstore.encrypted` with one of these, the first on a host with a TPM and
+  the second on one without:
+
+```
+systemd-creds encrypt --with-key=tpm2 --name=vilicus.tls-key privkey.pem /etc/credstore.encrypted/vilicus.tls-key
+systemd-creds encrypt --with-key=host --name=vilicus.tls-key privkey.pem /etc/credstore.encrypted/vilicus.tls-key
+```
+
+  Do not leave `--with-key` out: with a TPM, systemd may then seal the key under the secret of the host as well, and that is
+  deleted when the machine id changes ("The machine id" above).
 - **HTTPS alone (HSTS).** From when the instance has its administrator, once a browser saw it there with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
@@ -912,6 +972,8 @@ Core alone.
 
 - `/var/lib/vilicus`, of `vilicus-core`, mode 0711, and `/var/lib/vilicus/audit`, of `vilicus-audit`, mode
   0700. Without them the Core and the audit writer do not start.
+- `/var/lib/vilicus-host`, of root, mode 0700, for the copy of the secret of the host. Without it Vilicus starts, and there is no
+  copy. On a host with a TPM it stays empty.
 - `/usr/lib/vilicus/vilicus-units`, of root, which nobody else may write.
 - `/run/vilicus/peer`, of root, mode 0710 for the group `vilicus-core`, which systemd makes again at each boot
   (`/usr/lib/tmpfiles.d/vilicus.conf`). Without it the Core does not start: `systemd-tmpfiles --create

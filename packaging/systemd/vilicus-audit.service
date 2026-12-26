@@ -3,7 +3,9 @@
 Description=Vilicus audit writer
 # It asks the helper which cgroup the Core has: without an answer it takes no entry, and asks again.
 Wants=vilicus-units-audit.socket
-After=vilicus.target vilicus-units-audit.socket
+# systemd would delete the secret of a host with another machine id as it opens the audit key (D197).
+Requires=vilicus-host-secret.service
+After=vilicus.target vilicus-units-audit.socket vilicus-host-secret.service
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 

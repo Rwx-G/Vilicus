@@ -158,6 +158,10 @@ mod tests {
     }
 
     impl Host for Scripted {
+        fn host_secret(&mut self) -> super::super::host::Told {
+            panic!("this command does not ask for it")
+        }
+
         fn say(&mut self, text: &str) -> Result<(), Failure> {
             if self.is_full {
                 return Err(Failure::Output(ErrorKind::StorageFull.into()));

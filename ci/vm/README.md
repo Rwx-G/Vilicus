@@ -52,8 +52,10 @@ The `vm-smoke` job of `.github/workflows/ci.yml` runs on every pull request on a
 4. `smoke`: the smoke unit, then the privileged systemd container. It runs whenever `up`
    succeeded, even after a failed `run` step, so its journals are still collected.
 5. `ci/release_gates.py run`, on any booted VM like the smoke (see Release gates below).
-6. `collect` (guest facts from `vm.sh info`, and the guest console), the upload of everything
-   under `vm-results/` as the `vm-smoke-results` artefact, and `down`, each under `always()`.
+6. `collect` (guest facts from `vm.sh info`, and the guest console), under `always()`.
+7. A second guest, booted with `VM_TPM=0`, and in it `ci/release_gates.py run --without-tpm`: the gates that
+   `ci/release_gates.toml` marks `without_tpm`. It refuses a guest that has a TPM.
+8. The upload of everything under `vm-results/` as the `vm-smoke-results` artefact, and `down`, each under `always()`.
 
 ### kernel.core_pattern guard
 
@@ -73,7 +75,7 @@ failure, `bash e2e/vm/vm.sh ssh 'sudo systemctl restart systemd-sysctl'` restore
 
 `vm-smoke-results` holds `vilicus-run.log`, `smoke-unit-journal.txt`, `smoke-unit-status.txt`,
 `systemd-container-journal.txt`, `vm-info.txt`, `console.log` and one log per release gate under
-`release-gates/`. The job log holds the `PASS` and `FAIL` lines.
+`release-gates/` and `release-gates-without-tpm/`. The job log holds the `PASS` and `FAIL` lines.
 
 ## Release gates
 

@@ -18,12 +18,14 @@ else
   to_zone=(expect "sees no TPM" expect "Go on without the TPM?" send 'yes\n' expect "$zone")
 fi
 
+# The copy of the secret of the host, on one without a TPM (D197).
+host=/var/lib/vilicus-host
 # Every file of the household and of its keys: what it is, whose, and what it holds. The paths given are left out.
 household() {
   local path but=
   for path in "$@"; do but="$but ! -path '$path'"; done
-  sudo sh -c "find $data /etc/credstore $store $but -printf '%p %y %m %U %G %l\n' | sort
-    find $data /etc/credstore $store -type f $but -exec sha256sum {} + | sort -k 2"
+  sudo sh -c "find $data $host /etc/credstore $store $but -printf '%p %y %m %U %G %l\n' | sort
+    find $data $host /etc/credstore $store -type f $but -exec sha256sum {} + | sort -k 2"
 }
 # With the Core stopped: one that runs has a write-ahead log beside core.db.
 unchanged() {

@@ -37,6 +37,7 @@ fn control_group(program: &Path, unit: &str, bound: Duration) -> io::Result<Stri
         path: program,
         bound,
         words: Words::Dropped,
+        variables: &[],
     }
     .run(
         &["show", "--property=ControlGroup", "--value", "--", unit],
@@ -67,6 +68,7 @@ fn restart(program: &Path, bound: Duration) -> io::Result<()> {
         path: program,
         bound,
         words: Words::Shown,
+        variables: &[],
     };
     // Not `reload-or-restart`: what was taken over ends with its process.
     let arguments = ["restart", "--", "vilicus-gateway.service"];

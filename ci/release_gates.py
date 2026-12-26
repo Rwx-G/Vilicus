@@ -17,7 +17,8 @@ gate in the Debian 13 VM of ci/vm/README.md against the artefact its tag names:
                        gates there, package gates first, before the testbed artefact reaches the
                        guest; every gate runs under GNU timeout (its `timeout`, or
                        DEFAULT_GATE_TIMEOUT), between two reads of kernel.core_pattern, as
-                       `vm_harness.py run` does, and its output goes to DIR/<gate>.log
+                       `vm_harness.py run` does, and its output goes to DIR/<gate>.log.
+                       With --without-tpm only the gates marked `without_tpm` run, in a guest booted without a TPM
 
 The VM must be up (`vm_harness.py up`). `build` needs Linux with dpkg-dev: the pinned Rust image has both.
 
@@ -50,12 +51,13 @@ import vm_harness
 GATES_FILE = cw.CI_DIR / "release_gates.toml"
 # Run order: package gates first, so that no testbed file is in the guest while they run.
 TARGETS = ("package", "testbed")
-GATE_KEYS = frozenset({"target", "checks", "command", "timeout"})
+GATE_KEYS = frozenset({"target", "checks", "command", "timeout", "without_tpm"})
 # Seconds a gate may run when it declares no `timeout`; GNU timeout then exits 124. A command that
 # ignores SIGTERM gets SIGKILL after TIMEOUT_KILL_AFTER more seconds, and exits 137.
 DEFAULT_GATE_TIMEOUT = 300
 TIMEOUT_KILL_AFTER = 10
 TIMED_OUT = 124
+HAS_TPM = "if compgen -G '/dev/tpm*' >/dev/null; then echo yes; else echo no; fi"
 GATE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # Relative to the guest test user's home; emptied at the start of every run.
 GUEST_GATES_DIR = "release-gates"
@@ -79,6 +81,7 @@ class Gate:
     checks: str
     command: str
     timeout: int = DEFAULT_GATE_TIMEOUT
+    without_tpm: bool = False
 
 
 def load_gates(config: dict) -> tuple[list[Gate], list[str]]:
@@ -115,10 +118,13 @@ def load_gates(config: dict) -> tuple[list[Gate], list[str]]:
         timeout = table.get("timeout", DEFAULT_GATE_TIMEOUT)
         if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
             problems.append(f"`timeout` must be a positive whole number of seconds, not {timeout!r}")
+        without_tpm = table.get("without_tpm", False)
+        if not isinstance(without_tpm, bool):
+            problems.append(f"`without_tpm` must be true or false, not {without_tpm!r}")
         if problems:
             violations.extend(f"gates: gate {name}: {problem}" for problem in problems)
         else:
-            gates.append(Gate(name, target, table["checks"], table["command"], timeout))
+            gates.append(Gate(name, target, table["checks"], table["command"], timeout, without_tpm))
     return gates, violations
 
 
@@ -219,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     build = commands.add_parser("build")
     run = commands.add_parser("run")
     run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--without-tpm", action="store_true", help="the guest has no TPM: run the gates marked for one alone")
     for command in (build, run):
         command.add_argument("--target-dir", type=Path, default=DEFAULT_TARGET_DIR, help="cargo's target directory (default: %(default)s)")
     args = parser.parse_args(argv)
@@ -262,8 +269,15 @@ def main(argv: list[str] | None = None) -> int:
         print("RESULT FAIL: the package artefact fails the packaging check; no gate was run")
         return 1
     args.out.mkdir(parents=True, exist_ok=True)
+    guest = vm_harness.Guest()
     try:
-        status = run_gates(vm_harness.Guest(), gates, artefact_files(metadata, graph, artefacts, args.target_dir), args.out)
+        if args.without_tpm:
+            gates = [gate for gate in gates if gate.without_tpm]
+            # With one, those gates pass and try nothing of what they are here for.
+            if guest.output(HAS_TPM).strip() != "no":
+                print("RESULT FAIL: the guest has a TPM; boot it with VM_TPM=0. No gate was run")
+                return 1
+        status = run_gates(guest, gates, artefact_files(metadata, graph, artefacts, args.target_dir), args.out)
     except vm_harness.HarnessError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

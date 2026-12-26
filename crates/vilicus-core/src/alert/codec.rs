@@ -239,6 +239,8 @@ stored! {
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },
         AuditSinkUnreached = "audit_sink_unreached" { host, port },
+        AdministratorRecovered = "administrator_recovered" { at },
+        AdminCodeReplacing = "admin_code_replacing" { at },
     }
 }
 

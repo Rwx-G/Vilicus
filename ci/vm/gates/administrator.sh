@@ -1,4 +1,5 @@
-# Story 8.4: the whole setup of an installed instance, from its code to its backup secret, on the shipped units: a browser
+# Story 8.4: the whole setup of an installed instance, from its code to its backup secret, and Story 8.5: another admin
+# recovery code, and the way back with it. On the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
 . "$here/instance.sh"
@@ -139,14 +140,18 @@ test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
-shows "being finished at another terminal"
+shows "the setup is being finished, or the administrator brought back, at another terminal"
 root_runs "vilicus status, after the command was cut short" 0 status
 shows "sudo vilicus bootstrap finish"
-shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" answer "$number" \
-  expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
-  expect "Read group" answer "$group" expect "good from now on" $finish) || failed "finish: $shown"
-echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
-kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
+# Root finishes at the terminal: the code that is good from then on is in `kept`.
+finishes() {
+  shown=$(sudo python3 "$here/pty_driver.py" expect "signed out" expect ": " send 'yes\n' expect "The number, or Enter" answer "$number" \
+    expect "Press Enter" send '\n' expect "Read group" answer "$group" expect "Read group" answer "$group" \
+    expect "Read group" answer "$group" expect "good from now on" $finish) || failed "finish: $shown"
+  echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "finish: it did not end well"
+  kept=$(echo "$shown" | grep -oE '\b([0-9A-Z]{5}-)+[0-9A-Z]{5}\b' | tail -1)
+}
+finishes
 test "$kept" != "$left" || failed "the code of the command that was cut short came again"
 echo "ok: the admin recovery code was made, and it is another one"
 for one in "$left" "$kept"; do
@@ -182,6 +187,57 @@ shows "This instance is set up"
 shows "last used to sign in"
 is "the secret is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret" || true)" 0
 is "nor in a file of the instance" "$(sudo grep -rlaF -- "$secret" $data | wc -l)" 0
+root_runs "the audit log is whole" 0 audit verify
+
+# --- Story 8.5, AC6: the administrator and root replace the code together
+former=$kept
+gets "the administrator asks for another code" 200 request_id signed POST /api/v1/admin/recovery-code/replace
+root_runs "root alone makes none" 1 bootstrap finish
+gets "they confirm it" 200 done confirm "${came#* }"
+root_runs "vilicus status" 0 status
+shows "THE ADMIN RECOVERY CODE IS TO BE REPLACED"
+finishes
+test "$kept" != "$former" || failed "the same code came again"
+echo "ok: another admin recovery code was made"
+
+# --- Story 8.5: the passkey is lost, and the administrator comes back at a terminal of root
+recover="-- /usr/bin/vilicus admin recover"
+root_runs "without a terminal" 1 admin recover
+shows "no terminal"
+echo "$former" >"$work/typed"
+shown=$(sudo python3 "$here/pty_driver.py" expect "not shown as you type it: " echo off answer "cat $work/typed" \
+  expect "is not the admin recovery code" $recover) || failed "a wrong code: $shown"
+echo "$shown" | grep -q '^-- exited 1, echo on$' || failed "a wrong code: it did not end as it should"
+echo "ok: the code before is over"
+sleep 2
+echo "$kept" >"$work/typed"
+others="$work/browser-again $setup $authority"
+shown=$(sudo python3 "$here/pty_driver.py" expect "not shown as you type it: " echo off answer "cat $work/typed" \
+  expect "Press Enter once" answer "python3 $here/administrator_browser.py $others recover" \
+  expect "A new passkey is stored" $recover) || failed "recover: $shown"
+echo "$shown" | grep -q '^-- exited 0, echo on$' || failed "recover: it did not end well"
+echo "ok: a new passkey is stored"
+# Root made it, as the one who types at the terminal.
+sudo chown -R "$(id -u)" "$work/browser-again"
+is "the code is not on the terminal" "$(echo "$shown" | grep -cF -- "$kept" || true)" 0
+token=$(echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' | tail -1)
+does sign-in
+case $came in "200 "*) failed "the passkey before still signs in" ;; *) echo "ok: the passkey before is over" ;; esac
+browser=(python3 "$here/administrator_browser.py" "$work/browser-again")
+gets "the new one signs in" 200 '"kind":"server"' sign-in
+gets "and can do nothing before root checked it" 404 not_found signed GET /api/v1/private-destinations
+root_runs "vilicus status" 0 status
+shows "sudo vilicus bootstrap finish"
+number="python3 $here/administrator_browser.py $others number"
+spent=$kept
+finishes
+gets "the administrator is back" 200 '"kind":"first_member"' signed GET /api/v1/session
+gets "with what is theirs" 200 "$push" signed GET /api/v1/private-destinations
+printf '%s\n' "$former" "$spent" "$kept" "$token" >"$work/secrets"
+# Which programs wrote one of them. sudo writes the arguments it is given, and the search above gave it a code.
+who=$(sudo journalctl --no-pager -o short --since "$since" | grep -F -f "$work/secrets" | awk '{ sub(/\[.*/, "", $5); print $5 }' | sort -u | grep -vx sudo || true)
+is "no code or token is in the journal" "$who" ""
+is "nor in a file of the instance" "$(sudo grep -rlaF -f "$work/secrets" $data | wc -l)" 0
 root_runs "the audit log is whole" 0 audit verify
 
 # --- It stays so

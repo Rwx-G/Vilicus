@@ -9,6 +9,7 @@
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
 
+mod admin_recover;
 mod audit;
 mod audit_loss;
 mod audit_sink;
@@ -98,6 +99,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     bootstrap::TOKEN,
     bootstrap::RESTART,
     finish::FINISH,
+    admin_recover::RECOVER,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     audit::VERIFY,
@@ -152,6 +154,13 @@ Options:
 No secret and no setting is taken from the command line or from the environment.
 ";
 
+const IF_SECRET: &str = "
+Nothing was done: there is something after the name of the command that does not belong there. If it was a secret, such as
+a recovery code, others can read it now: the history of your shell has it, and the journal too if you used sudo. Take it
+that it is known, and have it replaced. For an admin recovery code, run the command again and type the code where it asks,
+or replace it in the browser if you can sign in. Either way it is over once `sudo vilicus bootstrap finish` made the next.
+";
+
 /// The usage, with `commands`.
 pub(crate) fn usage(commands: &[HostCommand]) -> String {
     let lines = commands
@@ -192,6 +201,22 @@ pub(crate) fn parse(
     arguments.next().is_none().then_some(command)
 }
 
+/// What is told of `arguments` that ask for nothing: the usage, and what to do if one of them was a secret. It repeats
+/// none of them.
+pub(crate) fn refused(arguments: &[OsString], commands: &[HostCommand]) -> String {
+    // How many words of `command` are there, the noun first.
+    let words_of = |command: &HostCommand| {
+        let name = [Some(command.noun), command.verb];
+        let name = name.into_iter().flatten().map(OsStr::new);
+        let read = arguments.iter().zip(name);
+        read.take_while(|(typed, word)| typed == word).count()
+    };
+    let read = commands.iter().map(words_of).max().unwrap_or(0);
+    let has_more = read > 0 && read < arguments.len();
+    let more = if has_more { IF_SECRET } else { "" };
+    usage(commands) + more
+}
+
 fn end(status: &OsStr) -> End {
     if status == EXIT_CREDENTIALS {
         End::NoCredentials
@@ -219,6 +244,7 @@ pub(crate) fn run(command: &HostCommand) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vilicus_core::host_cli::FINISH_COMMAND;
 
     fn parsed(arguments: &[&str]) -> Option<Command<'static>> {
         parse(arguments.iter().map(OsString::from), COMMANDS)
@@ -311,6 +337,38 @@ mod tests {
             ] {
                 assert_eq!(parsed(refused), None, "{refused:?}");
             }
+        }
+    }
+
+    /// A code that is typed after the command is in the journal of the host by then, which is what the operator is told. It
+    /// is not repeated.
+    #[test]
+    fn a_secret_after_a_command_is_refused_and_said_to_be_known() {
+        const CODE: &str = "ACODE-11111-22222-33333-44444-55555-66666";
+        let told = |line: &str| {
+            let arguments: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+            assert_eq!(parse(arguments.iter().cloned(), COMMANDS), None, "{line}");
+            refused(&arguments, COMMANDS)
+        };
+        for line in [
+            format!("admin recover {CODE}"),
+            format!("admin {CODE}"),
+            format!("status {CODE}"),
+            format!("admin recover {}", CODE.replace('-', " ")),
+        ] {
+            let told = told(&line);
+            assert!(told.starts_with("Usage:") && !told.contains("22222"));
+            for words in [
+                "history of your shell",
+                "sudo",
+                "have it replaced",
+                FINISH_COMMAND,
+            ] {
+                assert!(told.contains(words), "no {words} in {told}");
+            }
+        }
+        for line in ["admin", "nothing", "core more"] {
+            assert_eq!(told(line), usage(COMMANDS), "{line}");
         }
     }
 

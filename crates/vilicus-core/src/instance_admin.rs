@@ -6,6 +6,7 @@ use vilicus_types::{Id, UtcMillis};
 
 use crate::alert::{AdultsAlert, Alert, queue};
 use crate::core_db::Opening;
+use crate::passkeys::access::finishing::is_unchecked;
 use crate::passkeys::access::{Access, Admitted};
 use crate::passkeys::step_up::NotDone;
 use vilicus_proto::client::ApiError;
@@ -43,8 +44,8 @@ enum Stands {
 fn stands(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Stands> {
     let own = tables.administrator()?;
     Ok(match own.filter(|own| own.member == member) {
-        Some(own) if own.recovery_code.is_some() => Stands::Admin,
-        Some(_) => Stands::Unconfirmed,
+        Some(own) if is_unchecked(&own) => Stands::Unconfirmed,
+        Some(_) => Stands::Admin,
         None => Stands::Other,
     })
 }

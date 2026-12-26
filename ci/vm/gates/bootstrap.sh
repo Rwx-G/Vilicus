@@ -243,13 +243,13 @@ root_runs "the audit log is whole" 0 audit verify
 sudo systemctl stop vilicus.target
 sudo install -m 0600 -o vilicus-core -g vilicus-core /dev/null $data/bootstrap-ended
 sudo systemctl start vilicus.target
-wait_for "the instance is set up" is_pending "This instance is set up"
+wait_for "the setup ended, and nobody is its administrator" is_pending "THIS INSTANCE HAS NO ADMINISTRATOR"
 is_held() { through / >/dev/null; grep -qi '^strict-transport-security: max-age=31536000' "$work/head"; }
 wait_for "the name is held to HTTPS from now on" is_held
 sudo systemctl stop vilicus.target
 sudo find $data -name bootstrap-ended -delete
 sudo systemctl start vilicus.target
-wait_for "core.db kept it" is_pending "This instance is set up"
+wait_for "core.db kept it" is_pending "THIS INSTANCE HAS NO ADMINISTRATOR"
 sudo test -e $data/bootstrap-ended || failed "the file was not made again"
 root_runs "there is no other code" 1 bootstrap token
 is "nor in what it shows" "$(code)" ""

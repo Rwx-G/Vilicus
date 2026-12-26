@@ -18,6 +18,7 @@ use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{end_of_a_log, new_paths};
 use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
+use crate::keys::tests::secret_text;
 use crate::log::tests::leaked;
 use crate::record::RecordProvenance;
 use crate::record::tests_call::{ai_task, task};
@@ -67,6 +68,8 @@ kinds!(
     FinishBegin,
     FinishNumber,
     FinishCopied,
+    Recover,
+    AdminRecovery,
     SetupStep,
     RequestRefusal,
     SessionProof,
@@ -94,6 +97,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
             Some(AdminRequest::FinishNumber { .. }) => Kind::FinishNumber,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
+            Some(AdminRequest::Recover) => Kind::Recover,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -114,6 +118,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::StepUp => Kind::StepUpRefusal,
             Authentication::PasskeyAdded => Kind::PasskeyAdded,
             Authentication::Setup => Kind::Setup,
+            Authentication::AdminRecovery => Kind::AdminRecovery,
             Authentication::Request => Kind::RequestRefusal,
             Authentication::SessionProof => Kind::SessionProof,
             Authentication::DeviceAdded => Kind::DeviceAdded,
@@ -323,6 +328,17 @@ impl Core {
                 self.wait(trail.authenticated(None, Authentication::Setup, done));
                 "bootstrap.open"
             }
+            Kind::AdminRecovery => {
+                let (how, done) = (Authentication::AdminRecovery, AuditOutcome::Done);
+                self.wait(trail.authenticated(None, how, done));
+                "administrator.open_recovery"
+            }
+            Kind::Recover => {
+                let secret = Some(secret_text("x"));
+                let asked = self.admin.answer_to(AdminRequest::Recover, secret);
+                self.wait(asked).expect_err("no administrator");
+                "administrator.recover"
+            }
             Kind::Status => {
                 let asked = self.admin.answer(AdminRequest::Status);
                 self.wait(asked).expect("answered");
@@ -430,6 +446,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::StepUpRefusal
             | Kind::PasskeyAdded
             | Kind::Setup
+            | Kind::AdminRecovery
             | Kind::SetupStep
             | Kind::RequestRefusal
             | Kind::SessionProof
@@ -444,6 +461,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::FinishBegin
             | Kind::FinishNumber
             | Kind::FinishCopied
+            | Kind::Recover
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

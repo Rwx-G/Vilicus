@@ -4,6 +4,7 @@
  */
 export const pages = {
   "/": "home",
+  "/admin-recovery": "admin_recovery",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
 } as const satisfies Record<`/${string}`, string>;

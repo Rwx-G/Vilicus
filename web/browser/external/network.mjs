@@ -152,7 +152,12 @@ export function reached(run, vector) {
  * `htmlOf` gives the HTML of a record by its id.
  */
 export function changes(page, htmlOf) {
-  const paged = (path, given) => (/^\/assets\/client-.*\.js$/.test(path) ? { ...given, body: page } : given);
+  // The document names the digest of the client alone, which a browser holds another module to.
+  const unnamed = (html) => html.toString().replaceAll(/ integrity="[^"]+"/g, "");
+  const paged = (path, given) => {
+    if (/^\/assets\/client-.*\.js$/.test(path)) return { ...given, body: page };
+    return given.headers["content-type"]?.startsWith("text/html") ? { ...given, body: unnamed(given.body) } : given;
+  };
   const raw = (path, given) => {
     const html = htmlOf(path.split("/").at(-2));
     const body = `<!doctype html><html><head><meta charset="utf-8">${html}</html>`;

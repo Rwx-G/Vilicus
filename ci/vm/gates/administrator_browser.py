@@ -41,7 +41,6 @@ import egress_probe
 
 PATIENCE = 60
 USER_PRESENT, USER_VERIFIED, NEW_CREDENTIAL = 1 << 0, 1 << 2, 1 << 6
-CREDENTIAL_ID = bytes([1]) * 32
 
 
 # --- The push server, and what reads the terminal --------------------------------------------------
@@ -133,6 +132,10 @@ class Browser:
         self.kept = json.loads(self.kept_in.read_text()) if self.kept_in.exists() else {"cookies": {}}
         self.passkey, self.device = Key(self.directory / "passkey"), Key(self.directory / "device")
 
+    def credential_id(self) -> bytes:
+        """Each passkey has its own, or the second one of this instance is refused."""
+        return hashlib.sha256(self.passkey.public()).digest()
+
     def keep(self, **what: object) -> None:
         self.kept.update(what)
         self.kept_in.write_text(json.dumps(self.kept))
@@ -201,9 +204,9 @@ class Browser:
     def made(self, asked: dict) -> dict[str, str]:
         """The passkey and the key of this browser, made for what was asked."""
         self.keep(device=asked["device"], user_handle=asked["user_handle"])
-        point = self.passkey.public()
+        point, passkey_id = self.passkey.public(), self.credential_id()
         cose = b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + point[1:33] + b"\x22\x58\x20" + point[33:]
-        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + struct.pack(">H", len(CREDENTIAL_ID)) + CREDENTIAL_ID + cose
+        data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + struct.pack(">H", len(passkey_id)) + passkey_id + cose
         attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58" + bytes([len(data)]) + data
         key = self.device.public()
         return {
@@ -217,7 +220,7 @@ class Browser:
     def assertion(self, challenge: str) -> dict[str, str]:
         client_data, data = self.client_data("webauthn.get", challenge), self.authenticator_data(0)
         return {
-            "credential_id": text(CREDENTIAL_ID),
+            "credential_id": text(self.credential_id()),
             "client_data": text(client_data),
             "authenticator_data": text(data),
             "signature": text(self.passkey.sign(data + hashlib.sha256(client_data).digest())),

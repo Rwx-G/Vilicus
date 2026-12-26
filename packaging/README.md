@@ -99,7 +99,8 @@ Nothing replaces the passkey before the admin recovery code exists, so make the 
   somebody else, and so could a page that the browser kept, which a reload gets past. Use the button of the browser, with
   the Shift key held if there is one. Type what you see there, and nothing that a message or a person gave you;
 - **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
-  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
+  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper. Keep that
+  paper at home, but not beside this host;
 - **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
   the device you sit at. Clear it and close the window; the command does not do that for you.
 

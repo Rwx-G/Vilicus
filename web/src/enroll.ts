@@ -1,20 +1,65 @@
 import { css, html, type TemplateResult } from "lit";
 
+import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
+import { enrollmentMinutes, type NewMember, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { change, isStepUpPrompt } from "./api/request.ts";
 import { Component } from "./component.ts";
+import { Confirm } from "./confirm.ts";
 import { controls } from "./controls.ts";
-import { type Language, language } from "./language.ts";
+import "./foreign.ts";
+import { isLanguage, type Language, language } from "./language.ts";
 import { beginMember } from "./passkey.ts";
 import { enrollErrorKey } from "./setup.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
+/** What the page calls each language. */
+const LANGUAGES = { fr: "enroll.language.french", en: "enroll.language.english" } as const satisfies Record<Language, TextKey>;
+
+interface First {
+  readonly called: Foreign;
+  readonly spoken: Language;
+}
+
+/** Has the administrator confirm who founds the household. It is their own passkey, and that of the member comes next. */
+class ConfirmEnrolling extends Confirm<First> {
+  protected override readonly actionName: string = "administrator.enroll_member";
+
+  protected override understand(parameters: Cbor): First {
+    const field = fieldsOf(parameters, ["name", "language"]);
+    const spoken = textOf(field("language")).foreign;
+    if (!isLanguage(spoken)) {
+      throw new RangeError("no language");
+    }
+    return { called: textOf(field("name")), spoken };
+  }
+
+  protected override describe({ called, spoken }: First): TemplateResult {
+    return html`
+      <p>${text("enroll.confirm.name")}</p>
+      <vilicus-foreign-text .foreign=${called}></vilicus-foreign-text>
+      <p>${text("enroll.confirm.language", { language: text(LANGUAGES[spoken]) })}</p>
+      <p><strong>${text("enroll.confirm.for_good")}</strong></p>
+      <p>${text("enroll.confirm.which")}</p>
+    `;
+  }
+}
+customElements.define("vilicus-confirm-enrolling", ConfirmEnrolling);
+
+/** How far it is: what is typed, what the administrator confirms, and the passkey of the member. */
+type Stage =
+  | { readonly kind: "typing" }
+  | { readonly kind: "confirming"; readonly member: NewMember; readonly asked: StepUpPrompt }
+  | { readonly kind: "confirmed"; readonly member: NewMember };
+
 /**
- * Has whoever is to be the first member say what they are called and which language they read, and make a passkey. It
- * sends `made` once this browser has the session of their enrollment.
+ * Has whoever is to be the first member say what they are called and which language they read, has the administrator
+ * confirm it, and makes a passkey for the member. It sends `made` once this browser has the session of their enrollment.
  */
 class Enroll extends Component {
   static override properties = {
     chosen: { state: true },
+    stage: { state: true },
     error: { state: true },
     isMaking: { state: true },
   };
@@ -26,17 +71,22 @@ class Enroll extends Component {
       input[type=text] {
         font-family: inherit;
       }
+      h2:focus {
+        outline: none;
+      }
     `,
   ];
 
   /** The language they chose. */
   declare private chosen: Language;
+  declare private stage: Stage;
   declare private error: TextKey | null;
   declare private isMaking: boolean;
 
   constructor() {
     super();
     this.chosen = language();
+    this.stage = { kind: "typing" };
     this.error = null;
     this.isMaking = false;
   }
@@ -49,26 +99,85 @@ class Enroll extends Component {
     this.chosen = "en";
   };
 
-  private readonly make = async (submit: Event): Promise<void> => {
+  private readonly ask = async (submit: Event): Promise<void> => {
     submit.preventDefault();
     if (this.isMaking) {
       return;
     }
     this.isMaking = true;
     this.error = null;
-    const typed = this.renderRoot.querySelector("input")?.value ?? "";
-    const made = await beginMember({ name: typed, language: this.chosen });
+    const member = { name: this.renderRoot.querySelector("input")?.value ?? "", language: this.chosen };
+    const outcome = await change(routes.beginEnrollment, member, isStepUpPrompt);
+    this.isMaking = false;
+    if (outcome.kind === "answered") {
+      this.stage = { kind: "confirming", member, asked: outcome.answer };
+    } else {
+      this.error = enrollErrorKey(outcome);
+    }
+  };
+
+  /** What was typed is there still. */
+  private readonly goBack = async (): Promise<void> => {
+    this.stage = { kind: "typing" };
+    await this.updateComplete;
+    this.renderRoot.querySelector("input")?.focus();
+  };
+
+  private readonly isConfirmed = async (): Promise<void> => {
+    if (this.stage.kind === "confirming") {
+      this.stage = { kind: "confirmed", member: this.stage.member };
+      await this.updateComplete;
+      this.renderRoot.querySelector("h2")?.focus();
+    }
+  };
+
+  private readonly make = async (): Promise<void> => {
+    if (this.isMaking || this.stage.kind !== "confirmed") {
+      return;
+    }
+    this.isMaking = true;
+    this.error = null;
+    const made = await beginMember(this.stage.member);
     this.isMaking = false;
     if (made.kind === "answered") {
       this.dispatchEvent(new Event("made"));
       return;
     }
     this.error = enrollErrorKey(made);
+    if (made.kind === "refused" && made.error.code === "registration.expired") {
+      // It waited too long, and is confirmed again.
+      await this.goBack();
+    }
   };
 
   protected override render(): TemplateResult {
+    // The form stays, out of sight, with what was typed.
+    return html`${this.typing(this.stage.kind !== "typing")}${this.next()}`;
+  }
+
+  /** What comes after the form. */
+  private next(): TemplateResult {
+    switch (this.stage.kind) {
+      case "typing":
+        return html``;
+      case "confirming":
+        return html`
+          <vilicus-confirm-enrolling .asked=${this.stage.asked} @confirmed=${this.isConfirmed}></vilicus-confirm-enrolling>
+          <button type="button" class="other" @click=${this.goBack}>${text("enroll.confirm.back")}</button>
+        `;
+      case "confirmed":
+        return html`
+          <h2 tabindex="-1">${text("enroll.confirmed")}</h2>
+          <p>${text("enroll.confirmed.explanation")}</p>
+          <div class="said" role="status">${this.said("passkey.asking")}</div>
+          <button type="button" ?disabled=${this.isMaking} @click=${this.make}>${text("enroll.make")}</button>
+        `;
+    }
+  }
+
+  private typing(isHidden: boolean): TemplateResult {
     return html`
-      <form @submit=${this.make}>
+      <form ?hidden=${isHidden} @submit=${this.ask}>
         <p>
           <label for="name">${text("enroll.name")}</label>
           <input id="name" type="text" required autocomplete="off" spellcheck="false" aria-describedby="name-hint" />
@@ -88,18 +197,19 @@ class Enroll extends Component {
         <h2>${text("enroll.before")}</h2>
         <ul>
           <li>${text("enroll.before.time")}</li>
+          <li>${text("enroll.before.ends", enrollmentMinutes)}</li>
           <li>${text("enroll.before.two")}</li>
           <li>${text("enroll.before.administration")}</li>
         </ul>
-        <div class="said" role="status">${this.said()}</div>
-        <button ?disabled=${this.isMaking}>${text("enroll.make")}</button>
+        <div class="said" role="status">${this.said("setup.secret.trying")}</div>
+        <button ?disabled=${this.isMaking}>${text("enroll.ask")}</button>
       </form>
     `;
   }
 
-  private said(): TemplateResult {
+  private said(meanwhile: TextKey): TemplateResult {
     if (this.isMaking) {
-      return html`<p class="quiet">${text("passkey.asking")}</p>`;
+      return html`<p class="quiet">${text(meanwhile)}</p>`;
     }
     return this.error === null ? html`` : html`<p class="wrong">${text(this.error)}</p>`;
   }

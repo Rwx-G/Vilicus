@@ -31,7 +31,7 @@ import {
   type ReadingRoute,
 } from "./api/request.ts";
 import { base64UrlFromBytes, bytesFromBase64Url, newCallId } from "./api/values.ts";
-import { keepsAnything, type NewDevice, newDevice, openSession, type OwnDevice, type OwnDevices, ownDevices, type Owner, proofFor } from "./device.ts";
+import { keepsAnything, type NewDevice, newDevice, openSession, type OwnDevice, type OwnDevices, ownDevices, type Owner, ownSession, proofFor, type Unsigned } from "./device.ts";
 import { text } from "./text.ts";
 
 /** Why there is nothing to send. */
@@ -94,6 +94,18 @@ async function assertionFor(
   }
 }
 
+/** Whose passkey `assertion` is, when it is that of the account of this browser that `owner` is not. */
+const otherOf = (assertion: PasskeyAssertion, owner: Owner, devices: OwnDevices): OtherAccount | null => {
+  const given = owner === "member" ? "administrator" : "member";
+  return assertion.user_handle === deviceOf(devices, given)?.userHandle ? { kind: "other_account", given } : null;
+};
+
+/** The same for the account whose session this is. */
+async function otherThanSession(assertion: PasskeyAssertion): Promise<OtherAccount | null> {
+  const [session, own] = [await ownSession(), await ownDevices()];
+  return session !== null && own.kind === "read" ? otherOf(assertion, session.owner, own.devices) : null;
+}
+
 const deviceOf = ({ administrator, member }: OwnDevices, owner: Owner): OwnDevice | undefined =>
   owner === "member" ? member : administrator;
 
@@ -119,9 +131,9 @@ export async function signIn(owner: Owner): Promise<Outcome<SessionState> | NoAs
   if (given.kind !== "given") {
     return given;
   }
-  const other = owner === "member" ? "administrator" : "member";
-  if (given.assertion.user_handle === deviceOf(own.devices, other)?.userHandle) {
-    return { kind: "other_account", given: other };
+  const other = otherOf(given.assertion, owner, own.devices);
+  if (other !== null) {
+    return other;
   }
   // After the passkey: what the device signs is good for a minute, and a member may take longer.
   const nonce = await read(routes.deviceNonce, isDeviceNonce, device.id);
@@ -218,7 +230,7 @@ async function makePasskey(
     },
     keep: async () => {
       try {
-        await device.keep(owner, { id, userHandle });
+        await device.keep(owner, { id, userHandle, isUnsettled: owner === "member" });
         return true;
       } catch {
         return false;
@@ -287,25 +299,41 @@ export async function comeBack(before: Made | null): Promise<Outcome<RecoverySte
 }
 
 /**
- * Makes the passkey of the new `member` and the key this browser has for them. The session of the administrator ends
- * with it, and that of the enrollment takes its place. A key that was here for a member is good for nothing by then: the
- * Core begins this only while there is none. It would not do for a member who joins a household.
+ * Makes the passkey of the new `member`, whose enrollment the administrator confirmed in this session, and the key this
+ * browser has for them. The session of the administrator ends with it, and that of the enrollment takes its place.
+ *
+ * The new key takes the place of the one that was here for a member, as long as this browser has the session in which it
+ * was begun: the Core begins this only while there is no member, and the dialog of the browser may stay open while
+ * another tab enrolls one, whose key is then the one here. It would not do for a member who joins a household.
  */
 export async function beginMember(member: NewMember): Promise<Outcome<SessionState> | NoAssertion> {
+  let session: Awaited<ReturnType<typeof ownSession>> = null;
   const given = await makePasskey(
     "member",
-    () => change(routes.beginEnrollment, member, isNewPasskey),
+    async () => {
+      const begun = await read(routes.beginMemberPasskey, isNewPasskey);
+      // After it: the session may have learned its new id in it.
+      session = await ownSession();
+      return begun;
+    },
     (host) => text("passkey.name.member", { name: member.name.trim(), host }),
   );
   if (given.kind !== "made") {
     return given;
   }
-  const opened = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", given.keep);
+  const keep = async (): Promise<Unsigned | null> => {
+    const now = await ownSession();
+    if (now?.owner !== "administrator" || now.id !== session?.id) {
+      return { kind: "unsigned", why: "other_session" };
+    }
+    return (await given.keep()) ? null : { kind: "unsigned", why: "no_storage" };
+  };
+  const opened = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
   return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
 }
 
 /** Has the member of the session show with their passkey that it is still them: the session goes on. */
-export async function proveSession(): Promise<Outcome<SessionState> | NoAssertion> {
+export async function proveSession(): Promise<Outcome<SessionState> | NoAssertion | OtherAccount> {
   const begun = await read(routes.proofChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
     return begun;
@@ -313,6 +341,10 @@ export async function proveSession(): Promise<Outcome<SessionState> | NoAssertio
   const given = await assertionFor(begun.answer);
   if (given.kind !== "given") {
     return given;
+  }
+  const other = await otherThanSession(given.assertion);
+  if (other !== null) {
+    return other;
   }
   const proof = { token: begun.answer.token, assertion: given.assertion };
   const proven = await change(routes.prove, proof, isSessionState);
@@ -329,7 +361,7 @@ export async function proveSession(): Promise<Outcome<SessionState> | NoAssertio
 export async function confirmWithPasskey(
   asked: StepUpPrompt,
   signal: AbortSignal,
-): Promise<Outcome<StepUpResult> | NoAssertion | null> {
+): Promise<Outcome<StepUpResult> | NoAssertion | OtherAccount | null> {
   const hash = await crypto.subtle.digest("SHA-256", bytesFromBase64Url(asked.request));
   const given = await assertionFor(asked, { signal });
   if (signal.aborted) {
@@ -337,6 +369,10 @@ export async function confirmWithPasskey(
   }
   if (given.kind !== "given") {
     return given;
+  }
+  const other = await otherThanSession(given.assertion);
+  if (other !== null) {
+    return other;
   }
   const stepUp = {
     request_id: asked.request_id,

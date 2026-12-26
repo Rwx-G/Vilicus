@@ -88,6 +88,7 @@ class EnrollPassphrase extends Component {
         <ul>
           <li>${text("enroll.passphrase.method")}</li>
           <li>${text("enroll.passphrase.own")}</li>
+          <li>${text("enroll.passphrase.browser")}</li>
           <li>${text("enroll.passphrase.nobody")}</li>
         </ul>
         <p>

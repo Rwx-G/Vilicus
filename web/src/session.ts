@@ -4,7 +4,7 @@ import type { Unsigned } from "./device.ts";
 import { type InstanceView, unavailable } from "./instance.ts";
 import { isLanguage } from "./language.ts";
 import type { NoAssertion, OtherAccount } from "./passkey.ts";
-import { errorTextKey } from "./text.ts";
+import { errorTextKey, otherAccountKey } from "./text.ts";
 
 export const signedOut: InstanceView = {
   title: "session.signed_out",
@@ -94,6 +94,15 @@ function stepView(step: SetupStep, proofMinutes: number): InstanceView {
         proofMinutes,
         advice: "setup.second_passkey",
       };
+    case "other_household":
+      // Whoever puts the files back starts Vilicus again, which ends this session.
+      return {
+        title: "setup.other_household",
+        explanation: "setup.other_household.explanation",
+        again: "when_seen",
+        offer: "administers",
+        proofMinutes,
+      };
   }
 }
 
@@ -130,6 +139,8 @@ export function unsignedView({ why }: Unsigned): InstanceView {
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
       return signedOut;
+    case "other_session":
+      return { title: "device.other_session", explanation: "device.other_session.explanation", again: "on_demand" };
     case "busy":
       return { title: "device.busy", explanation: "device.busy.explanation", again: "on_demand" };
     case "too_old":
@@ -183,7 +194,7 @@ export function signInView(outcome: Outcome<SessionState> | NoAssertion | OtherA
     case "other_account":
       return {
         ...failed,
-        explanation: outcome.given === "member" ? "passkey.of_member" : "passkey.of_administration",
+        explanation: otherAccountKey(outcome),
         offer: "sign_in",
       };
     case "not_given":
@@ -200,8 +211,10 @@ export function signInView(outcome: Outcome<SessionState> | NoAssertion | OtherA
 }
 
 /** What came of a proof that it is still the member. The session waits for one that is good. */
-export function proofView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+export function proofView(outcome: Outcome<SessionState> | NoAssertion | OtherAccount): InstanceView {
   switch (outcome.kind) {
+    case "other_account":
+      return { ...unproven, explanation: otherAccountKey(outcome) };
     case "not_given":
       return { ...unproven, explanation: "passkey.not_given" };
     case "other_address":

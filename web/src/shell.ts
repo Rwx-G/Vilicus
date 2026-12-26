@@ -18,7 +18,7 @@ import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
-import { forgetMember, type OwnDevices, type Owner, ownDevices } from "./device.ts";
+import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices } from "./device.ts";
 import "./enroll.ts";
 import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
@@ -41,7 +41,13 @@ const OFFERS = { sign_out: "action.sign_out", prove: "action.prove" } as const;
 /** The accounts a browser may have, the one it signs in with first. */
 const OWNERS = ["member", "administrator"] as const satisfies ReadonlyArray<Owner>;
 
+const SIGN_IN = { member: "action.sign_in", administrator: "action.administer" } as const satisfies Record<Owner, TextKey>;
+
+/** Those this browser has a key for. As long as nobody said that its member is enrolled, the administration is first. */
 function ownersOf({ administrator, member }: OwnDevices): ReadonlyArray<Owner> {
+  if (administrator !== undefined && member?.isUnsettled) {
+    return ["administrator", "member"];
+  }
   return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== undefined);
 }
 
@@ -291,6 +297,9 @@ class Shell extends Component {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
     }
+    if (view.member !== undefined && view.offer === "sign_out") {
+      await memberIsEnrolled();
+    }
     if (view.offer === "finished") {
       // There is no member yet, so a key for one is of somebody who was not enrolled in the end.
       await forgetMember();
@@ -307,12 +316,17 @@ class Shell extends Component {
 
   private signInAs(owner: Owner): Promise<void> {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
-    return this.runSigning(async () => viewOfIt(await signIn(owner)));
+    return this.runSigning(async () => {
+      const view = viewOfIt(await signIn(owner));
+      // The other account may be known all the same.
+      const isOneOfTwo = view.offer === undefined && this.owners.length === OWNERS.length;
+      return isOneOfTwo ? { ...view, offer: "sign_in" } : view;
+    });
   }
 
   private readonly signInFirst = (): Promise<void> => this.signInAs(this.owners[0] ?? "member");
 
-  private readonly signInAdministrator = (): Promise<void> => this.signInAs("administrator");
+  private readonly signInOther = (): Promise<void> => this.signInAs(this.owners[1] ?? "administrator");
 
   private readonly prove = (): Promise<void> => this.runSigning(async () => proofView(await proveSession()));
 
@@ -551,13 +565,16 @@ class Shell extends Component {
 
   /** The page is that of a member. Whoever set the instance up in this browser finds its administration beside it. */
   private signingIn(): TemplateResult {
-    const hasBoth = this.owners.length === OWNERS.length;
+    const [first, other] = this.owners;
+    if (first === undefined || other === undefined) {
+      return html`<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
+    }
     return html`
-      ${hasBoth ? html`<p class="quiet">${text("sign_in.two")}</p>` : nothing}
-      <button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>
-      ${hasBoth
-        ? html`<button type="button" class="other" @click=${this.signInAdministrator}>${text("action.administer")}</button>`
-        : nothing}
+      ${first === "administrator"
+        ? html`<p>${text("sign_in.unsettled")}</p>`
+        : html`<p class="quiet">${text("sign_in.two")}</p>`}
+      <button type="button" @click=${this.signInFirst}>${text(SIGN_IN[first])}</button>
+      <button type="button" class="other" @click=${this.signInOther}>${text(SIGN_IN[other])}</button>
     `;
   }
 

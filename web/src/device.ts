@@ -18,6 +18,8 @@ interface Device {
   readonly key: CryptoKey;
   /** Whose passkey was made with it, as an authenticator says it. */
   readonly userHandle: Base64Url;
+  /** It was made for an enrollment, and nobody said yet that this ended well. */
+  readonly isUnsettled?: boolean;
 }
 
 interface OwnSession {
@@ -42,6 +44,8 @@ export interface Unsigned {
     | "no_session"
     /** The browser keeps nothing for this site. */
     | "no_storage"
+    /** Another tab went on in another session, for which this is not good. */
+    | "other_session"
     /** The turn of this tab did not come in time, or the browser did not read what it keeps. */
     | "busy"
     /** The browser cannot have its tabs take turns. */
@@ -215,7 +219,7 @@ export function inTurn<Result>(act: (turn: Turn) => Promise<Result>): Promise<Un
 }
 
 /** What this browser is of an account: its id as a device, and whose passkey goes with it. */
-export type OwnDevice = Pick<Device, "id" | "userHandle">;
+export type OwnDevice = Pick<Device, "id" | "userHandle" | "isUnsettled">;
 
 /** That for each account it has a key for. */
 export interface OwnDevices {
@@ -235,14 +239,38 @@ export async function ownDevices(): Promise<
   }
 }
 
+/** The session this browser has, as far as it knows. */
+export async function ownSession(): Promise<Pick<OwnSession, "id" | "owner"> | null> {
+  try {
+    return (await kept.session()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The member of this browser is enrolled: their key is good. */
+export async function memberIsEnrolled(): Promise<void> {
+  try {
+    await alone(async () => {
+      const device = await kept.device("member");
+      if (device?.isUnsettled) {
+        await kept.keepDevice("member", { ...device, isUnsettled: false });
+      }
+    });
+  } catch {
+    // The administration is offered first until it is.
+  }
+}
+
 /**
- * Forgets the key of a member who was not enrolled in the end: the Core said in the session of the administrator that there
+ * Forgets the key of a member who was not enrolled in the end, and no other: the Core said in the session of the administrator that there
  * is no member. Another tab may have gone on to enroll one since, whose session is the one there is then.
  */
 export async function forgetMember(): Promise<void> {
   try {
     await alone(async () => {
-      if ((await kept.session())?.owner === "administrator") {
+      const [session, member] = [await kept.session(), await kept.device("member")];
+      if (session?.owner === "administrator" && member?.isUnsettled) {
         await kept.forgetDevice("member");
       }
     });
@@ -306,8 +334,8 @@ export async function newDevice(context: Uint8Array): Promise<NewDevice> {
   return {
     key: base64UrlFromBytes(key),
     proof: await signatureOf(privateKey, possessionBytes(context, key)),
-    keep: async (owner, { id, userHandle }) => {
-      await kept.keepDevice(owner, { id, userHandle, key: privateKey });
+    keep: async (owner, device) => {
+      await kept.keepDevice(owner, { ...device, key: privateKey });
       // A browser may refuse, and then it may take the key away when it runs short of space. Firefox asks the member,
       // who may never answer, so nothing waits for it.
       void navigator.storage.persist();

@@ -219,15 +219,16 @@ export async function changeSession<Body>(
   body: Body,
   isAnswer: (value: unknown) => value is LoggedIn,
   owner: Owner,
-  /** Keeps what the new session is signed with, before anything is sent. Whether it could. */
-  keep: () => Promise<boolean>,
+  /** Keeps what the new session is signed with, before anything is sent, or says why nothing is to be sent. */
+  keep: () => Promise<Unsigned | null>,
 ): Promise<Outcome<LoggedIn>> {
   const call: Call<Body> = { call_id: newCallId(), body };
   const limit = () => within(never, ANSWER_MS);
   try {
     return await inTurn(async (turn): Promise<Outcome<LoggedIn>> => {
-      if (!(await keep())) {
-        return { kind: "unsigned", why: "no_storage" };
+      const unkept = await keep();
+      if (unkept !== null) {
+        return unkept;
       }
       const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
       if (sent.kind === "unsigned") {
@@ -426,6 +427,7 @@ const STEP_KINDS = {
   destination: null,
   backup_secret: null,
   first_member: null,
+  other_household: null,
 } satisfies Record<SetupStep["kind"], null>;
 
 function isSetupStep(value: unknown): value is SetupStep {

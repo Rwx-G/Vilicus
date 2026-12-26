@@ -1076,6 +1076,7 @@ for (const browser of BROWSERS) {
             { kind: "destination" },
             { kind: "backup_secret" },
             { kind: "first_member" },
+            { kind: "other_household" },
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );
         /** What an enrollment waits for, and what a member finds after it. */

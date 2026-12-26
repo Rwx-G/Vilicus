@@ -251,6 +251,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
     [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
     [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
+    [{ kind: "other_household" }, "setup.other_household", "administers", "when_seen"],
     [undefined, "session.signed_in", "administers", "when_seen"],
   ];
   for (const [setup, title, offer, again] of cases) {
@@ -329,6 +330,9 @@ test("Story 9.1: whoever picked the passkey of their other account is told which
       const shown = view({ kind: "other_account", given });
       assert.deepEqual([shown.explanation, shown.offer], [explanation, "sign_in"]);
     }
+    assert.deepEqual(proofView({ kind: "other_account", given }), { ...unproven, explanation });
+    const confirmed = confirmationView({ kind: "other_account", given });
+    assert.deepEqual(confirmed, { title: "confirm.not_done", explanation, isOpen: true });
   }
 });
 

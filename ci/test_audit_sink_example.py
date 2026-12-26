@@ -54,7 +54,10 @@ class TestExample(unittest.TestCase):
     def ask(self, method: str, body, path: str = URL_PATH) -> int:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         try:
-            connection.request(method, path, body)
+            try:
+                connection.request(method, path, body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # It refused before it had the body, and closed, as it may. The answer is there to read.
             return connection.getresponse().status
         finally:
             connection.close()
@@ -77,7 +80,12 @@ class TestExample(unittest.TestCase):
         self.assertEqual(self.ask("POST", b"record", "/another"), 404)
         self.assertEqual(self.ask("POST", b""), 413)
         self.assertEqual(self.ask("POST", b"x" * 513), 413)
-        self.assertEqual(self.ask("POST", iter([b"chunked"])), 411)
+
+        def late():
+            time.sleep(0.2)
+            yield b"chunked"
+
+        self.assertEqual(self.ask("POST", late()), 411)
         for method in ("GET", "PUT", "DELETE"):
             self.assertEqual(self.ask(method, b""), 501)
         self.assertEqual(self.file.read_bytes(), b"")

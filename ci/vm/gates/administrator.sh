@@ -1,4 +1,4 @@
-# Story 8.4: the whole setup of an installed instance, from its code to its backup secret, on the shipped units: a browser
+# Stories 8.4 and 9.1: the whole setup of an installed instance, from its code to its first member, on the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
 . "$here/instance.sh"
@@ -170,10 +170,15 @@ gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v
 # --- AC4: the backup secret, and the end
 gets "a backup secret" 200 '"secret"' signed POST /api/v1/admin/setup/backup-secret
 secret=$(value secret)
-typed=
-for one in $(echo "$came" | sed 's/.*"groups":\[\([0-9,]*\)\].*/\1/' | tr ',' ' '); do
-  typed="$typed${typed:+,}\"$(echo "$secret" | cut -d- -f"$one")\""
-done
+# The groups that `came` asks for of its secret, as JSON.
+groups_of_it() {
+  local typed= one
+  for one in $(echo "$came" | sed 's/.*"groups":\[\([0-9,]*\)\].*/\1/' | tr ',' ' '); do
+    typed="$typed${typed:+,}\"$(value secret | cut -d- -f"$one")\""
+  done
+  echo "$typed"
+}
+typed=$(groups_of_it)
 gets "it was written down" 200 '"kind":"first_member"' signed POST /api/v1/admin/setup/backup-secret/confirm "{\"groups\":[$typed]}"
 root_runs "vilicus status" 0 status
 shows "This instance is set up"
@@ -186,4 +191,54 @@ root_runs "the audit log is whole" 0 audit verify
 sudo systemctl restart vilicus.target
 wait_for "the name answers" answers
 gets "the administrator signs in after a restart" 200 '"kind":"first_member"' sign-in
+
+# --- Story 9.1: the first member, in the same browser, with a passkey and a key of their own
+administration=$work/browser
+of_administration=("${browser[@]}")
+of_member=(python3 "$here/administrator_browser.py" "$work/member")
+files_of_partitions() { sudo find $data -name '*.*.db' | wc -l; }
+none=$(files_of_partitions)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+sleep 1
+passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
+topic=vilicus-gate-member-4b6n0z7f3k9q2m5x
+# From the beginning to the notification, whose reference is left in `reference`.
+enrolls() {
+  browser=("${of_member[@]}")
+  gets "the enrollment begins" 200 '"kind":"passphrase"' enroll "$administration" '{"name":"Ella","language":"fr"}'
+  gets "a passphrase that is guessed is refused" 400 passphrase.too_guessable signed POST /api/v1/enrollment/passphrase \
+    '{"passphrase":"password password password"}'
+  gets "a good one is taken" 200 '"kind":"recovery_secret"' signed POST /api/v1/enrollment/passphrase "{\"passphrase\":\"$passphrase\"}"
+  gets "a recovery secret" 200 '"secret":"R' signed POST /api/v1/enrollment/recovery-secret
+  recovery=$(value secret)
+  gets "it was written down" 200 '"kind":"destination"' signed POST /api/v1/enrollment/recovery-secret/confirm "{\"groups\":[$(groups_of_it)]}"
+  gets "a test goes to the server of the household" 200 typed signed POST /api/v1/enrollment/destination \
+    "{\"host\":\"$push\",\"port\":443,\"topic\":\"$topic\",\"language\":\"fr\"}"
+  arrived() { test "$(journal_of vilicus-gate-network | grep -c "^pushed /$topic ")" = "$1"; }
+  wait_for "the notification" arrived "$1"
+  reference=$(journal_of vilicus-gate-network | sed -n "s/^pushed .$topic .*(\([0-9A-Z]*\))\$/\1/p" | tail -1)
+}
+enrolls 1
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "an enrollment that was cut short is over" 401 session.ended signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+gets "and nobody can sign in with its passkey" 401 login. sign-in
+is "nothing of it is left" "$(files_of_partitions)" "$none"
+browser=("${of_administration[@]}")
+gets "the administrator signs in" 200 '"kind":"first_member"' sign-in
+sudo find "$work/member" -type f -delete
+enrolls 2
+gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+root_runs "vilicus status" 0 status
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "the member signs in after a crash" 200 '"name":"Ella"' sign-in
+case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+browser=("${of_administration[@]}")
+gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
+for one in "$passphrase" "$recovery"; do
+  is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
+  is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
+done
+root_runs "the audit log is whole" 0 audit verify
 unit_holds $gateway

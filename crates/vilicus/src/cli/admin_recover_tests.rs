@@ -71,6 +71,7 @@ fn the_right_code_gives_a_token_for_the_page() {
         "never typed into a page",
         "that never opened this instance",
         "If you have no other, take the one you have",
+        "reload it",
         "registered <1000>",
     ] {
         assert!(questions.contains(words), "no {words} in {questions}");

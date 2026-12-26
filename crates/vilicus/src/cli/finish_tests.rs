@@ -422,6 +422,24 @@ fn the_last_answer_says_whether_the_paper_is_good() {
     }
 }
 
+/// Story 8.5: the operator is asked for a new tab and a reload, for what the old Gateway may have left in the browser.
+#[test]
+fn the_number_is_asked_for_from_a_page_that_was_reloaded() {
+    let mut host = Scripted::new(
+        &[Some("yes"), Some("")],
+        [
+            status_of(administrator(Some(OpenStep::RecoveryCode))),
+            Ok(AdminReply::FinishBegun),
+            status_of(administrator(Some(OpenStep::RecoveryCode))),
+        ],
+    );
+    finish(&mut host).expect_err("no number");
+    for words in ["close every tab", "in a new tab", "reload it"] {
+        let asked = host.questions();
+        assert!(asked.contains(words), "no {words} in {asked}");
+    }
+}
+
 /// AC10: an instance that lost its administrator is not called set up, and root is told what that means.
 #[test]
 fn an_instance_without_its_administrator_says_what_to_do() {

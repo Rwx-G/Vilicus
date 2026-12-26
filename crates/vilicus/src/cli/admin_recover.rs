@@ -88,8 +88,10 @@ fn recover(host: &mut dyn Host) -> Result<(), Failure> {
     host.answer(&format!(
         "\nThe code is right. The next step is on the device you want to sign in with. If you can, take a browser, \
          or a profile of one, that never opened this instance: what somebody left in one that did could show you a \
-         false page. If you have no other, take the one you have, and close every tab of Vilicus first.\n\nOpen this page there:\n\n  {}{RECOVERY_PAGE}\n\n\
-         and type this token. It works once, for {} minutes:\n\n  {}\n\n\
+         false page. If you have no other, take the one you have, and close every tab of Vilicus first.\n\n\
+         Open this page there, and reload it with the browser's own button, with the Shift key held if there is one:\n\n  \
+         {}{RECOVERY_PAGE}\n\n\
+         Then type this token. It works once, for {} minutes:\n\n  {}\n\n\
          The page asks for this token alone. The recovery code is never typed into a page: one that asks for it is not \
          this instance.\n\nPress Enter once the page says that your passkey is stored. ",
         name.origin(),

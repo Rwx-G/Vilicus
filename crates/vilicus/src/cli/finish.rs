@@ -210,8 +210,9 @@ fn code_for_the_operator(
         });
     let mut question = format!(
         "\nIn the browser you made the passkey with, close every tab of Vilicus: what they show may be from before the \
-         Gateway was started again. Then open {place} in a new tab, and sign in with that passkey. The page then shows a \
-         number of six digits.\n\
+         Gateway was started again. Then open {place} in a new tab, and reload it with the browser's own button, \
+         with the Shift key held if there is one: that gets past an old page that the browser kept.\n\
+         Sign in with that passkey. The page then shows a number of six digits.\n\
          Whoever wanted to pass for you now would need your browser to show the number of theirs: type what you see \
          there, and take it from nowhere else.\n\n\
          The number, or Enter alone if you cannot sign in or see none: "

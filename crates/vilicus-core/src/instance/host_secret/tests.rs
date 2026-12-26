@@ -40,14 +40,17 @@ impl Systemd {
         let filled = self.next.replace(self.next.get() + 1);
         let mut content = vec![self.machine.get(); HEAD_LEN];
         content.resize(usize::try_from(SECRET_LEN).expect("a length"), filled);
-        let _ = fs::remove_file(&self.host_secret);
-        fs::write(&self.host_secret, content).expect("written");
+        write_secret(&self.host_secret, &content);
         filled
     }
 
-    /// What the secret at `path` is filled with. One of another machine id is deleted.
+    /// What the secret at `path` is filled with. One of another machine id is deleted, and one that others than its
+    /// owner may read, or anybody write, is not taken.
     fn secret(&self, path: &Path) -> io::Result<u8> {
         self.read.borrow_mut().push(path.to_owned());
+        if mode_of(path)? != SECRET_MODE {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let content = fs::read(path)?;
         if content[..HEAD_LEN] != [self.machine.get(); HEAD_LEN] {
             fs::remove_file(path)?;
@@ -117,6 +120,24 @@ impl HostSealer for Systemd {
     }
 }
 
+fn mode_of(path: &Path) -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::metadata(path)?.mode() & 0o7777)
+}
+
+/// A secret with `content` in the place of the one at `path`.
+fn write_secret(path: &Path, content: &[u8]) {
+    let _ = fs::remove_file(path);
+    let mut options = OpenOptions::new();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .mode(SECRET_MODE)
+        .open(path)
+        .expect("made");
+    file.write_all(content).expect("written");
+}
+
 const KEYS: [&str; 2] = [INSTANCE_KEY, AUDIT_KEY];
 
 /// A host whose two keys are sealed under the secret of its first machine id.
@@ -165,12 +186,9 @@ fn the_first_start_makes_the_copy_and_later_ones_open_nothing() {
     let (host, systemd) = host("secret-first");
     assert_eq!(check(&host.places, &systemd), OnHost::Copied);
     assert_eq!(copied(&host), secret(&host));
-    let mode = |path: &Path| {
-        use std::os::unix::fs::MetadataExt;
-        fs::metadata(path).expect("metadata").mode() & 0o7777
-    };
+    let mode = |path: &Path| mode_of(path).expect("metadata");
     let copy = &host.places.secret_copy;
-    assert_eq!(mode(copy), 0o400);
+    assert_eq!(mode(copy), SECRET_MODE);
     assert_eq!(mode(copy.parent().expect("a parent")), 0o700);
 
     systemd.read.take();
@@ -191,8 +209,7 @@ fn a_copy_that_differs_in_one_byte_is_made_again() {
     for at in [0, HEAD_LEN, 255, 256, whole.len() - 1] {
         let mut other = whole.clone();
         other[at] ^= 1;
-        fs::remove_file(&host.places.secret_copy).expect("removed");
-        fs::write(&host.places.secret_copy, &other).expect("written");
+        write_secret(&host.places.secret_copy, &other);
         assert_eq!(check(&host.places, &systemd), OnHost::Copied, "{at}");
         assert_eq!(copied(&host).as_ref(), Some(&whole), "{at}");
     }
@@ -263,7 +280,7 @@ fn a_fault_of_the_check_holds_no_start_back() {
         ("size", |host, _| {
             let mut content = secret(host).expect("a secret");
             content.push(0);
-            fs::write(&host.places.host_secret, content).expect("written");
+            write_secret(&host.places.host_secret, &content);
         }),
         ("gone", |host, _| {
             fs::remove_file(&host.places.host_secret).expect("removed")
@@ -439,14 +456,12 @@ fn nothing_changes_without_a_copy_that_opens_the_keys() {
             fs::remove_file(&host.places.secret_copy).expect("removed")
         }),
         ("short", |host| {
-            fs::remove_file(&host.places.secret_copy).expect("removed");
-            fs::write(&host.places.secret_copy, [1; 40]).expect("written");
+            write_secret(&host.places.secret_copy, &[1; 40]);
         }),
         ("planted", |host| {
             let mut other = copied(host).expect("a copy");
             other[HEAD_LEN..].fill(0x13);
-            fs::remove_file(&host.places.secret_copy).expect("removed");
-            fs::write(&host.places.secret_copy, other).expect("written");
+            write_secret(&host.places.secret_copy, &other);
         }),
     ];
     for (label, spoil) in cases {

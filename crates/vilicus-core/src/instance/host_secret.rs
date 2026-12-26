@@ -216,14 +216,21 @@ fn is_same(one: &Path, other: &Path) -> io::Result<bool> {
     Ok(is_same)
 }
 
+/// The mode of the secret. systemd reads a file of no other.
+const SECRET_MODE: u32 = 0o400;
+
 /// Copies the secret `from` to the new file `to`, for its owner alone. The kernel moves the bytes.
-fn copy_secret(from: &Path, to: &Path, mode: u32) -> io::Result<File> {
+fn copy_secret(from: &Path, to: &Path) -> io::Result<File> {
     let mut source = open_secret(from)?;
     if source.metadata()?.len() != SECRET_LEN {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut options = OpenOptions::new();
-    let mut made = options.write(true).create_new(true).mode(mode).open(to)?;
+    let mut made = options
+        .write(true)
+        .create_new(true)
+        .mode(SECRET_MODE)
+        .open(to)?;
     io::copy(&mut source, &mut made)?;
     Ok(made)
 }
@@ -241,7 +248,7 @@ fn write_copy(places: &Places) -> Result<(), InstanceError> {
     }
     let next = super::staged(copy);
     remove(&next)?;
-    let written = copy_secret(&places.host_secret, &next, 0o400)
+    let written = copy_secret(&places.host_secret, &next)
         .and_then(|made| make_durable(&made))
         .and_then(|()| fs::rename(&next, copy));
     if let Err(error) = written {
@@ -345,7 +352,7 @@ impl Lent {
             secret: directory.join("secret"),
             _locked: locked,
         };
-        copy_secret(copy, &lent.secret, 0o600)
+        copy_secret(copy, &lent.secret)
             .and_then(|made| made.write_all_at(today, 0))
             .map_err(at(&lent.secret))?;
         Ok(Some(lent))

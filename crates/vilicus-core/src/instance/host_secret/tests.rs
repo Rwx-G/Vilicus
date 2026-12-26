@@ -244,7 +244,7 @@ fn a_secret_that_does_not_open_both_keys_is_not_copied() {
 #[test]
 fn a_secret_of_another_machine_id_is_never_read() {
     let (host, systemd) = host("secret-machine");
-    let held = OnHost::Held { has_copy: true };
+    let held = OnHost::Held { unkept: None };
     systemd.machine.set(2);
     let of_the_host = secret(&host).expect("a secret");
     let mut files = host.files();
@@ -286,10 +286,7 @@ fn any_credential_of_vilicus_under_the_secret_counts() {
     assert_eq!(check(&host.places, &systemd), OnHost::AsItWas);
     assert_eq!(copied(&host), None);
     systemd.machine.set(2);
-    assert_eq!(
-        check(&host.places, &systemd),
-        OnHost::Held { has_copy: true }
-    );
+    assert_eq!(check(&host.places, &systemd), OnHost::Held { unkept: None });
     // One of another service, one in clear, and one that a TPM opens.
     fs::rename(host.sealed("vilicus.tls-key"), host.sealed("other.key")).expect("moved");
     for kind in SEALED_TO_A_TPM {
@@ -535,6 +532,9 @@ fn keys_under_two_secrets_are_both_sealed_again() {
     systemd.machine.set(1);
     let (first, second) = (copied(&host).expect("a copy"), secret(&host).expect("one"));
     assert!(tell(&host.places, &systemd).has_way);
+    let restoration = Restoration::begin(host.places.clone(), &systemd).expect("begun");
+    assert!(restoration.meant.is_other_machine, "the first key's is");
+    drop(restoration);
     // One key alone is no way back.
     let copy = &host.places.secret_copy;
     fs::remove_file(copy).expect("removed");
@@ -583,6 +583,58 @@ fn a_run_that_fails_leaves_every_secret() {
             assert_eq!(opened(&host, &systemd), [true; 2], "{label}");
         }
     }
+}
+
+/// The check replaces the copy as the way back does: after a run that was cut off before its own, or could not make it.
+#[test]
+fn the_check_keeps_the_copy_that_it_replaces() {
+    let (host, systemd) = host("secret-check-replaces");
+    check(&host.places, &systemd);
+    let first = copied(&host).expect("a copy");
+    systemd.draw();
+    for (index, name) in KEYS.into_iter().enumerate() {
+        seal(&host, &systemd, name, 0x41 + index as u8);
+    }
+    // Cut off: both keys are in place, and the copy is of before.
+    assert_eq!(check(&host.places, &systemd), OnHost::Copied);
+    assert_eq!(copied(&host), secret(&host));
+    assert_eq!(before(&host), std::slice::from_ref(&first));
+
+    // The new copy cannot be written: a directory has the name it gets first.
+    let second = copied(&host).expect("a copy");
+    let staged = super::super::staged(&host.places.secret_copy);
+    systemd.draw();
+    fs::create_dir(&staged).expect("made");
+    let Restored::Sealed { without_copy, .. } = restore(&host, &systemd).expect("sealed") else {
+        panic!("nothing was sealed");
+    };
+    assert!(without_copy.is_some());
+    // It stays as long as it cannot be set aside.
+    assert!(matches!(check(&host.places, &systemd), OnHost::Not(_)));
+    assert_eq!(copied(&host).as_ref(), Some(&second));
+    fs::remove_dir(&staged).expect("removed");
+    assert_eq!(check(&host.places, &systemd), OnHost::Copied);
+    assert_eq!(copied(&host), secret(&host));
+    assert_eq!(before(&host), [first, second]);
+}
+
+/// A secret that holds the start back and could not be kept is said, also beside an old copy of another one.
+#[test]
+fn a_held_secret_that_could_not_be_kept_is_said() {
+    let (host, systemd) = host("secret-unkept");
+    check(&host.places, &systemd);
+    systemd.draw();
+    systemd.machine.set(2);
+    let staged = super::super::staged(&host.places.secret_copy);
+    fs::create_dir(&staged).expect("made");
+    let OnHost::Held { unkept: Some(_) } = check(&host.places, &systemd) else {
+        panic!("it is silent");
+    };
+    let told = tell(&host.places, &systemd);
+    assert!(!told.is_kept && !is_kept(&host.places));
+    fs::remove_dir(&staged).expect("removed");
+    assert_eq!(check(&host.places, &systemd), OnHost::Held { unkept: None });
+    assert!(tell(&host.places, &systemd).is_kept);
 }
 
 /// No secret of before takes the place of another one, and a copy that cannot be set aside is not replaced.

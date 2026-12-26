@@ -64,8 +64,11 @@ fn found(on_host: &OnHost, untried: Option<u32>) -> (Vec<String>, bool) {
             said.push(format!("{why}. This holds no start back. {SECTION}"));
             true
         }
-        OnHost::Held { has_copy } => {
-            said.push(format!("Vilicus is not started. {}", held(*has_copy, true)));
+        OnHost::Held { unkept } => {
+            said.push(format!(
+                "Vilicus is not started. {}",
+                held(unkept.as_deref(), true)
+            ));
             false
         }
     };
@@ -80,15 +83,13 @@ fn not_tried(version: u32) -> String {
 }
 
 /// Why nothing may have systemd read the secret of the host, and what to do. `has_way` unless it is known that no secret
-/// of this host opens the keys.
-pub(super) fn held(has_copy: bool, has_way: bool) -> String {
+/// of this host opens the keys, and `unkept` for the reason why that file has no second copy.
+pub(super) fn held(unkept: Option<&str>, has_way: bool) -> String {
     let secret = Places::installed().host_secret;
     let secret = secret.display();
-    let first = if has_copy {
-        String::new()
-    } else {
-        format!("There is no second copy of that file: first copy {secret} to another machine. ")
-    };
+    let first = unkept.map_or_else(String::new, |why| {
+        format!("That file has no second copy: {why}. First copy {secret} to another machine. ")
+    });
     let way = if has_way {
         format!(
             "If this host is to keep the machine id it has now: sudo systemctl stop vilicus.target; sudo {RESTORE_COMMAND}"
@@ -103,6 +104,11 @@ pub(super) fn held(has_copy: bool, has_way: bool) -> String {
          former one back in /etc/machine-id, and start the host again: the directory in /var/log/journal has it as its \
          name. {way}. {SECTION}"
     )
+}
+
+/// The reason for [`held`] where nothing tried to keep the secret.
+pub(super) fn not_kept(is_kept: bool) -> Option<&'static str> {
+    (!is_kept).then_some("the next start of Vilicus tries to keep one")
 }
 
 pub(super) fn told() -> Told {
@@ -126,7 +132,7 @@ fn wrong(told: &Told) -> String {
     let wrong = match &told.judged {
         Judged::Unused => return String::new(),
         Judged::OtherMachine => {
-            return format!("{}\n", held(told.copy != Copied::None, told.has_way));
+            return format!("{}\n", held(not_kept(told.is_kept), told.has_way));
         }
         Judged::Gone => {
             format!("{secret} is gone, and the keys of this host were sealed under it.")
@@ -312,6 +318,8 @@ mod tests {
             judged,
             closed: closed.into_iter().collect(),
             copy,
+            // An old copy is none of this secret.
+            is_kept: false,
             has_way,
             untried: None,
         })
@@ -322,7 +330,7 @@ mod tests {
     fn the_status_names_what_is_wrong_and_the_command_that_helps() {
         const NEXT: &str = "The next start of Vilicus makes";
         const KEEP: &str = "Keep every file";
-        const FIRST: &str = "There is no second copy of that file: first copy";
+        const FIRST: &str = "That file has no second copy";
         let unknown = || Judged::Unknown("a reason".to_owned());
         let cases: [(Judged, bool, Copied, &[&str]); 15] = [
             (Judged::Unused, false, Copied::None, &[]),
@@ -364,7 +372,7 @@ mod tests {
                 Judged::OtherMachine,
                 false,
                 Copied::OpensThem,
-                &["The machine id", RESTORE_COMMAND],
+                &["The machine id", FIRST, RESTORE_COMMAND],
             ),
             (
                 Judged::OtherMachine,
@@ -376,7 +384,7 @@ mod tests {
                 Judged::OtherMachine,
                 false,
                 Copied::OpensThemNot,
-                &["The machine id", KEEP],
+                &["The machine id", FIRST, KEEP],
             ),
             (
                 unknown(),
@@ -442,6 +450,7 @@ mod tests {
             judged: Judged::Fits,
             closed: Vec::new(),
             copy: Copied::OpensThem,
+            is_kept: true,
             has_way: true,
             untried: None,
         };
@@ -466,8 +475,12 @@ mod tests {
             let (said, may_start) = found(&on_host, None);
             assert!(may_start && said[0].contains(word), "{said:?}");
         }
-        let (said, may_start) = found(&OnHost::Held { has_copy: true }, None);
+        let (said, may_start) = found(&OnHost::Held { unkept: None }, None);
         assert!(!may_start && said[0].contains("Vilicus is not started"));
+        assert!(!said[0].contains("no second copy"), "{said:?}");
+        let unkept = Some("the disk is full".to_owned());
+        let (said, may_start) = found(&OnHost::Held { unkept }, None);
+        assert!(!may_start && said[0].contains("no second copy: the disk is full. First copy"));
     }
 
     #[test]
@@ -583,10 +596,10 @@ mod tests {
     fn a_start_that_is_held_back_says_what_to_do() {
         assert_eq!(RESTORE.to_string(), RESTORE_COMMAND.replace("vilicus ", ""));
         for has_copy in [true, false] {
-            let said = held(has_copy, true);
+            let said = held(not_kept(has_copy), true);
             assert!(said.contains("Nothing is lost yet") && said.contains("/etc/machine-id"));
             assert!(said.contains(RESTORE_COMMAND), "{said}");
-            assert_eq!(!said.contains("first copy"), has_copy, "{said}");
+            assert_eq!(!said.contains("First copy"), has_copy, "{said}");
         }
     }
 }

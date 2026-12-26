@@ -332,8 +332,12 @@ fn write_beside(
     removed
 }
 
-/// Makes the copy of the secret of the host, in the place of the one before.
-fn write_copy(places: &Places) -> Result<(), InstanceError> {
+/// Makes the copy of the secret of the host, in the place of the one before, which is set aside first: it may be the
+/// last that opens something. If it cannot be, it stays.
+fn replace_copy(places: &Places) -> Result<(), InstanceError> {
+    if exists(&places.secret_copy)? {
+        set_aside(places, &places.secret_copy, aside)?;
+    }
     let (directory, _locked) = directory_of_the_copy(places)?;
     let host = &places.host_secret;
     if head_of(host).map_err(at(host))?.is_none() {
@@ -418,8 +422,8 @@ pub enum OnHost {
     Not(String),
     /// systemd would delete the secret of the host: nothing that has it read may start.
     Held {
-        /// Whether that secret, or another one, is kept beside it.
-        has_copy: bool,
+        /// Why this secret has no second copy, if it has none.
+        unkept: Option<String>,
     },
 }
 
@@ -431,16 +435,19 @@ pub fn check(places: &Places, sealer: &dyn HostSealer) -> OnHost {
         Judged::Fits => copy_if_it_opens(places, sealer).unwrap_or_else(OnHost::Not),
         // Another service can have systemd delete it.
         Judged::OtherMachine => {
-            let _ = set_aside(places, &places.host_secret, kept);
+            let set_aside = set_aside(places, &places.host_secret, kept);
             OnHost::Held {
-                has_copy: has_copy(places),
+                unkept: set_aside.err().map(|error| error.to_string()),
             }
         }
         Judged::Gone => OnHost::Not(format!(
             "{} is gone: systemd opens neither key without it. {}",
             places.host_secret.display(),
-            if has_copy(places) {
-                format!("There is a copy: `sudo {RESTORE_COMMAND}` uses it")
+            if kept(places).is_ok_and(|kept| !kept.is_empty()) {
+                format!(
+                    "`sudo vilicus status` says whether what this host kept opens them, and `sudo {RESTORE_COMMAND}` then \
+                     uses it"
+                )
             } else {
                 "There is no copy of it on this host".to_owned()
             }
@@ -457,9 +464,10 @@ pub fn check(places: &Places, sealer: &dyn HostSealer) -> OnHost {
     }
 }
 
-/// Whether a secret of the host is kept, whatever it opens.
-pub fn has_copy(places: &Places) -> bool {
-    kept(places).is_ok_and(|kept| !kept.is_empty())
+/// Whether the secret that the host has now is kept beside it.
+pub fn is_kept(places: &Places) -> bool {
+    let is_the_same = |there: &PathBuf| is_same(&places.host_secret, there).unwrap_or(false);
+    kept(places).is_ok_and(|kept| kept.iter().any(is_the_same))
 }
 
 fn copy_if_it_opens(places: &Places, sealer: &dyn HostSealer) -> Result<OnHost, String> {
@@ -480,7 +488,7 @@ fn copy_if_it_opens(places: &Places, sealer: &dyn HostSealer) -> Result<OnHost, 
                 )
             })?;
     }
-    write_copy(places)
+    replace_copy(places)
         .map(|()| OnHost::Copied)
         .map_err(|error| format!("no copy was made of the secret of the host: {error}"))
 }
@@ -854,14 +862,6 @@ impl<'a> Restoration<'a> {
     }
 }
 
-/// Copies the secret of the host, after the copy of before was set aside.
-fn replace_copy(places: &Places) -> Result<(), InstanceError> {
-    if exists(&places.secret_copy)? {
-        set_aside(places, &places.secret_copy, aside)?;
-    }
-    write_copy(places)
-}
-
 /// What `vilicus status` tells of the secret of the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
@@ -871,6 +871,8 @@ pub struct Told {
     pub closed: Vec<PathBuf>,
     /// What the copy is.
     pub copy: Copied,
+    /// Whether the secret that the host has now is kept beside it.
+    pub is_kept: bool,
     /// Whether each key opens with a secret that this host has, so that [`Restoration`] helps.
     pub has_way: bool,
     /// The version of systemd, if nobody tried it.
@@ -896,6 +898,7 @@ pub fn tell(places: &Places, sealer: &dyn HostSealer) -> Told {
         judged,
         closed: Vec::new(),
         copy: Copied::None,
+        is_kept: is_kept(places),
         has_way: false,
         untried: untried_version(places, sealer),
     };

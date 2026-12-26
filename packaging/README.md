@@ -132,8 +132,12 @@ certificate again before they open it ("HTTPS alone" below).
 
 ### The passkey of the administrator is lost
 
-You need the paper with the admin recovery code, root at a terminal of the host, and a device that can make a passkey. Take a
-browser that no member of the household uses: a member would have to pair it again.
+You need the paper with the admin recovery code, root at a terminal of the host, and a device that can make a passkey.
+
+If you can, take a browser, or a profile of one, that never opened this instance. A Gateway that was taken over once can have left a
+false page in a browser it served, and a new start of the Gateway does not take that away: such a page could take the token, and then
+show you the number of somebody else. If you have a single browser, use it, and close every tab of Vilicus first. Take none that a
+member of the household uses: they would have to pair it again.
 
 ```
 sudo vilicus admin recover
@@ -153,11 +157,16 @@ told. Nothing of a member or of the household becomes readable. A member who is 
 |---|---|
 | The code was wrong | Again, after the time the command names. It doubles with each wrong code up to five minutes, and nothing locks for good |
 | The token is over, or another browser brought it | The command again. It takes the token before back |
-| The page did not answer once the passkey was made | Nothing: it asks again by itself, and says whether the passkey is stored |
+| The page had no answer once the passkey was made | It asks again by itself, and says that the passkey is stored only if the Core said so. If it says that it does not know, `vilicus admin recover` again, with the same code |
+| `vilicus admin recover` says that the code is right and that no token can be shown | The audit writer does not answer, and no token is given without its entry. `sudo systemctl start vilicus-audit`, then the command again |
+| You typed the code after the command, as an argument | It was refused, and it is known: the history of your shell has it, and `sudo` wrote it to the journal. Recover with it now, or replace it (below), and finish at once: then it opens nothing |
 | `vilicus bootstrap finish` was cut short, or shows a passkey that is not yours | `vilicus admin recover` again, with the same code: it is good until you typed the next one back |
 
 The code keeps out who has the page or a copy of `core.db`. It does not keep out root, who can replace what is stored of it.
-`vilicus status` shows a token that waits, and a recovery that is not finished.
+`vilicus status` shows a token that waits, and a recovery that is not finished. A token is over as you run `vilicus bootstrap finish`.
+
+**If the phone you lost got your alerts, choose another place for them now.** A recovery does not change it: whoever has that phone sees
+when there is an alert, and you do not. Sign in, and choose "Change where Vilicus alerts you".
 
 ### Another admin recovery code
 

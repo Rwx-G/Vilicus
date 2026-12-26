@@ -60,6 +60,7 @@ So that a lost admin passkey or a rename never locks the instance, without the c
 | AC3 | `the_admin_recovery_code_goes_no_further_than_the_gateway` in the Gateway, over every route; `web/browser/setup.test.mjs`, for the page |
 | AC4 | `an_administrator_who_came_back_reads_nothing_of_the_household` in the Core, over every request of a session |
 | AC5 | `passkeys/access/tests/recovery.rs`; `the_tries_of_an_admin_token_are_limited` in the Gateway |
+| AC2, beside `vilicus bootstrap finish` | `a_passkey_that_is_stored_as_the_code_is_kept_is_not_checked` and `a_token_does_not_outlive_its_code` in the Core |
 | AC6 | `a_code_is_replaced_by_the_administrator_and_root_together` and `a_code_is_replaced_for_nobody_else` in the Core; `cli/finish_tests.rs`; `web/browser/setup.test.mjs` |
 
 ## Implementation Notes
@@ -84,4 +85,4 @@ All are in D191, Proposed, each with what it gives up.
 
 ## Decision
 
-D191, **Proposed**. New risks R162 to R167, new threats T166 to T171.
+D191, **Proposed**. New risks R162 to R167 and R192, new threats T166 to T171.

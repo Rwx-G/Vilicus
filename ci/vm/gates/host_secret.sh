@@ -106,8 +106,16 @@ at_a_terminal "nor does the command that makes an instance" 1 expect "The machin
 is_there "after vilicus instance create"
 apt install --reinstall "$package"/vilicus_*.deb >/dev/null || failed "the installation under another machine id"
 is_there "after an installation"
-is "the secret is kept once" "$(sudo sha256sum $copy.before-* | cut -d ' ' -f 1)" "$now"
-unchanged "nothing else changed" "$before" $copy.before-1
+is "the copy is that secret already, and nothing is kept twice" "$(sudo ls /var/lib/vilicus-host)" credential.secret
+unchanged "nothing changed" "$before"
+# Without a copy the check keeps the secret all the same, once: another service may have it deleted.
+sudo rm $copy
+for attempt in 1 2; do
+  if sudo systemctl start $core; then failed "the Core started"; fi
+done
+is "the secret is kept once" "$(sudo ls /var/lib/vilicus-host)" credential.secret.before-1
+is "as it is" "$(sum $copy.before-1)" "$now"
+is_there "without a copy"
 machine "$first"
 runs "with the first machine id again"
 is_there "with the first machine id again"
@@ -218,7 +226,7 @@ sudo systemctl stop vilicus.target
 
 # What the other service sealed was under the secret that systemd deleted. The guide opens it with the one that is kept.
 if sudo systemd-creds decrypt --name=gate.other "$aside/other" - 2>/dev/null; then failed "the secret of before is still there"; fi
-of_before=$(sudo sha256sum $copy.before-* | sed -n "s/^$others  //p")
+of_before=$(sudo sh -c "sha256sum $copy.before-*" | sed -n "s/^$others  //p")
 test -n "$of_before" || failed "the secret of before was not kept"
 recipe=$(sed -n '/^umask 077$/,/^```$/p' "$files/packaging/README.md" | grep -v '^```$')
 for part in /var/lib/vilicus-host/credential.secret.before-1 "<name>" "<sealed file>"; do

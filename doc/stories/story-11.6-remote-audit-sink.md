@@ -2,7 +2,7 @@
 title: 'Remote audit sink'
 epic: 11
 story: 6
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-32, FR-50, FR-56, AD-17, D40, D106, DC-7, DC-61]

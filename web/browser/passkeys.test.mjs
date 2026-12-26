@@ -918,7 +918,7 @@ for (const browser of BROWSERS) {
         await title("sink.title").waitFor();
       };
       const url = "https://sink.example.org:8443/a-long-path";
-      const field = page.getByRole("textbox", { name: text("sink.url"), exact: true });
+      const field = () => page.getByRole("textbox", { name: text("sink.url"), exact: true });
       const shows = (words) => page.locator("vilicus-foreign-text bdi").getByText(words, { exact: true });
       const entries = async (action) =>
         (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${action} `)).length;
@@ -930,7 +930,7 @@ for (const browser of BROWSERS) {
       await signIn();
       await show();
       await says("error.instance.admin_only");
-      await field.fill(url);
+      await field().fill(url);
       await button("sink.set").click();
       await says("error.instance.admin_only");
 
@@ -948,14 +948,14 @@ for (const browser of BROWSERS) {
       await page.getByText(text("sink.none")).waitFor();
       await page.getByText(text("sink.key")).waitFor();
       for (const wrong of ["", "http://sink.example.org/", "https://192.0.2.10/", "https://sink.example.org/?a"]) {
-        await field.fill(wrong);
+        await field().fill(wrong);
         await button("sink.set").click();
         await says("error.audit_sink.url");
-        assert.equal(await field.inputValue(), wrong);
+        assert.equal(await field().inputValue(), wrong);
       }
 
       const set = await entries("instance.set_audit_sink");
-      await field.fill(url);
+      await field().fill(url);
       await button("sink.set").click();
       await title("confirm.waiting").waitFor();
       await page.getByText(text("sink.confirm.set")).waitFor();
@@ -963,7 +963,7 @@ for (const browser of BROWSERS) {
       // Without the passkey, nothing is set.
       await button("sink.back").click();
       await page.getByText(text("sink.none")).waitFor();
-      await field.fill(url);
+      await field().fill(url);
       await button("sink.set").click();
       await button("action.confirm").click();
       await title("confirm.done").waitFor();

@@ -612,7 +612,10 @@ for (const browser of BROWSERS) {
             now: "2026-12-25T13:00:00.000Z",
             suspended: { ...suspended, delays },
           });
+          // What the notice says later, the change stream brings.
+          const stream = page.waitForRequest((request) => new URL(request.url()).pathname === routes.changes.path);
           await page.goto(`${ANSWERED}/`);
+          await stream;
           const notice = page.locator("vilicus-clock-notice");
           const says = (key) => notice.getByText(text(key), { exact: true });
           await says("clock.cause.clock_jump.ahead").waitFor();

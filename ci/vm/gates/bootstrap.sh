@@ -65,6 +65,7 @@ at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The 
 begun=$(date '+%Y-%m-%d %H:%M:%S')
 starts
 wait_for "the code is there" is_pending "A setup code waits"
+wait_for "the Core hears the Gateway" is_heard
 root_runs "vilicus status, for a script" 0 status
 is "a script gets no code" "$(code)" ""
 status_at_a_terminal "vilicus status, at a terminal" 0
@@ -133,12 +134,24 @@ sudo systemctl kill --kill-whom=main --signal=STOP vilicus-audit
 status_within "an audit writer that hangs"
 shows "The audit log takes no entries now."
 sudo systemctl kill --kill-whom=main --signal=CONT vilicus-audit || true
+is_well
+# systemd has it as active until its watchdog ends it, some seconds after the Core heard nothing for too long.
+hung=$(main_pid vilicus-gateway)
+sudo systemctl kill --kill-whom=main --signal=STOP vilicus-gateway
+sleep 15
+wait_for "a Gateway that hangs is told" is_pending "THE GATEWAY DOES NOT SAY THAT IT SERVES"
+is "systemd did not end it yet" "$(main_pid vilicus-gateway)" "$hung"
+is_another() { now=$(main_pid vilicus-gateway) && test "$now" != 0 && test "$now" != "$hung"; }
+sleep 5
+wait_for "systemd starts it again" is_another
+wait_for "there is nothing to see to" is_pending "There is nothing to see to."
 
 # --- A setup that was left: the Core starts again
 sudo systemctl restart vilicus.target
 wait_for "the setup has its certificate" serves
 wait_for "there is a code again" is_pending "A setup code waits"
 is "nobody has the setup" "$(state_of two)" code_needed
+wait_for "the Core hears the Gateway" is_heard
 status_at_a_terminal "vilicus status" 0
 third=$(code)
 test "$third" != "$first" || failed "the code of the start before"
@@ -226,6 +239,7 @@ at_the_name
 is "the setup is at the name, and asks for a code" "$(state_of four)" code_needed
 at_name / https://$name "${trusted[@]}" >/dev/null
 if grep -qi '^strict-transport-security' "$work/head"; then failed "a name that can still be taken back is held to HTTPS"; fi
+wait_for "the Core hears the Gateway" is_heard
 root_runs "vilicus status" 0 status
 shows "https://$name/"
 opens four
@@ -233,6 +247,7 @@ is "it goes on where it was" "$(state_of four)" named
 sudo systemctl restart vilicus.target
 wait_for "the name answers" name_answers
 stays_closed "after a restart of the target"
+wait_for "the Core hears the Gateway" is_heard
 root_runs "vilicus status" 0 status
 shows "No setup code works now. For a new one:"
 is "the instance made no code by itself" "$(code)" ""

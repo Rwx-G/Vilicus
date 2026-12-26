@@ -331,6 +331,7 @@ Group=vilicus-gateway
 ExecStart=/usr/bin/vilicus gateway
 ImportCredential=vilicus.tls-certificate
 ImportCredential=vilicus.tls-key
+WatchdogSec=*
 BindPaths=-/run/vilicus/peer/%n:/run/vilicus/peer
 BindReadOnlyPaths=/run/systemd/notify
 PrivateUsers=yes

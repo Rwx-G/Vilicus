@@ -70,7 +70,7 @@ def network(zone: str, chain: str, key: str) -> None:
 
 
 def group_asked_for(shown: str) -> str:
-    code = re.findall(r"\b(?:[0-9A-Z]{4}-)+[0-9A-Z]{4}\b", shown)[-1]
+    code = re.findall(r"\b(?:[0-9A-Z]{5}-)+[0-9A-Z]{5}\b", shown)[-1]
     return code.split("-")[int(re.findall(r"Read group (\d+)", shown)[-1]) - 1]
 
 

@@ -6,11 +6,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "packaging" / "examples" / "audit-sink.py"
+REPOSITORY = Path(__file__).resolve().parent.parent
+EXAMPLE = REPOSITORY / "packaging" / "examples" / "audit-sink.py"
+COMMAND = REPOSITORY / "crates" / "vilicus" / "src" / "cli" / "audit_sink.rs"
 URL_PATH = "/a-long-random-path"
 LINE = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ([0-9a-f]+)\n")
 
@@ -27,11 +30,14 @@ class TestExample(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.file = Path(directory.name) / "records.txt"
+        self.path_file = Path(directory.name) / "path.txt"
+        self.path_file.write_text(URL_PATH + "\n")
 
     def start(self, file) -> None:
         self.port = free_port()
         sink = subprocess.Popen(
-            [sys.executable, EXAMPLE, str(file), str(self.port), URL_PATH], stderr=subprocess.PIPE
+            [sys.executable, EXAMPLE, str(file), str(self.port), str(self.path_file)],
+            stderr=subprocess.PIPE,
         )
         self.addCleanup(sink.stderr.close)
         self.addCleanup(sink.wait)
@@ -83,6 +89,43 @@ class TestExample(unittest.TestCase):
         lines = self.file.read_bytes().splitlines(keepends=True)
         self.assertEqual(lines[1], b"2026-01-01T00:15:0\n")
         self.assertEqual(LINE.fullmatch(lines[2])[1], b"next".hex().encode())
+
+    def test_a_slow_request_does_not_hold_the_next_one(self):
+        self.start(self.file)
+        answered = threading.Event()
+
+        def trickle():
+            with socket.create_connection(("127.0.0.1", self.port)) as slow:
+                connected.set()
+                try:
+                    while not answered.wait(0.5):
+                        slow.sendall(b"P")
+                except OSError:
+                    pass  # It was given up.
+
+        connected = threading.Event()
+        slow = threading.Thread(target=trickle)
+        slow.start()
+        self.addCleanup(slow.join)
+        self.addCleanup(answered.set)
+        connected.wait()
+        self.assertEqual(self.ask("POST", b"record"), 204)
+
+    def test_a_file_without_a_path_is_refused(self):
+        for content in ("", "\n", "/", "a-path", "/a path", "/a?b"):
+            self.path_file.write_text(content)
+            sink = subprocess.run(
+                [sys.executable, EXAMPLE, str(self.file), str(free_port()), str(self.path_file)],
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertEqual(sink.returncode, 1, content)
+            self.assertIn(b"has none that Vilicus takes", sink.stderr)
+
+    def test_the_file_grows_no_larger_than_the_command_reads(self):
+        bound = re.compile(r"\bFILE_MAX(?:: u64)? = 1 << (\d+)")
+        bounds = [bound.search(file.read_text())[1] for file in (EXAMPLE, COMMAND)]
+        self.assertEqual(bounds[0], bounds[1])
 
     def test_a_full_disk_is_no_success(self):
         self.start("/dev/full")

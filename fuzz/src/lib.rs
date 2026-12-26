@@ -26,9 +26,9 @@ use vilicus_proto::admin::{
     SetupPage, SetupStatus, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
-    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditEntry, AuditFinding,
-    AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPosition, AuditReceipt,
-    AuditRecord, AuditReply, AuditRequest, ParametersHash,
+    AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
+    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome,
+    AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
@@ -1309,6 +1309,7 @@ closed_types!(
     AuditHash,
     AuditOutcome,
     AuditIdentifiers,
+    AuditDestination,
     AuditEntry,
     AuditOpening,
     AuditRecord,

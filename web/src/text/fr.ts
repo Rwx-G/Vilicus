@@ -393,15 +393,18 @@ export const fr = {
   "private.port.is": "Numéro de port\u202f: {port:text}",
   "private.range": "Plage d’adresses",
   "private.range.hint":
-    "L’adresse du serveur seule, comme 192.168.1.20/32. Ou la plus petite plage où elle reste quand elle change, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+    "L’adresse du serveur suivie de /32, comme 192.168.1.20/32. Si cette adresse change de temps en temps, la plus petite plage où elle reste, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
   "private.name_it": "Nommer ce serveur",
   "private.remove": "Retirer ce serveur",
   "private.back": "Revenir à la liste",
   "private.confirm.name":
     "Vilicus pourra joindre ce serveur, à une adresse de cette plage et sur ce port seulement. L’assistant et les plugins ne le pourront pas.",
   "private.confirm.remove":
-    "Vilicus ne joindra plus ce serveur. Si des notifications passent par lui, plus personne ne les reçoit.",
-  "private.confirm.told": "Chaque adulte du foyer est prévenu, et le journal d’audit le garde.",
+    "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
+  "private.confirm.replaces":
+    "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui\u202f:",
+  "private.confirm.told":
+    "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",

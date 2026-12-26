@@ -1725,13 +1725,14 @@ var en = {
   "private.port.hint": "443 for most servers. The address of the server says if it is another one.",
   "private.port.is": "Port {port:text}",
   "private.range": "Range of addresses",
-  "private.range.hint": "The address of the server alone, such as 192.168.1.20/32. Or the smallest range it stays in when it changes, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
+  "private.range.hint": "The address of the server and /32, such as 192.168.1.20/32. If that address changes now and then, the smallest range it stays in, such as 192.168.1.0/24. If the name leads anywhere else, Vilicus does not connect.",
   "private.name_it": "Name this server",
   "private.remove": "Remove this server",
   "private.back": "Back to the list",
   "private.confirm.name": "Vilicus will be able to reach this server, at an address of this range and on this port alone. The assistant and the plugins will not.",
-  "private.confirm.remove": "Vilicus will no longer reach this server. If notifications go there, nobody gets them any more.",
-  "private.confirm.told": "Every adult of the household is told, and the audit log keeps it.",
+  "private.confirm.remove": "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
+  "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
+  "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -2135,13 +2136,14 @@ var fr = {
   "private.port.hint": "443 pour la plupart des serveurs. L’adresse du serveur le dit si c’est un autre.",
   "private.port.is": "Numéro de port : {port:text}",
   "private.range": "Plage d’adresses",
-  "private.range.hint": "L’adresse du serveur seule, comme 192.168.1.20/32. Ou la plus petite plage où elle reste quand elle change, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
+  "private.range.hint": "L’adresse du serveur suivie de /32, comme 192.168.1.20/32. Si cette adresse change de temps en temps, la plus petite plage où elle reste, comme 192.168.1.0/24. Si le nom mène ailleurs, Vilicus ne se connecte pas.",
   "private.name_it": "Nommer ce serveur",
   "private.remove": "Retirer ce serveur",
   "private.back": "Revenir à la liste",
   "private.confirm.name": "Vilicus pourra joindre ce serveur, à une adresse de cette plage et sur ce port seulement. L’assistant et les plugins ne le pourront pas.",
-  "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Si des notifications passent par lui, plus personne ne les reçoit.",
-  "private.confirm.told": "Chaque adulte du foyer est prévenu, et le journal d’audit le garde.",
+  "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
+  "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
+  "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
@@ -3854,28 +3856,46 @@ var PlaceOf = class extends Component {
   }
 };
 customElements.define("vilicus-private-place", PlaceOf);
-var ConfirmNaming = class extends Confirm {
+var ConfirmPlace = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    named: { attribute: false }
+  };
+  constructor() {
+    super();
+    this.named = void 0;
+  }
+  rangeNow({ host, port }) {
+    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
+    return now === void 0 ? void 0 : { foreign: now.range };
+  }
+};
+var ConfirmNaming = class extends ConfirmPlace {
   actionName = "instance.name_private_destination";
   understand(parameters) {
     const field = fieldsOf(parameters, ["host", "port", "range"]);
     return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
   }
   describe(what) {
+    const now = this.rangeNow(what);
     return b2`<p>${text("private.confirm.name")}</p>
       <vilicus-private-place .place=${what}></vilicus-private-place>
+      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
+            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
       <p>${text("private.confirm.told")}</p>`;
   }
 };
 customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
-var ConfirmRemoval = class extends Confirm {
+var ConfirmRemoval = class extends ConfirmPlace {
   actionName = "instance.remove_private_destination";
   understand(parameters) {
     const field = fieldsOf(parameters, ["host", "port"]);
     return { host: textOf(field("host")), port: portOf(field("port")) };
   }
   describe(what) {
+    const range = this.rangeNow(what);
     return b2`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
+      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
       <p>${text("private.confirm.told")}</p>`;
   }
 };
@@ -3997,8 +4017,9 @@ var PrivateDestinations = class extends Component {
   render() {
     if (this.asked !== null) {
       const { given, isRemoval } = this.asked;
+      const named2 = this.named ?? void 0;
       return b2`
-        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given}></vilicus-confirm-private-destination>`}
+        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
         <button type="button" @click=${this.goBack}>${text("private.back")}</button>
       `;
     }

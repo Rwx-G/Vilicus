@@ -10,7 +10,8 @@
 //! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
 //! number, a member of a closed set, or a name written in the code of a registered module, which
 //! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination,
-//! which the instance admin confirmed with a passkey. The queue stores those ([`Alert`] writes and
+//! which the instance admin confirmed with a passkey. Such a name can read like a sentence, so a text has it between
+//! quotation marks, which no name holds, and a page shows it as text of somebody else. The queue stores those ([`Alert`] writes and
 //! reads them), and whoever delivers an alert writes its text from them.
 //!
 //! An alert is raised with [`Alerts::raise`], which neither waits nor fails.
@@ -209,6 +210,10 @@ pub enum AdultsAlert {
         port: u16,
         /// The range its addresses must fall in.
         range: PrivateRange,
+        /// The one it had until then, for every destination on that server.
+        replaced: Option<PrivateRange>,
+        /// When. Each time is a cause of its own: a repeat would be held back while the last word is another one.
+        at: UtcMillis,
     },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
@@ -216,6 +221,8 @@ pub enum AdultsAlert {
         host: InstanceName,
         /// The port.
         port: u16,
+        /// When, as for one that is named.
+        at: UtcMillis,
     },
     /// The administrator has another passkey, made with their recovery code (Story 8.5). None of those they had is good
     /// any more.
@@ -276,15 +283,27 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "the certificate of the instance ends at {not_after}: browsers refuse the instance after it"
             ),
-            Self::PrivateDestinationNamed { host, port, range } => write!(
+            Self::PrivateDestinationNamed {
+                host,
+                port,
+                range,
+                replaced,
+                at,
+            } => {
+                write!(
+                    formatter,
+                    "the instance admin let the Core reach the server named \"{host}\", port {port}, at the addresses \
+                     of {range} on the household's own network, at {at}"
+                )?;
+                match replaced {
+                    Some(before) => write!(formatter, "; until then it was {before}"),
+                    None => Ok(()),
+                }
+            }
+            Self::PrivateDestinationRemoved { host, port, at } => write!(
                 formatter,
-                "the instance admin let the Core reach {host}, port {port}, at the addresses of {range} on \
-                 the household's own network"
-            ),
-            Self::PrivateDestinationRemoved { host, port } => write!(
-                formatter,
-                "the instance admin no longer lets the Core reach {host}, port {port}: a push server there \
-                 gets nothing any more"
+                "the instance admin no longer lets the Core reach the server named \"{host}\", port {port}, at {at}: \
+                 a push server there gets nothing any more"
             ),
             Self::AdministratorRecovered { at } => write!(
                 formatter,

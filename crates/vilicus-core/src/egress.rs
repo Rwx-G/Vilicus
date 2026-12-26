@@ -43,7 +43,7 @@ use crate::sockets::{PeerUnit, Stop};
 use crate::{private_destinations, push};
 
 /// The control socket of the proxy, in the directory systemd makes for its unit.
-const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
+pub(crate) const CONTROL_SOCKET: &str = "/run/vilicus/egress/control.sock";
 
 /// Checks failed in a row before the instance admin is told.
 const FAILURES: u32 = 3;
@@ -95,16 +95,16 @@ struct Reach {
 const IN_FORCE: Duration = Duration::from_secs(5);
 
 impl EgressProxy {
-    /// Watches the proxy of the host from `runtime` until `ended` begins. What it refused is not recorded any more once
+    /// Watches the proxy that listens at `socket` from `runtime` until `ended` begins. What it refused is not recorded any more once
     /// `stop` did: the entries of the end are on their way then.
     pub(crate) fn watch(
+        socket: PathBuf,
         runtime: &Handle,
         alerts: Arc<Alerts>,
         trail: Trail,
         stop: Stop,
         ended: Stop,
     ) -> io::Result<Self> {
-        let socket = CONTROL_SOCKET.into();
         let stops = (stop, ended);
         Self::watch_at(socket, runtime, alerts, trail, stops, Bounds::CORE)
     }
@@ -464,4 +464,4 @@ impl Proxy {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

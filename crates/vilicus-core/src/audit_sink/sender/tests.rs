@@ -415,6 +415,58 @@ fn a_sink_that_is_replaced_or_removed_gets_nothing_more() {
     assert_eq!(to.count(), 2);
 }
 
+/// The same address set again is another sink: whoever holds it now is sent a record at once, and nothing of what the one
+/// before took is told to them.
+#[test]
+fn an_address_that_is_set_again_is_another_sink() {
+    let to = Sink::new(TAKES);
+    let core = Core::start(&files(), &to, ONCE);
+    until(|| core.kept().taken.is_some());
+    core.change(|tables| {
+        let again = AuditSinkRow {
+            set_at: UtcMillis::from_millis(noon().as_millis() + 1).expect("an instant"),
+            ..sink("sink.example.org")
+        };
+        tables.set_audit_sink(&again).expect("set");
+    });
+    until(|| to.count() == 2);
+    assert_eq!(core.notes(&to)[1].taken, None);
+}
+
+/// What was set or removed since the last look is what the last record goes by, and the way there is asked for.
+#[test]
+fn the_last_record_goes_to_the_sink_of_the_stop() {
+    const NO_LOOK: Pace = Pace { look: LONG, ..ONCE };
+    for next in [Some("other.example.org"), None] {
+        let to = Sink::new(TAKES);
+        let core = Core::start(&files(), &to, NO_LOOK);
+        until(|| core.kept().taken.is_some());
+        core.change(move |tables| {
+            if let Some(host) = next {
+                tables.set_audit_sink(&sink(host)).expect("set");
+            } else {
+                tables.remove_audit_sink().expect("removed");
+            }
+        });
+        core.stop.begin();
+        let known = || {
+            core.sender
+                .turn()
+                .as_ref()
+                .map(|turn| turn.sink.host.clone())
+        };
+        until(|| known().as_deref() == next);
+        core.runtime.block_on(core.sender.last());
+        let state = to.state();
+        let hosts: Vec<_> = state.asked.iter().map(|(at, _)| at.host.as_str()).collect();
+        let expected: Vec<_> = [Some("sink.example.org"), next]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(hosts, expected);
+    }
+}
+
 /// What a sink answers late is not kept with the one that took its place.
 #[test]
 fn an_answer_is_kept_with_the_sink_that_gave_it() {

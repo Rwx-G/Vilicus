@@ -100,7 +100,7 @@ use crate::bootstrap::name::NameSetup;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
-use crate::egress::EgressProxy;
+use crate::egress::{CONTROL_SOCKET, EgressProxy};
 use crate::execution::Execution;
 use crate::gateway::{self, GatewayService, Setup};
 use crate::handlers::Handlers;
@@ -535,37 +535,11 @@ fn serve(
             listen(sockets, &execution, &names);
             runtime.spawn(names.clone().begin());
         }
-        // Kept until the last record for the audit sink is away.
-        let egress_stop = Stop::default();
         // Without a runtime directory there is no systemd, which makes the proxy's.
-        let egress = sockets.as_ref().map(|_| {
-            EgressProxy::watch(
-                runtime.handle(),
-                Arc::clone(execution.alerts()),
-                execution.trail().clone(),
-                sockets_stop.clone(),
-                egress_stop.clone(),
-            )
-        });
-        let egress = egress.transpose().map_err(StartError::Runtime)?;
-        if let Some(egress) = egress {
-            let servers = Arc::new(Servers::of_host().map_err(StartError::Runtime)?);
-            let proxy = Arc::new(egress);
-            let sender = Arc::new(Sender::new(
-                ThroughProxy {
-                    proxy: Arc::clone(&proxy),
-                    servers: Arc::clone(&servers),
-                },
-                execution.core_db_opening(),
-                Arc::new(HostClocks::default()),
-                Pace::CORE,
-                sockets_stop.clone(),
-            ));
-            runtime.spawn(Arc::clone(&sender).run());
-            execution.do_last(async move {
-                sender.last().await;
-                egress_stop.begin();
-            });
+        if sockets.is_some() {
+            let proxy = CONTROL_SOCKET.into();
+            let (proxy, servers) = reach_out(runtime, &execution, proxy, &sockets_stop)
+                .map_err(StartError::Runtime)?;
             let servers = PushServers::through(proxy, servers);
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
@@ -586,6 +560,48 @@ fn serve(
     until_ended(runtime, &execution, started)?;
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// Watches the egress proxy that listens at `proxy`, and has the remote audit sink sent its records through it. The way
+/// outlasts `sockets_stop`: it is closed once the last record is away, which goes after the last audit entries.
+fn reach_out(
+    runtime: &Runtime,
+    execution: &Execution,
+    proxy: PathBuf,
+    sockets_stop: &Stop,
+) -> io::Result<(Arc<EgressProxy>, Arc<Servers>)> {
+    let way_stop = Stop::default();
+    let proxy = Arc::new(EgressProxy::watch(
+        proxy,
+        runtime.handle(),
+        Arc::clone(execution.alerts()),
+        execution.trail().clone(),
+        sockets_stop.clone(),
+        way_stop.clone(),
+    )?);
+    let servers = Arc::new(Servers::of_host()?);
+    let sender = Arc::new(Sender::new(
+        ThroughProxy {
+            proxy: Arc::clone(&proxy),
+            servers: Arc::clone(&servers),
+        },
+        execution.core_db_opening(),
+        Arc::new(HostClocks::default()),
+        Pace::CORE,
+        sockets_stop.clone(),
+    ));
+    // Waited for as an action is, so that `core.db` is still open when the sender looks at the stop which sink there is.
+    let running = execution.trail().begin();
+    let sending = Arc::clone(&sender).run();
+    runtime.spawn(async move {
+        sending.await;
+        drop(running);
+    });
+    execution.do_last(async move {
+        sender.last().await;
+        way_stop.begin();
+    });
+    Ok((proxy, servers))
 }
 
 /// Runs `work` and then the orderly end of `execution`, whatever `work` returned: a thread that may use a

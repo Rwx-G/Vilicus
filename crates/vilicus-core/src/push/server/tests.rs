@@ -15,6 +15,7 @@ fn a_failure_is_said_once_and_says_no_place() {
     let handle = way.runtime.handle();
     let trail = crate::audit::tests::recording(handle);
     let proxy = EgressProxy::watch(
+        crate::egress::CONTROL_SOCKET.into(),
         handle,
         Arc::default(),
         trail,

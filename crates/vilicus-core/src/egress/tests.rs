@@ -41,7 +41,7 @@ const ALONE: &str = "VILICUS_TEST_EGRESS_ALONE";
 
 type Answer = fn(&EgressRequest) -> Option<Result<EgressReply, ClientError>>;
 
-fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
+pub(crate) fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
     Some(Ok(match request {
         EgressRequest::Configure(_) => EgressReply::Configured,
         EgressRequest::Health => EgressReply::Healthy,
@@ -85,7 +85,7 @@ fn serve_as(
 }
 
 /// A proxy that serves one client after another, and what it was asked.
-fn proxy(socket: &Path, answer: Answer) -> Receiver<EgressRequest> {
+pub(crate) fn proxy(socket: &Path, answer: Answer) -> Receiver<EgressRequest> {
     let listener = UnixListener::bind(socket).expect("bound");
     let (asked, requests) = channel();
     std::thread::spawn(move || {
@@ -555,6 +555,27 @@ fn whom_the_proxy_refuses_is_in_the_audit_log() {
             "{principal:?} {code}"
         );
     }
+}
+
+/// Once the Core stops, its last entries are on their way, and a refusal adds none.
+#[test]
+fn a_refusal_during_the_stop_is_not_recorded() {
+    let core = Core::new();
+    let requests = proxy(&core.socket, |request| match request {
+        EgressRequest::Refusals => Some(Ok(EgressReply::Refused(vec![EgressRefusal {
+            unit: UNIT.to_owned(),
+            reason: EgressRefusalReason::Address,
+        }]))),
+        _ => right(request),
+    });
+    core.stop.begin();
+    let _egress = core.watch(BOUNDS);
+    let mut told = 0;
+    while told < 3 {
+        let next = requests.recv_timeout(LONG).expect("asked");
+        told += usize::from(next == EgressRequest::Refusals);
+    }
+    assert!(core.writer.entries().is_empty());
 }
 
 /// A caller that goes on asking has an entry an hour.

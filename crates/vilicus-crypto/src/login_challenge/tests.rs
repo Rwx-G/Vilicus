@@ -23,6 +23,14 @@ fn the_challenge_matches_a_known_answer() {
     assert_eq!(given.to_vec(), hex(expected));
 }
 
+/// The same with the domain of the check, which is of nothing else either.
+#[test]
+fn the_challenge_of_a_check_matches_a_known_answer() {
+    let given = key(sequence()).passkey_check(&[7; 16], 1_000);
+    let expected = "150556b11dbb8c93020dca74feb8d3de6446f2553434d3f337646e4c44feea57";
+    assert_eq!(given.expect("given").to_vec(), hex(expected));
+}
+
 /// The same for the two that are of something: its bytes come after the domain.
 #[test]
 fn what_is_made_for_a_device_or_a_session_matches_a_known_answer() {
@@ -42,6 +50,9 @@ fn another_number_moment_or_key_gives_another_challenge() {
         key(sequence()).challenge(&[8; 16], 1_000),
         key(sequence()).challenge(&[7; 16], 1_001),
         key([0x42; 32]).challenge(&[7; 16], 1_000),
+        key(sequence()).passkey_check(&[7; 16], 1_000),
+        key(sequence()).passkey_check(&[8; 16], 1_000),
+        key(sequence()).passkey_check(&[7; 16], 1_001),
         key(sequence()).device_nonce(&[5; 16], &[7; 16], 1_000),
         key(sequence()).device_nonce(&[6; 16], &[7; 16], 1_000),
         key(sequence()).device_nonce(&[5; 16], &[8; 16], 1_000),

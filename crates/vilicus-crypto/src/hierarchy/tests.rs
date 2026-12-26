@@ -240,6 +240,7 @@ fn every_label() -> Vec<(Label, Role)> {
         crate::login_challenge::LOGIN_CHALLENGE_DOMAIN,
         crate::login_challenge::DEVICE_NONCE_DOMAIN,
         crate::login_challenge::SESSION_PROOF_DOMAIN,
+        crate::login_challenge::PASSKEY_CHECK_DOMAIN,
     ] {
         labels.push((domain, Role::LoginChallengeKey));
     }

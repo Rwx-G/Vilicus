@@ -80,6 +80,7 @@ kinds!(
     SessionProof,
     DeviceAdded,
     DeviceRemoved,
+    Enrolled,
     Confirmed,
     Intrusion,
     NotificationHeld,
@@ -133,6 +134,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::SessionProof => Kind::SessionProof,
             Authentication::DeviceAdded => Kind::DeviceAdded,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
+            Authentication::Enrolled => Kind::Enrolled,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
@@ -430,6 +432,7 @@ impl Core {
             Kind::DeviceRemoved => {
                 self.authenticate(Authentication::DeviceRemoved, "member.remove_device")
             }
+            Kind::Enrolled => self.authenticate(Authentication::Enrolled, "member.enroll"),
             Kind::Confirmed => {
                 let audited = audited();
                 let recorded = trail.record(Recorded::Confirmed {
@@ -489,6 +492,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::SessionProof
             | Kind::DeviceAdded
             | Kind::DeviceRemoved
+            | Kind::Enrolled
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld => Principal::Event,
             Kind::EgressRefusal => Principal::Plugin,

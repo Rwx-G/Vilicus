@@ -83,6 +83,11 @@ export type ErrorCode =
   | "setup.name_not_reached"
   | "setup.secret_not_copied"
   | "setup.secret_over"
+  | "member.name"
+  | "passphrase.too_short"
+  | "passphrase.too_long"
+  | "passphrase.character"
+  | "passphrase.too_guessable"
   | "push.host"
   | "push.topic"
   | "push.token"
@@ -119,6 +124,7 @@ export type ErrorCode =
   | "private_destination.host"
   | "private_destination.port"
   | "private_destination.range"
+  | "setup.other_household"
   | "private_destination.too_many"
   | "private_destination.unknown"
   | "audit_sink.url"
@@ -163,6 +169,11 @@ export type ErrorMessageKey =
   | "error.setup.name_not_reached"
   | "error.setup.secret_not_copied"
   | "error.setup.secret_over"
+  | "error.member.name"
+  | "error.passphrase.too_short"
+  | "error.passphrase.too_long"
+  | "error.passphrase.character"
+  | "error.passphrase.too_guessable"
   | "error.push.host"
   | "error.push.topic"
   | "error.push.token"
@@ -199,6 +210,7 @@ export type ErrorMessageKey =
   | "error.private_destination.host"
   | "error.private_destination.port"
   | "error.private_destination.range"
+  | "error.setup.other_household"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
   | "error.audit_sink.url"
@@ -351,7 +363,10 @@ export type PasskeyAlgorithm =
   /** RSASSA-PKCS1-v1_5 with SHA-256: -257 there. */
   | { readonly kind: "rs256" };
 
-/** What a browser gives `navigator.credentials.create` to make the first passkey of the instance. */
+/**
+ * What a browser gives `navigator.credentials.create` to make the first passkey of the instance, or that of a new
+ * member.
+ */
 export interface NewPasskey {
   /** Comes back with the passkey. The key of the browser is signed for it. */
   readonly registration: Base64Url;
@@ -363,8 +378,10 @@ export interface NewPasskey {
   readonly user_handle: Base64Url;
   /** The algorithms its key may have, the preferred one first. */
   readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
-  /** The id this browser has as a device of the administrator, once the passkey is stored. */
+  /** The id this browser has as a device of whoever the passkey is of, once that is stored. */
   readonly device: Id;
+  /** What the new member is called, as it was confirmed. The administrator has no name. */
+  readonly name?: string;
   /** How long the browser may ask the person, in seconds. */
   readonly timeout_seconds: Uint16;
 }
@@ -374,8 +391,8 @@ export type SetupEnd =
   /** The instance has its administrator. There is no setup any more, and the administrator signs in. */
   | { readonly kind: "ended" };
 
-/** The first passkey of the instance and the key of the browser that made it. Both are stored, or neither is. */
-export interface NewAdministrator {
+/** A new passkey and the key of the browser that made it, for the account that both are of. */
+export interface MadePasskey {
   /** The id of the registration. */
   readonly registration: Base64Url;
   /** `clientDataJSON`. */
@@ -415,6 +432,27 @@ export interface DeviceNonce {
   readonly nonce: Base64Url;
 }
 
+export type Language =
+  | "fr"
+  | "en";
+
+/** A member, to themselves. */
+export interface MemberAccount {
+  /** The name the others know them by. */
+  readonly name: string;
+  /** The language they chose, which the client uses from now on. */
+  readonly language: Language;
+  /** For how many minutes their data stays unlocked, rounded up. Absent when it is locked. */
+  readonly unlocked_minutes?: Uint16;
+}
+
+/** Which account a session is of. */
+export type Account =
+  /** That of the administration of the instance. It has no data of the household. */
+  | { readonly kind: "administrator" }
+  /** That of a member of the household. */
+  | { readonly kind: "member"; readonly value: MemberAccount };
+
 /** What the administrator does at the server. */
 export interface ServerStep {
   /** The number of this session. Absent until the server waits for one of a session (D196). */
@@ -439,16 +477,45 @@ export type SetupStep =
    */
   | { readonly kind: "destination_again" }
   /** The first member of the household. */
-  | { readonly kind: "first_member" };
+  | { readonly kind: "first_member" }
+  /** Nothing that can be done here: the files on the server have a household that this instance does not know. */
+  | { readonly kind: "other_household" };
+
+/** A push server. */
+export interface PushServer {
+  /** Its host name. */
+  readonly host: string;
+  /** Its port. */
+  readonly port: Uint16;
+}
+
+/** What a new member is offered as they say where they are to be alerted. */
+export interface DestinationStep {
+  /** The push server that the administrator uses. */
+  readonly server?: PushServer;
+}
+
+/** What an enrollment waits for once the new member has a passkey. The order is fixed, and none is left out. */
+export type EnrollmentStep =
+  /** The passphrase that unlocks their data. */
+  | { readonly kind: "passphrase" }
+  /** The secret that stands in for the passphrase when it is lost. */
+  | { readonly kind: "recovery_secret" }
+  /** Where Vilicus alerts them when no page is open. */
+  | { readonly kind: "destination"; readonly value: DestinationStep };
 
 /** Who is logged in. */
 export interface SessionState {
-  /** The member. */
+  /** Their id. The administrator has one of their own, whoever they are as a member. */
   readonly member: Id;
+  /** Which account it is. */
+  readonly account: Account;
   /** How often the member is asked to show, with a passkey, that it is still them, in minutes. */
   readonly proof_minutes: Uint16;
   /** What the setup of the instance waits for, told to its administrator alone. Absent once it is finished. */
   readonly setup?: SetupStep;
+  /** What the enrollment waits for that this session is of. Absent in any other. */
+  readonly enrollment?: EnrollmentStep;
 }
 
 /** A session that was just opened. */
@@ -565,17 +632,13 @@ export interface StepUpPrompt {
 
 /** What comes next for a destination that was given. */
 export type DestinationNext =
-  /** A test notification went there. The administrator types the reference it shows. */
+  /** A test notification went there. Whoever it is for types the reference it shows. */
   | { readonly kind: "typed" }
-  /** It would take the place of another one, so the administrator confirms that first. The test goes there then. */
+  /** It would take the place of another one, so its owner confirms that first. The test goes there then. */
   | { readonly kind: "confirmed"; readonly value: StepUpPrompt };
 
-export type Language =
-  | "fr"
-  | "en";
-
 /**
- * Where the administrator wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+ * Where somebody wants to be alerted when no page is open: a topic of a push server that takes what ntfy
  * takes. Whoever knows the topic and the token reads what comes there.
  */
 export interface PushDestination {
@@ -591,7 +654,7 @@ export interface PushDestination {
   readonly language: Language;
 }
 
-/** What the administrator read in the test notification. */
+/** What was read in the test notification. */
 export interface TypedReference {
   /** The characters between its brackets. */
   readonly reference: string;
@@ -609,6 +672,20 @@ export interface ShownSecret {
 export interface RetypedGroups {
   /** The groups that were asked for, in that order. */
   readonly groups: ReadonlyArray<string>;
+}
+
+/** Who is to be enrolled as a member. */
+export interface NewMember {
+  /** The name the others are to know them by. It need not be the one they were given at birth. */
+  readonly name: string;
+  /** The language of their pages and of their alerts. */
+  readonly language: Language;
+}
+
+/** The passphrase of a new member. It is in this request alone, and nothing stores it. */
+export interface NewPassphrase {
+  /** It. */
+  readonly passphrase: string;
 }
 
 /** What a logout ends. */
@@ -883,6 +960,31 @@ export const routes = {
    * the administrator confirmed it, and the code there is works until the server has made the next one.
    */
   replaceRecoveryCode: { method: "POST", path: "/api/v1/admin/recovery-code/replace", takesId: false, changesState: false, inSession: true },
+  /**
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
+   */
+  beginEnrollment: { method: "POST", path: "/api/v1/enrollment", takesId: false, changesState: true, inSession: true },
+  /**
+   * Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+   * can be asked again when none was made.
+   */
+  beginMemberPasskey: { method: "POST", path: "/api/v1/enrollment/passkey/begin", takesId: false, changesState: false, inSession: true },
+  /**
+   * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+   * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+   */
+  openEnrollment: { method: "POST", path: "/api/v1/enrollment/passkey", takesId: false, changesState: true, inSession: true },
+  /** Chooses the passphrase of the new member. */
+  setPassphrase: { method: "POST", path: "/api/v1/enrollment/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Makes the recovery secret of the new member. One that was shown before and not confirmed is over. */
+  beginRecoverySecret: { method: "POST", path: "/api/v1/enrollment/recovery-secret", takesId: false, changesState: false, inSession: true },
+  /** Shows that it was written down. */
+  confirmRecoverySecret: { method: "POST", path: "/api/v1/enrollment/recovery-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /** Has a test notification sent to where the new member wants to be alerted. */
+  testMemberDestination: { method: "POST", path: "/api/v1/enrollment/destination", takesId: false, changesState: true, inSession: true },
+  /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
+  finishEnrollment: { method: "POST", path: "/api/v1/enrollment/finish", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -931,7 +1033,7 @@ export interface Calls {
    * Stores that passkey with the key of this browser, and ends the setup. Both are stored, or neither is, and then
    * the setup goes on.
    */
-  readonly makeAdministrator: Call<NewAdministrator>;
+  readonly makeAdministrator: Call<MadePasskey>;
   /**
    * Gives the admin token, which root is given for the admin recovery code, and lets this browser alone make the
    * administrator another passkey. The recovery code itself is taken by no route.
@@ -941,7 +1043,7 @@ export interface Calls {
    * Stores that passkey with the key of this browser, in the place of every passkey and device of the administrator,
    * whose sessions end. All of it is done, or nothing is.
    */
-  readonly recover: Call<NewAdministrator>;
+  readonly recover: Call<MadePasskey>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /**
@@ -960,6 +1062,24 @@ export interface Calls {
   readonly confirmDestination: Call<TypedReference>;
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: Call<RetypedGroups>;
+  /**
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
+   */
+  readonly beginEnrollment: Call<NewMember>;
+  /**
+   * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+   * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+   */
+  readonly openEnrollment: Call<MadePasskey>;
+  /** Chooses the passphrase of the new member. */
+  readonly setPassphrase: Call<NewPassphrase>;
+  /** Shows that it was written down. */
+  readonly confirmRecoverySecret: Call<RetypedGroups>;
+  /** Has a test notification sent to where the new member wants to be alerted. */
+  readonly testMemberDestination: Call<PushDestination>;
+  /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
+  readonly finishEnrollment: Call<TypedReference>;
   /** Logs out. */
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1074,6 +1194,31 @@ export interface Answers {
    * the administrator confirmed it, and the code there is works until the server has made the next one.
    */
   readonly replaceRecoveryCode: StepUpPrompt;
+  /**
+   * Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+   * confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
+   */
+  readonly beginEnrollment: StepUpPrompt;
+  /**
+   * Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+   * can be asked again when none was made.
+   */
+  readonly beginMemberPasskey: NewPasskey;
+  /**
+   * Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+   * and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+   */
+  readonly openEnrollment: LoggedIn;
+  /** Chooses the passphrase of the new member. */
+  readonly setPassphrase: SessionState;
+  /** Makes the recovery secret of the new member. One that was shown before and not confirmed is over. */
+  readonly beginRecoverySecret: ShownSecret;
+  /** Shows that it was written down. */
+  readonly confirmRecoverySecret: SessionState;
+  /** Has a test notification sent to where the new member wants to be alerted. */
+  readonly testMemberDestination: DestinationNext;
+  /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
+  readonly finishEnrollment: SessionState;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1121,3 +1266,6 @@ export const byItself = "by-itself";
 
 /** How many characters a one-time token has, without its hyphens. */
 export const oneTimeTokenLength = 28;
+
+/** After how many minutes an enrollment is over: without a request of whoever is enrolled, and in all. */
+export const enrollmentMinutes = { idle: 15, whole: 60 } as const;

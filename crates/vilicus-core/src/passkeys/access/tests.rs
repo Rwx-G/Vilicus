@@ -9,6 +9,7 @@ mod audit_sink;
 mod checking;
 mod clock;
 mod devices;
+mod enrolling;
 mod finishing;
 mod first;
 mod private_destinations;
@@ -19,10 +20,10 @@ mod streams;
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
 use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_proto::client::SetupCode;
+use vilicus_proto::client::{Account, MemberAccount, SetupCode};
 use vilicus_proto::signed::{possession_bytes, session_bytes};
 use vilicus_proto::{CanonicalBytes, wire};
-use vilicus_types::{ActionName, Principal, SESSION_IDLE};
+use vilicus_types::{ActionName, Language, Principal, SESSION_IDLE};
 
 use super::*;
 use crate::audit::Bounds;
@@ -89,6 +90,7 @@ pub(crate) struct Core {
     runtime: Runtime,
     clocks: Arc<SetClocks>,
     core_db: Arc<Opening>,
+    data: std::path::PathBuf,
     writer: Writer,
     pub(crate) access: Access,
     pub(crate) trail: Trail,
@@ -170,6 +172,7 @@ impl Core {
             runtime,
             clocks,
             core_db,
+            data: paths.data,
             writer,
             access,
             trail,
@@ -424,7 +427,7 @@ impl Core {
 }
 
 /// What [`Access::kept`] reads.
-pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 5]);
+pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 5], Option<u8>);
 
 impl Access {
     /// All that a request can change here but the entries of failures and the counter of its session, which each
@@ -449,6 +452,7 @@ impl Access {
             registering,
             entries: _,
             counters_told: _,
+            enrolling,
             clock_news: _,
         } = &*state;
         (
@@ -460,6 +464,7 @@ impl Access {
                 tickets.len(),
                 registering.len(),
             ],
+            enrolling.step_for_tests(),
         )
     }
 }
@@ -468,6 +473,21 @@ pub(in crate::passkeys) fn new_id() -> Id {
     let mut random = [0; 10];
     os_random(&mut random).expect("random");
     Id::new_v7(noon(), random).expect("in range")
+}
+
+/// What a member without a row reads of themselves, who was registered by the tests alone.
+fn state_of(member: Id) -> SessionState {
+    SessionState {
+        member,
+        account: Account::Member(MemberAccount {
+            name: member.to_string(),
+            language: Language::English,
+            unlocked_minutes: None,
+        }),
+        proof_minutes: super::finishing::proof_minutes(),
+        setup: None,
+        enrollment: None,
+    }
 }
 
 fn call() -> CallId {

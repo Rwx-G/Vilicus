@@ -14,8 +14,8 @@ use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
     Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
     InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod,
-    NamedDestinations, NewPasskey, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
+    NamedDestinations, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState,
+    ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -28,8 +28,8 @@ use super::*;
 use crate::listener::Kind;
 use crate::log;
 use crate::test_support::{
-    Answer, FakeCore, NOT_SET_UP, SIGNED, in_session, member, scratch, secret, session_cookie,
-    state,
+    Answer, FakeCore, NOT_SET_UP, SIGNED, in_session, member, new_passkey, scratch, secret,
+    session_cookie, state,
 };
 
 /// What the paths of version 1 of the API begin with.
@@ -694,15 +694,9 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::BackupSecretKept(state()),
         GatewayReply::DestinationTaken(DestinationNext::Typed),
         GatewayReply::DestinationKept(state()),
-        GatewayReply::AdministratorBegun(NewPasskey {
-            registration: ByteString(Vec::new()),
-            challenge: ByteString(Vec::new()),
-            rp_id: String::new(),
-            user_handle: ByteString(Vec::new()),
-            algorithms: Vec::new(),
-            device: member(),
-            timeout_seconds: 1,
-        }),
+        GatewayReply::AdministratorBegun(new_passkey()),
+        GatewayReply::EnrollmentBegun(new_passkey()),
+        GatewayReply::Enrolling(state()),
         GatewayReply::AdministratorMade(SetupEnd::Ended),
         GatewayReply::RecoveryOpened(secret()),
         GatewayReply::RecoveryBegun(crate::test_support::new_passkey()),
@@ -742,7 +736,11 @@ fn a_login_gives_the_session_in_a_cookie_and_not_in_the_answer() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let expected = json!({
         "session": "BAQEBAQEBAQEBAQEBAQEBA",
-        "state": { "member": member().to_string(), "proof_minutes": 15 },
+        "state": {
+            "member": member().to_string(),
+            "account": { "kind": "administrator" },
+            "proof_minutes": 15,
+        },
     });
     assert_eq!(body, expected);
     let told: Vec<_> = response.headers().get_all(SET_COOKIE).iter().collect();

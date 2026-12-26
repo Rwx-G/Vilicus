@@ -34,15 +34,16 @@ use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
-    ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
-    LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination, NamedDestinations,
-    NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
-    PushDestination, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups,
-    ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName,
-    SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp,
-    StepUpPrompt, StepUpResult, TypedReference, from_json, read_signed, to_json,
+    Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
+    ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
+    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer,
+    ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1054,7 +1055,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::setup_code())),
             to_json(&call_of(sample::new_name())),
             to_json(&call_of(sample::reached_name())),
-            to_json(&call_of(sample::new_administrator())),
+            to_json(&call_of(sample::made_passkey())),
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
@@ -1067,6 +1068,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::retyped_groups())),
             to_json(&call_of(sample::push_destination())),
             to_json(&call_of(sample::typed_reference())),
+            to_json(&call_of(sample::new_member())),
+            to_json(&call_of(sample::new_passphrase())),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1105,7 +1108,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SetupCode>>(data);
     json_as::<Call<NewName>>(data);
     json_as::<Call<ReachedName>>(data);
-    json_as::<Call<NewAdministrator>>(data);
+    json_as::<Call<MadePasskey>>(data);
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
@@ -1117,6 +1120,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
+    json_as::<Call<NewMember>>(data);
+    json_as::<Call<NewPassphrase>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1390,11 +1395,18 @@ closed_types!(
     NewSetupSession,
     NewPasskey,
     PasskeyAlgorithm,
-    NewAdministrator,
+    MadePasskey,
     SetupEnd,
     RecoveryStep,
     SetupStep,
     ServerStep,
+    Account,
+    MemberAccount,
+    EnrollmentStep,
+    DestinationStep,
+    PushServer,
+    NewMember,
+    NewPassphrase,
     ShownSecret,
     RetypedGroups,
     PushDestination,
@@ -1557,7 +1569,7 @@ mod tests {
             read::<Call<SetupCode>>(&seeds),
             read::<Call<NewName>>(&seeds),
             read::<Call<ReachedName>>(&seeds),
-            read::<Call<NewAdministrator>>(&seeds),
+            read::<Call<MadePasskey>>(&seeds),
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),
@@ -1570,6 +1582,8 @@ mod tests {
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),
+            read::<Call<NewMember>>(&seeds),
+            read::<Call<NewPassphrase>>(&seeds),
         ];
         assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
         for (at, seed) in seeds.iter().enumerate() {

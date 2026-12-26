@@ -66,3 +66,66 @@ So that my personal partition and the household partition exist from day one and
 - `doc/key-management.md` section 3
 - `doc/architecture-spine.md` AD-36, AD-52
 - `doc/decisions.md` D74, D105, D121, D135, D181, D184 (`register_device` of the Core and `newDevice` of `web/src/device.ts`, with the enrollment token as the context), D188 (`Stage::test` and `Stage::confirm`; the list of the member's alerts with how many times each was raised, their passkeys and their devices, `CoreDb::alerts_of`, Story 8.1 AC2, AC8 and AC10; the language of the member goes into the destination)
+
+## What there is after a crash
+
+Nothing is on the disk before the reference of the test notification is typed. The last step then writes three times, in this order. `core.db` and `wrappers.db` have no transaction in common, so the first write says what is about to be done, the second one decides, and the third one follows from it.
+
+| Where it stops | What is on the disk | How it goes on | Test |
+|---|---|---|---|
+| Before the last step, at whatever point: a page that is closed, a time that is over, the administrator who begins again, a Core that ends | Nothing. A `wrappers.db` without a household, if the last step had begun | The enrollment starts again. The passkey that was made stays in the authenticator and opens nothing (R178) | `an_enrollment_that_was_left_leaves_nothing`, `an_enrollment_ends_with_its_time`, the gate of the VM, `web/browser/setup.test.mjs` |
+| After `core.db` stored the intent | The intent: the account, the counter and the household key version to come. No key and nothing that opens one | The next start finds no keys, and forgets the intent, the counter and the version. The enrollment starts again | `a_crash_before_the_keys_leaves_no_account` |
+| After `wrappers.db` committed the keys, **from where there is no way back** | The intent, and the keys | The next start makes the account, with its entries and alerts. The member signs in with the passkey they made. To undo it would delete keys whose secret is on paper | `a_crash_after_the_keys_leaves_the_whole_account` |
+| After `core.db` made the account | Everything | The member signs in, and is locked | `a_crash_after_the_account_leaves_a_member_who_signs_in` |
+| While the partitions open | Everything, and maybe not each file of a module, or one that is half made | The next unlock makes the files that are not there (Story 9.3). A file that does not open stops its module, and the others work | `an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not`, in `household/tests.rs` |
+| `wrappers.db` cannot be read at the start | The intent stays | Nobody is enrolled meanwhile. It is looked at again at the next start, when somebody signs in with a passkey that nobody knows, when the member tries the last step again, and whenever the administrator is told how far the setup is. Until then they are not told that there is no member, since their browser would forget the key of one | `keys_that_cannot_be_read_settle_nothing`, `a_member_goes_on_once_the_keys_can_be_read_again` |
+| A `core.db` of before the enrollment is put back beside the keys: no crash, but a restore gone wrong | The keys of a household, and no member | Nobody is enrolled. The administrator is alerted as the Core starts, and the page says to put back the files of one backup | `an_older_core_db_enrolls_nobody_beside_the_household` |
+
+The other tests are in `crates/vilicus-core/src/passkeys/access/tests/enrolling.rs`, and start the Core in the order of the product. An answer that is lost after the last step is the third or fourth row: the page says that it may have been done.
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-storage`, `core_db` | The tables of the members and of the one intent |
+| `vilicus-core`, `passkeys/access/enrolling` | The enrollment, its session, and what settles an intent |
+| `vilicus-core`, `household` | The partitions that are unlocked, and until when: `Household::unlock`, `Household::turn` |
+| `vilicus-gateway` | The routes under `enrollment` |
+| `web/`, `enroll`, `enroll-passphrase`, `device`, `passkey`, `session`, `shell` | The pages, the two accounts of a browser, and the language |
+| `ci/vm/gates/administrator.sh` | The enrollment on the shipped package, cut short once by a crash of the Core |
+
+**What the next stories connect:**
+
+| Story | What it needs |
+|---|---|
+| 9.2 | `begin_with_passkey` is all of the enrollment but who may begin it. The token takes the place of the session of the administrator and of what they confirmed, in `begin_enrollment`, `begin_member_passkey` and `open_enrollment` |
+| 12.4 | `SetupStep::OtherHousehold` and `InstanceAdminAlert::HouseholdUnknown` say that `core.db` knows nothing of the household in the files |
+| 9.5 and on | `beginMember` of the page keeps the new key in the place of the member's key there was, which is good for nothing here, since the Core begins only while there is no member. Where one joins a household, the browser has to know that the new one is stored before the old one goes |
+| 9.3 | `Household::unlock` takes the member's DEK and the confirmed household key. What a member is told of it is `MemberAccount::unlocked_minutes`. The end of the window is in memory: a restart locks everybody |
+| 9.9 | The name and the language are in the row of the member, and nothing changes them yet |
+
+## Deviations
+
+- **"Printed" (FR-7):** the page has no print button and asks to write the secret by hand. A printer, its queue and a file of the page keep what is printed.
+- **AC4, "usable":** the shipped Core has no module yet, so there is no file to open in the two partitions. The tests open them with the module of the tests.
+- **AC5:** a second key for the same browser, since the first one belongs to the administrator (D184, D193).
+- **Until Story 9.3** a member cannot unlock again (R176).
+- **Not tried:** a real authenticator or phone. That authenticators and browsers cut a long name at its end is taken from the WebAuthn specification, which lets an authenticator keep 64 bytes; so what tells two passkeys apart comes first in their names.
+
+## What the administrator confirms
+
+Nobody can undo a first member in this version, so the administrator confirms it with their passkey, bound to the name and the language (`administrator.enroll_member`). The page says why it asks again so soon after they signed in: once this is finished there is a household. A passkey that the Core refuses uses the request up, and a button asks again. The passkey of the member is made after it, with a button of its own under a heading that names it. What was confirmed holds in that session alone, for as long as a ceremony lasts, and a passkey that is refused can be made again.
+
+## With the way back of the administrator (Story 8.5)
+
+A recovery ends an enrollment that is under way, with its session: whoever had taken the role may have begun it, and it would make them the first member. The transaction that stores the intent looks at the administrator again, so that nobody is stored either when the recovery came while the keys were derived. The browser of a member can be the one the administrator comes back in: their keys are apart, and R166 is closed.
+
+The first member waits for each step that a recovery opens again: the code, the last sign-in of `vilicus bootstrap finish`, and the destination that is confirmed again (D196). `open_step` is looked at when the enrollment is asked for, when it is confirmed and as the account is stored. A session of the member is not the sign-in that root waits for, and their passkey gives no number on the page `/check`, which says that it is a member's.
+
+## With the clock (Story 11.9)
+
+The times of an enrollment and of its step-up are of the monotonic clock, so a clock jump changes nothing for them. The window of 12 hours is over once either clock says so. The pages of the enrollment leave the notice of a clock jump out on purpose: nobody is a member there who could acknowledge it, and its session asks for nothing else. On the next page the new member, who is an adult, sees it and may.
+
+## Decision
+
+D193, accepted by the owner on 2026-12-26. New risks R174 to R179, new threats T178 to T183.

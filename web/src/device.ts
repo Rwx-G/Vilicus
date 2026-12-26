@@ -2,14 +2,24 @@
  * This browser as a paired device (AD-21, D184; Story 7.7). It keeps the private half of a key pair that no script can
  * read, not even this one, and the counter of the requests of its session. Every tab of a browser profile shares both,
  * as they share the cookie. Whoever clears the data of the site takes them away: the browser is then paired no more.
+ *
+ * It keeps a key for each account that is used here, two at most: that of the administration, and that of one member
+ * (D193). Whoever set the instance up is both, in one browser. Two members who share a computer have a profile each.
  */
-import { type Base64Url, type DeviceNonce, type DeviceProof, type Id, signing } from "./api/client-api.generated.ts";
+import { type Account, type Base64Url, type DeviceNonce, type DeviceProof, type Id, signing } from "./api/client-api.generated.ts";
 import { base64UrlFromBytes, bytesFromBase64Url } from "./api/values.ts";
 import { openingBytes, possessionBytes, requestBytes } from "./signed.ts";
+
+/** Which of the accounts of this browser. */
+export type Owner = Account["kind"];
 
 interface Device {
   readonly id: Id;
   readonly key: CryptoKey;
+  /** Whose passkey was made with it, as an authenticator says it. */
+  readonly userHandle: Base64Url;
+  /** It was made for an enrollment, and nobody said yet that this ended well. */
+  readonly isUnsettled?: boolean;
 }
 
 interface OwnSession {
@@ -17,6 +27,8 @@ interface OwnSession {
   readonly id: Base64Url;
   /** The counter of the last request that was signed. */
   readonly counter: bigint;
+  /** Whose key signs its requests. */
+  readonly owner: Owner;
 }
 
 /** The name of a header, and what it says. */
@@ -32,6 +44,8 @@ export interface Unsigned {
     | "no_session"
     /** The browser keeps nothing for this site. */
     | "no_storage"
+    /** Another tab went on in another session, for which this is not good. */
+    | "other_session"
     /** The turn of this tab did not come in time, or the browser did not read what it keeps. */
     | "busy"
     /** The browser cannot have its tabs take turns. */
@@ -44,6 +58,8 @@ export interface Turn {
   readonly sign: (method: string, path: string, body: string) => Promise<Unsigned | Signed>;
   /** Keeps the id that the session has now. The counter begins again. */
   readonly renew: (id: Base64Url) => Promise<void>;
+  /** Keeps the session `id` of `owner`, which took the place of the one before. */
+  readonly open: (id: Base64Url, owner: Owner) => Promise<void>;
 }
 
 interface Signed {
@@ -120,10 +136,14 @@ const unkept = (error: unknown): Unsigned => ({
   why: error instanceof DOMException && error.name === LATE ? "busy" : "no_storage",
 });
 
+/** Where the key of each account is. */
+const DEVICES = { administrator: "device_administrator", member: "device_member" } as const satisfies Record<Owner, string>;
+
 const kept = {
-  device: (): Promise<Device | undefined> => inStore("readonly", (store) => store.get("device")),
+  device: (owner: Owner): Promise<Device | undefined> => inStore("readonly", (store) => store.get(DEVICES[owner])),
   session: (): Promise<OwnSession | undefined> => inStore("readonly", (store) => store.get("session")),
-  keepDevice: (device: Device) => inStore("readwrite", (store) => store.put(device, "device")),
+  keepDevice: (owner: Owner, device: Device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
+  forgetDevice: (owner: Owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
   keepSession: (session: OwnSession) => inStore("readwrite", (store) => store.put(session, "session")),
 };
 
@@ -157,9 +177,14 @@ async function alone<Result>(act: () => Promise<Result>): Promise<Unsigned | Res
 
 async function sign(method: string, path: string, body: string): Promise<Unsigned | Signed> {
   try {
-    const [device, session] = [await kept.device(), await kept.session()];
-    if (device === undefined || session === undefined) {
-      return { kind: "unsigned", why: device === undefined ? "not_paired" : "no_session" };
+    const session = await kept.session();
+    if (session === undefined) {
+      const devices = [await kept.device("member"), await kept.device("administrator")];
+      return { kind: "unsigned", why: devices.some((device) => device !== undefined) ? "no_session" : "not_paired" };
+    }
+    const device = await kept.device(session.owner);
+    if (device === undefined) {
+      return { kind: "unsigned", why: "not_paired" };
     }
     const counter = session.counter + 1n;
     // Kept first: a counter that was sent and is not kept would be sent twice.
@@ -183,19 +208,76 @@ async function sign(method: string, path: string, body: string): Promise<Unsigne
  * the last answer is there, by which the Core has counted that request, and not with the body, which may be long.
  */
 export function inTurn<Result>(act: (turn: Turn) => Promise<Result>): Promise<Unsigned | Result> {
-  const renew = async (id: Base64Url) => {
-    await kept.keepSession({ id, counter: 0n });
+  const openAs = async (id: Base64Url, owner: Owner) => {
+    await kept.keepSession({ id, counter: 0n, owner });
   };
-  return alone(() => act({ sign, renew }));
+  const renew = async (id: Base64Url) => {
+    const { owner } = (await kept.session()) as OwnSession;
+    await openAs(id, owner);
+  };
+  return alone(() => act({ sign, renew, open: openAs }));
 }
 
-/** The id of this device, or why it can open no session. */
-export async function ownDevice(): Promise<Unsigned | { readonly kind: "paired"; readonly id: Id }> {
+/** What this browser is of an account: its id as a device, and whose passkey goes with it. */
+export type OwnDevice = Pick<Device, "id" | "userHandle" | "isUnsettled">;
+
+/** That for each account it has a key for. */
+export interface OwnDevices {
+  readonly administrator?: OwnDevice;
+  readonly member?: OwnDevice;
+}
+
+/** The accounts this browser is a device of, or why it keeps nothing. */
+export async function ownDevices(): Promise<
+  Unsigned | { readonly kind: "read"; readonly devices: OwnDevices }
+> {
   try {
-    const device = await kept.device();
-    return device === undefined ? { kind: "unsigned", why: "not_paired" } : { kind: "paired", id: device.id };
+    const [administrator, member] = [await kept.device("administrator"), await kept.device("member")];
+    return { kind: "read", devices: { ...(administrator && { administrator }), ...(member && { member }) } };
   } catch (error) {
     return unkept(error);
+  }
+}
+
+/** The session this browser has, as far as it knows. */
+export async function ownSession(): Promise<Pick<OwnSession, "id" | "owner"> | null> {
+  try {
+    return (await kept.session()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The member of this browser is enrolled: their key is good. */
+export async function memberIsEnrolled(): Promise<void> {
+  try {
+    await alone(async () => {
+      const device = await kept.device("member");
+      if (device?.isUnsettled) {
+        await kept.keepDevice("member", { ...device, isUnsettled: false });
+      }
+    });
+  } catch {
+    // The administration is offered first until it is.
+  }
+}
+
+/**
+ * Forgets the key of a member who was not enrolled in the end, and no other: the Core said in the session of the
+ * administrator that there is no member. Another tab may have gone on to enroll one since, whose session is the one
+ * there is then. A login that is refused since nobody has the key forgets none: whoever has it may be stored a moment
+ * later, or be in the files of a backup, and no browser of a member can be paired again.
+ */
+export async function forgetMember(): Promise<void> {
+  try {
+    await alone(async () => {
+      const [session, member] = [await kept.session(), await kept.device("member")];
+      if (session?.owner === "administrator" && member?.isUnsettled) {
+        await kept.forgetDevice("member");
+      }
+    });
+  } catch {
+    // It opens nothing either way.
   }
 }
 
@@ -209,25 +291,26 @@ export async function keepsAnything(): Promise<Unsigned | null> {
   }
 }
 
-/** Signs that this device opens a session. Throws when it is paired no more. */
-export async function proofFor({ token, nonce }: DeviceNonce): Promise<DeviceProof> {
-  const { id, key } = (await kept.device()) as Device;
+/** Signs that this device opens a session of `owner`. Throws when it is paired no more. */
+export async function proofFor(owner: Owner, { token, nonce }: DeviceNonce): Promise<DeviceProof> {
+  const { id, key } = (await kept.device(owner)) as Device;
   return { device: id, token, signature: await signatureOf(key, openingBytes(id, bytesFromBase64Url(nonce))) };
 }
 
 /**
- * Runs `login` and keeps the session whose id `idOf` finds in what came of it. No tab sends a request between the
+ * Runs `login` and keeps the session of `owner` whose id `idOf` finds in what came of it. No tab sends a request between the
  * moment the cookie changes and the moment its id is kept.
  */
 export function openSession<Result>(
   login: () => Promise<Result>,
   idOf: (result: Result) => Base64Url | null,
+  owner: Owner,
 ): Promise<Unsigned | Result> {
   return alone(async () => {
     const result = await login();
     const id = idOf(result);
     if (id !== null) {
-      await kept.keepSession({ id, counter: 0n });
+      await kept.keepSession({ id, counter: 0n, owner });
     }
     return result;
   });
@@ -239,8 +322,8 @@ export interface NewDevice {
   readonly key: Base64Url;
   /** That this browser holds the private one. */
   readonly proof: Base64Url;
-  /** Keeps it with the id the Core gave it. */
-  readonly keep: (id: Id) => Promise<void>;
+  /** Keeps it as that of `owner`, with the id the Core gave it, and whose passkey goes with it. */
+  readonly keep: (owner: Owner, device: OwnDevice) => Promise<void>;
 }
 
 /**
@@ -253,8 +336,8 @@ export async function newDevice(context: Uint8Array): Promise<NewDevice> {
   return {
     key: base64UrlFromBytes(key),
     proof: await signatureOf(privateKey, possessionBytes(context, key)),
-    keep: async (id) => {
-      await kept.keepDevice({ id, key: privateKey });
+    keep: async (owner, device) => {
+      await kept.keepDevice(owner, { ...device, key: privateKey });
       // A browser may refuse, and then it may take the key away when it runs short of space. Firefox asks the member,
       // who may never answer, so nothing waits for it.
       void navigator.storage.persist();

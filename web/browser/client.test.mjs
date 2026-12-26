@@ -90,6 +90,8 @@ let confirmAnswered;
 let markGiven;
 /** What it answers to each step of the first administrator, by the path. */
 let ofAdministrator = {};
+/** A member who is signed in. */
+const ELLA = { kind: "member", value: { name: "Ella", language: "en" } };
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
@@ -411,7 +413,7 @@ for (const browser of BROWSERS) {
         }
         answer = json(200, { bootstrap_complete: true });
         for (const [given, heading, action] of [
-          [json(200, { member: "a", proof_minutes: 240 }), "session.signed_in", "action.sign_out"],
+          [json(200, { member: "a", account: { kind: "member", value: { name: "Ella", language: "en" } }, proof_minutes: 240 }), "session.signed_in", "action.sign_out"],
           [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
         ]) {
           session = given;
@@ -553,7 +555,7 @@ for (const browser of BROWSERS) {
       });
 
       test("Story 8.4: a backup secret that was replaced or not kept is said to be good for nothing", async () => {
-        const inSetup = (step) => json(200, { member: "a", proof_minutes: 240, setup: step });
+        const inSetup = (step) => json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: step });
         answer = json(200, { bootstrap_complete: true });
         session = inSetup({ kind: "backup_secret" });
         await page.goto(`${ANSWERED}/`);
@@ -588,6 +590,46 @@ for (const browser of BROWSERS) {
         await assertClean();
       });
 
+      test("Story 9.1: what is shown late takes nothing from whoever went on to enroll a member", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const administrator = { member: "a", account: { kind: "administrator" }, proof_minutes: 240 };
+        session = json(200, { ...administrator, setup: { kind: "first_member" } });
+        await page.goto(`${ANSWERED}/`);
+        await title("setup.finished").waitFor();
+        const { promise, resolve } = Promise.withResolvers();
+        sessionHeld = promise;
+        try {
+          // The page asks again, and then has to wait for this browser before it can show the answer.
+          const asked = sessionsAsked;
+          await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
+          while (sessionsAsked === asked) {
+            await page.waitForTimeout(10);
+          }
+          await page.evaluate(() => {
+            globalThis.isHeld = navigator.locks.request("vilicus-session", () => new Promise((resolve) => {
+              globalThis.letGo = resolve;
+            }));
+          });
+          resolve();
+          const isWaiting = async () => (await navigator.locks.query()).pending.length > 0 && globalThis.letGo !== undefined;
+          await page.waitForFunction(isWaiting);
+          await page.getByRole("button", { name: text("enroll.start"), exact: true }).click();
+          await title("enroll.begin").waitFor();
+          await page.getByRole("textbox").fill("Ella");
+          await page.evaluate(() => globalThis.letGo());
+          await page.waitForFunction(async () => {
+            const { pending, held } = await navigator.locks.query();
+            return pending.length + held.length === 0;
+          });
+          await page.waitForTimeout(200);
+          assert.equal(await page.getByRole("textbox").inputValue(), "Ella");
+        } finally {
+          resolve();
+          sessionHeld = Promise.resolve();
+        }
+        await assertClean();
+      });
+
       test("Story 11.9: the instance admin is told what to do about the clock themselves, and what waits is told as it is", async () => {
         answer = json(200, { bootstrap_complete: true });
         const suspended = {
@@ -607,7 +649,8 @@ for (const browser of BROWSERS) {
           ...["first_member", "destination_again"].map((kind) => [{ kind }, ["adult_veto"], [...ofAdmin, "clock.held"], ["clock.not_yours", "clock.held.none"]]),
           [undefined, [], ["clock.not_yours", "clock.held.none"], [...ofAdmin, "clock.held"]],
         ]) {
-          session = json(200, { member: "a", proof_minutes: 240, setup });
+          const account = setup === undefined ? ELLA : { kind: "administrator" };
+          session = json(200, { member: "a", account, proof_minutes: 240, setup });
           ofAdministrator[`${routes.clock.path}?${byItself}`] = json(200, {
             now: "2026-12-25T13:00:00.000Z",
             suspended: { ...suspended, delays },
@@ -626,6 +669,42 @@ for (const browser of BROWSERS) {
             assert.equal(await says(key).count(), 0, key);
           }
         }
+        await assertClean();
+      });
+
+      test("Story 9.1: the pages of an enrollment say nothing of the clock, and the first page of the new member does", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const clock = `${routes.clock.path}?${byItself}`;
+        ofAdministrator[clock] = json(200, {
+          now: "2026-12-25T13:00:00.000Z",
+          suspended: {
+            suspension: "1",
+            last_doubt: "1",
+            cause: "clock_jump",
+            since: "2026-12-25T13:00:00.000Z",
+            before: "2026-12-25T12:00:00.000Z",
+            after: "2026-12-25T13:00:00.000Z",
+            is_measured: true,
+            delays: ["adult_veto"],
+            is_own: false,
+            may_acknowledge: true,
+          },
+        });
+        const notice = page.locator("vilicus-clock-notice");
+        const server = { host: "push.example.org", port: 443 };
+        for (const [enrollment, key] of [
+          [{ kind: "passphrase" }, "enroll.passphrase"],
+          [{ kind: "recovery_secret" }, "enroll.secret"],
+          [{ kind: "destination", value: { server } }, "enroll.destination"],
+        ]) {
+          session = json(200, { member: "a", account: ELLA, proof_minutes: 240, enrollment });
+          await page.goto(`${ANSWERED}/`);
+          await title(key).waitFor();
+          assert.equal(await notice.count(), 0, key);
+        }
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        await page.goto(`${ANSWERED}/`);
+        await notice.getByText(text("clock.check"), { exact: true }).waitFor();
         await assertClean();
       });
 
@@ -1010,7 +1089,9 @@ for (const browser of BROWSERS) {
 
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
         answer = json(200, { bootstrap_complete: true });
-        const release = await openHeld(`${SET}/`, { locale: "en-GB" });
+        const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
+        const account = { kind: "member", value: { name: "Ella", language: "fr" } };
+        session = json(200, { member: "a", account, proof_minutes: 240 });
         try {
           await page.evaluate(() => {
             const { shadowRoot } = document.querySelector("vilicus-shell");
@@ -1021,15 +1102,13 @@ for (const browser of BROWSERS) {
               characterData: true,
               subtree: true,
             });
-            // As the first answer that tells who the member is would do.
-            globalThis.setLanguage("fr");
           });
           release();
-          await title("session.signed_out", "fr").waitFor();
+          await title("session.signed_in", "fr").waitFor();
           const said = (await page.evaluate(() => globalThis.said)).filter((words) => words !== "");
           assert.ok(said.length > 0);
           for (const words of said) {
-            assert.ok(words.startsWith(textIn("fr", "session.signed_out")), words);
+            assert.ok(words.startsWith(textIn("fr", "session.signed_in")), words);
           }
           await assertClean();
         } finally {
@@ -1083,6 +1162,18 @@ for (const browser of BROWSERS) {
             { kind: "backup_secret" },
             { kind: "destination_again" },
             { kind: "first_member" },
+            { kind: "other_household" },
+          ].map((step) => [json(200, { bootstrap_complete: true }), step]),
+        );
+        /** What an enrollment waits for, and what a member finds after it. */
+        const server = { host: "push.example.org", port: 443 };
+        const ofMember = new Map(
+          [
+            { enrollment: { kind: "passphrase" } },
+            { enrollment: { kind: "recovery_secret" } },
+            { enrollment: { kind: "destination", value: { server } } },
+            { unlocked_minutes: 720 },
+            {},
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );
         const inSetup = new Map([...steps.keys()].map((step) => [json(200, { bootstrap_complete: false }), step]));
@@ -1096,6 +1187,7 @@ for (const browser of BROWSERS) {
           json(200, { bootstrap_complete: true }),
           isSignedIn,
           ...ofSession.keys(),
+          ...ofMember.keys(),
           null,
         ];
         for (const language of languages) {
@@ -1105,12 +1197,17 @@ for (const browser of BROWSERS) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
               setup = steps.get(inSetup.get(state)) ?? refusal("gateway.not_found", "not_retryable");
-              const signedIn = { member: "a", proof_minutes: 240, setup: ofSession.get(state) };
+              const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: ofSession.get(state) };
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
+              if (ofMember.has(state)) {
+                const { enrollment, ...unlocked } = ofMember.get(state);
+                const account = { kind: "member", value: { name: "Ella", language, ...unlocked } };
+                session = json(200, { member: "a", account, proof_minutes: 240, enrollment });
+              }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");
               await page.getByRole("heading", { level: 1 }).filter({ hasNotText: asking }).waitFor();
-              if (ofSession.get(state)?.kind === "destination") {
+              if (ofSession.get(state)?.kind === "destination" || ofMember.get(state)?.enrollment?.kind === "destination") {
                 // With a server at home there is the most to say.
                 await page.getByRole("radio", { name: textIn(language, "alerts.server.home"), exact: true }).check();
               }
@@ -1130,7 +1227,7 @@ for (const browser of BROWSERS) {
                   help.open = true;
                 }
                 const all = (names) => [shadowRoot, form].flatMap((root) => [...(root?.querySelectorAll(names) ?? [])]);
-                const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input").filter((element) => {
+                const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input, strong").filter((element) => {
                   range.selectNodeContents(element);
                   const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
                   return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);

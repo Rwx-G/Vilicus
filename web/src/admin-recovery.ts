@@ -138,7 +138,6 @@ class AdminRecovery extends Component {
       <ul>
         <li>${text("recovery.passkey.former")}</li>
         <li>${text("recovery.passkey.browser")}</li>
-        <li>${text("recovery.passkey.member")}</li>
         <li>${text("setup.admin.device")}</li>
       </ul>
       <div class="said" role="status">${this.said(null, "passkey.asking")}</div>

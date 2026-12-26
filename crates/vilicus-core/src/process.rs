@@ -359,7 +359,7 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
 }
 
 /// [`run_with`], with the Gateway's socket too, whose cgroup `cgroups` tells, of an instance whose setup is done, and
-/// with the logins of this Core given to `work`: what the stories that enrol a member and that have an action to
+/// with the logins of this Core given to `work`: what the stories that enroll a member and that have an action to
 /// confirm call is reached here alone. `work` runs on a thread of its own, which it may block.
 #[cfg(feature = "testing")]
 pub fn run_with_access<F: Future<Output = ()>>(
@@ -554,6 +554,7 @@ fn serve(
         Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let names = setup_of(&execution, &paths, &settings);
+    names.access.household().is_of(&execution, &paths.data);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {
             path: Path::new(RUNTIME_DIRECTORY),
@@ -594,7 +595,10 @@ fn serve(
             &stop,
             sd_notify::watchdog_enabled(),
             &mut tell_systemd,
-            |turn| at_turn(turn, &execution, sockets.as_ref()),
+            |turn| {
+                names.access.turn(runtime.handle());
+                at_turn(turn, &execution, sockets.as_ref());
+            },
         );
         Ok(sockets)
     };
@@ -738,8 +742,8 @@ fn prepare(
         execution.alerts(),
     ));
     log::line(format_args!(
-        "this version is not finished: it opens no partition, and serves the host's CLI and the \
-         Gateway alone"
+        "this version is not finished: a partition is opened as its member is enrolled, and not again after a \
+         restart"
     ));
     if let Some(sockets) = &sockets {
         let admin = AdminService::new(

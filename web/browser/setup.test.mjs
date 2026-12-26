@@ -3,7 +3,7 @@
 // shipped Gateway, before a Core of the testbed that plays root at the host. An instance is set up once, so each browser
 // has a Gateway and a Core of its own.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import { after, before, test } from "node:test";
 
@@ -124,7 +124,7 @@ const deviceId = () =>
         const opening = indexedDB.open("vilicus");
         opening.onsuccess = () => {
           const [store] = opening.result.objectStoreNames;
-          const asked = opening.result.transaction(store).objectStore(store).get("device");
+          const asked = opening.result.transaction(store).objectStore(store).get("device_administrator");
           asked.onsuccess = () => {
             opening.result.close();
             resolve(String(asked.result?.id));
@@ -557,3 +557,314 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   }
   assert.deepEqual(faults, []);
 });
+
+test(`Story 9.1: the administrator becomes the first member too, in ${browser?.name}`, async () => {
+  await enrollFirstMember();
+  assert.deepEqual(faults, []);
+});
+
+/** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
+async function enrollFirstMember() {
+  await page.evaluate(withAnotherTab);
+  const [{ credentialId }] = await held.passkeys();
+  // With the count of its signatures as it is now.
+  const ofAdministration = async () => (await held.passkeys()).find((passkey) => passkey.credentialId === credentialId);
+  const other = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(other, key, ...given);
+  const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
+  const shown = (key) => page.getByRole("heading", { level: 1, name: said(key), exact: true });
+  const told = (key) => page.getByRole("status").getByText(said(key), { exact: true }).waitFor();
+  // The passkey of the enrollment that was left.
+  let left;
+  const begin = async (isOvertaken) => {
+    await button("enroll.start").click();
+    await title("enroll.begin").waitFor();
+    await page.getByRole("textbox", { name: text("enroll.name"), exact: true }).fill(" Ella ");
+    await page.getByRole("radio", { name: text(other === "fr" ? "enroll.language.french" : "enroll.language.english"), exact: true }).check();
+    await shoot("enroll");
+    await button("enroll.ask").click();
+    // What nobody can undo is confirmed as the administrator, by the name that was typed.
+    await title("confirm.waiting").waitFor();
+    await page.getByText(text("enroll.confirm.for_good"), { exact: true }).waitFor();
+    await page.getByText("Ella", { exact: true }).waitFor();
+    await shoot("enroll-confirm");
+    await button("enroll.confirm.back").click();
+    assert.equal(await page.getByRole("textbox", { name: text("enroll.name"), exact: true }).inputValue(), " Ella ");
+    await button("enroll.ask").click();
+    await title("confirm.waiting").waitFor();
+    const isConfirmed = () => page.getByRole("heading", { level: 2, name: text("enroll.confirmed"), exact: true }).waitFor();
+    if (!isOvertaken) {
+      // A passkey that the Core knows of nobody uses the request up. It asks again, and another one is taken.
+      const administrates = await ofAdministration();
+      await held.holds(left);
+      await button("action.confirm").click();
+      await title("confirm.not_done").waitFor();
+      assert.equal(await button("action.confirm").count(), 0);
+      await shoot("enroll-refused");
+      await held.holds(administrates);
+      await button("action.again").click();
+      await title("confirm.waiting").waitFor();
+    }
+    await button("action.confirm").click();
+    await isConfirmed();
+    await shoot("enroll-confirmed");
+    if (isOvertaken) {
+      // Another tab enrolls somebody while the dialog of the browser is open here: what this browser keeps is theirs then.
+      await page.evaluate(anotherTabGoesOn);
+      await button("enroll.make").click();
+      await says("device.other_session.explanation");
+      const label = text("passkey.name.member", { name: "Ella", host: process.env.NAME });
+      assert.deepEqual(await page.evaluate(mineAgain), { owner: "member", isTheirs: true, label });
+      // Without a key that is kept, nothing is sent.
+      await page.evaluate(keepNoKeyOnce);
+      await button("enroll.make").click();
+      await says("device.no_storage.explanation");
+      // The authenticator of Chrome has room for three.
+      await held.holds(await ofAdministration());
+      // Nor when the other tab signed the administrator in once more: this passkey is of the session before.
+      await page.evaluate(anotherTabGoesOn, "administrator");
+      await button("enroll.make").click();
+      await says("device.other_session.explanation");
+      assert.deepEqual(await page.evaluate(mineAgain), { owner: "administrator", isTheirs: true, label });
+      await held.holds(await ofAdministration());
+      // Who took too long confirms again, and types nothing again.
+      const late = JSON.stringify({ code: "registration.expired", message_key: "error.registration.expired", retry_class: "not_retryable" });
+      await page.evaluate(answersOnce, [routes.beginMemberPasskey.path, 409, late]);
+      await button("enroll.make").click();
+      await says("error.registration.expired");
+      assert.equal(await page.getByRole("textbox", { name: text("enroll.name"), exact: true }).inputValue(), " Ella ");
+      await button("enroll.ask").click();
+      await title("confirm.waiting").waitFor();
+      await button("action.confirm").click();
+      await isConfirmed();
+    }
+    await button("enroll.make").click();
+    // AC6: the page is in the language of the member from the first thing it says to them.
+    await shown("enroll.passphrase").waitFor();
+  };
+  await begin(true);
+  assert.equal(await page.locator("html").getAttribute("lang"), other);
+  // AC3: who stops leaves nothing, and is no member. The browser is the administrator's again.
+  await pressed("enroll.leave").click();
+  await title("session.signed_out").waitFor();
+  assert.ok(!String(await host({ audited: {} })).includes("member.enroll Done"));
+  // The administration is first, as nobody said that there is a member, and the other button is no dead end.
+  await page.getByText(text("sign_in.unsettled"), { exact: true }).waitFor();
+  await shoot("enroll-left");
+  const administrates = await ofAdministration();
+  left = (await held.passkeys()).find((passkey) => passkey.credentialId !== credentialId);
+  await held.holds(left);
+  const isKept = () => page.evaluate(hasMemberKey);
+  // Whoever has it may be stored a moment later. So the key stays, and the page says where to go.
+  await button("action.sign_in").click();
+  await title("device.not_paired").waitFor();
+  await page.getByText(text("sign_in.unsettled"), { exact: true }).waitFor();
+  assert.equal(await isKept(), true);
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("setup.finished").waitFor();
+  // The Core said that there is no member, so their key goes. That of a member whom another tab enrolled since stays.
+  assert.equal(await isKept(), false);
+  await page.evaluate(anotherTabGoesOnFirst, routes.session.path);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await page.waitForFunction(() => globalThis.turnAfter !== undefined);
+  await page.evaluate(() => globalThis.turnAfter);
+  assert.deepEqual(await page.evaluate(mineAgain), { owner: "member", isTheirs: true });
+  await page.goto(`${ORIGIN}/`);
+  await title("setup.finished").waitFor();
+  await begin(false);
+  await shoot("enroll-passphrase");
+
+  // AC1: a passphrase that would be guessed is refused with a reason, and nothing goes on.
+  const passphrase = async (first, second = first) => {
+    await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(first);
+    await page.getByLabel(said("enroll.passphrase.again"), { exact: true }).fill(second);
+    await pressed("enroll.passphrase.give").click();
+  };
+  await passphrase("a", "b");
+  await told("enroll.passphrase.differ");
+  await passphrase("short");
+  await told("error.passphrase.too_short");
+  await passphrase("password password password");
+  await told("error.passphrase.too_guessable");
+  await shoot("enroll-passphrase-refused");
+  const chosen = randomBytes(24).toString("hex").match(/.{8}/g).join(" ");
+  await passphrase(chosen);
+  await shown("enroll.secret").waitFor();
+  await shoot("enroll-papers");
+
+  // AC2: shown once, and typed back.
+  await pressed("enroll.secret.show").click();
+  await page.getByRole("heading", { level: 2, name: said("enroll.papers.new.title", { name: "Ella" }), exact: true }).waitFor();
+  const secret = await page.locator(".secret").textContent();
+  assert.match(secret, /^R/);
+  await shoot("enroll-secret");
+  await pressed("setup.secret.written").click();
+  const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret)));
+  const typed = page.getByRole("textbox");
+  // The administrator began to change where their own alerts go, in this very tab.
+  await page.evaluate(() => sessionStorage.setItem("vilicus-topic", "topic-of-the-administrator"));
+  for (const right of [false, true]) {
+    for (const [each, group] of groups.entries()) {
+      await typed.nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
+    }
+    await pressed("setup.secret.confirm").click();
+    await (right ? shown("enroll.destination").waitFor() : told("error.setup.secret_not_copied"));
+  }
+  assert.equal(answers.filter((answer) => answer.includes(secret)).length, 1);
+
+  // AC3: the server of the administrator is offered, and nothing is stored before the reference is typed.
+  const before = (await host({ pushed: {} })).length;
+  await page.getByRole("radio", { name: said("alerts.server.offered"), exact: true }).check();
+  const topic = await page.locator("code").textContent();
+  assert.ok(!(await host({ pushed: {} })).some((sent) => JSON.stringify(sent).includes(topic)), "it is a topic of their own");
+  assert.notEqual(topic, "topic-of-the-administrator");
+  await page.evaluate(() => sessionStorage.removeItem("vilicus-topic"));
+  await shoot("enroll-destination");
+  await pressed("alerts.send").click();
+  const reference = page.getByRole("textbox", { name: said("alerts.reference"), exact: true });
+  await reference.fill("22222222");
+  await pressed("alerts.check").click();
+  await told("error.push.reference");
+  assert.ok(!String(await host({ audited: {} })).includes("member.enroll Done"));
+  await reference.fill(await arrivedAt(topic, before + 1));
+  await pressed("alerts.check").click();
+  await shown("session.signed_in").waitFor();
+  await told("member.unlocked");
+  await shoot("enrolled");
+
+  // AC5: what the log has of it, and that no secret is in it.
+  const log = String(await host({ audited: {} }));
+  assert.ok(log.includes("member.enroll Done"), log);
+  for (const each of [chosen, secret]) {
+    assert.ok(!log.includes(each));
+  }
+
+  // One passkey for each account, on one device. Each is used alone, as whoever picks one in the dialog of the browser
+  // does: a button opens its own account or none.
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await page.getByText(text("sign_in.two"), { exact: true }).waitFor();
+  await shoot("two-accounts");
+  const passkeys = await held.passkeys();
+  assert.equal(passkeys.length, 2);
+  const isOfAdministration = (passkey) => passkey.credentialId === credentialId;
+  const ofMember = passkeys.find((one) => !isOfAdministration(one));
+  await held.holds(ofMember);
+  await button("action.administer").click();
+  await says("passkey.of_member");
+  await shoot("other-account");
+  await button("action.sign_in").click();
+  await shown("session.signed_in").waitFor();
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(passkeys.find(isOfAdministration));
+  await button("action.sign_in").click();
+  await says("passkey.of_administration");
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+
+  // Whoever confirms with the other one is told which it was, and confirms again.
+  await held.holds(ofMember);
+  await button("replace.open").click();
+  await button("replace.ask").click();
+  await button("action.confirm").click();
+  await title("confirm.not_done").waitFor();
+  await says("passkey.of_member");
+  assert.equal(await button("action.confirm").count(), 1);
+}
+
+/**
+ * Runs in the page before anything of it: `inKept` acts on what the browser keeps, and `theyWentOn` makes the session, which
+ * is of `owner` then, and the key of a member those of another tab.
+ */
+function withAnotherTab() {
+  globalThis.inKept = async (act) => {
+    const done = (asked) => new Promise((resolve) => asked.addEventListener("success", () => resolve(asked.result)));
+    const database = await done(indexedDB.open("vilicus"));
+    const result = await act(database.transaction("kept", "readwrite").objectStore("kept"), done);
+    database.close();
+    return result;
+  };
+  globalThis.theyWentOn = (owner = "member") =>
+    globalThis.inKept(async (store, done) => {
+      globalThis.mine = await done(store.get("session"));
+      store.put({ ...globalThis.mine, id: "theirs", owner }, "session");
+      await done(store.put({ id: "theirs", isUnsettled: true }, "device_member"));
+    });
+}
+
+/** Runs in the page: once the next passkey is made, the session and the key of a member are those of another tab. */
+function anotherTabGoesOn(owner) {
+  const { create } = CredentialsContainer.prototype;
+  CredentialsContainer.prototype.create = async function overtaken(options) {
+    CredentialsContainer.prototype.create = create;
+    const made = await create.call(this, options);
+    globalThis.label = options.publicKey.user.name;
+    await globalThis.theyWentOn(owner);
+    return made;
+  };
+}
+
+/**
+ * Runs in the page: the same, once the next answer of `path` is there and before the page has it. `turnAfter` is over when
+ * the page did what it does with that answer.
+ */
+function anotherTabGoesOnFirst(path) {
+  const { fetch } = globalThis;
+  const { request } = LockManager.prototype;
+  globalThis.fetch = async (asked, how) => {
+    const answer = await fetch(asked, how);
+    if (String(asked).split("?")[0] === path) {
+      globalThis.fetch = fetch;
+      await globalThis.theyWentOn();
+      LockManager.prototype.request = function next(...given) {
+        LockManager.prototype.request = request;
+        const turn = request.apply(this, given);
+        globalThis.turnAfter = turn.then(() => null);
+        return turn;
+      };
+    }
+    return answer;
+  };
+}
+
+/** Runs in the page: whose session and key there are. The session is that of this tab again. */
+function mineAgain() {
+  const { label } = globalThis;
+  delete globalThis.label;
+  return globalThis.inKept(async (store, done) => {
+    const [{ owner }, device] = [await done(store.get("session")), await done(store.get("device_member"))];
+    await done(store.put(globalThis.mine, "session"));
+    return { owner, isTheirs: device?.id === "theirs", ...(label && { label }) };
+  });
+}
+
+/** Runs in the page: the next key is not kept, as by a browser that runs short of space. */
+function keepNoKeyOnce() {
+  const { put } = IDBObjectStore.prototype;
+  IDBObjectStore.prototype.put = function refusing(value, key) {
+    if (key === "device_member") {
+      IDBObjectStore.prototype.put = put;
+      throw new DOMException("full", "QuotaExceededError");
+    }
+    return put.call(this, value, key);
+  };
+}
+
+/** Runs in the page: the next request to `path` gets this answer, and does not reach the Core. */
+function answersOnce([path, status, body]) {
+  const { fetch } = globalThis;
+  globalThis.fetch = async (asked, how) => {
+    if (String(asked).split("?")[0] !== path) {
+      return fetch(asked, how);
+    }
+    globalThis.fetch = fetch;
+    return new Response(body, { status, headers: { "content-type": "application/json" } });
+  };
+}
+
+/** Runs in the page. */
+const hasMemberKey = () =>
+  globalThis.inKept(async (store, done) => (await done(store.get("device_member"))) !== undefined);
+

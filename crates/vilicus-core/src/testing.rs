@@ -179,15 +179,29 @@ pub fn create_core_db(directory: &Path) {
     core_db::create(&paths, &zone, beside, &HostClocks::default()).expect("created");
 }
 
-/// What a Core that ended left in the `core.db` of [`core_paths`], read in a process of its own: the
-/// alerts and the accumulated uptime.
-pub fn read_core_db(directory: &Path) -> (Vec<QueuedAlert>, Duration) {
+/// What is in the `core.db` of a Core that runs or ended.
+pub struct InCoreDb {
+    /// The alerts that are queued.
+    pub alerts: Vec<QueuedAlert>,
+    /// The accumulated uptime.
+    pub uptime: Duration,
+    /// How many audit entries wait in the spool.
+    pub spooled: u64,
+}
+
+/// What is in the `core.db` of [`core_paths`], read in a process of its own.
+pub fn read_core_db(directory: &Path) -> InCoreDb {
     vilicus_crypto::harden_process().expect("hardened");
     vilicus_crypto::lock_key_memory().expect("a pool");
     let mut store = core_db::store_of(&core_paths(directory));
     let left = store.transaction(|tables| {
         let uptime = Duration::from_millis(tables.clock()?.uptime);
-        Ok::<_, StorageError>((queue::all(tables)?, uptime))
+        let spool = tables.audit_spool()?;
+        Ok::<_, StorageError>(InCoreDb {
+            alerts: queue::all(tables)?,
+            uptime,
+            spooled: spool.map_or(0, |row| row.next - row.first),
+        })
     });
     left.expect("read")
 }

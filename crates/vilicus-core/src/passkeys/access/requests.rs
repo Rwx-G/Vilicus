@@ -6,7 +6,9 @@
 //! 1. for the session of the cookie, which lasts;
 //! 2. that its device signed the request as it came, for this session and with this counter;
 //! 3. that the request the Gateway made of it is the one the Core reads in what was signed;
-//! 4. under the lock of the sessions, that the session lasts still, that its counter is above the last one, and that
+//! 4. that the session may ask this: one in which somebody is being enrolled does that alone, and no other does it
+//!    ([`Of`]);
+//! 5. under the lock of the sessions, that the session lasts still, that its counter is above the last one, and that
 //!    its member showed who they are not too long ago ([`SESSION_PROOF`]).
 //!
 //! Only then the counter moves. A request that is refused leaves it where it is, so nobody makes the requests of a
@@ -61,9 +63,17 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::BeginBackupSecret
         | SessionRequest::ReplaceRecoveryCode
+        | SessionRequest::BeginMemberPasskey
         | SessionRequest::TestDestination(_)
         | SessionRequest::TestDestinationAgain
         | SessionRequest::ConfirmDestination(_)
+        | SessionRequest::BeginEnrollment(_)
+        | SessionRequest::OpenEnrollment(_)
+        | SessionRequest::SetPassphrase(_)
+        | SessionRequest::BeginRecoverySecret
+        | SessionRequest::ConfirmRecoverySecret(_)
+        | SessionRequest::TestMemberDestination(_)
+        | SessionRequest::FinishEnrollment(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
@@ -73,6 +83,62 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::SetAuditSink(_)
         | SessionRequest::RemoveAuditSink(_)
         | SessionRequest::AcknowledgeClock(_) => (Need::Proof, true),
+    }
+}
+
+/// The sessions that may ask something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    /// All of them.
+    Any,
+    /// Those of somebody who is stored: the administrator or a member.
+    Account,
+    /// Those in which somebody is being enrolled.
+    Enrollment,
+}
+
+impl Of {
+    const fn asking(request: &SessionRequest) -> Self {
+        match request {
+            SessionRequest::State | SessionRequest::SessionId | SessionRequest::Logout(_) => {
+                Self::Any
+            }
+            SessionRequest::SetPassphrase(_)
+            | SessionRequest::BeginRecoverySecret
+            | SessionRequest::ConfirmRecoverySecret(_)
+            | SessionRequest::TestMemberDestination(_)
+            | SessionRequest::FinishEnrollment(_) => Self::Enrollment,
+            SessionRequest::Changes
+            | SessionRequest::Clock
+            | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::ProofChallenge
+            | SessionRequest::Prove(_)
+            | SessionRequest::StepUp(_)
+            | SessionRequest::BeginBackupSecret
+            | SessionRequest::ReplaceRecoveryCode
+            | SessionRequest::BeginMemberPasskey
+            | SessionRequest::ConfirmBackupSecret(_)
+            | SessionRequest::TestDestination(_)
+            | SessionRequest::TestDestinationAgain
+            | SessionRequest::ConfirmDestination(_)
+            | SessionRequest::BeginEnrollment(_)
+            | SessionRequest::OpenEnrollment(_)
+            | SessionRequest::ExternalContent(_)
+            | SessionRequest::PrivateDestinations
+            | SessionRequest::NameDestination(_)
+            | SessionRequest::RemoveDestination(_)
+            | SessionRequest::AuditSink
+            | SessionRequest::SetAuditSink(_)
+            | SessionRequest::RemoveAuditSink(_) => Self::Account,
+        }
+    }
+
+    const fn has(self, is_enrolling: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Account => !is_enrolling,
+            Self::Enrollment => is_enrolling,
+        }
     }
 }
 
@@ -103,6 +169,9 @@ impl Access {
             let why = const { ErrorCode::from_static("request.mismatch") };
             return Err(self.request_refused(member, ApiError::RequestRefused, why));
         };
+        if !Of::asking(request).has(session.is_enrolling) {
+            return Err(ApiError::NotFound);
+        }
         let (need, is_use) = terms(request);
         let numbered = Numbered {
             id,

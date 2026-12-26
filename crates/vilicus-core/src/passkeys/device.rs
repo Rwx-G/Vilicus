@@ -46,7 +46,7 @@ impl Device {
     }
 }
 
-/// A device that just signed a nonce of the Core: what a session is opened for. Only [`bound`] gives one.
+/// A device that just signed what the Core gave it: what a session is opened for. [`bound`] gives one, and [`paired`].
 #[derive(Debug)]
 pub(super) struct Bound(Device);
 
@@ -67,6 +67,18 @@ pub(super) fn bound(device: Device, nonce: &[u8], signature: &[u8]) -> Option<Bo
     let signed = session_bytes(device.id, nonce);
     let verified = device.key.verify(&signed, signature);
     verified.is_ok().then_some(Bound(device))
+}
+
+/// The device `id` of `member`, when `proof` shows that whoever sends its `key` holds the private half, as [`new_key`]
+/// looks at it: the session of whoever is being enrolled is for it.
+pub(super) fn paired(
+    (id, member): (Id, Id),
+    context: &[u8],
+    key: &[u8],
+    proof: &[u8],
+) -> Option<Bound> {
+    let key = new_key(context, key, proof)?;
+    Some(Bound(Device { id, member, key }))
 }
 
 /// The key of a new device, when `proof` shows that whoever sends it holds its private half, in the pairing of

@@ -14,16 +14,17 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/setup.ts` | How far the setup is, and what a name is understood as |
 | `src/setup-code.ts`, `src/setup-name.ts`, `src/setup-check.ts` | The elements of its steps: the setup code, the name of the instance, and the check that this browser reaches it there |
 | `src/setup-admin.ts`, `src/setup-destination.ts`, `src/setup-secret.ts` | What comes after the name: the passkey of the first administrator, where they are alerted, and the backup secret. What the server asks for in between is in `src/session.ts` |
+| `src/enroll.ts`, `src/enroll-passphrase.ts` | The enrollment of a member: the name, the language and the passkey, then the passphrase. Its recovery secret and its destination are the elements of the setup, `src/setup-secret.ts` and `src/setup-destination.ts` |
 | `src/setup-policy.ts`, `src/setup-style.ts` | Whether the page may ask the name yet, and what the steps look like |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
-| `src/device.ts` | The key of this browser, the id and the counter of its session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
+| `src/device.ts` | The keys of this browser, one for the administrator and one for a member (D193), the id and the counter of its one session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
 | `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
 | `src/component.ts` | What each component is made from: it follows the language of the page |
 | `src/language.ts` | The languages there are, and the one the page is in |
-| `src/set-language.ts` | Sets it, for the setting of a member. Nothing calls it before a session tells one |
+| `src/set-language.ts` | Sets it, for the setting of a member. The shell calls it with each answer that says who the member is, before it shows anything of that answer |
 | `src/text.ts` | `text`, which gives a text by its key, in the language of the page |
 | `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
 | `src/text/message.ts` | What the compiler asks of a catalog |

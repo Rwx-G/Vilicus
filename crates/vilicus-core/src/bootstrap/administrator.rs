@@ -9,7 +9,7 @@
 //! learns that all of it was stored.
 
 use vilicus_crypto::os_random;
-use vilicus_proto::client::{ApiError, NewAdministrator, NewPasskey, PasskeyAlgorithm, SetupEnd};
+use vilicus_proto::client::{ApiError, MadePasskey, NewPasskey, PasskeyAlgorithm, SetupEnd};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::webauthn::Algorithm;
 use vilicus_proto::wire::ByteString;
@@ -28,7 +28,8 @@ pub(crate) fn new_id(at: UtcMillis) -> Result<Id, ApiError> {
     Id::new_v7(at, random).map_err(|_| ApiError::StorageUnavailable)
 }
 
-/// What the browser is asked for with `prompt`, which has the id `device` as a device once its passkey is stored.
+/// What the browser of an administrator is asked for with `prompt`, which has the id `device` as a device once its
+/// passkey is stored.
 pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey {
     let named = |algorithm: &Algorithm| match algorithm {
         Algorithm::Es256 => PasskeyAlgorithm::Es256,
@@ -41,6 +42,7 @@ pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey 
         user_handle: ByteString(prompt.user_handle.to_vec()),
         algorithms: Algorithm::ALL.iter().map(named).collect(),
         device,
+        name: None,
         timeout_seconds: u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX),
     }
 }
@@ -63,7 +65,7 @@ impl NameSetup {
     pub(crate) async fn make_administrator(
         &self,
         secret: &SessionSecret,
-        made: NewAdministrator,
+        made: MadePasskey,
     ) -> Result<SetupEnd, ApiError> {
         let finished = self
             .access

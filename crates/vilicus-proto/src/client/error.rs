@@ -159,6 +159,16 @@ client_errors! {
         SecretNotCopied: "setup.secret_not_copied", NotRetryable;
         /// The secret that was shown is over: another one was made, or the server was started again. Nothing was stored.
         SecretOver: "setup.secret_over", NotRetryable;
+        /// Nobody can be shown by this name: it is empty, too long, or has characters that show nothing.
+        MemberNameRefused: "member.name", NotRetryable;
+        /// The passphrase is too short.
+        PassphraseTooShort: "passphrase.too_short", NotRetryable;
+        /// The passphrase is longer than one may be.
+        PassphraseTooLong: "passphrase.too_long", NotRetryable;
+        /// The passphrase has a character that cannot be typed again for certain.
+        PassphraseCharacter: "passphrase.character", NotRetryable;
+        /// The passphrase would be guessed.
+        PassphraseGuessable: "passphrase.too_guessable", NotRetryable;
         /// The push server has no name of the DNS, or a port that is none.
         PushHostRefused: "push.host", NotRetryable;
         /// The topic has characters that no topic has, or too many.
@@ -234,6 +244,9 @@ client_errors! {
         DestinationPortRefused: "private_destination.port", NotRetryable;
         /// The range is not one of a private network, or is not written as its first address and its length.
         DestinationRangeRefused: "private_destination.range", NotRetryable;
+        /// The keys on the server are of a household that `core.db` does not know, as after a restore that put back one of the
+        /// two files alone. Nobody is enrolled beside it.
+        OtherHousehold: "setup.other_household", NotRetryable;
         /// There are as many private destinations as there may be.
         DestinationsFull: "private_destination.too_many", NotRetryable;
         /// There is no such private destination.

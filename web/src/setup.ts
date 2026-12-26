@@ -1,7 +1,7 @@
 import type { SessionState, SetupMark, SetupState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import { type InstanceView, notSetUp, unavailable } from "./instance.ts";
-import type { NoAssertion } from "./passkey.ts";
+import type { NoAssertion, OtherAccount } from "./passkey.ts";
 import { signInView } from "./session.ts";
 import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
 
@@ -60,7 +60,7 @@ export function isAtName(): boolean {
  * What came of a sign-in while root did not confirm yet who the administrator is: nobody but the operator has a passkey
  * here then, so one that is not accepted is no passkey they chose wrong.
  */
-export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion | OtherAccount): InstanceView {
   const isAnothers =
     outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
   return isAnothers
@@ -155,6 +155,25 @@ export type AdministratorFailure = Failure | NoAssertion;
 
 /** What the administrator is told when a step of the secret was refused. */
 export const secretErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/** What a new member is told when their passphrase was refused. */
+export const passphraseErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/** What whoever enrolls the first member is told when there is no passkey for them. */
+export function enrollErrorKey(failure: AdministratorFailure): TextKey {
+  switch (failure.kind) {
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    case "unsigned":
+      return unsignedTextKey(failure);
+    default:
+      return isInDoubt(failure) ? "enroll.in_doubt" : refusedKey(failure);
+  }
+}
 
 /** So many that a random byte gives each as often, and none that is read as another. */
 const SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";

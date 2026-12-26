@@ -95,6 +95,9 @@ impl NameSetup {
         while self.settle().await.is_err() {
             tokio::time::sleep(LOOK_AGAIN).await;
         }
+        while self.access.look().await.is_err() {
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
     }
 
     /// Ends the setup page at the address when `core.db` says that it is over, and makes the file that says so if it is

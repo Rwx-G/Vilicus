@@ -56,11 +56,7 @@ impl Made {
     }
 
     /// Has the browser of `held` make the passkey `number`, up to where it is sent.
-    fn make(
-        &self,
-        held: &SessionSecret,
-        number: u8,
-    ) -> Result<(NewAdministrator, Browser), ApiError> {
+    fn make(&self, held: &SessionSecret, number: u8) -> Result<(MadePasskey, Browser), ApiError> {
         let access = &self.core().access;
         let asked = self.core().wait(access.begin_recovery(held))?;
         let mut soft = SoftPasskey::new(&asked.rp_id, number);
@@ -71,7 +67,7 @@ impl Made {
         };
         let created = soft.create(asked.challenge.0.as_slice().try_into().expect("32 bytes"));
         let key = device.public_key().to_vec();
-        let made = NewAdministrator {
+        let made = MadePasskey {
             client_data: ByteString(created.client_data),
             attestation_object: ByteString(created.attestation_object),
             device_proof: ByteString(device.sign(&possession_bytes(&asked.registration.0, &key))),
@@ -81,7 +77,7 @@ impl Made {
         Ok((made, (soft, device)))
     }
 
-    fn send(&self, held: &SessionSecret, made: NewAdministrator) -> Result<(), ApiError> {
+    fn send(&self, held: &SessionSecret, made: MadePasskey) -> Result<(), ApiError> {
         let access = &self.core().access;
         let done = self.core().wait(access.finish_recovery(held, made));
         done.map(|step| assert_eq!(step, RecoveryStep::Recovered))
@@ -900,7 +896,10 @@ fn a_code_is_replaced_for_nobody_else() {
 }
 
 /// What a test of where they are alerted already came to.
-fn test_again(administrator: &Made, secret: &SessionSecret) -> Result<DestinationNext, ApiError> {
+pub(super) fn test_again(
+    administrator: &Made,
+    secret: &SessionSecret,
+) -> Result<DestinationNext, ApiError> {
     let core = administrator.core();
     let by = core.admitted(secret)?;
     core.wait(core.access.test_destination_again(&by))

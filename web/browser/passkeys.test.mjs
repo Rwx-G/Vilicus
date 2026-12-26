@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import net from "node:net";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test as endless } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { bundle } from "../build.mjs";
@@ -14,6 +14,10 @@ import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
 import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
 import { witness } from "./server.mjs";
+
+/** Some of what a test asks of a browser has no end of its own, as `evaluate`. No test takes a quarter of this. */
+const TEST_MS = 240_000;
+const test = (name, run) => endless(name, { timeout: TEST_MS }, run);
 
 const NAME = process.env.NAME;
 const ORIGIN = `https://${NAME}`;
@@ -632,7 +636,7 @@ for (const browser of BROWSERS) {
       const taken = await page.evaluate(async () => {
         const opening = indexedDB.open("vilicus");
         await new Promise((resolve) => opening.addEventListener("success", resolve));
-        const asked = opening.result.transaction("kept").objectStore("kept").get("device");
+        const asked = opening.result.transaction("kept").objectStore("kept").get("device_member");
         await new Promise((resolve) => asked.addEventListener("success", resolve));
         opening.result.close();
         const { key } = asked.result;
@@ -732,8 +736,13 @@ for (const browser of BROWSERS) {
       await addPairing(tab);
       const many = (where) =>
         where.evaluate(async (path) => {
-          const asked = Array.from({ length: 20 }, () => globalThis.pairing.read(path));
-          return (await Promise.all(asked)).map(({ status }) => status);
+          // Few at once: on a busy host the last of forty waits for its turn for longer than a tab does.
+          const statuses = [];
+          for (let round = 0; round < 4; round += 1) {
+            const asked = Array.from({ length: 5 }, () => globalThis.pairing.read(path));
+            statuses.push(...(await Promise.all(asked)).map(({ status }) => status));
+          }
+          return statuses;
         }, routes.session.path);
       const statuses = (await Promise.all([many(page), many(tab)])).flat();
       assert.deepEqual(statuses, Array(40).fill(200));
@@ -1077,16 +1086,41 @@ for (const browser of BROWSERS) {
       await move(1);
       await jumped(page).waitFor();
       await jumped(other).waitFor();
+      // As the buttons of the browser lead there, without a load.
+      const goTo = (path) =>
+        page.evaluate((path) => {
+          history.pushState(null, "", path);
+          dispatchEvent(new PopStateEvent("popstate"));
+        }, path);
+
+      // What the page was about to read as it was left is not read any more: each tab has two readings in the queue,
+      // behind the lock that is held here.
+      await page.evaluate(() => {
+        void navigator.locks.request("vilicus-session", () => new Promise((resolve) => (globalThis.release = resolve)));
+      });
+      await move(1);
+      const waiting = () =>
+        page.evaluate(async () => {
+          const { held, pending } = await navigator.locks.query();
+          return [...held, ...pending].filter(({ name }) => name === "vilicus-session").length;
+        });
+      await until("the readings of both tabs", async () => (await waiting()) >= 5);
+      await goTo("/check");
+      await title("check.title").waitFor();
+      asked.length = 0;
+      await page.evaluate(() => globalThis.release());
+      await noticeOf(other).getByText(textIn("en", "clock.days", { days: 2 }), { exact: false }).waitFor();
+      await until("the end of the queue", async () => (await waiting()) === 0);
+      assert.deepEqual(asked, []);
+      await move(-1);
+      await page.goto(`${ORIGIN}/`);
+      await jumped(page).waitFor();
 
       for (const [path, name, days, told] of [
         ["/admin-recovery", "recovery.title", -1, "clock.restored"],
         ["/check", "check.title", 1, "clock.cause.clock_jump.ahead"],
       ]) {
-        // As the buttons of the browser lead there, without a load.
-        await page.evaluate((path) => {
-          history.pushState(null, "", path);
-          dispatchEvent(new PopStateEvent("popstate"));
-        }, path);
+        await goTo(path);
         await title(name).waitFor();
         assert.equal(await noticeOf(page).count(), 0);
         await until("the stream of another page", () => requests.streams().every((where) => where !== page));

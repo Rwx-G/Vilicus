@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5).
+"""The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5) and on the
+first member (Story 9.1), whose browser has a DIRECTORY of its own.
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
   front CHAIN KEY PORT TO    a web server on PORT with that certificate, which passes what it gets on to TO of its own host
@@ -12,6 +13,8 @@
   passkey                    makes the passkey and the key of the browser
   recover                    reads what a terminal showed, brings the token on it and makes another passkey; prints an
                              empty line, for the Enter that the terminal waits for
+  enroll FROM JSON           has the administrator, whose browser is that of the directory FROM, confirm the enrollment of
+                             the member JSON, and makes the passkey and the key of the member in this one
   sign-in                    signs in with both
   check                      has the passkey checked, and prints the number alone if there is one
   enter                      signs in, and prints an empty line
@@ -159,10 +162,15 @@ class Browser:
         self.directory.mkdir(exist_ok=True)
         self.host, _, port = base.removeprefix("https://").partition(":")
         self.port = int(port or 443)
+        self.authority = authority
         self.trust = ssl.create_default_context(cafile=authority)
         self.kept_in = self.directory / "kept.json"
         self.kept = json.loads(self.kept_in.read_text()) if self.kept_in.exists() else {"cookies": {}}
         self.passkey, self.device = Key(self.directory / "passkey"), Key(self.directory / "device")
+
+    def credential_id(self) -> bytes:
+        """Each passkey has its own, or the second one of this instance is refused."""
+        return hashlib.sha256(self.passkey.public()).digest()
 
     def keep(self, **what: object) -> None:
         self.kept.update(what)
@@ -213,9 +221,6 @@ class Browser:
     def authenticator_data(self, flags: int) -> bytes:
         return hashlib.sha256(self.host.encode()).digest() + bytes([USER_PRESENT | USER_VERIFIED | flags]) + bytes(4)
 
-    def credential_id(self) -> bytes:
-        return hashlib.sha256(self.passkey.public()).digest()
-
     def recover(self, shown: str) -> tuple[int, dict]:
         token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
         status, answer = self.ask("/api/v1/admin/recovery/open", json.dumps({"code": token}))
@@ -225,20 +230,39 @@ class Browser:
         status, asked = self.ask(f"{path}/challenge", method="POST")
         if status != 200:
             return status, asked
+        return self.ask(path, json.dumps(self.made(asked)))
+
+    def enroll(self, administration: str, member: str) -> tuple[int, dict]:
+        administrator = Browser(administration, self.base, self.authority)
+        status, asked = administrator.signed("POST", "/api/v1/enrollment", member)
+        if status != 200:
+            return status, asked
+        status, answer = administrator.confirm(json.dumps(asked))
+        if status != 200:
+            return status, answer
+        status, asked = administrator.signed("POST", "/api/v1/enrollment/passkey/begin")
+        if status != 200:
+            return status, asked
+        status, answer = administrator.signed("POST", "/api/v1/enrollment/passkey", json.dumps(self.made(asked)))
+        if status == 200:
+            self.keep(session=answer["session"], counter=0, cookies=administrator.kept["cookies"])
+        return status, answer
+
+    def made(self, asked: dict) -> dict[str, str]:
+        """The passkey and the key of this browser, made for what was asked."""
         self.keep(device=asked["device"], user_handle=asked["user_handle"])
         point = self.passkey.public()
         cose = b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + point[1:33] + b"\x22\x58\x20" + point[33:]
         data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + sized_short(self.credential_id()) + cose
         attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58" + bytes([len(data)]) + data
         key = self.device.public()
-        administrator = {
+        return {
             "registration": asked["registration"],
             "client_data": text(self.client_data("webauthn.create", asked["challenge"])),
             "attestation_object": text(attestation),
             "device_key": text(key),
             "device_proof": self.device.sign_plain(b"vilicus/v1/device-pop" + sized(raw(asked["registration"])) + key),
         }
-        return self.ask(path, json.dumps(administrator))
 
     def assertion(self, challenge: str) -> dict[str, str]:
         client_data, data = self.client_data("webauthn.get", challenge), self.authenticator_data(0)
@@ -322,6 +346,7 @@ def main() -> None:
             steps = {
                 "ask": browser.ask,
                 "passkey": browser.make_passkey,
+                "enroll": browser.enroll,
                 "sign-in": browser.sign_in,
                 "signed": browser.signed,
                 "confirm": browser.confirm,

@@ -26,7 +26,7 @@ const KEYCAP: char = '\u{20E3}';
 const FLAG: char = '\u{1F3F4}';
 
 /// Whether every character of `text` is one its member can see and type again.
-pub(super) fn all_retypable(text: &str) -> bool {
+pub(crate) fn all_retypable(text: &str) -> bool {
     let mut previous = '\0';
     // A variation selector after a digit, `#` or `*`, which only a keycap makes legitimate.
     let mut keycap_due = false;

@@ -58,7 +58,8 @@
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key of the pool any more, the files close, and the actions in
 //! progress append their audit entries, and those that wait in memory are sent, all within
-//! [`CLOSE_BOUND`]. `core.db` then takes the last alerts, saves the uptime and closes. The threads left,
+//! [`CLOSE_BOUND`]. `core.db` then takes the last alerts, saves the uptime and closes. Beside that, in what is left of
+//! that time, the remote audit sink is sent where the log ends ([`crate::audit_sink`]). The threads left,
 //! its own among them, have [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!
 //! When every thread that may use a database is joined and no job runs, the process returns from `main`.
@@ -92,6 +93,7 @@ use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Over};
 use crate::audit::Trail;
+use crate::audit_sink::sender::{Pace, Sender, ThroughProxy};
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
 use crate::bootstrap::name::NameSetup;
@@ -533,6 +535,8 @@ fn serve(
             listen(sockets, &execution, &names);
             runtime.spawn(names.clone().begin());
         }
+        // Kept until the last record for the audit sink is away.
+        let egress_stop = Stop::default();
         // Without a runtime directory there is no systemd, which makes the proxy's.
         let egress = sockets.as_ref().map(|_| {
             EgressProxy::watch(
@@ -540,12 +544,29 @@ fn serve(
                 Arc::clone(execution.alerts()),
                 execution.trail().clone(),
                 sockets_stop.clone(),
+                egress_stop.clone(),
             )
         });
         let egress = egress.transpose().map_err(StartError::Runtime)?;
         if let Some(egress) = egress {
             let servers = Arc::new(Servers::of_host().map_err(StartError::Runtime)?);
-            let servers = PushServers::through(Arc::new(egress), servers);
+            let proxy = Arc::new(egress);
+            let sender = Arc::new(Sender::new(
+                ThroughProxy {
+                    proxy: Arc::clone(&proxy),
+                    servers: Arc::clone(&servers),
+                },
+                execution.core_db_opening(),
+                Arc::new(HostClocks::default()),
+                Pace::CORE,
+                sockets_stop.clone(),
+            ));
+            runtime.spawn(Arc::clone(&sender).run());
+            execution.do_last(async move {
+                sender.last().await;
+                egress_stop.begin();
+            });
+            let servers = PushServers::through(proxy, servers);
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
             runtime.spawn(stage.run());

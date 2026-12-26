@@ -3,14 +3,15 @@
 
 use core::fmt;
 
-use vilicus_types::{DeadlineKind, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
+use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause, UtcMillis};
 
 use crate::audit::AuditFinding;
+use crate::audit_sink::{SinkNote, batch};
 use crate::gateway::ListenerAddress;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
 use crate::value::Cbor;
-use crate::wire::{self, DecodeError, Fields, Wire};
+use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
 /// A command of the CLI, or one step of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,12 +47,21 @@ pub enum AdminRequest {
         /// The [`AuditLoss::mark`] of each. What the log lost since is not acknowledged by it.
         marks: Vec<u64>,
     },
+    /// Open these records from the copy of the remote audit sink, at most
+    /// [`SINK_BATCH_MAX`](crate::audit_sink::SINK_BATCH_MAX): the Core alone has the key.
+    OpenSinkRecords {
+        /// Each as it was sent, or anything else.
+        records: Vec<ByteString>,
+    },
 }
 
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
-            Self::Status | Self::ClockState | Self::AuditLossState => false,
+            Self::Status
+            | Self::ClockState
+            | Self::AuditLossState
+            | Self::OpenSinkRecords { .. } => false,
             Self::BootstrapToken
             | Self::BootstrapRestart
             | Self::ClockAcknowledge { .. }
@@ -87,6 +97,10 @@ impl Wire for AdminRequest {
                 "audit_loss_acknowledge",
                 wire::record([("marks", marks.to_cbor())]),
             ),
+            Self::OpenSinkRecords { records } => wire::tagged(
+                "open_sink_records",
+                wire::record([("records", records.to_cbor())]),
+            ),
         }
     }
 
@@ -119,6 +133,12 @@ impl Wire for AdminRequest {
                 let marks = fields.required("marks")?;
                 fields.finish()?;
                 Ok(Self::AuditLossAcknowledge { marks })
+            }
+            "open_sink_records" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let records = batch(fields.required("records")?, TYPE)?;
+                fields.finish()?;
+                Ok(Self::OpenSinkRecords { records })
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -155,6 +175,41 @@ pub enum AdminReply {
         /// A loss that was not shown waits for an acknowledgement of its own.
         is_lost_again: bool,
     },
+    /// To [`AdminRequest::OpenSinkRecords`].
+    SinkRecordsOpened {
+        /// What the records say that this instance made, each with the number it had in the request, from 0.
+        opened: Vec<OpenedSinkRecord>,
+        /// The last record that the sink said it took.
+        last_taken: Option<Id>,
+    },
+}
+
+/// A record that opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedSinkRecord {
+    /// Its number in the request, from 0.
+    pub number: u16,
+    /// What it says.
+    pub note: SinkNote,
+}
+
+impl Wire for OpenedSinkRecord {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("number", self.number.to_cbor()),
+            ("note", self.note.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "OpenedSinkRecord")?;
+        let one = Self {
+            number: fields.required("number")?,
+            note: fields.required("note")?,
+        };
+        fields.finish()?;
+        Ok(one)
+    }
 }
 
 impl Wire for AdminReply {
@@ -177,6 +232,14 @@ impl Wire for AdminReply {
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
             ),
+            Self::SinkRecordsOpened { opened, last_taken } => {
+                let last_taken = last_taken.map(|last| ("last_taken", last.to_cbor()));
+                let opened = [("opened", opened.to_cbor())];
+                wire::tagged(
+                    "sink_records_opened",
+                    wire::record(opened.into_iter().chain(last_taken)),
+                )
+            }
         }
     }
 
@@ -202,6 +265,13 @@ impl Wire for AdminReply {
                 let is_lost_again = fields.required("is_lost_again")?;
                 fields.finish()?;
                 Ok(Self::AuditLossAcknowledged { is_lost_again })
+            }
+            "sink_records_opened" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let opened = fields.required("opened")?;
+                let last_taken = fields.optional("last_taken")?;
+                fields.finish()?;
+                Ok(Self::SinkRecordsOpened { opened, last_taken })
             }
             "clock_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -549,6 +619,7 @@ impl Wire for AuditLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit_sink::SINK_BATCH_MAX;
     use crate::wire::{decode, encode};
 
     fn delays() -> Vec<PendingDelay> {
@@ -585,6 +656,12 @@ mod tests {
                 AdminRequest::AuditLossAcknowledge { marks: vec![6, 7] },
                 true,
             ),
+            (
+                AdminRequest::OpenSinkRecords {
+                    records: vec![ByteString(vec![1; 500]); SINK_BATCH_MAX],
+                },
+                false,
+            ),
         ]
         .into_iter()
         .chain(checked)
@@ -597,7 +674,21 @@ mod tests {
     }
 
     #[test]
+    fn a_request_has_no_more_records_than_it_may() {
+        let request = AdminRequest::OpenSinkRecords {
+            records: vec![ByteString(Vec::new()); SINK_BATCH_MAX + 1],
+        };
+        assert!(AdminRequest::from_cbor(&request.to_cbor()).is_err());
+    }
+
+    #[test]
     fn every_reply_round_trips() {
+        let note = SinkNote {
+            record: Id::new_v7(UtcMillis::UNIX_EPOCH, [4; 10]).expect("an id"),
+            taken: None,
+            at: UtcMillis::UNIX_EPOCH,
+            end: None,
+        };
         let suspensions = SuspensionCause::ALL.iter().map(|cause| Suspension {
             id: 3,
             cause: *cause,
@@ -640,6 +731,14 @@ mod tests {
             },
             AdminReply::AuditLossAcknowledged {
                 is_lost_again: true,
+            },
+            AdminReply::SinkRecordsOpened {
+                opened: Vec::new(),
+                last_taken: None,
+            },
+            AdminReply::SinkRecordsOpened {
+                opened: vec![OpenedSinkRecord { number: 3, note }],
+                last_taken: Some(note.record),
             },
         ];
         let page = SetupPage {

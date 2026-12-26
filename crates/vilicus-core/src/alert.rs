@@ -9,8 +9,8 @@
 //!
 //! No alert carries text a module, a model or a request chose. A parameter is an id the Core made, a
 //! number, a member of a closed set, or a name written in the code of a registered module, which
-//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination,
-//! which the instance admin confirmed with a passkey. The queue stores those ([`Alert`] writes and
+//! [`DeclaredName`] takes from the declaration itself. The one exception is the DNS name of a private destination
+//! or of the remote audit sink, which the instance admin confirmed with a passkey. The queue stores those ([`Alert`] writes and
 //! reads them), and whoever delivers an alert writes its text from them.
 //!
 //! An alert is raised with [`Alerts::raise`], which neither waits nor fails.
@@ -216,6 +216,27 @@ pub enum AdultsAlert {
         /// The port.
         port: u16,
     },
+    /// The instance admin set where the remote audit sink is (Story 11.6).
+    AuditSinkSet {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+    },
+    /// The instance admin removed it.
+    AuditSinkRemoved {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+    },
+    /// It has taken nothing for long.
+    AuditSinkUnreached {
+        /// Its name.
+        host: InstanceName,
+        /// The port.
+        port: u16,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -273,6 +294,21 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "the instance admin no longer lets the Core reach {host}, port {port}: a push server there \
                  gets nothing any more"
+            ),
+            Self::AuditSinkSet { host, port } => write!(
+                formatter,
+                "the instance admin has the remote audit sink at {host}, port {port}, sent where the audit log \
+                 ends; one that was set before gets nothing any more"
+            ),
+            Self::AuditSinkRemoved { host, port } => write!(
+                formatter,
+                "the instance admin removed the remote audit sink at {host}, port {port}: no other machine is \
+                 told where the audit log ends"
+            ),
+            Self::AuditSinkUnreached { host, port } => write!(
+                formatter,
+                "the remote audit sink at {host}, port {port}, takes nothing: a change of the audit log since it \
+                 last did cannot be seen from it"
             ),
         }
     }

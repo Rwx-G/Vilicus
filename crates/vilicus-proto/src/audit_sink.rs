@@ -23,6 +23,19 @@ pub const SINK_RECORD_VERSION: u16 = 1;
 /// No record is longer: a longer one in the copy of a sink is not one of Vilicus.
 pub const SINK_RECORD_MAX: usize = 512;
 
+/// Most records, or places of the log, that one request of a comparison has: with [`SINK_RECORD_MAX`] they are far below
+/// a frame of a socket.
+pub const SINK_BATCH_MAX: usize = 1024;
+
+/// `batch`, if it is none too long for one request of `type_name`.
+pub(crate) fn batch<T>(batch: Vec<T>, type_name: &'static str) -> Result<Vec<T>, DecodeError> {
+    let is_one = batch.len() <= SINK_BATCH_MAX;
+    is_one.then_some(batch).ok_or(DecodeError::Invalid {
+        type_name,
+        reason: "more than one request may have",
+    })
+}
+
 /// Bytes of a [`SinkNote`].
 pub const SINK_NOTE_LEN: usize = 1 + ID_LEN + 8 + AUDIT_HASH_LEN + ID_LEN + ID_LEN + 8;
 

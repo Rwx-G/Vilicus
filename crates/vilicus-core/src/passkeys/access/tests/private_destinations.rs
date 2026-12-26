@@ -36,15 +36,15 @@ fn named_alert(range: &str) -> Alert {
 }
 
 /// A Core whose instance admin is ella, beside noe, with the passkey of each.
-struct Household {
-    core: Core,
-    soft: SoftPasskey,
-    admin: SessionSecret,
-    of_noe: SoftPasskey,
+pub(super) struct Household {
+    pub(super) core: Core,
+    pub(super) soft: SoftPasskey,
+    pub(super) admin: SessionSecret,
+    pub(super) of_noe: SoftPasskey,
 }
 
 impl Household {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let core = Core::new(label);
         let (soft, of_noe) = (core.register(ella(), 1), core.register(noe(), 2));
         core.wait(core.access.make_admin_for_tests(ella()))
@@ -78,7 +78,7 @@ impl Household {
         self.core.wait(list(&self.core.access, &by))
     }
 
-    fn confirm(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
+    pub(super) fn confirm(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
         self.core.step_up(&self.admin, &confirm(prompt, &self.soft))
     }
 
@@ -89,13 +89,13 @@ impl Household {
     }
 
     /// The alerts of the queue.
-    fn alerts(&self) -> Vec<Alert> {
+    pub(super) fn alerts(&self) -> Vec<Alert> {
         let core_db = self.core.core_db.get().expect("open");
         let queued = self.core.wait(core_db.alerts()).expect("read");
         queued.into_iter().map(|one| one.alert).collect()
     }
 
-    fn entries_of(&self, action: &str) -> Vec<AuditEntry> {
+    pub(super) fn entries_of(&self, action: &str) -> Vec<AuditEntry> {
         let mut entries = self.core.writer.entries();
         entries.retain(|entry| entry.action.as_str() == action);
         entries

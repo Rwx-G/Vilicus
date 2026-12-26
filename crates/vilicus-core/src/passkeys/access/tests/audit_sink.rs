@@ -1,0 +1,132 @@
+//! Story 11.6, AC1: the instance admin sets the remote audit sink and removes it, each with a step-up.
+
+use vilicus_proto::client::{SinkInForce, SinkToRemove, SinkToSet};
+use vilicus_proto::step_up::StepUpRequest;
+
+use super::private_destinations::Household;
+use super::*;
+use crate::alert::Alert;
+use crate::audit_sink::{begin_removing, begin_setting, status};
+
+const HOST: &str = "sink.example.org";
+
+fn to_set(url: &str) -> SinkToSet {
+    SinkToSet {
+        url: url.to_owned(),
+    }
+}
+
+fn set_alert(port: u16) -> Alert {
+    let host = InstanceName::new(HOST).expect("a name");
+    AdultsAlert::AuditSinkSet { host, port }.into()
+}
+
+impl Household {
+    fn set(&self, by: &SessionSecret, url: &str) -> Result<StepUpPrompt, ApiError> {
+        let by = self.core.admitted(by)?;
+        self.core
+            .wait(begin_setting(&self.core.access, &by, to_set(url)))
+    }
+
+    fn remove(&self, by: &SessionSecret, port: u16) -> Result<StepUpPrompt, ApiError> {
+        let by = self.core.admitted(by)?;
+        let host = HOST.to_owned();
+        let asked = SinkToRemove { host, port };
+        self.core
+            .wait(begin_removing(&self.core.access, &by, asked))
+    }
+
+    fn sink(&self, by: &SessionSecret) -> Result<Option<SinkInForce>, ApiError> {
+        let by = self.core.admitted(by)?;
+        let status = self.core.wait(status(&self.core.access, &by))?;
+        Ok(status.sink)
+    }
+
+    /// The port of the sink in force.
+    fn port(&self) -> Option<u16> {
+        self.sink(&self.admin).expect("told").map(|sink| sink.port)
+    }
+}
+
+/// Nothing happens before the confirmation, which is of the whole address, and then all of it.
+#[test]
+fn a_sink_is_set_with_a_step_up() {
+    const SET: &str = "instance.set_audit_sink";
+    let home = Household::new("sink-set");
+    let asked = "https://sink.example.org/a-secret-path";
+    let prompt = home.set(&home.admin, asked).expect("asked");
+    let request: StepUpRequest = wire::decode(&prompt.request.0).expect("a request");
+    assert_eq!(request.action.as_str(), SET);
+    assert_eq!(wire::decode(&request.parameters), Ok(to_set(asked)));
+    assert_eq!((home.port(), home.alerts()), (None, vec![]));
+
+    home.confirm(&prompt).expect("done");
+    let sink = home.sink(&home.admin).expect("told").expect("one");
+    assert_eq!((sink.host.as_str(), sink.port), (HOST, 443));
+    assert_eq!((sink.taken_at, sink.failing_since), (None, None));
+    assert_eq!(home.alerts(), [set_alert(443)]);
+    let entries = home.entries_of(SET);
+    let [entry] = entries.as_slice() else {
+        panic!("one: {entries:?}");
+    };
+    assert_eq!(entry.outcome, AuditOutcome::Done);
+    assert_eq!((entry.member, entry.tier), (Some(ella()), Tier::HumanOnly));
+
+    // Another one takes its place.
+    let other = home.set(&home.admin, "https://sink.example.org:8443/");
+    home.confirm(&other.expect("asked")).expect("done");
+    assert_eq!(home.port(), Some(8443));
+    assert_eq!(home.alerts(), [set_alert(443), set_alert(8443)]);
+}
+
+/// What was signed for one address sets no other.
+#[test]
+fn a_confirmation_is_for_the_address_that_was_shown() {
+    let home = Household::new("sink-bound");
+    let ask = |url: &str| home.set(&home.admin, url).expect("asked");
+    let shown = ask("https://sink.example.org/a");
+    let other = ask("https://sink.example.org/b");
+    let mut signed = confirm(&shown, &home.soft);
+    signed.request_id = other.request_id.clone();
+    signed.request_hash = ByteString(sha256(&other.request.0).to_vec());
+    let refused = home.core.step_up(&home.admin, &signed);
+    assert_eq!(refused, Err(ApiError::StepUpRefused));
+    assert_eq!((home.port(), home.alerts()), (None, vec![]));
+}
+
+#[test]
+fn a_sink_is_for_the_instance_admin_alone() {
+    let home = Household::new("sink-admin");
+    let of_noe = home.core.login(&home.of_noe);
+    let url = "https://sink.example.org/a";
+    home.confirm(&home.set(&home.admin, url).expect("asked"))
+        .expect("done");
+    let refused = ApiError::InstanceAdminOnly;
+    assert_eq!(home.sink(&of_noe).map(drop), Err(refused));
+    assert_eq!(home.set(&of_noe, url).map(drop), Err(refused));
+    assert_eq!(home.remove(&of_noe, 443).map(drop), Err(refused));
+    let bad = home.set(&home.admin, "http://sink.example.org/a");
+    assert_eq!(bad.map(drop), Err(ApiError::SinkUrlRefused));
+}
+
+#[test]
+fn a_sink_is_removed_with_a_step_up() {
+    let home = Household::new("sink-remove");
+    let unknown = Err(ApiError::SinkUnknown);
+    assert_eq!(home.remove(&home.admin, 443).map(drop), unknown);
+    let url = "https://sink.example.org/a";
+    home.confirm(&home.set(&home.admin, url).expect("asked"))
+        .expect("done");
+    assert_eq!(home.remove(&home.admin, 8443).map(drop), unknown);
+    let remove = home.remove(&home.admin, 443).expect("asked");
+    let twice = home.remove(&home.admin, 443).expect("asked");
+    assert_eq!(home.port(), Some(443));
+    home.confirm(&remove).expect("done");
+    assert_eq!(home.port(), None);
+    let host = InstanceName::new(HOST).expect("a name");
+    let removed = AdultsAlert::AuditSinkRemoved { host, port: 443 }.into();
+    assert_eq!(home.alerts(), [set_alert(443), removed]);
+    // What is gone already is not removed twice, and nobody is told that it was.
+    assert_eq!(home.confirm(&twice), Err(ApiError::StepUpFailed));
+    assert_eq!(home.alerts().len(), 2);
+}

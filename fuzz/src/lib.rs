@@ -21,8 +21,8 @@ use std::process::ExitCode;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, Fingerprint, PendingDelay, PendingSetup,
-    SetupPage, SetupStatus, Suspension, TokenStatus,
+    AdminReply, AdminRequest, AuditLoss, ClockState, Fingerprint, OpenedSinkRecord, PendingDelay,
+    PendingSetup, SetupPage, SetupStatus, Suspension, TokenStatus,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditEntry, AuditFinding,
@@ -37,8 +37,8 @@ use vilicus_proto::client::{
     DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks, InstanceState,
     LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination, NamedDestinations,
     NewName, PasskeyAssertion, ROUTES, ReachedName, ReadyCertificate, SessionId, SessionProof,
-    SessionState, SetupCode, SetupMark, SetupName, SetupState, StepUp, StepUpPrompt, StepUpResult,
-    from_json, read_signed, to_json,
+    SessionState, SetupCode, SetupMark, SetupName, SetupState, SinkInForce, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1032,6 +1032,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(LogoutScope::ThisSession)),
             to_json(&call_of(sample::destination_to_name())),
             to_json(&call_of(sample::destination_to_remove())),
+            to_json(&call_of(sample::sink_to_set())),
+            to_json(&call_of(sample::sink_to_remove())),
             to_json(&call_of(sample::session_proof())),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
@@ -1076,6 +1078,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<LogoutScope>>(data);
     json_as::<Call<DestinationToName>>(data);
     json_as::<Call<DestinationToRemove>>(data);
+    json_as::<Call<SinkToSet>>(data);
+    json_as::<Call<SinkToRemove>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1271,6 +1275,7 @@ closed_types!(
     Suspension,
     PendingDelay,
     AuditLoss,
+    OpenedSinkRecord,
     SetupStatus,
     PendingSetup,
     TokenStatus,
@@ -1358,6 +1363,10 @@ closed_types!(
     DestinationToRemove,
     NamedDestination,
     NamedDestinations,
+    SinkToSet,
+    SinkToRemove,
+    SinkInForce,
+    SinkStatus,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1490,6 +1499,8 @@ mod tests {
             read::<Call<SessionProof>>(&seeds),
             read::<Call<DestinationToName>>(&seeds),
             read::<Call<DestinationToRemove>>(&seeds),
+            read::<Call<SinkToSet>>(&seeds),
+            read::<Call<SinkToRemove>>(&seeds),
         ];
         assert!(read.iter().all(|count| *count > 0), "{read:?}");
         assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");

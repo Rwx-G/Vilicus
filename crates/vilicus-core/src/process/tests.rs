@@ -757,3 +757,35 @@ fn the_loop_ends_the_deadlines_that_are_over() {
     });
     assert_eq!(execution.threads_left(), 0);
 }
+
+/// Story 11.6: what is done last is done after the last audit entries were sent, and what does not end keeps the end of
+/// the Core no longer than its bound. The key of the records is gone then, whether there was a sink or not.
+#[test]
+fn what_is_done_last_does_not_hold_the_end() {
+    for hangs in [false, true] {
+        let (directory, paths) = installed("last-work");
+        let (runtime, execution) = started();
+        let (did, done) = mpsc::channel();
+        let ended = until_ended(runtime, &execution, |runtime| {
+            let stop = Stop::default();
+            let sockets = prepare_it(runtime, &execution, &paths, &optional(&directory), &stop)?;
+            execution.do_last(async move {
+                did.send(()).expect("the test waits");
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
+            });
+            Ok(sockets)
+        });
+        ended.expect("no thread is left");
+        done.try_recv().expect("it was done");
+        let core_db = execution.core_db().expect("it was open");
+        let note = vilicus_proto::audit_sink::SinkNote {
+            record: crate::record::tests_call::ella(),
+            taken: None,
+            at: noon(),
+            end: None,
+        };
+        assert_eq!(core_db.sink_seal().record(&note), None);
+    }
+}

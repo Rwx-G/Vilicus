@@ -48,6 +48,7 @@ kinds!(
     AuditCheck,
     AuditLossState,
     AuditLossAcknowledge,
+    SinkRecords,
     InstanceCreation,
     Unlock,
     Lock,
@@ -89,6 +90,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
             Some(AdminRequest::AuditLossState) => Kind::AuditLossState,
             Some(AdminRequest::AuditLossAcknowledge { .. }) => Kind::AuditLossAcknowledge,
+            Some(AdminRequest::OpenSinkRecords { .. }) => Kind::SinkRecords,
             None => Kind::InstanceCreation,
         },
         Recorded::Authentication { how, .. } => match how {
@@ -237,6 +239,12 @@ impl Core {
                 self.wait(self.admin.answer(acknowledge)).expect("done");
                 "audit.acknowledge"
             }
+            Kind::SinkRecords => {
+                let records = Vec::new();
+                let asked = self.admin.answer(AdminRequest::OpenSinkRecords { records });
+                self.wait(asked).expect("answered");
+                "audit.open_sink_records"
+            }
             Kind::InstanceCreation => {
                 self.instance.execution.send_core_entries();
                 "instance.create"
@@ -371,6 +379,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AuditCheck
             | Kind::AuditLossState
             | Kind::AuditLossAcknowledge
+            | Kind::SinkRecords
             | Kind::InstanceCreation
             | Kind::Intrusion => Principal::Cli,
         };

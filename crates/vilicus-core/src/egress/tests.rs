@@ -101,6 +101,7 @@ struct Core {
     alerts: Arc<Alerts>,
     socket: PathBuf,
     stop: Stop,
+    ended: Stop,
     writer: Writer,
 }
 
@@ -113,6 +114,7 @@ impl Core {
             alerts: Arc::default(),
             socket: directory.join("control.sock"),
             stop: Stop::default(),
+            ended: Stop::default(),
             writer: Writer::new(),
         }
     }
@@ -125,7 +127,7 @@ impl Core {
             self.runtime.handle(),
             alerts,
             trail,
-            stop,
+            (stop, self.ended.clone()),
             bounds,
         )
         .expect("a thread")
@@ -199,6 +201,48 @@ fn the_core_reaches_the_servers_of_its_destinations() {
     assert!(core.runtime.block_on(egress.let_core_reach(&[], &[])));
     let last = last().expect("given");
     assert_eq!((last.allow, last.private), (vec![], vec![]));
+}
+
+/// Story 11.6: the remote audit sink is reached beside the rest, whichever of the two changed last, and as private when
+/// it is named so.
+#[test]
+fn the_core_reaches_its_audit_sink_beside_the_rest() {
+    let core = Core::new();
+    let _asked = proxy(&core.socket, right);
+    let egress = core.watch(BOUNDS);
+    let at = |host: &str| Destination {
+        host: host.to_owned(),
+        port: 443,
+    };
+    let push = destination(AlertRecipient::InstanceAdmin, false);
+    let of_push = at(&push.host);
+    let allowed = || {
+        let rules = egress.in_force.borrow().clone().expect("in force");
+        rules.callers[0].allow.clone()
+    };
+    let wait = |sink| {
+        let reach = egress.let_core_reach_sink(sink);
+        assert!(core.runtime.block_on(reach));
+    };
+    let sink = at("sink.example.org");
+    wait(Some(sink.clone()));
+    assert_eq!(allowed(), std::slice::from_ref(&sink));
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &[]);
+    assert!(core.runtime.block_on(reach));
+    assert_eq!(allowed(), [of_push.clone(), sink.clone()]);
+    // One that is the push server too is there once: the proxy refuses rules that say a thing twice.
+    wait(Some(of_push.clone()));
+    assert_eq!(allowed(), std::slice::from_ref(&of_push));
+    wait(Some(sink.clone()));
+    let named = [private_destination("sink.example.org")];
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &named);
+    assert!(core.runtime.block_on(reach));
+    assert_eq!(allowed(), std::slice::from_ref(&of_push));
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &[]);
+    assert!(core.runtime.block_on(reach));
+    assert_eq!(allowed(), [of_push.clone(), sink]);
+    wait(None);
+    assert_eq!(allowed(), [of_push]);
 }
 
 /// The wait between two checks is the assumption of `doc/architecture.md` section 17.
@@ -531,9 +575,10 @@ fn nobody_is_given_the_rules_in_a_directory_others_can_write_in() {
     assert!(requests.try_recv().is_err());
 }
 
-/// The connection ends with the word that the Core stops, and with it the rules in the proxy.
+/// The connection ends once the last record for the audit sink is away, and with it the rules in the proxy. Until then
+/// the Core may reach what it may, also after the word that it stops.
 #[test]
-fn the_connection_ends_as_the_core_stops() {
+fn the_connection_ends_with_the_core() {
     let core = Core::new();
     let listener = UnixListener::bind(&core.socket).expect("bound");
     let _egress = core.watch(ONE_CHECK);
@@ -541,6 +586,12 @@ fn the_connection_ends_as_the_core_stops() {
     client.set_read_timeout(Some(LONG)).expect("set");
     let _: Hello = frame::read_message(&mut &client, KIND).expect("a hello");
     core.stop.begin();
+    let accepted = HelloReply::Accepted(FIRST_VERSION);
+    frame::write_message(&mut &client, KIND, &accepted).expect("written");
+    let given: io::Result<EgressMessage> =
+        frame::read_message(&mut &client, KIND).map_err(io::Error::other);
+    assert!(matches!(given, Ok(Message::Request(_))), "it goes on");
+    core.ended.begin();
     assert_eq!(
         io::Read::read(&mut &client, &mut [0; 8]).expect("closed"),
         0

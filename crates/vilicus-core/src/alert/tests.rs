@@ -89,6 +89,21 @@ fn samples() -> Vec<Alert> {
             port: 443,
         }
         .into(),
+        AdultsAlert::AuditSinkSet {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
+        }
+        .into(),
+        AdultsAlert::AuditSinkRemoved {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 8443,
+        }
+        .into(),
+        AdultsAlert::AuditSinkUnreached {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
+        }
+        .into(),
         InstanceAdminAlert::NewerThanCode {
             module: module.clone(),
             partition: Partition::Home,

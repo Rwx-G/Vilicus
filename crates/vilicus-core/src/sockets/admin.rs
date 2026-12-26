@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, PendingDelay, PendingSetup, SetupStatus,
-    Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
+    SetupStatus, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
@@ -369,6 +369,17 @@ impl AdminService {
                 let reply = AdminReply::AuditLossAcknowledged { is_lost_again };
                 Ok((reply, Some(owed)))
             }
+            AdminRequest::OpenSinkRecords { records } => {
+                let seal = core_db.sink_seal();
+                let opened = (0..).zip(&records).filter_map(|(number, record)| {
+                    let note = seal.open(&record.0)?;
+                    Some(OpenedSinkRecord { number, note })
+                });
+                let opened = opened.collect();
+                let sink = core_db.audit_sink().await?;
+                let last_taken = sink.and_then(|sink| sink.taken).map(|(record, _)| record);
+                Ok((AdminReply::SinkRecordsOpened { opened, last_taken }, None))
+            }
         }
     }
 }
@@ -388,6 +399,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::AuditLossAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
+        AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
     };
     let audited = Audited::new(ActionName::from_static(action), tier, request).ok()?;
     Some((audited, standing))

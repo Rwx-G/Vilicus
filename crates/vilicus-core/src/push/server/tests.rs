@@ -14,7 +14,13 @@ fn a_failure_is_said_once_and_says_no_place() {
     let way = Way::new(&pem(&other), PATIENT, serve);
     let handle = way.runtime.handle();
     let trail = crate::audit::tests::recording(handle);
-    let proxy = EgressProxy::watch(handle, Arc::default(), trail, Stop::default());
+    let proxy = EgressProxy::watch(
+        handle,
+        Arc::default(),
+        trail,
+        Stop::default(),
+        Stop::default(),
+    );
     let proxy = Arc::new(proxy.expect("a thread"));
     let servers = PushServers::through(proxy, Arc::clone(&way.servers));
     let host = "said-once.example.org";

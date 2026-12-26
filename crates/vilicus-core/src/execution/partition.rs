@@ -54,6 +54,9 @@ use crate::startup::{
     BringUpError, BringUpReport, Delivery, PartitionFiles, Rekey, deliver_outboxes, open_files,
 };
 
+/// How long [`Execution::do_last`] has. `[ASSUMPTION]`.
+const LAST_BOUND: Duration = Duration::from_secs(3);
+
 /// What a partition's opening needs, once its keys are derived.
 pub struct PartitionOpening {
     /// The partition.
@@ -646,7 +649,8 @@ impl Execution {
     /// The Core stops: no job, opening or action starts any more; every partition is locked at once
     /// and closed, the members' first; then the actions in progress append their audit entries, and those that wait in
     /// memory are sent. All
-    /// within `bound`. `core.db` is told to close last, so that it takes the alerts of the rest.
+    /// within `bound`. `core.db` is told to close after them, so that it takes the alerts of the rest. What was given to
+    /// [`do_last`](Self::do_last) is then done, for at most [`LAST_BOUND`] of what `bound` left.
     pub(crate) async fn stop(&self, bound: Duration) {
         let deadline = Instant::now() + bound;
         self.pool.stop();
@@ -669,6 +673,18 @@ impl Execution {
         }
         self.trail.settle(deadline).await;
         self.core_db.stop();
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(last) = last {
+            // What does not end takes nothing from the rest of the end: `core.db` closes beside it.
+            let _ = timeout_at(deadline.min(Instant::now() + LAST_BOUND), last).await;
+        }
+        if let Some(core_db) = self.core_db.get() {
+            core_db.sink_seal().forget();
+        }
     }
 }
 

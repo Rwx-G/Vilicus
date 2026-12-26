@@ -38,8 +38,9 @@ use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_rand
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditHead,
-    AuditLossRow, CoreStore, CoreTables, DeadlineId, FileKeying, PrivateDestinationRow,
-    PushDestinationRow, RowSeal, SuspensionId, SuspensionRow, WrapperCounterRow,
+    AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
+    PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
+    WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -48,6 +49,7 @@ use vilicus_types::{
 use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing};
+use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
     Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength,
@@ -1079,6 +1081,7 @@ pub struct CoreDb {
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
     audit_end: AuditEnd,
+    sink_seal: Seal,
 }
 
 impl CoreDb {
@@ -1101,6 +1104,11 @@ impl CoreDb {
         let spool_key = instance.audit_spool_key();
         let spool_key = spool_key.map_err(CoreDbUnavailable::NoInstanceKey)?;
         let spool = Spool::new(paths.data.clone(), spool_key, spool);
+        let sink_seal = Seal::under(
+            instance
+                .audit_sink_key()
+                .map_err(CoreDbUnavailable::NoInstanceKey)?,
+        );
         let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
@@ -1138,6 +1146,7 @@ impl CoreDb {
             wrapper_writes: Arc::default(),
             suspended,
             audit_end,
+            sink_seal,
         })
     }
 
@@ -1351,6 +1360,24 @@ impl CoreDb {
             Ok(Some(AuditReceipt { log, position }))
         })
         .await
+    }
+
+    /// The last place the audit writer gave since the Core runs, which it has on disk.
+    pub(crate) fn last_audit_end(&self) -> Option<AuditReceipt> {
+        self.audit_end.get()
+    }
+
+    /// The same, or the last place known from before.
+    pub(crate) async fn audit_end_now(&self) -> Result<Option<AuditReceipt>, CoreDbError> {
+        match self.last_audit_end() {
+            Some(end) => Ok(Some(end)),
+            None => self.audit_end().await,
+        }
+    }
+
+    /// What seals the records for the remote audit sink.
+    pub(crate) fn sink_seal(&self) -> &Seal {
+        &self.sink_seal
     }
 
     /// Has `end`, the last place the audit writer acknowledged, kept with a commit that is made anyway: that of
@@ -1601,6 +1628,11 @@ impl CoreDb {
     ) -> Result<(Vec<PushDestinationRow>, Vec<PrivateDestinationRow>), CoreDbError> {
         self.read(|tables| Ok((tables.push_destinations()?, tables.private_destinations()?)))
             .await
+    }
+
+    /// The remote audit sink, if there is one.
+    pub(crate) async fn audit_sink(&self) -> Result<Option<AuditSinkRow>, CoreDbError> {
+        self.read(|tables| tables.audit_sink()).await
     }
 
     /// The alerts for `member`, for a client of theirs.

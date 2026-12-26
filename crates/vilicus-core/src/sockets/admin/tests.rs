@@ -5,13 +5,15 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use vilicus_proto::admin::TokenStatus;
+use vilicus_proto::admin::{OpenedSinkRecord, TokenStatus};
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
 };
+use vilicus_proto::audit_sink::SinkNote;
 use vilicus_proto::client::{ApiError, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
+use vilicus_proto::wire::ByteString;
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
     UtcMillis,
@@ -29,7 +31,7 @@ use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
-use crate::record::tests_call::ella;
+use crate::record::tests_call::{ella, noe};
 use crate::sockets::Peer;
 use crate::sockets::tests::runtime;
 
@@ -260,6 +262,7 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             },
             AdminRequest::AuditLossState,
             AdminRequest::AuditLossAcknowledge { marks: vec![1] },
+            AdminRequest::OpenSinkRecords { records: vec![] },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -268,6 +271,41 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
 }
 
 // The audit entry of a command (Story 6.2, AC3 and AC5)
+
+/// Story 11.6: the Core opens what it sealed, says nothing of the rest, and has an entry of it.
+#[test]
+fn the_records_of_the_sink_are_opened_for_root() {
+    let core = Core::new("admin-sink");
+    let end = Some(end_of_a_log(4));
+    let note = SinkNote {
+        record: ella(),
+        taken: Some(noe()),
+        at: noon(),
+        end,
+    };
+    let record = core.db().sink_seal().record(&note).expect("made");
+    let mut other = record.clone();
+    let last = other.last_mut().expect("bytes");
+    *last ^= 1;
+    let records = vec![
+        ByteString(Vec::new()),
+        ByteString(other),
+        ByteString(record),
+    ];
+    let opened = core.answer(AdminRequest::OpenSinkRecords { records });
+    let expected = AdminReply::SinkRecordsOpened {
+        opened: vec![OpenedSinkRecord { number: 2, note }],
+        last_taken: None,
+    };
+    assert_eq!(opened, Ok(expected));
+    let entries = core.entries();
+    let entry = entries.last().expect("one");
+    assert_eq!(entry.action.as_str(), "audit.open_sink_records");
+    assert_eq!(
+        (entry.tier, &entry.outcome),
+        (Tier::Read, &AuditOutcome::Done)
+    );
+}
 
 impl Core {
     /// Every entry but those of the commands that only show the state.

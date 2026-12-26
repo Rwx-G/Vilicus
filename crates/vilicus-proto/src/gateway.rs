@@ -142,6 +142,8 @@ pub enum SessionRequest {
     BeginBackupSecret,
     /// That it was written down.
     ConfirmBackupSecret(RetypedGroups),
+    /// Another admin recovery code in the place of the one there is, which waits for its confirmation then.
+    ReplaceRecoveryCode,
     /// A test notification to where the administrator wants to be alerted.
     TestDestination(PushDestination),
     /// That it arrived.
@@ -165,6 +167,7 @@ impl RequestBody for SessionRequest {
             | Self::Changes
             | Self::ProofChallenge
             | Self::BeginBackupSecret
+            | Self::ReplaceRecoveryCode
             | Self::ExternalContent(_)
             | Self::PrivateDestinations => false,
             Self::Prove(_)
@@ -190,6 +193,7 @@ impl Wire for SessionRequest {
             Self::Logout(scope) => wire::tagged("logout", scope.to_cbor()),
             Self::StepUp(step_up) => wire::tagged("step_up", step_up.to_cbor()),
             Self::BeginBackupSecret => Cbor::from("begin_backup_secret"),
+            Self::ReplaceRecoveryCode => Cbor::from("replace_recovery_code"),
             Self::ConfirmBackupSecret(typed) => {
                 wire::tagged("confirm_backup_secret", typed.to_cbor())
             }
@@ -214,6 +218,7 @@ impl Wire for SessionRequest {
             "logout" => LogoutScope::from_cbor(read.payload(TYPE)?).map(Self::Logout),
             "step_up" => StepUp::from_cbor(read.payload(TYPE)?).map(Self::StepUp),
             "begin_backup_secret" => read.no_payload(TYPE).map(|()| Self::BeginBackupSecret),
+            "replace_recovery_code" => read.no_payload(TYPE).map(|()| Self::ReplaceRecoveryCode),
             "confirm_backup_secret" => {
                 RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmBackupSecret)
             }
@@ -1094,6 +1099,7 @@ mod tests {
             SessionRequest::Logout(LogoutScope::ThisSession),
             SessionRequest::StepUp(sample::step_up()),
             SessionRequest::BeginBackupSecret,
+            SessionRequest::ReplaceRecoveryCode,
             SessionRequest::ConfirmBackupSecret(sample::retyped_groups()),
             SessionRequest::TestDestination(sample::push_destination()),
             SessionRequest::ConfirmDestination(sample::typed_reference()),
@@ -1135,6 +1141,7 @@ mod tests {
                     | SessionRequest::Changes
                     | SessionRequest::ProofChallenge
                     | SessionRequest::BeginBackupSecret
+                    | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations => false,
                     SessionRequest::Prove(_)
@@ -1274,8 +1281,14 @@ mod tests {
         };
         let number = Some("004217".to_owned());
         replies.extend([
-            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep { number: None }))),
-            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep { number }))),
+            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep {
+                number: None,
+                has_code: true,
+            }))),
+            GatewayReply::Session(in_setup(SetupStep::Server(ServerStep {
+                number,
+                has_code: false,
+            }))),
             GatewayReply::Session(in_setup(SetupStep::Destination)),
             GatewayReply::Session(in_setup(SetupStep::BackupSecret)),
             GatewayReply::BackupSecretKept(in_setup(SetupStep::FirstMember)),

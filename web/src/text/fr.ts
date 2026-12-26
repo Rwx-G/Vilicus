@@ -197,6 +197,18 @@ export const fr = {
     "Ta nouvelle clé d’accès est enregistrée, et les anciennes ne marchent plus. Tu ne peux rien faire d’autre dans Vilicus tant que le serveur n’a pas vérifié que c’est bien toi. Ton code de secours de l’administrateur reste valable jusqu’à ce que le serveur te donne le suivant.",
   "recovery.made.refused.explanation":
     "Tu viens de créer cette clé d’accès\u202f: quelqu’un d’autre a peut-être mis la sienne à sa place. Sur le serveur, relance «\u202fsudo vilicus admin recover\u202f» avec le même code\u202f: cela ferme la porte à cette personne.",
+  "recovery.server.explanation":
+    "Il reste une étape sur le serveur, à faire avant toutes les autres. Elle vérifie que c’est bien toi, et te donne le prochain code de secours de l’administrateur. Celui que tu as reste valable jusque-là. Si quelqu’un d’autre a pu le lire, fais-la tout de suite.",
+  "replace.open": "Remplacer le code de secours de l’administrateur",
+  "replace.title": "Remplacer le code de secours de l’administrateur",
+  "replace.explanation": "Fais-le si son papier est perdu, ou si quelqu’un d’autre a pu le lire.",
+  "replace.works_until":
+    "Le code actuel reste valable jusqu’à ce que le serveur ait fait le suivant. Termine sur le serveur juste après.",
+  "replace.server": "Il te faut un terminal sur le serveur, et de quoi écrire sur papier.",
+  "replace.hand": "Ta clé d’accès le confirme, et les adultes du foyer sont prévenus.",
+  "replace.ask": "Demander un nouveau code",
+  "replace.keep": "Garder le code",
+  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse de marcher.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation":

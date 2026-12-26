@@ -128,15 +128,16 @@ impl Made {
 
     /// How many alerts of a recovery wait for the adults.
     fn told(&self) -> usize {
+        self.told_of(|alert| matches!(alert, AdultsAlert::AdministratorRecovered { .. }))
+    }
+
+    /// How many alerts to every adult wait that `is_it` picks. Each is of the security kind.
+    fn told_of(&self, is_it: impl Fn(&AdultsAlert) -> bool) -> usize {
         let core_db = self.core().core_db.get().expect("open");
         let alerts = self.core().wait(core_db.alerts()).expect("read");
-        let is_it = |alert: &Alert| {
-            matches!(
-                alert,
-                Alert::EveryAdult(AdultsAlert::AdministratorRecovered { .. })
-            )
-        };
-        let told = alerts.iter().filter(|one| is_it(&one.alert));
+        let told = alerts
+            .iter()
+            .filter(|one| matches!(&one.alert, Alert::EveryAdult(alert) if is_it(alert)));
         told.inspect(|one| assert!(one.alert.is_security())).count()
     }
 }
@@ -599,4 +600,79 @@ fn an_administrator_comes_back_under_the_name_there_is_now() {
     administrator
         .try_login_with(&browser.0, &browser.1)
         .expect("signed in");
+}
+
+/// What the Core answers who confirms the replacement of their code in the session `secret`.
+fn replace(administrator: &Made, secret: &SessionSecret) -> Result<(), ApiError> {
+    let core = administrator.core();
+    let by = core.admitted(secret)?;
+    let prompt = core.wait(core.access.begin_to_replace_code(&by))?;
+    core.step_up(secret, &confirm(&prompt, &administrator.soft))
+}
+
+/// AC6: the administrator has a code replaced that was lost or read, and root finishes it. Neither can alone, every
+/// adult is told as it is asked for, and the code before works until the next one is written down.
+#[test]
+fn a_code_is_replaced_by_the_administrator_and_root_together() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-replaced");
+    assert_eq!(administrator.begin(), Err(CannotFinish::HasCode));
+    let secret = administrator.login();
+    let replacing =
+        || administrator.told_of(|alert| matches!(alert, AdultsAlert::AdminCodeReplacing { .. }));
+    let core = administrator.core();
+    let by = core.admitted(&secret).expect("in");
+    let prompt = core.wait(core.access.begin_to_replace_code(&by));
+    prompt.expect("asked");
+    // Asked and not confirmed is nothing.
+    assert_eq!(administrator.status().replacing_at, None);
+    assert_eq!(replacing(), 0);
+
+    replace(&administrator, &secret).expect("confirmed");
+    assert_eq!(replacing(), 1);
+    let status = administrator.status();
+    assert_eq!(status.open, Some(OpenStep::RecoveryCode));
+    assert!(status.replacing_at.is_some());
+    // It is open already.
+    assert_eq!(replace(&administrator, &secret), Err(ApiError::NotFound));
+    // They were checked, so what they can do is what they could.
+    let by = core.admitted(&secret).expect("in");
+    assert_eq!(core.wait(core.access.is_checked(&by)), Ok(()));
+    administrator.token(&code);
+
+    let (_, next) = administrator.finish();
+    assert_ne!(next, code);
+    let status = administrator.status();
+    assert_eq!(
+        (status.open, status.replacing_at),
+        (Some(OpenStep::Destination), None)
+    );
+    assert!(administrator.wrong(&code).was_checked);
+    let entries = core.writer.entries();
+    let of = |entry: &&AuditEntry| entry.action.as_str() == "administrator.replace_code";
+    let outcomes: Vec<_> = entries
+        .iter()
+        .filter(of)
+        .map(|entry| &entry.outcome)
+        .collect();
+    assert!(outcomes.contains(&&AuditOutcome::Done), "{outcomes:?}");
+}
+
+/// AC6: nobody but the administrator has a code replaced, and nobody whom root did not check.
+#[test]
+fn a_code_is_replaced_for_nobody_else() {
+    let _alone = alone();
+    let (administrator, code) = Made::with_a_code("recovery-not-replaced");
+    let core = administrator.core();
+    let member = core.login(&core.register(noe(), 7));
+    let begin = |secret: &SessionSecret| {
+        let by = core.admitted(secret).expect("in");
+        core.wait(core.access.begin_to_replace_code(&by)).map(drop)
+    };
+    assert_eq!(begin(&member), Err(ApiError::NotFound));
+    let (soft, device) = administrator.come_back(&code, 2);
+    assert_eq!(
+        begin(&core.login_on(&device, &soft)),
+        Err(ApiError::NotFound)
+    );
 }

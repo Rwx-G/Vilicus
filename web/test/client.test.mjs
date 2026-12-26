@@ -244,8 +244,8 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
 
 test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and nothing else before it", () => {
   const cases = [
-    [{ kind: "server", value: {} }, "setup.server", "setup_server", "by_itself"],
-    [{ kind: "server", value: { number: "004217" } }, "setup.number", "setup_server", "by_itself"],
+    [{ kind: "server", value: { has_code: false } }, "setup.server", "setup_server", "by_itself"],
+    [{ kind: "server", value: { number: "004217", has_code: true } }, "setup.number", "setup_server", "by_itself"],
     [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
     [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
@@ -262,7 +262,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   }
   assert.ok(isInstanceState({ bootstrap_complete: false, is_proxy_silent: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: false, is_proxy_silent: "yes" }));
-  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217 } }]) {
+  for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }, { kind: "server", value: {} }]) {
     assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
   }
   assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
@@ -286,6 +286,13 @@ test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone",
     assert.match(topic, /^[a-km-np-z2-9]{5}(-[a-km-np-z2-9]{5}){4}$/);
   }
   assert.equal(new Set([...drawn].join("")).size, 33, "each symbol, and the hyphen");
+});
+
+test("Story 8.5: whoever has a code is told that it works until the server has made the next one", () => {
+  const explained = (has_code) =>
+    sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, setup: { kind: "server", value: { has_code } } } }).explanation;
+  assert.equal(explained(true), "recovery.server.explanation");
+  assert.equal(explained(false), "setup.server.explanation");
 });
 
 test("Story 8.4, AC11: a passkey that was just made and is not accepted may be somebody else's", () => {

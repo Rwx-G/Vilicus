@@ -184,6 +184,17 @@ export const en = {
     "Your new passkey is stored, and the former ones no longer work. You can do nothing else in Vilicus until the server has checked that it is you. Your admin recovery code still works until the server gives you the next one.",
   "recovery.made.refused.explanation":
     "You just made this passkey, so somebody else may have put theirs in its place. On the server, run “sudo vilicus admin recover” again with the same code: it shuts out whoever that was.",
+  "recovery.server.explanation":
+    "One step is left at the server, and it comes before all others. It checks that it is you, and gives you the next admin recovery code. The one you have works until then. If somebody else may have read it, do this at once.",
+  "replace.open": "Replace the admin recovery code",
+  "replace.title": "Replace the admin recovery code",
+  "replace.explanation": "Do this if its paper is lost, or if somebody else may have read it.",
+  "replace.works_until": "The code there is works until the server has made the next one. Finish at the server right after this.",
+  "replace.server": "You need a terminal at the server, and pen and paper.",
+  "replace.hand": "Your passkey confirms it, and the adults of the household are told.",
+  "replace.ask": "Ask for a new code",
+  "replace.keep": "Keep the code",
+  "replace.confirm": "The server makes another admin recovery code, and the one there is stops working.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation":

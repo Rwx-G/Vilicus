@@ -223,6 +223,11 @@ pub enum AdultsAlert {
         /// When it was stored.
         at: UtcMillis,
     },
+    /// The instance admin asked for another recovery code in the place of the one there is (Story 8.5).
+    AdminCodeReplacing {
+        /// When they confirmed it.
+        at: UtcMillis,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -286,6 +291,13 @@ impl fmt::Display for AdultsAlert {
                 "the administrator of this instance got another passkey at {at}, with the admin recovery code: every \
                  passkey and device they had is over. It opens nothing of yours. If none of you did it, somebody has the \
                  code and is root on the host: take the host off the network, and see its log before it is used again"
+            ),
+            Self::AdminCodeReplacing { at } => write!(
+                formatter,
+                "the instance admin asked at {at} for another admin recovery code, for the one there is may be lost or \
+                 read by somebody else. It works until the host has made the next one. If none of you asked, somebody \
+                 has the browser and the passkey of the instance admin: bring the instance admin back at the host with \
+                 the code there is, which ends what they had"
             ),
         }
     }

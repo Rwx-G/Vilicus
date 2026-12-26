@@ -227,6 +227,7 @@ stored! {
         PrivateDestinationNamed = "private_destination_named" { host, port, range },
         PrivateDestinationRemoved = "private_destination_removed" { host, port },
         AdministratorRecovered = "administrator_recovered" { at },
+        AdminCodeReplacing = "admin_code_replacing" { at },
     }
 }
 

@@ -454,6 +454,7 @@ impl GatewayService {
             | SessionRequest::Logout(_) => true,
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
+            | SessionRequest::ReplaceRecoveryCode
             | SessionRequest::ConfirmBackupSecret(_)
             | SessionRequest::TestDestination(_)
             | SessionRequest::ConfirmDestination(_)
@@ -505,6 +506,11 @@ impl GatewayService {
                     .await?;
                 Ok(GatewayReply::StepUp(StepUpResult::Done))
             }
+            SessionRequest::ReplaceRecoveryCode => access
+                .begin_to_replace_code(&by)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::BeginBackupSecret => access
                 .begin_backup_secret(&by)
                 .await

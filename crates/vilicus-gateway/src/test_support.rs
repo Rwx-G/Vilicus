@@ -474,6 +474,7 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));

@@ -398,6 +398,8 @@ export interface DeviceNonce {
 export interface ServerStep {
   /** The number of this session, which the server asks for. Absent until the server waits for it. */
   readonly number?: string;
+  /** Whether there is an admin recovery code, which works until the server has made the next one. */
+  readonly has_code: boolean;
 }
 
 /** What the setup waits for once the instance has its administrator. The order is fixed, and none is left out. */
@@ -730,6 +732,11 @@ export const routes = {
   beginBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret", takesId: false, changesState: false, inSession: true },
   /** Shows that it was written down. Only then backups are made for it. */
   confirmBackupSecret: { method: "POST", path: "/api/v1/admin/setup/backup-secret/confirm", takesId: false, changesState: true, inSession: true },
+  /**
+   * Asks to have the admin recovery code replaced, which was lost or read by somebody else. Nothing changes before
+   * the administrator confirmed it, and the code there is works until the server has made the next one.
+   */
+  replaceRecoveryCode: { method: "POST", path: "/api/v1/admin/recovery-code/replace", takesId: false, changesState: false, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -877,6 +884,11 @@ export interface Answers {
   readonly beginBackupSecret: ShownSecret;
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: SessionState;
+  /**
+   * Asks to have the admin recovery code replaced, which was lost or read by somebody else. Nothing changes before
+   * the administrator confirmed it, and the code there is works until the server has made the next one.
+   */
+  readonly replaceRecoveryCode: StepUpPrompt;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */

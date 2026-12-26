@@ -779,6 +779,16 @@ client_routes! {
         answer: BackupSecretKept(SessionState),
     }
 
+    /// Asks to have the admin recovery code replaced, which was lost or read by somebody else. Nothing changes before
+    /// the administrator confirmed it, and the code there is works until the server has made the next one.
+    replaceRecoveryCode {
+        method: Post,
+        path: "admin/recovery-code/replace",
+        scope: in_session,
+        reads: SessionRequest::ReplaceRecoveryCode,
+        answer: ToConfirm(StepUpPrompt),
+    }
+
     /// Logs out.
     logout {
         method: Post,

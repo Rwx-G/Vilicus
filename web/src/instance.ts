@@ -12,7 +12,7 @@ export interface InstanceView {
    */
   readonly again: "by_itself" | "when_seen" | "on_demand" | "never";
   /** What the member can do here, beside asking again. */
-  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code" | "setup_name" | "setup_check" | "setup_moved" | "setup_admin" | "setup_made" | "setup_server" | "setup_secret" | "setup_destination" | "change_destination" | "finished";
+  readonly offer?: "sign_in" | "sign_out" | "prove" | "setup_code" | "setup_name" | "setup_check" | "setup_moved" | "setup_admin" | "setup_made" | "setup_server" | "setup_secret" | "setup_destination" | "change_destination" | "replace_code" | "finished";
   /** How often a member who is signed in is asked for their passkey again. */
   readonly proofMinutes?: number;
   /** The name that was chosen for the instance, to be checked. */

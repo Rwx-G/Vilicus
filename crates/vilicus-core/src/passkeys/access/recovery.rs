@@ -26,7 +26,7 @@
 //! finds out. The code that was used is good until the next one is written down, so root can begin again then.
 
 use vilicus_crypto::{AdminCode, AdminCodeHash, SecretText};
-use vilicus_proto::admin::{AdminToken, OpenStep, WrongCodes};
+use vilicus_proto::admin::{AdminToken, WrongCodes};
 use vilicus_proto::client::{NewPasskey, RecoveryStep, SetupCode};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SESSION_SECRET_LEN;
@@ -289,7 +289,7 @@ impl Access {
         let known = self.known().await?;
         let own = known.administrator.as_ref();
         let own = own.filter(|own| own.member == by.member);
-        let is_open = own.and_then(finishing::open_step) == Some(OpenStep::RecoveryCode);
-        (!is_open).then_some(()).ok_or(ApiError::NotFound)
+        let is_unchecked = own.is_some_and(finishing::is_unchecked);
+        (!is_unchecked).then_some(()).ok_or(ApiError::NotFound)
     }
 }

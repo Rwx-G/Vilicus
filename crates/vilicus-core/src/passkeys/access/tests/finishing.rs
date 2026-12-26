@@ -131,7 +131,7 @@ impl Made {
     /// The number that the browser of `secret` shows.
     pub(super) fn number(&self, secret: &SessionSecret) -> Option<String> {
         match self.step(secret) {
-            Some(SetupStep::Server(ServerStep { number })) => number,
+            Some(SetupStep::Server(ServerStep { number, .. })) => number,
             other => panic!("{:?}", other.is_some()),
         }
     }

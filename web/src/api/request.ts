@@ -358,7 +358,7 @@ function isSetupStep(value: unknown): value is SetupStep {
   if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(STEP_KINDS, value["kind"])) {
     return false;
   }
-  return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]));
+  return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean");
 }
 
 const isOptionalText = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";

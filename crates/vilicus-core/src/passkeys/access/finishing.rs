@@ -30,7 +30,7 @@ use vilicus_proto::client::{
     TypedReference,
 };
 use vilicus_proto::value::Cbor;
-use vilicus_proto::wire::{DecodeError, Wire};
+use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_storage::WipedText;
 
 use super::*;
@@ -97,6 +97,30 @@ impl StepUpAction for ChangeDestination {
             let sent = destinations.test(destination_of(&self.0));
             sent.await.map_err(|_| NotDone)
         })
+    }
+}
+
+/// The replacement of the admin recovery code (Story 8.5, AC6). It opens the step of the code again, which root
+/// finishes at the host: neither can do it alone. The code there is stays good until the next one is written down.
+struct ReplaceCode;
+
+impl Wire for ReplaceCode {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        Fields::open(value, "ReplaceCode")?.finish()?;
+        Ok(Self)
+    }
+}
+
+impl StepUpAction for ReplaceCode {
+    const NAME: ActionName = ActionName::from_static("administrator.replace_code");
+    type Context = Access;
+
+    fn run(self, member: Id, access: Access) -> Done<'static> {
+        Box::pin(async move { access.replace_code(member).await.map_err(|_| NotDone) })
     }
 }
 
@@ -173,9 +197,14 @@ impl Finishing {
     }
 }
 
+/// Whether root did not look yet at who `administrator` is: there is no code of theirs, or they came back with it.
+pub(super) fn is_unchecked(administrator: &AdministratorRow) -> bool {
+    administrator.recovery_code.is_none() || administrator.recovered_at.is_some()
+}
+
 /// What the setup of the instance of `administrator` waits for.
 pub(crate) fn open_step(administrator: &AdministratorRow) -> Option<OpenStep> {
-    if administrator.recovery_code.is_none() || administrator.recovered_at.is_some() {
+    if is_unchecked(administrator) || administrator.replacing_at.is_some() {
         Some(OpenStep::RecoveryCode)
     } else if administrator.destination_at.is_none() {
         Some(OpenStep::Destination)
@@ -184,6 +213,11 @@ pub(crate) fn open_step(administrator: &AdministratorRow) -> Option<OpenStep> {
     } else {
         None
     }
+}
+
+/// Whether `administrator` has a code that is not being replaced already.
+fn can_replace(administrator: &AdministratorRow) -> bool {
+    open_step(administrator) != Some(OpenStep::RecoveryCode)
 }
 
 /// A new secret as it is told, once, and what waits for its groups.
@@ -221,18 +255,19 @@ impl Access {
         let step = {
             let known = self.known().await?;
             let own = known.administrator.as_ref();
-            own.filter(|own| own.member == member).map(open_step)
+            let own = own.filter(|own| own.member == member);
+            own.map(|own| (open_step(own), own.recovery_code.is_some()))
         };
         let setup = match step {
             None => None,
-            Some(Some(OpenStep::RecoveryCode)) => {
+            Some((Some(OpenStep::RecoveryCode), has_code)) => {
                 let number = self.state().finishing.number_of(session);
                 let number = number.map_err(|_| ApiError::StorageUnavailable)?;
-                Some(SetupStep::Server(ServerStep { number }))
+                Some(SetupStep::Server(ServerStep { number, has_code }))
             }
-            Some(Some(OpenStep::Destination)) => Some(SetupStep::Destination),
-            Some(Some(OpenStep::BackupSecret)) => Some(SetupStep::BackupSecret),
-            Some(None) => Some(SetupStep::FirstMember),
+            Some((Some(OpenStep::Destination), _)) => Some(SetupStep::Destination),
+            Some((Some(OpenStep::BackupSecret), _)) => Some(SetupStep::BackupSecret),
+            Some((None, _)) => Some(SetupStep::FirstMember),
         };
         Ok(SessionState {
             setup,
@@ -266,6 +301,7 @@ impl Access {
                     })
                     .collect(),
                 recovered_at: administrator.recovered_at,
+                replacing_at: administrator.replacing_at,
                 token,
             }),
         )
@@ -344,6 +380,43 @@ impl Access {
             return Err(CannotFinish::HasCode);
         }
         self.state().finishing.numbers = None;
+        Ok(())
+    }
+
+    /// Asks the administrator in the session `by` was let into to confirm that their recovery code is replaced.
+    pub(crate) async fn begin_to_replace_code(
+        &self,
+        by: &Admitted,
+    ) -> Result<StepUpPrompt, ApiError> {
+        let can_be = {
+            let known = self.known().await?;
+            let own = known.administrator.as_ref();
+            own.filter(|own| own.member == by.member)
+                .is_some_and(can_replace)
+        };
+        if !can_be {
+            return Err(ApiError::NotFound);
+        }
+        self.begin_step_up(by, ReplaceCode, self.clone()).await
+    }
+
+    /// Opens the step of the code again, for `member`, and has every adult told, in one transaction.
+    async fn replace_code(&self, member: Id) -> Result<(), ApiError> {
+        let at = self.0.clocks.read().wall;
+        let mut known = self.known().await?;
+        let opened = self.core_db()?.passkeys(move |tables| {
+            let own = tables.administrator()?.filter(|own| own.member == member);
+            // They may have come back meanwhile, or asked for it twice.
+            if !own.as_ref().is_some_and(can_replace) {
+                return Ok(None);
+            }
+            tables.replace_recovery_code(at)?;
+            let alert = Alert::from(AdultsAlert::AdminCodeReplacing { at });
+            queue::raise(tables, &alert, 1, at)?;
+            tables.administrator()
+        });
+        let opened = opened.await.map_err(|_| ApiError::StorageUnavailable)?;
+        known.administrator = Some(opened.ok_or(ApiError::NotFound)?);
         Ok(())
     }
 

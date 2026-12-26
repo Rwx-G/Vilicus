@@ -19,9 +19,10 @@ import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt } from "./pages.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { otherDestination, proofView, sessionView, signedOut, signInView } from "./session.ts";
+import { otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
+import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
 import "./setup-code.ts";
@@ -300,6 +301,8 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
+  private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
+
   private readonly changeDestination = (): Promise<void> => this.showSetup(async () => otherDestination);
 
   private async showSetup(next: () => Promise<InstanceView>): Promise<void> {
@@ -460,9 +463,15 @@ class Shell extends Component {
           <vilicus-setup-destination @kept=${this.tryAgain}></vilicus-setup-destination>
           <button type="button" class="other" @click=${this.tryAgain}>${text("alerts.keep")}</button>
         `;
+      case "replace_code":
+        return html`
+          <vilicus-replace-code @kept=${this.tryAgain}></vilicus-replace-code>
+          <button type="button" class="other" @click=${this.tryAgain}>${text("replace.keep")}</button>
+        `;
       case "finished":
         return html`
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
+          <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
         `;
       default:

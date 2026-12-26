@@ -97,6 +97,14 @@ fn not_yours(host: &mut dyn Host, administrator: &AdministratorStatus) -> Failur
              with the same recovery code, which is still good:\n  sudo {RECOVER_COMMAND}\n"
         ));
     }
+    if administrator.replacing_at.is_some() {
+        return Failure::NotYours(format!(
+            "NO CODE WAS MADE, and the one before still works. If you could not sign in, or see a passkey or a time here \
+             that is not yours, take it that somebody else is signed in as the administrator.\n\n{passkeys}\n\
+             If you mistyped, or were not ready, run the command again. Otherwise bring the administrator back with the \
+             recovery code, which ends every passkey there is:\n  sudo {RECOVER_COMMAND}\n"
+        ));
+    }
     Failure::NotYours(format!(
         "NO CODE WAS MADE. If you could not sign in with the passkey you made, or see a passkey here that you did not \
          make, take it that somebody else made themselves the administrator of this instance.\n\n{passkeys}\n\
@@ -112,8 +120,11 @@ fn finish(host: &mut dyn Host) -> Result<(), Failure> {
     host.hold_finish()?;
     let shown = passkeys(host, &administrator);
     let came_back = administrator.recovered_at.is_some();
+    let has_code = came_back || administrator.replacing_at.is_some();
     let what = if came_back {
         "This checks the new passkey of the administrator, and makes the next recovery code."
+    } else if has_code {
+        "This makes another admin recovery code in the place of the one there is."
     } else {
         "This finishes the setup of this instance at the host."
     };
@@ -133,7 +144,7 @@ Vilicus starts its Gateway again now, and every browser is signed out.
     };
     let code = code_for_the_operator(host, &administrator)?;
     copied(host, &code)?;
-    let (before, next) = if came_back {
+    let (before, next) = if has_code {
         (
             "The one before is good for nothing any more: destroy its paper, so that nobody takes it for this one. ",
             "The administrator can use this instance again, in the browser where you are signed in.",
@@ -281,6 +292,18 @@ pub(super) fn status(host: &mut dyn Host, administrator: &AdministratorStatus) -
              Next: the check that the passkey is yours, and the next recovery code. At a terminal of this host:\n  \
              sudo {FINISH_COMMAND}\n\n\
              If the passkey is not yours, or is lost already, the code before is still good:\n  \
+             sudo {RECOVER_COMMAND}\n"
+        );
+    }
+    if let (Some(at), Some(OpenStep::RecoveryCode)) =
+        (administrator.replacing_at, administrator.open)
+    {
+        let at = host.local_time(at);
+        return format!(
+            "THE ADMIN RECOVERY CODE IS TO BE REPLACED, AND IS NOT YET. The administrator asked for it {at}. The code \
+             before works until then, for whoever read it too: finish this now.\n\n{passkeys}{compare}\n{token}\n\
+             Next, at a terminal of this host:\n  sudo {FINISH_COMMAND}\n\n\
+             If you did not ask for it, bring the administrator back with the code there is:\n  \
              sudo {RECOVER_COMMAND}\n"
         );
     }

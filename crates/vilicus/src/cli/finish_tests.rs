@@ -171,6 +171,7 @@ pub(in crate::cli) fn administrator(open: Option<OpenStep>) -> AdministratorStat
             signed_in_at: None,
         }],
         recovered_at: None,
+        replacing_at: None,
         token: None,
     }
 }
@@ -456,6 +457,45 @@ fn an_administrator_who_came_back_is_told_of_that() {
     let begun = Ok(AdminReply::FinishBegun);
     let kept = Ok(AdminReply::AdminCodeKept);
     let mut host = Scripted::new(&typed, [status_of(came_back()), begun, code(), kept]);
+    finish(&mut host).expect("finished");
+    assert!(host.said().contains("destroy its paper"), "{}", host.said());
+}
+
+/// Story 8.5, AC6: a code that is to be replaced works still, which is said wherever it is not replaced yet.
+#[test]
+fn a_code_that_is_replaced_works_until_the_next_one_is_made() {
+    let replacing = || AdministratorStatus {
+        replacing_at: Some(at(5_000)),
+        ..administrator(Some(OpenStep::RecoveryCode))
+    };
+    let said = status(&mut Scripted::new(&[], []), &replacing());
+    assert!(
+        said.starts_with("THE ADMIN RECOVERY CODE IS TO BE REPLACED"),
+        "{said}"
+    );
+    for words in [
+        "asked for it <5000>",
+        "finish this now",
+        "sudo vilicus bootstrap finish",
+    ] {
+        assert!(said.contains(words), "no {words} in {said}");
+    }
+    let mut without = Scripted::new(
+        &[Some("yes"), Some("")],
+        [
+            status_of(replacing()),
+            Ok(AdminReply::FinishBegun),
+            status_of(replacing()),
+        ],
+    );
+    let told = finish(&mut without).expect_err("no number").to_string();
+    assert!(told.contains("the one before still works"), "{told}");
+    assert!(!said.contains("purge") && !told.contains("purge"));
+
+    let typed = ["yes", "004217", "", "11111", "33333", "44444"].map(Some);
+    let begun = Ok(AdminReply::FinishBegun);
+    let kept = Ok(AdminReply::AdminCodeKept);
+    let mut host = Scripted::new(&typed, [status_of(replacing()), begun, code(), kept]);
     finish(&mut host).expect("finished");
     assert!(host.said().contains("destroy its paper"), "{}", host.said());
 }

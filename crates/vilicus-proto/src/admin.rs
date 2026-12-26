@@ -445,6 +445,8 @@ pub struct AdministratorStatus {
     pub passkeys: Vec<PasskeyStatus>,
     /// When they came back with their recovery code, until the next code is made. The one before is good until then.
     pub recovered_at: Option<UtcMillis>,
+    /// When they asked for another code, until it is made. The one before is good until then.
+    pub replacing_at: Option<UtcMillis>,
     /// The admin token that was made since the Core started, if no passkey came of it.
     pub token: Option<AdminTokenStatus>,
 }
@@ -460,11 +462,14 @@ impl Wire for AdministratorStatus {
         let name = self.name.as_ref().map(|name| ("name", name.to_cbor()));
         let recovered_at = self.recovered_at.as_ref();
         let recovered_at = recovered_at.map(|at| ("recovered_at", at.to_cbor()));
+        let replacing_at = self.replacing_at.as_ref();
+        let replacing_at = replacing_at.map(|at| ("replacing_at", at.to_cbor()));
         let token = self.token.as_ref().map(|token| ("token", token.to_cbor()));
         let when_there = open
             .into_iter()
             .chain(name)
             .chain(recovered_at)
+            .chain(replacing_at)
             .chain(token);
         wire::record(fields.into_iter().chain(when_there))
     }
@@ -478,6 +483,7 @@ impl Wire for AdministratorStatus {
             open: fields.optional("open")?,
             passkeys: fields.required("passkeys")?,
             recovered_at: fields.optional("recovered_at")?,
+            replacing_at: fields.optional("replacing_at")?,
             token: fields.optional("token")?,
         };
         fields.finish()?;
@@ -1017,6 +1023,7 @@ mod tests {
                 })
                 .to_vec(),
             recovered_at: open.map(|_| UtcMillis::UNIX_EPOCH),
+            replacing_at: open.map(|_| UtcMillis::UNIX_EPOCH),
             token: open.map(|step| AdminTokenStatus {
                 made_at: UtcMillis::UNIX_EPOCH,
                 state: match step {

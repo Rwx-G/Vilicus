@@ -514,6 +514,8 @@ client_type! {
     ServerStep {
         /// The number of this session, which the server asks for. Absent until the server waits for it.
         number: Option<String>,
+        /// Whether there is an admin recovery code, which works until the server has made the next one.
+        has_code: bool,
     }
 }
 

@@ -36,7 +36,8 @@ fn to_recover(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
     match status {
         SetupStatus::Done(administrator)
             if administrator.open == Some(OpenStep::RecoveryCode)
-                && administrator.recovered_at.is_none() =>
+                && administrator.recovered_at.is_none()
+                && administrator.replacing_at.is_none() =>
         {
             Err(Failure::NotRecovered(format!(
                 "this instance made no admin recovery code yet, so none is good. If the passkey of the administrator is \

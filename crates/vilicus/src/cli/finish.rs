@@ -109,8 +109,7 @@ This finishes the setup of this instance at the host. It takes a few minutes, an
   - paper and a pen, for a code that is shown here once.
 
 {shown}
-Vilicus starts its Gateway again now, and every browser is signed out.
-"
+Vilicus starts its Gateway again now, and every browser is signed out."
     ))?;
     host.restart_gateway()?;
     let AdminReply::FinishBegun = host.ask(AdminRequest::FinishBegin)? else {

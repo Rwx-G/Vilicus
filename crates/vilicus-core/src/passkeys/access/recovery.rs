@@ -23,7 +23,9 @@
 //!
 //! The recovery code is the open step of the administrator again ([`finishing::open_step`]), who can do nothing before
 //! root did it: a Gateway that was taken over could have stored a passkey of its own, and the check of that step is what
-//! finds out. The code that was used is good until the next one is written down, so root can begin again then.
+//! finds out, unless that Gateway also left something in the browser that shows the number (R165). The code that was used
+//! is good until the next one is written down, so root can begin again then. A token is over as root begins that step, and
+//! no passkey that is stored beside it counts as checked.
 
 use vilicus_crypto::{AdminCode, AdminCodeHash, SecretText};
 use vilicus_proto::admin::{AdminToken, WrongCodes};

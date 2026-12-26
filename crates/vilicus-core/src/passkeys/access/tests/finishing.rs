@@ -424,7 +424,7 @@ fn a_step_that_is_not_open_any_more_is_not_done() {
     let made = Made::new("finish-not-open");
     let at = made.row().made_at;
     let does = |step| {
-        let change = move |tables: &CoreTables<'_>| tables.set_backup_key(&[7], at);
+        let change = move |tables: &CoreTables<'_>| tables.set_backup_key(&[7], at).map(|()| true);
         let access = &made.core().access;
         made.core()
             .wait(access.does_step(step, made.entry(), change))

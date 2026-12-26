@@ -59,7 +59,7 @@ pub(crate) enum CannotFinish {
     NoAdministrator,
     /// The administrator has their recovery code.
     HasCode,
-    /// Root did not begin, or the Core was started again since.
+    /// Root did not begin, or the Core was started again or the administrator came back since.
     NotBegun,
     /// No session has that number.
     OtherNumber,
@@ -162,6 +162,8 @@ fn told_of_destination(refused: DestinationRefused) -> ApiError {
 pub(super) struct Finishing {
     /// The number of each session that asked, once root began.
     numbers: Option<Vec<(SessionHandle, String)>>,
+    /// When the administrator whom root checks came back, if they did.
+    recovered_at: Option<UtcMillis>,
     code: Option<ShownAdminCode>,
     backup: Option<(SessionHandle, ShownBackupSecret)>,
 }
@@ -308,7 +310,8 @@ impl Access {
     }
 
     /// Root began to finish the setup, and had the Gateway started again before: whoever is signed in, and whoever is
-    /// about to be, signs in again. A code that was shown before is over.
+    /// about to be, signs in again. A code that was shown before is over, and so is an admin token with what a browser
+    /// has of it: nobody stores another passkey beside the one that root checks now.
     pub(crate) async fn begin_to_finish(&self) -> Result<(), CannotFinish> {
         // Held to the end: the code is not stored meanwhile.
         let known = self.known().await?;
@@ -323,8 +326,10 @@ impl Access {
         state.registering.clear();
         state.sessions.end_all(|_| true);
         state.forget_ended(now);
+        state.redemption.end();
         state.finishing = Finishing {
             numbers: Some(Vec::new()),
+            recovered_at: administrator.recovered_at,
             ..Finishing::default()
         };
         Ok(())
@@ -349,13 +354,17 @@ impl Access {
         Ok(told)
     }
 
-    /// Stores the hash of the code that root was shown, whose asked groups `typed` has, with the entry `owed`.
+    /// Stores the hash of the code that root was shown, whose asked groups `typed` has, with the entry `owed`. It is that
+    /// of the administrator whom root checked: not of one who came back while the hash was made.
     pub(crate) async fn keep_admin_code(
         &self,
         typed: &RetypedGroups,
         owed: OwedEntry,
     ) -> Result<(), CannotFinish> {
-        let shown = self.state().finishing.code.take();
+        let (shown, checked) = {
+            let finishing = &mut self.state().finishing;
+            (finishing.code.take(), finishing.recovered_at)
+        };
         let code = match confirmed(shown.ok_or(CannotFinish::NotBegun)?, typed) {
             Ok(code) => code,
             Err(shown) => {
@@ -373,11 +382,19 @@ impl Access {
             _ => return Err(CannotFinish::NoCode),
         };
         let at = self.0.clocks.read().wall;
+        let access = self.clone();
         let kept = self.does_step(OpenStep::RecoveryCode, owed, move |tables| {
-            tables.set_recovery_code(&hash, at)
+            let now = tables.administrator()?.and_then(|own| own.recovered_at);
+            if now != checked {
+                return Ok(false);
+            }
+            tables.set_recovery_code(&hash, at)?;
+            // A token that the code before gave is over with it.
+            access.state().redemption.end();
+            Ok(true)
         });
         if !kept.await? {
-            return Err(CannotFinish::HasCode);
+            return Err(CannotFinish::NotBegun);
         }
         self.state().finishing.numbers = None;
         Ok(())
@@ -421,12 +438,12 @@ impl Access {
     }
 
     /// Has `change` do the step `due` of the administrator, with the entry `owed`, in one transaction. False when it is
-    /// not the open one.
+    /// not the open one, or when `change` changed nothing and says so.
     pub(super) async fn does_step(
         &self,
         due: OpenStep,
         owed: OwedEntry,
-        change: impl FnOnce(&CoreTables<'_>) -> Result<(), vilicus_storage::Error> + Send + 'static,
+        change: impl FnOnce(&CoreTables<'_>) -> Result<bool, vilicus_storage::Error> + Send + 'static,
     ) -> Result<bool, ApiError> {
         let mut known = self.known().await?;
         let done = self.core_db()?.passkeys(move |tables| {
@@ -434,7 +451,9 @@ impl Access {
             if administrator.as_ref().and_then(open_step) != Some(due) {
                 return Ok(None);
             }
-            change(tables)?;
+            if !change(tables)? {
+                return Ok(None);
+            }
             keep_entry(tables, &owed)?;
             tables.administrator()
         });
@@ -583,7 +602,7 @@ impl Access {
         let owed = owed.map_err(|_| ApiError::SecretOver)?;
         let (at, kept) = (self.0.clocks.read().wall, owed.clone());
         let done = self.does_step(OpenStep::BackupSecret, kept, move |tables| {
-            tables.set_backup_key(&key.0, at)
+            tables.set_backup_key(&key.0, at).map(|()| true)
         });
         if !done.await? {
             return Err(ApiError::NotFound);

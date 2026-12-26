@@ -532,9 +532,6 @@ fn keys_under_two_secrets_are_both_sealed_again() {
     systemd.machine.set(1);
     let (first, second) = (copied(&host).expect("a copy"), secret(&host).expect("one"));
     assert!(tell(&host.places, &systemd).has_way);
-    let restoration = Restoration::begin(host.places.clone(), &systemd).expect("begun");
-    assert!(restoration.meant.is_other_machine, "the first key's is");
-    drop(restoration);
     // One key alone is no way back.
     let copy = &host.places.secret_copy;
     fs::remove_file(copy).expect("removed");
@@ -552,6 +549,22 @@ fn keys_under_two_secrets_are_both_sealed_again() {
     let mut kept = before(&host);
     kept.sort();
     assert_eq!(kept, [first, second]);
+}
+
+/// One key under the secret of another machine is enough for the warning, whichever of the two it is.
+#[test]
+fn one_key_of_another_machine_warns_of_a_clone() {
+    for name in KEYS {
+        let (host, systemd) = host(&format!("secret-warns-{name}"));
+        check(&host.places, &systemd);
+        systemd.machine.set(2);
+        systemd.draw();
+        seal(&host, &systemd, name, 0x41);
+        systemd.machine.set(1);
+        let restoration = Restoration::begin(host.places.clone(), &systemd).expect("begun");
+        assert_eq!(restoration.meant.with.len(), 2, "{name}");
+        assert!(restoration.meant.is_other_machine, "{name}");
+    }
 }
 
 /// The copy is replaced last, and the secret of the host is kept before systemd deletes it: whatever a run that fails did
@@ -613,6 +626,15 @@ fn the_check_keeps_the_copy_that_it_replaces() {
     assert!(matches!(check(&host.places, &systemd), OnHost::Not(_)));
     assert_eq!(copied(&host).as_ref(), Some(&second));
     fs::remove_dir(&staged).expect("removed");
+    // Also where the new copy alone could be written: a link among those of before cannot be compared.
+    let link = host
+        .places
+        .secret_copy
+        .with_file_name("credential.secret.before-9");
+    std::os::unix::fs::symlink("/nowhere", &link).expect("linked");
+    assert!(matches!(check(&host.places, &systemd), OnHost::Not(_)));
+    assert_eq!(copied(&host).as_ref(), Some(&second));
+    fs::remove_file(&link).expect("removed");
     assert_eq!(check(&host.places, &systemd), OnHost::Copied);
     assert_eq!(copied(&host), secret(&host));
     assert_eq!(before(&host), [first, second]);

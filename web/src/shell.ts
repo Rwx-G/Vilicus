@@ -470,6 +470,7 @@ class Shell extends Component {
         `;
       case "finished":
         return html`
+          <p>${text("alerts.lost_phone")}</p>
           <button type="button" @click=${this.changeDestination}>${text("alerts.change")}</button>
           <button type="button" class="other" @click=${this.replaceCode}>${text("replace.open")}</button>
           <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>

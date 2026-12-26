@@ -131,6 +131,7 @@ export const fr = {
   "alerts.confirm":
     "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
+  "alerts.lost_phone": "Si tu as perdu le téléphone qui reçoit tes alertes, choisis un autre endroit pour elles.",
   "alerts.change": "Changer où Vilicus t’alerte",
   "alerts.change.explanation":
     "Les alertes vont au même endroit que jusqu’ici, tant que le test n’est pas arrivé au nouveau.",
@@ -188,10 +189,14 @@ export const fr = {
     "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie. Le jeton reste valable pendant ce temps.",
   "recovery.ended":
     "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, «\u202fsudo vilicus admin recover\u202f» te donne un nouveau jeton.",
-  "recovery.in_doubt": "Vilicus n’a pas répondu, et n’a peut-être rien enregistré. Réessaie.",
+  "recovery.in_doubt": "Vilicus n’a pas répondu. Réessaie.",
+  "recovery.passkey.in_doubt":
+    "Vilicus n’a pas répondu\u202f: on ne sait pas encore si ta nouvelle clé d’accès est enregistrée. Réessaie\u202f: Vilicus regarde alors cette même clé d’accès, et tu n’en crées pas d’autre.",
+  "recovery.passkey.not_known":
+    "On ne sait pas si ta nouvelle clé d’accès est enregistrée. Sur le serveur, «\u202fsudo vilicus status\u202f» dit si l’administrateur est revenu. Dans les deux cas, continue là-bas avec «\u202fsudo vilicus admin recover\u202f», avec le même code\u202f: tu reçois un nouveau jeton.",
   "recovery.passkey": "Crée ta nouvelle clé d’accès",
   "recovery.passkey.former":
-    "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus.",
+    "Dès qu’elle est enregistrée, toutes tes anciennes clés d’accès cessent de marcher, et toutes tes sessions prennent fin. Les adultes du foyer sont prévenus. Un appareil qui garde une ancienne clé peut te proposer les deux\u202f: prends la plus récente, et supprime l’ancienne.",
   "recovery.passkey.browser":
     "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée.",
   "recovery.passkey.member":
@@ -211,7 +216,7 @@ export const fr = {
   "replace.hand": "Ta clé d’accès le confirme, et les adultes du foyer sont prévenus.",
   "replace.ask": "Demander un nouveau code",
   "replace.keep": "Garder le code",
-  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse de marcher.",
+  "replace.confirm": "Le serveur fait un autre code de secours de l’administrateur, et celui d’avant cesse alors de marcher.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Donner un nom à Vilicus",
   "setup.name_needed.explanation":

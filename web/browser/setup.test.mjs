@@ -94,6 +94,41 @@ const lose = (path) =>
     };
   }, path);
 
+/** The next `count` requests to `path` do not reach the Core. */
+const cut = (path, count) =>
+  page.evaluate(
+    ([lost, times]) => {
+      const real = globalThis.fetch;
+      let left = times;
+      globalThis.fetch = async (path, options) => {
+        if (path !== lost) {
+          return real(path, options);
+        }
+        left -= 1;
+        globalThis.fetch = left === 0 ? real : globalThis.fetch;
+        throw new TypeError("cut");
+      };
+    },
+    [path, count],
+  );
+
+/** The id that this browser's key has for the Core. */
+const deviceId = () =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const opening = indexedDB.open("vilicus");
+        opening.onsuccess = () => {
+          const [store] = opening.result.objectStoreNames;
+          const asked = opening.result.transaction(store).objectStore(store).get("device");
+          asked.onsuccess = () => {
+            opening.result.close();
+            resolve(String(asked.result?.id));
+          };
+        };
+      }),
+  );
+
 /** The reference of the last of `count` notifications, which came to `topic`. */
 async function arrivedAt(topic, count) {
   const pushed = await host({ pushed: {} });
@@ -314,9 +349,15 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   await says("recovery.token.is_code");
   assert.equal(await field.inputValue(), "");
   await shoot("recovery-code-typed");
-  await field.fill(recoveryCode.slice(1));
+  // Nor what is as long as a token, or a code whose first letter is wrong, which does not stay on the screen.
+  await field.fill(recoveryCode.replaceAll("-", "").slice(0, 28));
   await button("recovery.token.give").click();
   await says("recovery.token.mistyped");
+  await field.fill(`K${recoveryCode.slice(1)}`);
+  await button("recovery.token.give").click();
+  await page.waitForFunction(() => document.activeElement !== null);
+  await says("recovery.token.mistyped");
+  assert.equal(await field.inputValue(), "");
   assert.ok(!sent.some((body) => body.includes(recoveryCode.slice(2, 12))), "it left the page");
   // A token of the right form, while none is out.
   await field.fill("000G-40R4-0M30-E209-185G-R38E-1XHC");
@@ -335,11 +376,36 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
   await button("recovery.token.give").click();
   await page.getByRole("heading", { level: 2, name: text("recovery.passkey"), exact: true }).waitFor();
   await shoot("recovery-passkey");
+
+  // The passkey does not reach the Core: the page says that it does not know, and keeps the key this browser had.
+  const before = await deviceId();
+  assert.match(before, /\w{8}/);
+  await cut(routes.recover.path, 3);
+  await button("setup.admin.make").click();
+  await says("recovery.passkey.in_doubt");
+  await shoot("recovery-in-doubt");
+  // Root has another token made, so nothing says any more what became of it.
+  token = await host({ recover: { code: recoveryCode } });
+  await button("setup.admin.make").click();
+  await says("recovery.passkey.not_known");
+  await shoot("recovery-not-known");
+  assert.equal(new URL(page.url()).pathname, "/admin-recovery");
+  assert.equal(await deviceId(), before);
+
+  // It arrives at the second try, and its answer is lost: the third says that it is stored.
+  await held.plug();
+  await field.fill(token);
+  await button("recovery.token.give").click();
+  await page.getByRole("heading", { level: 2, name: text("recovery.passkey"), exact: true }).waitFor();
+  await cut(routes.recover.path, 2);
+  await button("setup.admin.make").click();
+  await says("recovery.passkey.in_doubt");
   await lose(routes.recover.path);
   await button("setup.admin.make").click();
   await title("setup.admin_made").waitFor();
   assert.equal(new URL(page.url()).pathname, "/");
   await page.getByText(text("recovery.made.explanation"), { exact: true }).waitFor();
+  assert.notEqual(await deviceId(), before);
   await shoot("recovered");
 
   // They are signed in and can do nothing before root checked them.

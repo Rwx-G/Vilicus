@@ -151,7 +151,7 @@ async function created(asked: NewPasskey): Promise<AuthenticatorAttestationRespo
 }
 
 /** A passkey and the key of this browser, which the Core has not stored yet. */
-interface Made {
+export interface Made {
   readonly kind: "made";
   readonly administrator: NewAdministrator;
   readonly device: NewDevice;
@@ -207,23 +207,42 @@ export async function makeAdministrator(): Promise<Outcome<SetupEnd> | NoAsserti
   return change(routes.makeAdministrator, first.administrator, isSetupEnd);
 }
 
+/** It is not known whether `made` is stored. */
+export interface Unsettled {
+  readonly kind: "unsettled";
+  readonly made: Made;
+  /** `"over"` when the Core has nothing of this browser any more, so that no other try says it. */
+  readonly why: "no_answer" | "over";
+}
+
+/** Whether `outcome` says what became of a passkey that was sent before: the Core looked, and did not store it. */
+const isSettled = (outcome: Outcome<RecoveryStep>): boolean =>
+  outcome.kind === "answered" || (outcome.kind === "refused" && !/^(gateway|core)\./.test(outcome.error.code));
+
 /**
  * The same for an administrator who comes back (Story 8.5). This browser may have a key already, of the administrator
- * they were or of a member, and it is good until the new one is stored: so the new one takes its place only then. When
- * the answer is lost, whether this browser may still make a passkey says which it is.
+ * they were or of a member, and it is good until the new one is stored: so the new one takes its place only when the Core
+ * said that it is. When the answer is lost the same passkey is sent again, which stores nothing twice: the Core says
+ * that it is stored, or stores it now. `before` is the passkey of a try that did not learn it.
  */
-export async function comeBack(): Promise<Outcome<RecoveryStep> | NoAssertion> {
-  const next = await made(routes.beginRecovery);
+export async function comeBack(before: Made | null): Promise<Outcome<RecoveryStep> | NoAssertion | Unsettled> {
+  const next = before ?? (await made(routes.beginRecovery));
   if (next.kind !== "made") {
     return next;
   }
-  let stored = await change(routes.recover, next.administrator, isRecoveryStep);
+  const send = () => change(routes.recover, next.administrator, isRecoveryStep);
+  let stored = await send();
   const isInDoubt =
     stored.kind === "no_answer" || (stored.kind === "refused" && stored.error.retry_class === "unknown_outcome");
   if (isInDoubt) {
-    const again = await read(routes.beginRecovery, isNewPasskey);
-    if (again.kind === "refused" && again.error.code === "setup.session_ended") {
-      stored = { kind: "answered", answer: { kind: "recovered" } };
+    stored = await send();
+  }
+  if (isInDoubt || before !== null) {
+    if (stored.kind === "refused" && stored.error.code === "setup.session_ended") {
+      return { kind: "unsettled", made: next, why: "over" };
+    }
+    if (!isSettled(stored)) {
+      return { kind: "unsettled", made: next, why: "no_answer" };
     }
   }
   if (stored.kind === "answered") {

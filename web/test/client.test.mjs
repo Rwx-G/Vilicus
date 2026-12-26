@@ -25,7 +25,7 @@ import {
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
-import { isRecoveryCode, isToken, recoveryErrorKey } from "../src/recovery.ts";
+import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import {
   administratorErrorKey,
@@ -329,10 +329,18 @@ test("Story 8.5: the admin recovery code is known as such, and nothing but a tok
     assert.ok(!isToken(typed), typed);
   }
   // A token may begin with that letter too.
-  for (const typed of ["A0G4-0R40-M30E-2091-85GR-38E1-XHC7", "a0g40r40m30e209185gr38e1xhc7", " 000G 40R4 0M30 E209 185G R38E 1XHC "]) {
+  for (const typed of ["A40G-40R4-0M30-E209-185G-R38E-1ZTN", "a4og4or4om3oe2o9i85gr38elztn", " 000G 40R4 0M30 E209 185G R38E 1XHC "]) {
     assert.ok(isToken(typed), typed);
     assert.ok(!isRecoveryCode(typed), typed);
   }
+  // Nor is what is as long as one: its check digits say so. This is what the code begins with.
+  const cut = code.replaceAll("-", "").slice(0, 28);
+  for (const typed of [cut, "A40G-40R4-0M30-E209-185G-R38E-1ZTM", "4A0G-40R4-0M30-E209-185G-R38E-1ZTN", "U00G-40R4-0M30-E209-185G-R38E-1XHC"]) {
+    assert.ok(!isToken(typed), typed);
+    assert.ok(!isTooLong(typed), typed);
+  }
+  // A code whose first letter is wrong does not stay on the screen either.
+  assert.ok(isTooLong(code.replace("A", "K")));
   for (const typed of ["", "A", "000G-40R4", code.replace("A", "K"), code.slice(0, 12)]) {
     assert.ok(!isToken(typed), typed);
     assert.ok(!isRecoveryCode(typed), typed);

@@ -4,8 +4,8 @@ import { routes } from "./api/client-api.generated.ts";
 import { change, isNewPasskey, isRecoveryStep, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { comeBack } from "./passkey.ts";
-import { isRecoveryCode, isToken, recoveryErrorKey } from "./recovery.ts";
+import { comeBack, type Made } from "./passkey.ts";
+import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey, unsettledKey } from "./recovery.ts";
 import { mayHaveOpened } from "./setup.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
@@ -28,6 +28,8 @@ class AdminRecovery extends Component {
   declare private isBusy: boolean;
   /** This browser brought the token. */
   declare private isOpen: boolean;
+  /** The passkey that was made and sent, of which it is not known whether it is stored. */
+  private unsettled: Made | null = null;
 
   constructor() {
     super();
@@ -48,6 +50,9 @@ class AdminRecovery extends Component {
       field.value = "";
       this.error = "recovery.token.is_code";
     } else if (!isToken(typed)) {
+      if (isTooLong(typed)) {
+        field.value = "";
+      }
       this.error = "recovery.token.mistyped";
     } else {
       this.isBusy = true;
@@ -79,8 +84,16 @@ class AdminRecovery extends Component {
     }
     this.isBusy = true;
     this.error = null;
-    const made = await comeBack();
+    const made = await comeBack(this.unsettled);
     this.isBusy = false;
+    this.unsettled = null;
+    if (made.kind === "unsettled") {
+      this.error = unsettledKey(made);
+      // Another try learns it, or the way starts at the server once more.
+      this.isOpen = made.why === "no_answer";
+      this.unsettled = this.isOpen ? made.made : null;
+      return;
+    }
     if (made.kind === "answered") {
       this.dispatchEvent(new Event("made"));
       return;

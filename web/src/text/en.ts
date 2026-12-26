@@ -124,6 +124,7 @@ export const en = {
   "alerts.confirm":
     "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
+  "alerts.lost_phone": "If you lost the phone that gets your alerts, choose another place for them.",
   "alerts.change": "Change where Vilicus alerts you",
   "alerts.change.explanation": "Alerts go where they went until now, until the test has arrived at the new place.",
   "alerts.keep": "Change nothing",
@@ -175,10 +176,14 @@ export const en = {
     "Too many tries came from the address of this device. Wait half a minute, then try again. The token stays good meanwhile.",
   "recovery.ended":
     "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus admin recover” gives you a new token.",
-  "recovery.in_doubt": "Vilicus did not answer, and may have stored nothing. Try again.",
+  "recovery.in_doubt": "Vilicus did not answer. Try again.",
+  "recovery.passkey.in_doubt":
+    "Vilicus did not answer, so it is not known yet whether your new passkey is stored. Try again: Vilicus then looks at this same passkey, and you make no other.",
+  "recovery.passkey.not_known":
+    "It is not known whether your new passkey is stored. On the server, “sudo vilicus status” says whether the administrator came back. In both cases go on with “sudo vilicus admin recover” there, with the same code: it gives you a new token.",
   "recovery.passkey": "Create your new passkey",
   "recovery.passkey.former":
-    "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told.",
+    "Once it is stored, all your former passkeys stop working, and you are signed out everywhere. The adults of the household are told. A device that still has a former one may offer you both: take the newer, and delete the older.",
   "recovery.passkey.browser":
     "Use the browser you will administer Vilicus with, and no private window.",
   "recovery.passkey.member":
@@ -197,7 +202,7 @@ export const en = {
   "replace.hand": "Your passkey confirms it, and the adults of the household are told.",
   "replace.ask": "Ask for a new code",
   "replace.keep": "Keep the code",
-  "replace.confirm": "The server makes another admin recovery code, and the one there is stops working.",
+  "replace.confirm": "The server makes another admin recovery code, and the one there is then stops working.",
   "setup.command.finish": "sudo vilicus bootstrap finish",
   "setup.name_needed": "Name Vilicus",
   "setup.name_needed.explanation":

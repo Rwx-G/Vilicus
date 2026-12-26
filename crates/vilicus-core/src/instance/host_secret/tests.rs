@@ -535,6 +535,17 @@ fn keys_under_two_secrets_are_both_sealed_again() {
     systemd.machine.set(1);
     let (first, second) = (copied(&host).expect("a copy"), secret(&host).expect("one"));
     assert!(tell(&host.places, &systemd).has_way);
+    // One key alone is no way back.
+    let copy = &host.places.secret_copy;
+    fs::remove_file(copy).expect("removed");
+    assert!(!tell(&host.places, &systemd).has_way);
+    let files = host.files();
+    let Err(RestoreError::NotOfCopy(lost)) = restore(&host, &systemd) else {
+        panic!("it went on without the other key");
+    };
+    assert_eq!(lost, [host.sealed(AUDIT_KEY)]);
+    assert_eq!(host.files(), files);
+    write_secret(copy, &first);
     restore(&host, &systemd).expect("restored");
     assert_eq!(opened(&host, &systemd), [true; 2]);
     assert_eq!(copied(&host), secret(&host));

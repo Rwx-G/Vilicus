@@ -1058,6 +1058,7 @@ fn the_entry_of_a_code_says_nothing_of_what_was_typed() {
 /// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
 #[test]
 fn a_code_that_gives_no_token_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
     crate::keys::tests::key_memory();
     let core = Core::new("admin-wrong-code");
     let hash = core.runtime.block_on(async {

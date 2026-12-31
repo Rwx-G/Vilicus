@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -747,15 +747,12 @@ fn floor() -> CheckedCost {
     .expect("the floor")
 }
 
-/// The Argon2id tests share the process's one limiter.
-static LIMITER: Mutex<()> = Mutex::new(());
-
 /// AC5, D128: with the pool full, a derivation is admitted by the limiter and then waits for a
 /// permit; the other way round, a permit holder would wait for the limiter. On one permit, both
 /// admitted derivations run, one after the other.
 #[test]
 fn two_admitted_derivations_run_one_after_the_other_on_a_single_permit() {
-    let _limiter = LIMITER.lock().unwrap_or_else(|error| error.into_inner());
+    let _alone = crate::keys::tests::derives_alone();
     let (runtime, pool) = pool(1);
     let running = Arc::new(AtomicUsize::new(0));
     let (started, has_started) = mpsc::channel();
@@ -808,7 +805,7 @@ fn two_admitted_derivations_run_one_after_the_other_on_a_single_permit() {
 /// pool's permit never: the refusal, retryable, comes at their end, and the admission is given up.
 #[test]
 fn a_derivation_without_a_permit_in_time_is_refused_and_gives_its_admission_up() {
-    let _limiter = LIMITER.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = crate::keys::tests::derives_alone();
     let (runtime, pool) = pool(1);
     let (open, opened) = mpsc::channel::<()>();
     let held = begun(&runtime, pool.run(move || opened.recv()));
@@ -869,7 +866,7 @@ fn a_derivation_waiting_for_a_permit_holds_no_working_memory() {
         assert!(report.contains("1 passed"), "{report}");
         return;
     }
-    let _limiter = LIMITER.lock().unwrap_or_else(|error| error.into_inner());
+    let _alone = crate::keys::tests::derives_alone();
     crate::keys::tests::key_memory();
     let (runtime, pool) = pool(1);
     let memory = u64::from(floor().params().memory_kib);

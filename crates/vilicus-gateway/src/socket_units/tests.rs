@@ -1,13 +1,10 @@
 //! Story 7.1, AC3, AC7 and AC8: what the socket units listen on and let in.
 
-use vilicus_types::{PRIVATE_ADDRESSES, SHARED_ADDRESSES};
+use vilicus_types::{InterfaceName, PRIVATE_ADDRESSES, SHARED_ADDRESSES};
 
 use super::*;
 use crate::address::tests::{ip, tables};
 use crate::test_support::scratch;
-
-/// Where those are that the VM gate on the Gateway installs.
-const GATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/vm/gates");
 
 /// The socket units of the package.
 fn packaged() -> [String; PRIVATE_SOCKETS.len()] {
@@ -123,45 +120,234 @@ fn the_addresses_that_matter_least_are_left_out_and_told() {
     assert!(told[0].ends_with("192.168.7.7\n"), "{told:?}");
 }
 
-/// AC7: the units of an overlay network, as the VM gate installs them.
+fn exposure(addresses: &[&str], overlay: Option<&str>) -> Exposure {
+    let interface = InterfaceName::new("tailscale0").expect("a name");
+    Exposure {
+        addresses: addresses.iter().copied().map(ip).collect(),
+        overlay: overlay.map(|address| OverlayAddress::new(interface, ip(address)).expect("one")),
+    }
+}
+
+/// What `setting` puts into the file `path`.
+fn text_of<'a>(setting: &'a Setting, path: &str) -> Option<&'a str> {
+    let file = setting.0.iter().find(|(of, _)| of == path);
+    file.expect("a file of it").1.as_deref()
+}
+
+/// The values of `key` in the drop-in of the socket `unit`; `None` when the generated one stays.
+fn set<'a>(setting: &'a Setting, unit: &str, key: &str) -> Option<Vec<&'a str>> {
+    text_of(setting, &format!("{unit}.d/{DROP_IN}")).map(|text| values(text, key))
+}
+
+/// Every file below `directory`, with its text.
+fn files_of(directory: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut left = vec![directory.to_owned()];
+    while let Some(next) = left.pop() {
+        for entry in fs::read_dir(next).expect("read") {
+            let path = entry.expect("read").path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                let name = path.strip_prefix(directory).expect("below it");
+                let text = fs::read_to_string(&path).expect("read");
+                files.push((name.display().to_string(), text));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// AC7, and Story 11.2, AC5: the units of an overlay network, and that the Gateway starts with them.
 #[test]
 fn the_units_of_an_overlay_are_bound_to_its_interface() {
     let (shared, len) = SHARED_ADDRESSES;
     let shared = format!("{shared}/{len}");
-    let units = overlay_units("tailscale0", ip("100.64.0.7")).expect("made");
+    let setting = Setting::of(&exposure(&[], Some("100.64.0.7")));
     let listens = ["100.64.0.7:443", "100.64.0.7:8443"];
     let kinds = [Kind::Overlay, Kind::OverlayContent];
-    for (((name, unit), listen), kind) in units.iter().zip(listens).zip(kinds) {
-        let of_the_gate = fs::read_to_string(Path::new(GATES).join(name)).expect("of the gate");
-        assert_eq!(*unit, of_the_gate.replace("\r\n", "\n"));
+    let wanted = text_of(&setting, OVERLAY_WANTED).expect("one");
+    for ((name, listen), kind) in OVERLAY_SOCKETS.iter().zip(listens).zip(kinds) {
+        let unit = text_of(&setting, name).expect("one");
+        // Without it a peer of the overlay would be one on every interface.
         assert_eq!(values(unit, "BindToDevice"), ["tailscale0"]);
         assert_eq!(values(unit, "ListenStream"), [listen]);
         assert_eq!(values(unit, "FileDescriptorName"), [kind.name()]);
         assert!(values(unit, "IPAddressAllow").contains(&shared.as_str()));
+        assert!(values(wanted, "Wants").contains(name) && values(wanted, "After").contains(name));
     }
+    assert_eq!(setting.overlay_sockets(), OVERLAY_SOCKETS);
     for unit in packaged() {
         assert!(!unit.contains(&shared), "{shared}");
     }
+    let without = Setting::of(&exposure(&["10.0.0.10"], None));
+    assert_eq!(without.overlay_sockets(), [""; 0]);
+    for path in OVERLAY_SOCKETS.into_iter().chain([OVERLAY_WANTED]) {
+        assert_eq!(text_of(&without, path), None);
+    }
 }
 
+/// Story 11.2, AC1: the addresses root named, each socket on its port, and nothing said of whom they let in.
 #[test]
-fn an_overlay_of_another_name_or_address_is_refused() {
-    let address = ip("100.64.0.7");
-    for name in [
-        "",
-        "a-name-of-16-chr",
-        "eth0\nListenStream=80",
-        "%i",
-        "a b",
-        "..",
-        "a/b",
+fn private_addresses_are_listened_on_under_the_rules_of_the_package() {
+    let setting = Setting::of(&exposure(&["192.168.1.10", "fd00::10"], Some("100.64.0.7")));
+    for socket in &PRIVATE_SOCKETS {
+        let port = socket.port;
+        let of = |key| set(&setting, socket.unit, key).expect("one");
+        let listens = [format!("192.168.1.10:{port}"), format!("[fd00::10]:{port}")];
+        assert_eq!(of("ListenStream"), listens);
+        assert_eq!(of("IPAddressDeny"), [""; 0]);
+        assert_eq!(of("IPAddressAllow"), [""; 0]);
+        let text = text_of(&setting, &format!("{}.d/{DROP_IN}", socket.unit)).expect("one");
+        assert!(text.contains("\nListenStream=\n") && !text.contains("IPAddress"));
+        assert_eq!(text.lines().next(), Some(MARK));
+    }
+    // None at all is how it is before root says anything.
+    let default = Setting::of(&exposure(&[], None));
+    assert!(default.0.iter().all(|(_, text)| text.is_none()));
+}
+
+/// Story 11.2, AC2: a public address opens the sockets of the client and of external content to everybody, and never that of
+/// the setup, which stays on the private ones that root named.
+#[test]
+fn a_public_address_lets_nobody_into_the_setup() {
+    let with = |addresses: &[&str]| Setting::of(&exposure(addresses, None));
+    for (addresses, of_setup) in [
+        (&["10.0.0.10", "198.51.100.7"][..], Some("10.0.0.10:8444")),
+        (&["198.51.100.7"], Some("127.0.0.1:8444")),
+        (&["100.64.9.1"], Some("127.0.0.1:8444")),
+        // The generated one has every private address of the host.
+        (&["0.0.0.0"], None),
+        (&["::"], None),
     ] {
-        let refused = overlay_units(name, address);
-        assert_eq!(refused, Err(OverlayError::Interface), "{name:?}");
+        let setting = with(addresses);
+        for socket in &PRIVATE_SOCKETS {
+            let text = text_of(&setting, &format!("{}.d/{DROP_IN}", socket.unit));
+            if socket.unit == SETUP_SOCKET {
+                let listens = text.map(|text| values(text, "ListenStream"));
+                assert_eq!(listens, of_setup.map(|one| vec![one]), "{addresses:?}");
+                assert!(!text.is_some_and(|text| text.contains("IPAddress")));
+            } else {
+                let text = text.expect("one");
+                assert_eq!(values(text, "ListenStream").len(), addresses.len());
+                assert!(
+                    text.contains("\nIPAddressDeny=\nIPAddressAllow=\n"),
+                    "{text}"
+                );
+            }
+        }
     }
-    for address in ["192.0.2.10", "0.0.0.0", "100.128.0.1", "2001:db8::10"] {
-        let refused = overlay_units("wg0", ip(address));
-        assert_eq!(refused, Err(OverlayError::Address), "{address}");
+}
+
+/// Story 11.2: each setting takes the place of the one before, whatever that was, and leaves nothing of it.
+#[test]
+fn a_setting_is_read_as_it_was_put() {
+    let units = scratch();
+    let settings = [
+        exposure(&["10.0.0.10", "198.51.100.7"], Some("100.64.0.7")),
+        exposure(&["127.0.0.1"], None),
+        exposure(&[], Some("100.64.0.8")),
+        exposure(&[], None),
+    ];
+    for before in &settings {
+        for after in &settings {
+            for exposure in [before, after] {
+                let setting = Setting::of(exposure);
+                setting.put(&units).expect("put");
+                assert_eq!(Setting::read(&units).expect("read"), setting);
+                let expected: Vec<(String, String)> = setting
+                    .0
+                    .into_iter()
+                    .filter_map(|(path, text)| Some((path, text?)))
+                    .collect();
+                let mut there = files_of(&units);
+                there.sort_by_key(|(path, _)| expected.iter().position(|(one, _)| one == path));
+                assert_eq!(there, expected);
+            }
+        }
     }
-    assert!(overlay_units("wg0", ip("fd00::10")).is_ok());
+    // Not even an empty directory is left.
+    assert_eq!(fs::read_dir(&units).expect("read").count(), 0);
+}
+
+/// Story 11.2: systemd reads them whatever the mask of root is.
+#[test]
+fn everybody_may_read_a_setting() {
+    let units = scratch();
+    Setting::of(&exposure(&["10.0.0.10"], Some("100.64.0.7")))
+        .put(&units)
+        .expect("put");
+    let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
+    for (path, _) in files_of(&units) {
+        let file = units.join(path);
+        assert_eq!(mode(&file), 0o644, "{}", file.display());
+        let directory = file.parent().expect("one");
+        assert!(directory == units || mode(directory) == 0o755);
+    }
+}
+
+/// Story 11.2: what the operator wrote for a reverse proxy, a mask and a link refuse the command, each by its path, and a
+/// file of another name beside it stays where it is.
+#[test]
+fn a_file_of_somebody_else_is_no_setting() {
+    for path in Setting::paths() {
+        for kind in ["text", "empty", "link", "directory"] {
+            let units = scratch();
+            let file = units.join(&path);
+            fs::create_dir_all(file.parent().expect("one")).expect("made");
+            match kind {
+                "text" => fs::write(&file, format!("[Socket]\n{MARK}\n")).expect("written"),
+                "empty" => fs::write(&file, "").expect("written"),
+                "link" => std::os::unix::fs::symlink("/dev/null", &file).expect("made"),
+                _ => fs::create_dir(&file).expect("made"),
+            }
+            match Setting::read(&units) {
+                Err(Unread::Others(others)) => assert_eq!(others, [file], "{kind}"),
+                read => panic!("{kind} {path}: {read:?}"),
+            }
+        }
+    }
+    let units = scratch();
+    let own = units.join("vilicus-gateway.socket.d/interfaces.conf");
+    fs::create_dir_all(own.parent().expect("one")).expect("made");
+    fs::write(&own, "[Socket]\n").expect("written");
+    for exposure in [exposure(&["10.0.0.10"], None), exposure(&[], None)] {
+        Setting::of(&exposure).put(&units).expect("put");
+        Setting::read(&units).expect("read");
+        assert!(own.exists());
+    }
+}
+
+/// Story 11.2, AC1: what is started again, and what has to run then.
+#[test]
+fn the_gateway_starts_after_each_of_its_sockets() {
+    for overlay in [None, Some("100.64.0.7")] {
+        let setting = Setting::of(&exposure(&["10.0.0.10"], overlay));
+        let again = setting.started_again();
+        let needed = setting.needed();
+        for unit in PRIVATE_SOCKETS.iter().map(|socket| socket.unit) {
+            assert!(again.contains(&unit), "{unit}");
+        }
+        for unit in needed.iter().chain(setting.overlay_sockets()) {
+            assert!(again.contains(unit), "{unit}");
+        }
+        assert!(needed.contains(&"vilicus-gateway.service"));
+        assert_eq!(needed.contains(&OVERLAY_SOCKETS[0]), overlay.is_some());
+        assert!(!needed.contains(&CONTENT_SOCKET));
+    }
+}
+
+/// Story 11.2: a purge removes what the command wrote, and goes by the mark.
+#[test]
+fn the_purge_knows_what_the_command_writes() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/debian/postrm");
+    let script = fs::read_to_string(script).expect("the script");
+    assert!(script.contains(&format!("'{MARK}'")));
+    let named = script
+        .lines()
+        .find_map(|line| line.strip_prefix("of_command=\""));
+    let named = named.expect("the files").trim_end().trim_end_matches('"');
+    let named: Vec<&str> = named.split(' ').collect();
+    assert_eq!(named, Setting::paths().collect::<Vec<_>>());
 }

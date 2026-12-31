@@ -16,8 +16,13 @@ ExecStart=/usr/bin/vilicus swap-check
 TimeoutStartSec=30
 # It reads what root acknowledged, and the lists of the kernel: the swap areas, the devices and the mounts. Of a swap
 # file, wherever it is, it asks the kernel alone which file system it is on.
+# What it found, for the command and `vilicus status`: they have it run, and do not look by themselves.
+RuntimeDirectory=vilicus/swap
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 InaccessiblePaths=-/var/lib/vilicus
 TemporaryFileSystem=/run:ro
+BindPaths=/run/vilicus/swap
 PrivateUsers=yes
 ExecPaths=/usr/bin/vilicus /usr/lib
 # The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).

@@ -79,6 +79,15 @@ if [ -z "$key" ] || [ -z "$core_db" ]; then
 fi
 
 if [ -d /run/systemd/system ]; then
+  # The target starts without the Core, so nobody would hear of it here. Many new hosts have swap that is not encrypted.
+  if ! deb-systemd-invoke start vilicus-swap.service >/dev/null 2>&1; then
+    echo "vilicus: Vilicus does not start on this host yet. Its check of the swap did not pass: most often the swap is not" \
+      "encrypted, and this host can hibernate, which would write the keys there. Do one of these:" >&2
+    echo "  - rule hibernation out: the kernel parameter nohibernate, and a restart of the host" >&2
+    echo "  - encrypt the swap, or turn it off" >&2
+    echo "  - accept it, as root at a terminal: vilicus host acknowledge-swap" >&2
+    echo "  \"Swap\" in /usr/share/doc/vilicus/README.md says how, and \"journalctl -u vilicus-swap\" what was found." >&2
+  fi
   # It does not wait for the members: one that does not start says why in the journal.
   deb-systemd-invoke start vilicus.target >/dev/null
 fi

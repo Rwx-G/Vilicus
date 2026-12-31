@@ -756,14 +756,15 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 
 `vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
 first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped. A command needs a terminal when it
-has a question, and takes no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks
+has a question, and takes no secret from an argument, a variable, a file or a pipe. The one thing that is typed behind a command is the id that
+`vilicus events replay` works on, which is no secret. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
 `vilicus status` says how the instance is, and unlocks nothing. What you have to see to comes first, each with the command or
 the page that helps; then the processes, the certificate, the audit log with the date and the result of the last check of its chain, whether the remote audit
 sink takes its records and since when it does not (never where it is), whom the
-alerts do not reach, the module files whose migration failed or runs, the members, and the setup. It is of use when something
+alerts do not reach, the module files whose migration failed or runs, the events that a module did not take, the members, and the setup. It is of use when something
 does not run as well: it waits no longer than about ten seconds for whoever hangs, and says what it could not ask. Only the
 Core knows the setup, the members and the alerts, so without it those are not told. On a host without a TPM it also
 says, Core or not, what is wrong with the secret the keys are sealed under ("The machine id" above). What it could not look at, or not lately,
@@ -803,6 +804,19 @@ check that counts is `vilicus audit verify`, which asks the audit writer itself.
 
 `vilicus bootstrap token` makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
 and brings the administrator back.
+
+`vilicus events replay <id>` has a module take an event that it failed on. Modules tell one another what changed; when one of
+them fails on such an event each time, Vilicus gives up, tells the instance admin, and goes on with the later ones, so what the
+event said is missing in that module. `vilicus status` shows the ids of those that wait, with the module that lacks the event, whose
+data it is about in general ("a member"), and when it failed last. Nothing of the event is shown.
+
+- Run it once the cause is gone, after an upgrade that mended the module for instance. If the module fails again nothing is lost:
+  the event stays, and the command can be run again, as often as you like. An event never has its effect twice, also when the
+  command is cut or runs in two terminals. A module that crashes or does not end is out of use from then on, for everything, until
+  `systemctl restart vilicus.target`, which locks every member: `vilicus status` says so.
+- Only what is unlocked can be looked at. When a member is locked, the status does not show what waits there, and the command says
+  that the id may be theirs. Have them unlock, and run it again. An unlock by itself does not deliver such an event.
+- The effect comes late: the module acts now on what was true then. After a long time, ask the household first.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
 suspended, how the clock moved, and the clock of the host: set that clock right first. How far it moved is not known

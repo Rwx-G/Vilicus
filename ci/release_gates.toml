@@ -182,7 +182,7 @@ command = 'bash ../files/ci/gates/gateway.sh'
 # Story 11.2.
 [gate.package-listens-where-root-says]
 target = "package"
-checks = "root alone says where Vilicus listens: private addresses at once, a public one once it is acknowledged, and one overlay network by its interface, whose peers are served through it alone; the Core runs on, a restart leaves it so, and an interface that was made again is served after a restart of the Gateway; what is refused changes no file, what does not serve is put back, and what the operator wrote is not written over; `vilicus status` says where it listens"
+checks = "root alone says where Vilicus listens: private addresses at once, a public one once it is acknowledged, and one overlay network by its interface, whose peers are served through it alone; the Core runs on, a restart leaves it so, and an interface that was made again is served after a restart of the Gateway; what is refused changes no file, what does not serve is put back, and what the operator wrote is not written over; the command, the alert and `vilicus status` go by what the kernel has open, where a file or a socket of somebody else says otherwise too"
 timeout = 420
 command = 'bash ../files/ci/gates/listen.sh'
 

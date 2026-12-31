@@ -101,11 +101,55 @@ status_at_a_terminal "vilicus status" 0
 echo "$shown" | grep -q "192.0.2.1:443" || failed "it does not say where Vilicus listens"
 echo "$shown" | grep -q "the internet may reach Vilicus there" || failed "it does not say that it is public"
 
+# --- What was written is not what is open
+drop_in=$operator/vilicus-gateway.socket.d/addresses.conf
+by_the_command=$(sudo cat $drop_in)
+sudo sed -i 's/192\.0\.2\.1:/10.77.0.1:/' $drop_in
+sudo systemctl daemon-reload
+is "systemd says what is written" "$(systemctl show --property=Listen --value vilicus-gateway.socket | xargs)" \
+  "127.0.0.1:443 (Stream) 10.77.0.1:443 (Stream)"
+is "and the public address is open" "$(listens 443)" "127.0.0.1:443 192.0.2.1:443"
+status_at_a_terminal "vilicus status, after a file was changed by hand" 5
+echo "$shown" | grep -q "is not what it does" || failed "it does not say that they differ"
+echo "$shown" | grep -q "192.0.2.1:443" || failed "it does not say what is open"
+echo "$shown" | grep -q "the internet may reach Vilicus there" || failed "it says nothing of the internet"
+echo "$by_the_command" | sudo tee $drop_in >/dev/null
+sudo systemctl daemon-reload
+status_at_a_terminal "vilicus status, once it is as it was" 0
+# As a command leaves it that was killed on its way.
+echo begun | sudo tee /run/vilicus-listen.lock >/dev/null
+status_at_a_terminal "vilicus status, after a change was cut short" 5
+echo "$shown" | grep -q "cut short" || failed "it does not say so"
+printf '[Socket]\nListenStream=192.0.2.1:443\n' | sudo tee $operator/vilicus-gateway.socket.d/override.conf >/dev/null
+sudo systemctl daemon-reload
+root_runs "a file of the operator that opens something is not passed over" 1 instance listen 10.77.0.1
+shows "$operator/vilicus-gateway.socket.d/override.conf"
+sudo rm $operator/vilicus-gateway.socket.d/override.conf
+# A socket of the operator that nothing of the sockets of Vilicus tells of.
+printf '[Socket]\nService=%s\nFileDescriptorName=https\nListenStream=192.0.2.1:9443\n' $gateway \
+  | sudo tee $overrides/vilicus-gate-extra.socket >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl stop $gateway
+sudo systemctl start vilicus-gateway.socket vilicus-gate-extra.socket
+sudo systemctl start $gateway
+root_runs "what is open beside it is told" 1 instance listen 10.77.0.1 127.0.0.1
+shows "VILICUS DOES NOT LISTEN AS YOU SAID"
+shows "192.0.2.1:9443"
+shows "THE INTERNET MAY REACH VILICUS NOW"
+said $core "It is not as they asked. Since .* it listens on a public address" || failed "the adults were told otherwise"
+sudo systemctl stop vilicus-gate-extra.socket
+sudo rm $overrides/vilicus-gate-extra.socket
+root_runs "private addresses again" 0 instance listen 10.77.0.1 127.0.0.1
+said $core "Since .* it listens on private addresses alone" || failed "the adults were not told"
+status_at_a_terminal "vilicus status, after the next change" 0
+
 # --- AC5: the interface of an overlay network
 before=$(written)
 root_runs "its address alone is not private" 1 instance listen 10.77.0.1 100.64.0.7
-root_runs "two interfaces are too many" 1 instance listen tailscale0 gate-home
-root_runs "one that is not there is refused" 1 instance listen tailscale1
+root_runs "an interface alone says nothing of the rest" 1 instance listen tailscale0
+shows "--private-addresses <interface>"
+root_runs "two interfaces are too many" 1 instance listen 10.77.0.1 tailscale0 gate-home
+root_runs "one that is not there is refused" 1 instance listen 10.77.0.1 tailscale1
 is "nothing was written" "$(written)" "$before"
 root_runs "root names the interface" 0 instance listen 10.77.0.1 tailscale0
 bound() { sudo ss -Hltn "sport = :$1" | awk '{ print $4 }' | grep -F 100.64. | xargs; }
@@ -137,7 +181,7 @@ sudo systemd-run --quiet --unit=$port_taker "$opt/python3" -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.9", 443)); s.listen(); print("listening", flush=True); s.accept()'
 wait_for "another program has the port" said $port_taker '^listening$'
 root_runs "a port that another program has" 1 instance listen 127.0.0.9
-shows "It listens where it did before."
+shows "The setting from before is in its place again."
 is "what was written is there again" "$(written)" "$before"
 is "and serves" "$(listens 443) $(reaches overlay 100.64.0.7)" "10.77.0.1:443 100.64.0.7%tailscale0:443 127.0.0.9:443 yes"
 sudo systemctl stop $port_taker
@@ -145,6 +189,11 @@ root_runs "every private address again" 0 instance listen --private-addresses
 is "nothing is left of what was written" "$(sudo find $operator -maxdepth 1 -name 'vilicus-gateway*' | xargs)" ""
 is "it listens as at first" "$(listens 443)" "$by_default"
 is "the overlay is not served" "$(reaches overlay 100.64.0.7)" no
+is "the Core ran on" "$(main_pid $core)" "$running"
+# After the host got another address.
+sudo ip address add 10.88.0.1/24 dev gate-home
+root_runs "the private addresses of now" 0 instance listen --private-addresses
+case " $(listens 443) " in *" 10.88.0.1:443 "*) echo "ok: the new address too" ;; *) failed "it listens on $(listens 443)" ;; esac
 is "the Core ran on" "$(main_pid $core)" "$running"
 sudo mkdir -p $operator/vilicus-gateway.socket.d
 printf '%s\n' '[Socket]' ListenStream= ListenStream=127.0.0.1:8080 FileDescriptorName=proxy \

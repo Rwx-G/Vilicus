@@ -80,6 +80,7 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),
         AdultsAlert::CertificateExpiring { not_after: noon() }.into(),
+        AdultsAlert::AuditChainBroken.into(),
         AdultsAlert::PrivateDestinationNamed {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 8443,
@@ -196,6 +197,8 @@ fn samples() -> Vec<Alert> {
         replaced(Some(9)),
         end_lost(9, 4),
         InstanceAdminAlert::AuditEndUnchecked.into(),
+        InstanceAdminAlert::AuditChainBroken.into(),
+        InstanceAdminAlert::AuditChainUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
         InstanceAdminAlert::MemberEnrolled {
             member: ella(),
@@ -353,6 +356,8 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
                     | InstanceAdminAlert::AdministratorUnchecked { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
+                    | InstanceAdminAlert::AuditChainBroken
+                    | InstanceAdminAlert::AuditChainUnchecked
             )
         );
         let of_the_certificate = matches!(
@@ -848,6 +853,28 @@ fn an_alert_whose_cause_is_over_says_so() {
     raise(&mut store, &missing);
     assert_eq!(over(&mut store), old);
     assert_eq!(all(&mut store).len(), 4);
+}
+
+/// Story 11.1, AC7: the end of a broken chain is told to both audiences, and is not that of the checks that fail.
+#[test]
+fn a_broken_chain_and_one_that_is_not_checked_end_apart() {
+    let (_, mut store) = new_store("alerts-chain-over");
+    let unchecked: Alert = InstanceAdminAlert::AuditChainUnchecked.into();
+    let broken = [
+        InstanceAdminAlert::AuditChainBroken.into(),
+        AdultsAlert::AuditChainBroken.into(),
+    ];
+    for alert in broken.iter().chain([&unchecked]) {
+        raise(&mut store, alert);
+    }
+    let mut ended = |what| -> Vec<Alert> {
+        within(&mut store, |tables| queue::end(tables, what, noon()));
+        let over = all(&mut store).into_iter();
+        let over = over.filter(|one| one.over_at.is_some());
+        over.map(|one| one.alert).collect()
+    };
+    assert_eq!(ended(Over::AuditChainBroken), broken);
+    assert_eq!(ended(Over::AuditChainUnchecked).last(), Some(&unchecked));
 }
 
 /// What is over waits for `core.db` as an alert does.

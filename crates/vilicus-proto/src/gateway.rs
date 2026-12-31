@@ -44,6 +44,12 @@ pub enum GatewayRequest {
         /// one.
         certificate: Option<CertificateReport>,
     },
+    /// Each listener of the Gateway takes its clients now (Story 11.1). It says so again and again, and says nothing
+    /// while one of them does not.
+    Alive {
+        /// What it has for the name of the instance, as of now; `None` before it was told one.
+        certificate: Option<CertificateReport>,
+    },
     /// What a client may know of the instance before anybody signed in.
     Instance,
     /// How far the setup is for the browser that shows this session of the setup, or none. It is no use of the
@@ -400,6 +406,7 @@ impl RequestBody for GatewayRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Listeners { .. }
+            | Self::Alive { .. }
             | Self::Instance
             | Self::Setup(_)
             | Self::SetupMark(_)
@@ -434,6 +441,11 @@ impl Wire for GatewayRequest {
                 let certificate = certificate.map(|report| ("certificate", report.to_cbor()));
                 let fields = [("setup", setup.to_cbor())].into_iter().chain(certificate);
                 wire::tagged("listeners", wire::record(fields))
+            }
+            Self::Alive { certificate } => {
+                let certificate = certificate.as_ref();
+                let certificate = certificate.map(|report| ("certificate", report.to_cbor()));
+                wire::tagged("alive", wire::record(certificate))
             }
             Self::Changes { open } => {
                 wire::tagged("changes", wire::record([("open", open.to_cbor())]))
@@ -519,6 +531,11 @@ impl Wire for GatewayRequest {
                     });
                 }
                 Ok(Self::Listeners { setup, certificate })
+            }
+            "alive" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let certificate = fields.optional("certificate")?;
+                fields.finish().map(|()| Self::Alive { certificate })
             }
             "changes" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -714,6 +731,8 @@ impl Wire for Octets {
 pub enum GatewayReply {
     /// To [`GatewayRequest::Listeners`].
     Listeners(ListenerState),
+    /// To [`GatewayRequest::Alive`].
+    Heard,
     /// To [`GatewayRequest::Instance`].
     Instance(InstanceState),
     /// To [`GatewayRequest::Setup`], [`GatewayRequest::ChooseName`] and [`GatewayRequest::ConfirmName`].
@@ -900,6 +919,7 @@ impl GatewayReply {
             // It is kept: a browser that lost this answer asks again with it, and it opens nothing else any more.
             Self::Recovered(_)
             | Self::Listeners(_)
+            | Self::Heard
             | Self::Instance(_)
             | Self::Setup(_)
             | Self::SetupMark(_)
@@ -936,6 +956,7 @@ impl Wire for GatewayReply {
     fn to_cbor(&self) -> Cbor {
         match self {
             Self::Listeners(state) => wire::tagged("listeners", state.to_cbor()),
+            Self::Heard => Cbor::from("heard"),
             Self::Instance(state) => wire::tagged("instance", state.to_cbor()),
             Self::Setup(state) => wire::tagged("setup", state.to_cbor()),
             Self::SetupMark(mark) => wire::tagged("setup_mark", mark.to_cbor()),
@@ -983,6 +1004,9 @@ impl Wire for GatewayReply {
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         const TYPE: &str = "GatewayReply";
         let read = wire::variant(value, TYPE)?;
+        if read.name == "heard" {
+            return read.no_payload(TYPE).map(|()| Self::Heard);
+        }
         let payload = read.payload(TYPE)?;
         match read.name {
             "listeners" => ListenerState::from_cbor(payload).map(Self::Listeners),
@@ -1266,7 +1290,15 @@ mod tests {
             setup: addresses(count),
             certificate: findings().into_iter().nth(count).map(report),
         });
+        let [found, of_a_proxy] = findings();
         let others = [
+            GatewayRequest::Alive { certificate: None },
+            GatewayRequest::Alive {
+                certificate: Some(report(found)),
+            },
+            GatewayRequest::Alive {
+                certificate: Some(report(of_a_proxy)),
+            },
             GatewayRequest::Instance,
             GatewayRequest::Setup(None),
             GatewayRequest::Setup(Some(secret())),
@@ -1355,6 +1387,7 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             let writes = match request {
                 GatewayRequest::Listeners { .. }
+                | GatewayRequest::Alive { .. }
                 | GatewayRequest::Instance
                 | GatewayRequest::Setup(_)
                 | GatewayRequest::SetupMark(_)
@@ -1551,6 +1584,7 @@ mod tests {
         };
         let number = Some("004217".to_owned());
         replies.extend([
+            GatewayReply::Heard,
             GatewayReply::Session(in_setup(SetupStep::Server(ServerStep {
                 number: None,
                 has_code: true,

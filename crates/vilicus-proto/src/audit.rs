@@ -372,13 +372,16 @@ pub enum AuditRequest {
     /// As [`Check`](Self::Check), and say where the log ends and whether its chain still has this place, the last
     /// one the Core was given (R68).
     Compare(Option<AuditPosition>),
+    /// Check the chain for a bounded time, from after this place on, or from its beginning: the weekly check of the
+    /// Core (D195). It is told how the chain stands, and nothing of an entry.
+    CheckChain(Option<AuditPosition>),
 }
 
 impl RequestBody for AuditRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Append(_) => true,
-            Self::Check | Self::Compare(_) => false,
+            Self::Check | Self::Compare(_) | Self::CheckChain(_) => false,
         }
     }
 }
@@ -401,6 +404,15 @@ impl AuditRequest {
             body: Self::Compare(seen),
         })
     }
+
+    /// The message that asks for [`CheckChain`](Self::CheckChain).
+    pub fn check_chain(request_id: Id, after: Option<AuditPosition>) -> AuditMessage {
+        Message::Request(Request {
+            request_id,
+            call_id: None,
+            body: Self::CheckChain(after),
+        })
+    }
 }
 
 impl Wire for AuditRequest {
@@ -411,6 +423,10 @@ impl Wire for AuditRequest {
             Self::Compare(seen) => {
                 let seen = seen.iter().map(|seen| ("seen", seen.to_cbor()));
                 wire::tagged("compare", wire::record(seen))
+            }
+            Self::CheckChain(after) => {
+                let after = after.iter().map(|after| ("after", after.to_cbor()));
+                wire::tagged("check_chain", wire::record(after))
             }
         }
     }
@@ -427,6 +443,12 @@ impl Wire for AuditRequest {
                 let seen = fields.optional("seen")?;
                 fields.finish()?;
                 Ok(Self::Compare(seen))
+            }
+            "check_chain" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let after = fields.optional("after")?;
+                fields.finish()?;
+                Ok(Self::CheckChain(after))
             }
             _ => Err(read.unknown(TYPE)),
         }
@@ -550,6 +572,10 @@ pub enum AuditReply {
     Ready(Id),
     /// The log is open, as for [`Ready`](Self::Ready), and this is how it stands.
     Compared(AuditCompared),
+    /// The chain holds up to this place, and goes on: ask for the next step.
+    CheckedTo(AuditPosition),
+    /// The check of the chain ended, with this.
+    Found(AuditFinding),
 }
 
 impl Wire for AuditReply {
@@ -558,6 +584,8 @@ impl Wire for AuditReply {
             Self::Recorded(receipt) => wire::tagged("recorded", receipt.to_cbor()),
             Self::Ready(log) => wire::tagged("ready", log.to_cbor()),
             Self::Compared(compared) => wire::tagged("compared", compared.to_cbor()),
+            Self::CheckedTo(place) => wire::tagged("checked_to", place.to_cbor()),
+            Self::Found(finding) => wire::tagged("found", finding.to_cbor()),
         }
     }
 
@@ -568,6 +596,8 @@ impl Wire for AuditReply {
             "recorded" => AuditReceipt::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
             "ready" => Id::from_cbor(read.payload(TYPE)?).map(Self::Ready),
             "compared" => AuditCompared::from_cbor(read.payload(TYPE)?).map(Self::Compared),
+            "checked_to" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::CheckedTo),
+            "found" => AuditFinding::from_cbor(read.payload(TYPE)?).map(Self::Found),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -987,6 +1017,7 @@ mod tests {
         round_trips(&AuditReply::Ready(opening().log));
         for (seen, has_seen) in [(None, true), (Some(position()), false)] {
             round_trips(&AuditRequest::compare(id(9), seen));
+            round_trips(&AuditRequest::check_chain(id(9), seen));
             round_trips(&AuditReply::Compared(AuditCompared {
                 log: opening().log,
                 end: position(),
@@ -1007,6 +1038,7 @@ mod tests {
             round_trips(&AuditAdminRequest::Check(step).message(id(9)));
         }
         round_trips(&AuditAdminReply::CheckedTo(position()));
+        round_trips(&AuditReply::CheckedTo(position()));
         for count in [0, 2, SINK_BATCH_MAX] {
             round_trips(&AuditAdminRequest::Has(vec![position(); count]).message(id(9)));
         }
@@ -1030,6 +1062,7 @@ mod tests {
         };
         for finding in broken.chain([whole, not_as_noted]) {
             round_trips(&AuditAdminReply::Found(finding));
+            round_trips(&AuditReply::Found(finding));
         }
     }
 
@@ -1063,6 +1096,7 @@ mod tests {
             assert_eq!([read(&recorded), read(&compared)], [is_read; 2]);
             assert_eq!(read(&AuditRequest::Compare(Some(place))), is_read);
             assert_eq!(read(&AuditAdminReply::CheckedTo(place)), is_read);
+            assert_eq!(read(&AuditReply::CheckedTo(place)), is_read);
             let broken = AuditFinding::Broken {
                 sequence,
                 flaw: AuditFlaw::ALL[0],

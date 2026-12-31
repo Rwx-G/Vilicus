@@ -204,6 +204,9 @@ pub enum AdultsAlert {
         /// When it ends.
         not_after: UtcMillis,
     },
+    /// A check of the audit chain found it broken (Story 11.1). It is told once, until the chain is whole again or another
+    /// log took its place.
+    AuditChainBroken,
     /// The instance admin let the Core reach a host of the household's own network (Story 11.7).
     PrivateDestinationNamed {
         /// Its name.
@@ -332,6 +335,11 @@ impl fmt::Display for AdultsAlert {
             Self::CertificateExpiring { not_after } => write!(
                 formatter,
                 "the certificate of the instance ends at {not_after}: browsers refuse the instance after it"
+            ),
+            Self::AuditChainBroken => formatter.write_str(
+                "the audit log, which says who did what in this instance, was changed or damaged: what it says of the \
+                 time before may be false. Your data is not touched by this. The instance admin has the same alert: ask \
+                 them what happened, and ask somebody else as well if you do not trust the answer",
             ),
             Self::PrivateDestinationNamed {
                 host,
@@ -625,6 +633,12 @@ pub enum InstanceAdminAlert {
     /// The audit writer has not said for a while whether the log still has the last entry known of it: a log whose
     /// end was cut is not noticed until it does. It may record entries all the same.
     AuditEndUnchecked,
+    /// A check of the audit chain found it broken (Story 11.1): the log was changed by somebody who has not its key, or
+    /// damaged. It is told once, until the chain is whole again or another log took its place.
+    AuditChainBroken,
+    /// No check of the audit chain ended for two weeks, and those that were tried fail (Story 11.1). It is told once,
+    /// until one ends.
+    AuditChainUnchecked,
     /// The Gateway has no socket of the Core, for want of its directory: nobody is served over the network
     /// (D177, point 11).
     GatewaySocketMissing,
@@ -949,6 +963,15 @@ impl fmt::Display for InstanceAdminAlert {
                 "the audit writer does not say whether the audit log still has its last entries: if its end was \
                  cut, that is not noticed until it does; see the logs of the Core and of vilicus-audit.service, \
                  and run `vilicus audit verify`",
+            ),
+            Self::AuditChainBroken => formatter.write_str(
+                "the chain of the audit log is broken: it was changed without its key, or it is damaged. Keep a copy of \
+                 it as it is, and find out what changed it; `vilicus status` has the place, and `vilicus audit verify` \
+                 checks it again",
+            ),
+            Self::AuditChainUnchecked => formatter.write_str(
+                "the chain of the audit log was not checked for two weeks: each check fails. See the logs of the Core \
+                 and of vilicus-audit.service, and run `vilicus audit verify`",
             ),
             Self::GatewaySocketMissing => formatter.write_str(
                 "the Gateway has no socket of the Core, and nobody is served over the network; see the logs of \

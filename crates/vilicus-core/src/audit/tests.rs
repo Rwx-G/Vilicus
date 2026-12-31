@@ -1,6 +1,7 @@
 //! Story 6.2: the way of an entry to the audit log. The writer here is a thread of the test, which does as the
 //! test says; the product writer and the Core meet in the release gate.
 
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Read as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -8,8 +9,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use vilicus_crypto::InstanceKey;
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditCompared, AuditEntry, AuditHash, AuditMessage,
-    AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
+    AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditCompared, AuditEntry, AuditFinding, AuditHash,
+    AuditMessage, AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{CanonicalBytes, SocketKind, Wire, frame};
@@ -104,6 +105,22 @@ struct Log {
     ahead: u64,
     /// It serves a connection while another one is open.
     is_parallel: bool,
+    /// From where on it was asked to check its chain, each time.
+    steps: Vec<Option<AuditPosition>>,
+    /// What it answers to that, one after the other, before `chain`.
+    answers: VecDeque<Result<AuditReply, AuditError>>,
+    chain: Chain,
+    /// It answers each step as if another one had been asked.
+    is_astray: bool,
+}
+
+/// What the writer says of its chain once it has no other answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chain {
+    Whole,
+    Refused,
+    /// Nothing, until the Core leaves.
+    Held,
 }
 
 impl Log {
@@ -160,6 +177,10 @@ impl Writer {
             compared: 0,
             ahead: 0,
             is_parallel: false,
+            steps: Vec::new(),
+            answers: VecDeque::new(),
+            chain: Chain::Whole,
+            is_astray: false,
         };
         let writer = Self {
             socket,
@@ -195,6 +216,51 @@ impl Writer {
     /// Has it serve the next connection at once, as the product writer does while an earlier one waits for the disk.
     fn serve_in_parallel(&self) {
         self.log().is_parallel = true;
+    }
+
+    /// From where on it was asked to check its chain, each time.
+    fn steps(&self) -> Vec<Option<AuditPosition>> {
+        self.log().steps.clone()
+    }
+
+    /// Has it answer the next steps of a check so, and then that the chain is whole.
+    fn answer_steps(&self, answers: impl IntoIterator<Item = Result<AuditReply, AuditError>>) {
+        let mut log = self.log();
+        log.answers.extend(answers);
+        log.chain = Chain::Whole;
+    }
+
+    /// Has it refuse each step of a check that no other answer waits for.
+    fn refuse_steps(&self) {
+        self.log().chain = Chain::Refused;
+    }
+
+    /// Has it give what it answers to a step the number of another request, from now on or no longer.
+    fn go_astray(&self, is_astray: bool) {
+        self.log().is_astray = is_astray;
+    }
+
+    /// Has it answer no step of a check.
+    fn hold_steps(&self) {
+        self.log().chain = Chain::Held;
+    }
+
+    /// What it answers to a step of a check from `after` on; nothing when it does not.
+    fn step(&self, after: Option<AuditPosition>) -> Option<Result<AuditReply, AuditError>> {
+        let mut log = self.log();
+        log.steps.push(after);
+        if let Some(answer) = log.answers.pop_front() {
+            return Some(answer);
+        }
+        match log.chain {
+            Chain::Whole => {
+                let head = log.position(log.entries.len());
+                let whole = AuditFinding::Whole { log: log.id, head };
+                Some(Ok(AuditReply::Found(whole)))
+            }
+            Chain::Refused => Some(Err(AuditError::NotChecked)),
+            Chain::Held => None,
+        }
     }
 
     /// Puts another log, an empty one, in the place of this one.
@@ -361,6 +427,21 @@ impl Writer {
                         None => return None,
                     }
                 }
+                Message::Request(Request {
+                    request_id,
+                    body: AuditRequest::CheckChain(after),
+                    ..
+                }) => {
+                    let Some(result) = self.step(after) else {
+                        let _ = std::io::copy(&mut client, &mut std::io::sink());
+                        return None;
+                    };
+                    let is_astray = self.log().is_astray;
+                    Message::Response(Response {
+                        request_id: if is_astray { id(99) } else { request_id },
+                        result: result.map_err(|error| error.to_client_error()),
+                    })
+                }
                 other => panic!("the Core asks: {other:?}"),
             };
             frame::write_message(&mut client, KIND, &answer).ok()?;
@@ -522,3 +603,4 @@ mod held;
 mod parameters;
 mod spool;
 mod trail;
+mod watch;

@@ -69,8 +69,9 @@ runs() {
   echo "ok: $1: Vilicus runs"
 }
 says() {
-  local name=$1 wanted=$2 shown
-  shown=$(sudo vilicus status 2>&1 || true)
+  local name=$1 wanted=$2 shown ended=0
+  shown=$(sudo vilicus status 2>&1) || ended=$?
+  is "$name: vilicus status ends with something to see to" "$ended" 5
   echo "$shown" | grep -qF -- "$wanted" || failed "$name: vilicus status does not say '$wanted': $shown"
   echo "ok: $name: vilicus status says so"
 }

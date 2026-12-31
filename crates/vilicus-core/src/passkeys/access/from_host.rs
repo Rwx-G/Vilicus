@@ -231,7 +231,7 @@ impl Access {
     }
 
     /// The first member, while they are the only one.
-    async fn first_member(&self) -> Result<Option<Id>, NotDue> {
+    async fn only_member(&self) -> Result<Option<Id>, NotDue> {
         let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(NotDue::Unavailable);
@@ -245,13 +245,13 @@ impl Access {
     /// Ends every session of the first member: root had the Gateway started again, and they sign in once more. False when
     /// nobody is the only member.
     pub(crate) async fn sign_first_member_out(&self) -> Result<bool, NotDue> {
-        let first = self.first_member().await?;
+        let first = self.only_member().await?;
         Ok(first.map(|member| self.end_sessions_of(member)).is_some())
     }
 
     /// Whether the first member has a session; `None` when nobody is the only member.
     pub(crate) async fn is_first_member_signed_in(&self) -> Result<Option<bool>, NotDue> {
-        let first = self.first_member().await?;
+        let first = self.only_member().await?;
         let now = self.now();
         Ok(first.map(|member| self.state().sessions.has_one_of(member, now)))
     }

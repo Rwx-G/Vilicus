@@ -10,6 +10,7 @@ use vilicus_storage::AUDIT_SPOOL_FILE_NAME;
 
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
+use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
@@ -31,6 +32,7 @@ pub(super) struct Core {
     pub(super) core_db: Arc<Opening>,
     pub(super) writer: Writer,
     pub(super) trail: Trail,
+    pub(super) clocks: Arc<SetClocks>,
     alerts: Arc<Alerts>,
     threads: Joined,
 }
@@ -65,8 +67,9 @@ impl Core {
         meanwhile(&writer);
         let threads = Joined::new();
         let clocks = Arc::new(SetClocks::at(noon()));
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         core_db
-            .open(&paths, clocks, &Arc::default(), &threads)
+            .open(&paths, on, &Arc::default(), &threads)
             .expect("opened");
         Self {
             runtime,
@@ -75,6 +78,7 @@ impl Core {
             threads,
             writer,
             trail,
+            clocks,
             alerts,
         }
     }

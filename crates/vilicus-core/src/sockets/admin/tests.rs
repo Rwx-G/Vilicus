@@ -1,21 +1,23 @@
 //! Story 5.6, AC6: what `vilicus clock acknowledge` asks of the Core, on clocks the test sets.
 
+mod health;
+
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::{AdminCodeHash, NewAdminCode, admit_derivation};
-use vilicus_proto::admin::{OpenStep, TokenStatus};
+use vilicus_proto::admin::{OpenStep, SetupStatus, TokenStatus};
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
+    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditFinding, AuditHash, AuditPosition, AuditReceipt,
 };
 use vilicus_proto::audit_sink::SinkNote;
 use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, SetupCode, sample};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::ByteString;
-use vilicus_storage::AdministratorRow;
+use vilicus_storage::{AdministratorRow, AuditCheckResult};
 use vilicus_types::{
     ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
     UtcMillis,

@@ -262,6 +262,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     let access = AccessCore::unnamed("gateway-socket");
     let core = Core::new(LIMITS);
     let service = Arc::new(service_of(setup(), &access));
+    let page = Arc::clone(&service.names.setup);
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, service);
     client.greet(UNIT);
@@ -280,6 +281,11 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
         is_unconfirmed: None,
     });
     assert_eq!(ask(GatewayRequest::Instance), Ok(instance));
+    let now = || page.health(Instant::now(), UtcMillis::UNIX_EPOCH);
+    assert_eq!(now(), GatewayHealth::Silent, "to ask is no such word");
+    let alive = GatewayRequest::Alive { certificate: None };
+    assert_eq!(ask(alive), Ok(GatewayReply::Heard));
+    assert_eq!(now(), GatewayHealth::Alive { certificate: None });
     let listeners = GatewayRequest::Listeners {
         setup: vec![at("10.0.2.17")],
         certificate: None,
@@ -367,6 +373,8 @@ fn kept(service: &GatewayService) -> Kept {
     let Setup {
         lead_time: _,
         state,
+        // That the Gateway is alive, which only its own word for it says.
+        life: _,
     } = &**setup;
     let state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let State {
@@ -671,6 +679,49 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
     // A clock that was wrong and is right again tells it no second time.
     assert_eq!(near(0), None);
     assert_eq!(near(121 * DAY), None);
+}
+
+/// Story 11.1: a Gateway is alive for a while after each word that it is, with what it said last of its certificate, and
+/// silent before the first one and after that while. A Core without a socket for it hears nothing.
+#[test]
+fn a_gateway_that_says_nothing_is_silent() {
+    const DAY: u64 = 24 * 60 * 60;
+    let setup = Setup::telling(Duration::from_secs(14 * DAY));
+    let start = Instant::now();
+    let at = |seconds| reading(seconds).wall;
+    assert_eq!(setup.health(start, at(0)), GatewayHealth::Silent);
+    setup.heard(None, start);
+    let alive = GatewayHealth::Alive { certificate: None };
+    assert_eq!(setup.health(start, at(0)), alive);
+    let last = start + SILENT_AFTER - Duration::from_millis(1);
+    assert_eq!(setup.health(last, at(0)), alive);
+    let later = start + SILENT_AFTER;
+    assert_eq!(setup.health(later, at(0)), GatewayHealth::Silent);
+
+    let ends = Some(at(30 * DAY));
+    let report = CertificateReport {
+        name: InstanceName::new("home.example.org").expect("a name"),
+        finding: CertificateFinding::Expired,
+        ends,
+    };
+    setup.heard(Some(report), later);
+    let told = |is_near| GatewayHealth::Alive {
+        certificate: Some(CertificateHealth {
+            finding: CertificateFinding::Expired,
+            ends,
+            is_near,
+        }),
+    };
+    assert_eq!(setup.health(later, at(16 * DAY - 1)), told(false));
+    assert_eq!(setup.health(later, at(16 * DAY)), told(true));
+    // The setup that begins again says nothing of the Gateway.
+    setup.begin_again();
+    assert_eq!(setup.health(later, at(0)), told(false));
+
+    setup.has_socket(false);
+    assert_eq!(setup.health(later, at(0)), GatewayHealth::NoSocket);
+    setup.has_socket(true);
+    assert_eq!(setup.health(later, at(0)), told(false));
 }
 
 /// What an earlier Core has told is not told again, until another certificate was there: the end of the alert may not be

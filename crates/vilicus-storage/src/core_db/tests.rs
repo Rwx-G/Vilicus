@@ -626,7 +626,9 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_end(subject(1), &head(1, 1))?;
         tables.set_audit_spool(SPOOL)?;
         tables.set_audit_check(&audit_check(1))?;
+        tables.set_audit_watch(&audit_watch(1))?;
         tables.set_audit_difference(&audit_difference(1))?;
+        tables.set_counter_finding("one", at(1))?;
         tables.set_audit_loss(&audit_loss(1))?;
         tables.set_instance_name(&instance_name("one.example.org"))?;
         assert!(tables.insert_passkey(&passkey(1))?);
@@ -658,7 +660,9 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         tables.set_audit_end(subject(1), &head(2, 2))?;
         tables.set_audit_spool(AuditSpoolRow { next: 9, ..SPOOL })?;
         tables.set_audit_check(&audit_check(2))?;
+        tables.set_audit_watch(&audit_watch(2))?;
         tables.set_audit_difference(&audit_difference(2))?;
+        tables.set_counter_finding("one", at(2))?;
         tables.set_audit_loss(&audit_loss(2))?;
         tables.set_instance_name(&instance_name("two.example.org"))?;
         tables.passkey_used(&passkey(1).credential_id, 9, true)?;
@@ -832,6 +836,39 @@ fn the_last_check_of_the_audit_chain_is_kept() {
     }
 }
 
+fn audit_watch(number: u8) -> AuditWatchRow {
+    AuditWatchRow {
+        waiting_since: moment(number),
+        failing_since: None,
+        is_unchecked_told: false,
+        is_broken_told: true,
+        is_cut_since: false,
+        is_replaced_since: true,
+    }
+}
+
+/// Story 11.1, AC7: what is known of the checks stays, and takes the place of what was known before.
+#[test]
+fn what_is_known_of_the_checks_of_the_chain_is_kept() {
+    let (dir, mut store) = created("core-audit-watch");
+    assert_eq!(within(&mut store, |tables| tables.audit_watch()), None);
+    let failing = AuditWatchRow {
+        failing_since: Some(moment(9)),
+        is_unchecked_told: true,
+        is_broken_told: false,
+        is_cut_since: true,
+        is_replaced_since: false,
+        ..audit_watch(2)
+    };
+    for watch in [audit_watch(1), failing] {
+        within(&mut store, |tables| tables.set_audit_watch(&watch));
+        store.close().expect("closed");
+        store = open_core(&dir, &KEY, seal()).expect("opened");
+        let kept = within(&mut store, |tables| tables.audit_watch());
+        assert_eq!(kept, Some(watch));
+    }
+}
+
 /// Story 11.6: a difference with the audit sink stays beside the last check, until it is taken back.
 #[test]
 fn a_difference_with_the_audit_sink_is_kept_beside_the_check() {
@@ -849,6 +886,18 @@ fn a_difference_with_the_audit_sink_is_kept_beside_the_check() {
     }
     within(&mut store, |tables| tables.remove_audit_difference());
     assert_eq!(within(&mut store, |tables| tables.audit_difference()), None);
+}
+
+#[test]
+fn each_counter_finding_is_kept_with_its_last_time() {
+    let (_dir, mut store) = created("core-counter-findings");
+    within(&mut store, |tables| {
+        tables.set_counter_finding("two", at(1))?;
+        tables.set_counter_finding("one", at(2))?;
+        tables.set_counter_finding("two", at(3))
+    });
+    let kept = within(&mut store, |tables| tables.counter_findings());
+    assert_eq!(kept, [("one".to_owned(), at(2)), ("two".to_owned(), at(3))]);
 }
 
 fn audit_difference(sequence: u64) -> AuditDifferenceRow {

@@ -5,7 +5,8 @@
 //! member's passphrase, which the Core verifies (AD-8).
 //!
 //! Each request leaves one entry in the audit log, with the command and how it ended, refusals included
-//! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves.
+//! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves. `vilicus status` alone is
+//! answered without one when none can be recorded ([`health`]).
 
 use std::sync::Arc;
 
@@ -13,17 +14,19 @@ use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SetupStatus, SinkDifference, Suspension,
+    SinkDifference, Suspension,
 };
-use vilicus_proto::audit::{AuditError, AuditFinding, AuditOutcome};
+use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditCheckResult, AuditDifferenceRow, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
 
+use health::Parts;
+
 use super::connection::{Connection, Service};
-use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
+use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome, watch};
 use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
@@ -31,6 +34,8 @@ use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
+
+pub(crate) mod health;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +278,10 @@ pub(crate) struct AdminService {
     core_db: Arc<Opening>,
     trail: Trail,
     names: NameSetup,
+    parts: Parts,
+    started: std::time::Instant,
+    /// Why `wrappers.db` is not as it should be, as the log had it last; empty when it is.
+    wrappers_told: Arc<std::sync::Mutex<String>>,
 }
 
 /// What a request gave, and its audit entry when the change it made keeps it in `core.db`.
@@ -286,6 +295,9 @@ impl AdminService {
             core_db,
             trail,
             names,
+            parts: Parts::default(),
+            started: std::time::Instant::now(),
+            wrappers_told: Arc::default(),
         }
     }
 
@@ -320,6 +332,10 @@ impl AdminService {
         secret: Option<SecretText>,
     ) -> Result<AdminReply, AdminRefused> {
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
+            let health = self.health(is_at_terminal, &audited, standing).await;
+            return Ok(AdminReply::Health(Box::new(health)));
+        }
         let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
         let answered = self.run(request, secret, &audited, standing).await;
         let outcome = match answered {
@@ -393,18 +409,11 @@ impl AdminService {
         }
         match request {
             AdminRequest::Status => {
-                self.look_at_the_bootstrap().await?;
-                let status = match self.pending_setup().await? {
-                    Some(setup) => SetupStatus::Pending(setup),
-                    None => {
-                        let administrator = self.names.access.administrator().await;
-                        let administrator =
-                            administrator.map_err(|_| AdminRefused::CoreDbFailed)?;
-                        administrator.map_or(SetupStatus::Closed, SetupStatus::Done)
-                    }
-                };
+                let status = self.setup_status().await?;
                 Ok((AdminReply::Status(status), None))
             }
+            // Answered before, whatever this refuses.
+            AdminRequest::Health { .. } => Err(AdminRefused::NotRecorded),
             AdminRequest::BootstrapToken => {
                 self.look_at_the_bootstrap().await?;
                 self.pending_setup().await?.ok_or(AdminRefused::SetupDone)?;
@@ -564,38 +573,13 @@ impl AdminService {
                 Ok((reply, Some(owed)))
             }
             AdminRequest::AuditChecked { finding } => {
-                let outcome = match &finding {
-                    Some(AuditFinding::Whole { .. }) => AuditOutcome::Done,
-                    Some(AuditFinding::NotAsNoted { .. }) => {
-                        AuditOutcome::Failed(ErrorCode::from_static("audit.note_differs"))
-                    }
-                    Some(AuditFinding::Broken { flaw, .. })
-                        if flaw.is_against_an_earlier_place() =>
-                    {
-                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_changed"))
-                    }
-                    Some(AuditFinding::Broken { .. }) => {
-                        AuditOutcome::Failed(ErrorCode::from_static("audit.chain_broken"))
-                    }
-                    None => AuditOutcome::Failed(AuditError::NotChecked.code()),
-                };
+                let outcome = watch::outcome_of(finding.as_ref());
                 let owed = self.trail.made(Event::Command {
                     audited,
                     standing,
                     outcome,
                 })?;
-                let found = match finding {
-                    Some(AuditFinding::Whole { log, head }) => Some(AuditCheckResult::Whole {
-                        log,
-                        sequence: head.sequence,
-                        hash: head.hash.0.to_vec(),
-                    }),
-                    Some(AuditFinding::Broken { sequence, flaw }) => {
-                        Some(AuditCheckResult::Broken { sequence, flaw })
-                    }
-                    // A note may be mistyped, so it says nothing of how the chain stands.
-                    Some(AuditFinding::NotAsNoted { .. }) | None => None,
-                };
+                let found = finding.as_ref().and_then(watch::result_of);
                 core_db.note_audit_check(found, owed.clone()).await?;
                 Ok((AdminReply::AuditCheckKept, Some(owed)))
             }
@@ -718,7 +702,9 @@ impl AdminService {
 fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     use Standing::Ordinary;
     let (action, tier, standing) = match request {
-        AdminRequest::Status => ("instance.status", Tier::Read, Ordinary),
+        AdminRequest::Status | AdminRequest::Health { .. } => {
+            ("instance.status", Tier::Read, Ordinary)
+        }
         AdminRequest::BootstrapToken => ("bootstrap.token", Tier::HumanOnly, Ordinary),
         AdminRequest::BootstrapRestart => ("bootstrap.restart", Tier::HumanOnly, Ordinary),
         AdminRequest::FinishBegin => ("bootstrap.finish", Tier::HumanOnly, Ordinary),

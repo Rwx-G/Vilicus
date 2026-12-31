@@ -9,6 +9,7 @@ use super::*;
 /// systemd on a host with one machine id at a time.
 struct Systemd {
     machine: Cell<u8>,
+    /// 0 when it does not tell it.
     version: u32,
     host_secret: PathBuf,
     /// What the next secret it draws is filled with.
@@ -98,7 +99,10 @@ impl HostSealer for Systemd {
     }
 
     fn version(&self) -> io::Result<u32> {
-        Ok(self.version)
+        match self.version {
+            0 => Err(io::ErrorKind::TimedOut.into()),
+            version => Ok(version),
+        }
     }
 
     fn open_with(
@@ -320,8 +324,9 @@ fn an_untried_systemd_does_not_take_the_only_secret() {
     let (host, mut systemd) = host("secret-untried");
     assert_eq!(untried_version(&host.places, &systemd), None);
     systemd.version = 999;
-    assert_eq!(untried_version(&host.places, &systemd), Some(999));
-    assert_eq!(tell(&host.places, &systemd).untried, Some(999));
+    let untried = Some(Untried::Version(999));
+    assert_eq!(untried_version(&host.places, &systemd), untried);
+    assert_eq!(tell(&host.places, &systemd).untried, untried);
     let of_the_host = secret(&host).expect("a secret");
     systemd.machine.set(2);
     for _ in 0..2 {
@@ -753,6 +758,43 @@ fn nothing_changes_without_a_copy_that_opens_the_keys() {
         restore(&host, &systemd),
         Err(RestoreError::NothingSealed)
     ));
+}
+
+/// Story 11.1: what could not be looked at is told as that, and neither as well nor as something that is not there.
+#[test]
+fn what_could_not_be_looked_at_is_told_as_that() {
+    let (host, mut systemd) = host("secret-not-looked");
+    check(&host.places, &systemd);
+    let well = tell(&host.places, &systemd);
+    assert_eq!(
+        (well.judged.clone(), well.copy, well.untried),
+        (Judged::Fits, Copied::OpensThem, None)
+    );
+    systemd.version = 0;
+    let untried = tell(&host.places, &systemd).untried;
+    assert_eq!(untried, Some(Untried::NotTold));
+    systemd.version = TRIED_SYSTEMD[0];
+    // Nothing can be put in memory.
+    fs::write(&host.places.secret_scratch, b"a file").expect("written");
+    let told = tell(&host.places, &systemd);
+    assert_eq!((told.judged, told.copy), (Judged::Fits, Copied::Unknown));
+    fs::remove_file(&host.places.secret_scratch).expect("removed");
+    systemd.machine.set(0);
+    let told = tell(&host.places, &systemd);
+    assert!(matches!(told.judged, Judged::Unknown(_)));
+    assert_eq!(told.copy, Copied::Unknown);
+}
+
+/// A copy is for the two keys: without one of them there is none, and none is missing.
+#[test]
+fn a_host_whose_keys_are_not_under_the_secret_lacks_no_copy() {
+    let host = Host::new("secret-no-key");
+    let systemd = Systemd::of(&host);
+    systemd.draw();
+    seal(&host, &systemd, "vilicus.tls-key", 1);
+    assert_eq!(check(&host.places, &systemd), OnHost::AsItWas);
+    let told = tell(&host.places, &systemd);
+    assert_eq!((told.judged, told.copy), (Judged::Fits, Copied::OpensThem));
 }
 
 /// What is not sealed again is named, and stays.

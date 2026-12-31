@@ -383,6 +383,17 @@ impl ModuleStates {
             .map_or(AvailabilityState::Locked, Entry::state)
     }
 
+    /// The state of every file that is known, by module and partition.
+    pub(crate) fn known(&self) -> Vec<(ModuleName, Partition, AvailabilityState)> {
+        let files = self.files();
+        let known = files.entries.iter();
+        let mut known: Vec<_> = known
+            .map(|((module, partition), entry)| (module.clone(), *partition, entry.state()))
+            .collect();
+        known.sort_by_key(|(module, partition, _)| (module.to_string(), partition.to_string()));
+        known
+    }
+
     /// The gate of every typed API call to `module` in `partition` (AD-54): `Ok` when its file is
     /// ready, otherwise `module_unavailable` with the retry class of its state.
     pub fn check(

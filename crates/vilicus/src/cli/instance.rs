@@ -311,10 +311,6 @@ mod tests {
     }
 
     impl Host for Operator {
-        fn host_secret(&mut self) -> super::super::host::Told {
-            panic!("this command does not ask for it")
-        }
-
         fn say(&mut self, text: &str) -> Result<(), Failure> {
             self.shown.push_str(text);
             Ok(())
@@ -345,6 +341,10 @@ mod tests {
 
         fn local_time(&mut self, _: vilicus_core::host_cli::UtcMillis) -> String {
             panic!("this command tells no local time")
+        }
+
+        fn observe(&mut self) -> Result<crate::cli::status::Observed, Failure> {
+            panic!("this command does not look at the whole instance")
         }
 
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {

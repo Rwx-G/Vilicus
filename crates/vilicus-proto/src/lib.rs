@@ -51,6 +51,7 @@ pub mod client;
 pub mod egress;
 pub mod frame;
 pub mod gateway;
+pub mod health;
 pub mod mcp;
 pub mod message;
 pub mod one_time_token;

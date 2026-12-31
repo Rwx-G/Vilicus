@@ -314,6 +314,12 @@ nothing_stays "after both"
 an_instance
 is "nothing but a new instance" "$(sudo ls -A $data $store | xargs)" \
   "$store: gate.other vilicus.audit-key vilicus.instance-key $data: audit audit-spool core.db"
+# Story 11.2: what the command wrote for the sockets goes too, its directories included.
+sudo systemctl start vilicus.target
+wait_for "the Core runs" systemctl is-active --quiet $core
+sudo /usr/bin/vilicus instance listen 127.0.0.1 || failed "root cannot say where it listens"
+sudo test -s "$sockets_of_the_operator/addresses.conf" || failed "there is nothing of the command to erase"
+sudo systemctl stop vilicus.target
 is "with the settings of the package" "$(grep -c 'backup_schedule = 12' $settings) $(ls /etc/vilicus)" "0 vilicus.toml"
 test "$(log_id)" != "$log" || failed "the audit log is the former one"
 sudo find $store -name gate.other -delete

@@ -5,7 +5,8 @@
 //! that a browser brings in the place of the code, shown once the Gateway was started again. It is for the one member who
 //! is named here, and the command is refused before it asks for anything once there is a member.
 //!
-//! At its end the member signs in once more, through a Gateway that was started again.
+//! At its end the member signs in once more, through a Gateway that was started again. A command that was cut off before
+//! that goes on there when it is run again, while they are the only member.
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, ENROLL_FIRST_COMMAND, ENROLLMENT_PAGE, HostEnrollment, InstanceName,
@@ -30,6 +31,9 @@ const TRIES: usize = 3;
 /// What the operator types to end the command before there is a member.
 const STOP: &str = "stop";
 
+/// The refusal of the Core once there is a member.
+const HAS_MEMBER: &str = "admin.has_member";
+
 /// How the command waits for the page.
 const WAIT: &str = "Press Enter then, or type stop to end this command before: ";
 
@@ -44,12 +48,21 @@ fn is_due(host: &mut dyn Host) -> Result<HostEnrollment, Failure> {
 fn enroll_first(host: &mut dyn Host) -> Result<(), Failure> {
     // Before the terminal: root may look for what to do from a script.
     let administrator = to_recover(host)?;
-    is_due(host)?;
+    let has_member = match is_due(host) {
+        Err(failure) if is_refused(&failure, HAS_MEMBER) => Some(failure),
+        due => {
+            due?;
+            None
+        }
+    };
     let Some(name) = administrator.name else {
         return Err(Failure::Nothing(
             "this instance has no name, and a passkey is made for one.",
         ));
     };
+    if let Some(refused) = has_member {
+        return check_again(host, &name, refused);
+    }
     host.hold_finish()?;
     let member = member(host)?;
     let question = format!(
@@ -80,24 +93,56 @@ The admin recovery code, which is not shown as you type it: ",
         who = member.name,
     );
     is_stored(host, shown)?;
-    host.restart_gateway().map_err(|_| {
-        Failure::NotEnrolled(
-            "this instance has its first member, and nobody checked that it is the person you named: the Gateway could \
-             not be started again. `systemctl status vilicus-gateway` says why. Once it runs, have them close every tab \
-             of Vilicus and open it in a new one, in the same browser. They reload it, sign out if it says that they are \
-             signed in, and sign in with their passkey. If they cannot, see \"The first member from the host\" in \
-             /usr/share/doc/vilicus/README.md."
-                .to_owned(),
-        )
+    check(host, &member.name, &name, "This one has no data yet.")
+}
+
+/// What there is to do while there is a member, which `refused` says: the check of who they are, if they are the only one
+/// and the operator wants it. The command that enrolled them may have been cut off before it.
+fn check_again(host: &mut dyn Host, name: &InstanceName, refused: Failure) -> Result<(), Failure> {
+    // Refused beside others. What it says of the one is no answer for the operator.
+    if host.ask(AdminRequest::FirstMemberSignedIn).is_err() {
+        return Err(refused);
+    }
+    let typed = host.answer(
+        "This instance has its first member already, and gives no other token. If nobody checked yet who they are, it can \
+         be done now, with the person beside you: Vilicus restarts, signs them out, and they sign in again.\n\
+         Type yes to check it: ",
+    );
+    match typed {
+        Ok(typed) if typed.trim().eq_ignore_ascii_case("yes") => {}
+        _ => return Err(refused),
+    }
+    host.hold_finish()?;
+    check(
+        host,
+        "the person you named",
+        name,
+        "Whatever was put into this one since may be open to them.",
+    )
+}
+
+/// Has `who` sign in as the first member through a Gateway that is started again, and says what became of it. `data` is
+/// what to know of the data of this instance if they cannot.
+fn check(host: &mut dyn Host, who: &str, name: &InstanceName, data: &str) -> Result<(), Failure> {
+    let is_theirs = signs_in(host, who, name).map_err(|failure| {
+        Failure::NotEnrolled(format!(
+            "this instance has its first member, and nobody checked that it is {who}: {failure}\n\
+             Run `sudo {ENROLL_FIRST_COMMAND}` again, which goes straight to that check. See \"The first member from the \
+             host\" in /usr/share/doc/vilicus/README.md."
+        ))
     })?;
-    let AdminReply::FirstMemberSignedOut = host.ask(AdminRequest::FirstMemberSignOut)? else {
-        return Err(Failure::OtherAnswer(Server::Core));
-    };
-    signs_in(host, &member, &name)?;
+    if !is_theirs {
+        return Err(Failure::NotEnrolled(format!(
+            "THE FIRST MEMBER OF THIS INSTANCE MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey \
+             they made, in the browser they made it with. Take it that a false page used the token for the passkey of \
+             somebody else. A private window that was closed looks the same, and nobody can tell the two apart. Neither can \
+             be undone. Do not use this instance, and set up a new one. {data} {}",
+            anew_steps(Some(name))
+        )));
+    }
     host.say(&format!(
-        "{} is the first member of this instance: they signed in with the passkey that is stored. They and the \
-         administrator are told that it was done from here.\n",
-        member.name
+        "The first member of this instance is {who}: they signed in with the passkey they made. They and the administrator \
+         are told of the enrollment.\n"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the first member is enrolled", error),
@@ -111,14 +156,14 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
     loop {
         let typed = host.answer(&question)?;
         let stands = match is_due(host) {
-            Err(failure) if is_refused(&failure, "admin.has_member") => return Ok(()),
+            Err(failure) if is_refused(&failure, HAS_MEMBER) => return Ok(()),
             Err(failure) => return Err(failure),
             Ok(stands) => stands,
         };
         if typed.trim().eq_ignore_ascii_case(STOP) {
             return Err(Failure::NotEnrolled(format!(
                 "nobody is a member yet, and nothing is stored. A page that still goes on can go to its end, and then \
-                 nobody checks here whose passkey is stored. If the token is over, or the browser that brought it is not \
+                 nobody checked whose passkey is stored: run this command again then. If the token is over, or the browser that brought it is not \
                  theirs, run `sudo {ENROLL_FIRST_COMMAND}` again, which ends what was begun. The code is still good."
             )));
         }
@@ -138,14 +183,18 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
     }
 }
 
-/// That the person who was named signs in with the passkey that is stored, through a Gateway that was started again. The
-/// page they had cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and
-/// told them the same.
+/// Whether `who` signs in with the passkey that is stored, through a Gateway that is started again. The page they had
+/// cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and told them the
+/// same.
 ///
 /// The Core sees that somebody signed in as the member, and whoever took the token can do that too. So a typed yes alone
 /// ends it well, and what the Core sees is told to nobody who typed anything else.
-fn signs_in(host: &mut dyn Host, member: &NewMember, name: &InstanceName) -> Result<(), Failure> {
-    let who = &member.name;
+fn signs_in(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<bool, Failure> {
+    // Before the sessions end, so that the Gateway of before opens none after.
+    host.restart_gateway()?;
+    let AdminReply::FirstMemberSignedOut = host.ask(AdminRequest::FirstMemberSignOut)? else {
+        return Err(Failure::OtherAnswer(Server::Core));
+    };
     let ask = format!(
         "Does the page on the device of {who} say that they are signed in, after they used their passkey just now? Type \
          yes or no: "
@@ -155,7 +204,7 @@ fn signs_in(host: &mut dyn Host, member: &NewMember, name: &InstanceName) -> Res
          somebody else, and shown them the same. Vilicus restarted and signed them out.\n\n\
          In the same browser they made the passkey with, {who} closes every tab of Vilicus, opens {}/ in a new one, and \
          reloads it with the browser's own button, with the Shift key held if there is one. Then they sign in with the \
-         passkey they just made.\n\n{ask}",
+         passkey they made. Look at their page yourself.\n\n{ask}",
         name.origin()
     );
     let mut was_refused = false;
@@ -163,35 +212,25 @@ fn signs_in(host: &mut dyn Host, member: &NewMember, name: &InstanceName) -> Res
         let typed = host.answer(&question)?.trim().to_lowercase();
         question = match typed.as_str() {
             "yes" => match host.ask(AdminRequest::FirstMemberSignedIn)? {
-                AdminReply::SignedIn(true) => return Ok(()),
+                AdminReply::SignedIn(true) => return Ok(true),
                 AdminReply::SignedIn(false) => format!(
                     "Vilicus does not know of it: nobody signed in as the first member since it restarted. Let {who} close \
                      that page, and sign in from a new tab.\n{ask}"
                 ),
                 _ => return Err(Failure::OtherAnswer(Server::Core)),
             },
-            "no" | "n" if was_refused => break,
+            "no" | "n" if was_refused => return Ok(false),
             "no" | "n" => {
                 was_refused = true;
                 format!(
                     "First make sure that it is the same browser they made the passkey with, that it is no private window, \
-                     and that they take the passkey whose name begins with \"{}\". Then let them try once more.\n{ask}",
-                    match member.language {
-                        Language::French => "Membre",
-                        Language::English => "Member",
-                    }
+                     and that they take the passkey whose name begins with \"Member\" (\"Membre\" in French). Then let them \
+                     try once more.\n{ask}"
                 )
             }
             _ => ask.clone(),
         };
     }
-    Err(Failure::NotEnrolled(format!(
-        "THE FIRST MEMBER OF THIS INSTANCE MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey they \
-         made, in the browser they made it with. Take it that a false page used the token for the passkey of somebody else. \
-         A private window that was closed looks the same, and nobody can tell the two apart. Neither can be undone. Do not \
-         use this instance, and set up a new one: this one has no data yet. {}",
-        anew_steps(Some(name))
-    )))
 }
 
 /// Whom the operator names.

@@ -140,7 +140,7 @@ test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
-shows "the setup is being finished, or the administrator brought back, at another terminal"
+shows "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal"
 root_runs "vilicus status, after the command was cut short" 0 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
@@ -321,7 +321,7 @@ root_enrolls() {
     expect "Nobody is a member yet" expect ": " answer "cat $work/go" \
     expect "restarted and signed them out" expect "yes or no: " send '\n' expect "yes or no: " send 'yes\n' \
     expect "nobody signed in as the first member since" expect "yes or no: " answer "cat $work/go" \
-    expect "Ella is the first member" -- /usr/bin/vilicus member enroll-first >"$work/shown" 2>&1 &
+    expect "The first member of this instance is Ella" -- /usr/bin/vilicus member enroll-first >"$work/shown" 2>&1 &
   command_of_root=$!
   wait_for "root has the token brought" test -e "$work/begun"
   token=$(sudo grep -aoE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' "$work/screen" | tail -1)

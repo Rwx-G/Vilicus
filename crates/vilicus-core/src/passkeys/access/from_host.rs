@@ -249,11 +249,11 @@ impl Access {
         Ok(first.map(|member| self.end_sessions_of(member)).is_some())
     }
 
-    /// Whether the first member has a session.
-    pub(crate) async fn is_first_member_signed_in(&self) -> Result<bool, NotDue> {
+    /// Whether the first member has a session; `None` when nobody is the only member.
+    pub(crate) async fn is_first_member_signed_in(&self) -> Result<Option<bool>, NotDue> {
         let first = self.first_member().await?;
         let now = self.now();
-        Ok(first.is_some_and(|member| self.state().sessions.has_one_of(member, now)))
+        Ok(first.map(|member| self.state().sessions.has_one_of(member, now)))
     }
 
     /// Has the browser that brings `code`, which is spent by it, make the passkey of whoever root named.

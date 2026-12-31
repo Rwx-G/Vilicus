@@ -196,13 +196,13 @@ impl Enrolling {
         }
     }
 
-    /// The enrollment of `session`, when it waits for `due`. There is no such step otherwise.
     /// Whether somebody goes on who made their passkey with a token of root.
     pub(super) fn is_open_from_host(&self) -> bool {
         let one = self.0.as_ref();
         one.is_some_and(|one| one.is_from_host && matches!(one.stage, Stage::Open(_)))
     }
 
+    /// The enrollment of `session`, when it waits for `due`. There is no such step otherwise.
     fn at(&mut self, session: SessionHandle, due: Due) -> Result<&mut InSession, ApiError> {
         match self.0.as_mut().map(|one| &mut one.stage) {
             Some(Stage::Open(open)) if open.session == session && open.due() == due => Ok(open),

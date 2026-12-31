@@ -58,7 +58,7 @@ pub enum AdminRequest {
     /// End every session of the first member, once root had the Gateway started again: they sign in once more, and show
     /// by it that the passkey which is stored is theirs.
     FirstMemberSignOut,
-    /// Whether the first member has a session.
+    /// Whether the first member has a session. It does not say who opened it.
     FirstMemberSignedIn,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,

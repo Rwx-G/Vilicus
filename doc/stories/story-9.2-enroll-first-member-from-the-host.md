@@ -70,12 +70,14 @@ New risks: R215 to R218 (`doc/architecture.md`). New threats: T215 to T218 (`doc
 - **The command does not end with the token.** It waits for the member, starts the Gateway again and has them sign in once more, since a Gateway that was taken over could use the token for somebody else (D200, point 9).
 - **The person does not choose their name or language on the page.** Root types both before the code. The token is for that member alone (D200, point 2).
 - **The command is refused in more cases than AC3 names**: while a step of the setup is open, and beside a household that `core.db` does not know. In these the browser does not offer the enrollment either (D193, point 9).
+- **Once there is one member, the command offers the check instead of ending at once** (AC3). It gives no token then, and without a terminal or a yes it is refused as before.
 - **"In full" does not have the second passkey prompt of the administrator**, which the code and root replace.
 
 ## Open points
 
+- The check of the first member is for the only member there is (`first_member` in `from_host.rs`). Story 9.5 has to say who the first one is before there can be a second.
 - The passkey can be made after the 15 minutes, by a browser that brought the token within them (R217).
-- The sign-in at the end does not find a false page that the browser keeps over a reload, nor a Gateway that is taken over again before it (R216). Whoever ends the command before it does the same by hand, as `packaging/README.md` says.
+- The sign-in at the end does not find a false page that the browser keeps over a reload, nor a Gateway that is taken over again before it (R216). A command that was ended before it goes on there when it is run again.
 
 ## Result
 
@@ -88,7 +90,7 @@ New risks: R215 to R218 (`doc/architecture.md`). New threats: T215 to T218 (`doc
 | AC2, the enrollment in full | Unit tests pass; the runs in a guest and in browsers are to come | `the_first_member_is_enrolled_from_the_host`, `a_crash_does_not_forget_that_root_began_it`; `administrator.sh`, from the command to the sign-in after a crash; `setup.test.mjs` up to the passphrase, from where the page is that of Story 9.1 and its test |
 | AC2, once and for 15 minutes | Unit tests pass; the runs in a guest and in browsers are to come | `an_enrollment_token_is_good_once_and_for_its_time`, `an_enrollment_is_that_of_the_browser_that_brought_the_token`; `administrator.sh` and `setup.test.mjs` for the second time |
 | AC2, one enrollment at a time, and no key of a browser lost | Unit tests pass; the runs in a guest and in browsers are to come | `one_enrollment_ends_the_other`; `setup.test.mjs`, with another tab that begins while the passkey is made, a request that is cut and an answer that is lost |
-| The member is the person who was named (D200, point 9) | Unit tests pass; the runs in a guest and in browsers are to come | `the_first_member_signs_in_once_more`, `a_member_who_cannot_sign_in_may_be_somebody_else`, `nothing_but_yes_says_that_the_member_signed_in`; `administrator.sh`, where Enter alone does not end the command and the sign-in does |
+| The member is the person who was named (D200, point 9) | Unit tests pass; the runs in a guest and in browsers are to come | `the_first_member_signs_in_once_more`, `a_member_who_cannot_sign_in_may_be_somebody_else`, `nothing_but_yes_says_that_the_member_signed_in`, `a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again`; `administrator.sh`, where Enter alone does not end the command and the sign-in does |
 | AC3 | Unit tests pass; the runs in a guest and in browsers are to come | `nothing_is_asked_for_where_nobody_is_to_be_enrolled`, `the_first_member_is_enrolled_from_the_host`, `root_enrolls_nobody_beside_another_household`, `there_is_no_first_member_without_an_administrator`; `administrator.sh`, without a terminal |
 | AC4, tries and entries | **Pass** | `a_code_that_is_not_right_enrolls_nobody`, `a_code_that_enrolls_nobody_is_recorded_as_refused`, `the_entry_of_an_enrollment_token_names_nobody`, `the_tries_of_a_token_are_limited` |
 | AC4, no access to data | **Pass** | The answers of the command have a token or a refusal and nothing else, by their type (`AdminReply`); `an_enrollment_is_that_of_the_browser_that_brought_the_token` |

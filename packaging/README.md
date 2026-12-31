@@ -252,11 +252,11 @@ sudo vilicus member enroll-first
    says how far the token has come.
 4. The command starts the Gateway once more and signs the member out. **In the same browser they made the passkey with, they close
    every tab of Vilicus, open the instance in a new one, reload it and sign in with the passkey they just made.** Type yes only when
-   you see on their device that they are signed in, and no if they cannot. This is what shows that no false page used the token for
-   the passkey of somebody else.
+   you see on their device that they are signed in, and no if they cannot. **Only what you see there counts.** Somebody whose
+   passkey a false page stored can sign in as well, from anywhere, so that Vilicus knows of a sign-in proves nothing.
 
 It is there while the instance has its administrator, no other step of the setup is open, and nobody is a member: the first member who
-is stored ends it for good. An adult of the household adds the others, and not in this
+is stored ends it for good, but for the check of step 4. An adult of the household adds the others, and not in this
 way. An enrollment that was begun in a browser ends as the token is made, and leaves nothing.
 
 | What happened | What to do |
@@ -264,7 +264,7 @@ way. An enrollment that was begun in a browser ends as the token is made, and le
 | The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
 | The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
 | The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
-| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. `sudo systemctl restart vilicus-gateway`. Then, in the same browser, the person closes every tab of Vilicus, opens it in a new one and reloads it. If it says that they are signed in, they sign out there. Then they sign in with their passkey |
+| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: while they are the only member it asks whether to check, and goes straight to step 4 |
 | They cannot sign in at step 4 with the passkey they made | First make sure that it is the same browser, no private window, and the passkey that begins with "Member" ("Membre" in French). A private window that was closed has lost the key for good, and cannot be told from what follows. If they still cannot, somebody else may be the member: a false page used the token. Trust neither the browser it was typed in nor this Gateway. Stop `vilicus.target`, find out how it came there, and set up a new instance ("A new instance" above). This one has no data yet |
 | An alert says that there is a first member from the host, and you did not run the command | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance |
 

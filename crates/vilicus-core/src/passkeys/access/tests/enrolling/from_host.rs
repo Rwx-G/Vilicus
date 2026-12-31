@@ -161,20 +161,20 @@ fn the_first_member_signs_in_once_more() {
     let admin = wizard.made.login();
     let ella = wizard.newcomer_on(&wizard.brought(), 2);
     wizard.goes_on(&ella);
-    assert_eq!(is_signed_in(), Ok(false), "nobody is a member yet");
+    assert_eq!(is_signed_in(), Ok(None), "nobody is a member yet");
     wizard.ends(&ella);
-    assert_eq!(is_signed_in(), Ok(true));
+    assert_eq!(is_signed_in(), Ok(Some(true)));
     assert_eq!(wizard.core().wait(access.sign_first_member_out()), Ok(true));
     assert!(wizard.core().session(&ella.session).is_err());
     assert!(wizard.core().session(&admin).is_ok(), "the other account");
-    assert_eq!(is_signed_in(), Ok(false));
+    assert_eq!(is_signed_in(), Ok(Some(false)));
     // A false page used their token for another passkey: the one they made is not the one that is stored.
     let theirs = Newcomer {
         soft: SoftPasskey::new(INSTANCE, 9),
         ..ella
     };
     assert!(wizard.login(&theirs).is_err());
-    assert_eq!(is_signed_in(), Ok(false));
+    assert_eq!(is_signed_in(), Ok(Some(false)));
 }
 
 /// AC1 and AC2: a token is good once and for its time, and so is what its browser holds. The next one ends both.

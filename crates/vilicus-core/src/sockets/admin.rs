@@ -510,8 +510,10 @@ impl AdminService {
             }
             AdminRequest::FirstMemberSignedIn => {
                 let signed_in = self.names.access.is_first_member_signed_in().await;
-                let is_signed_in = signed_in.map_err(CannotEnroll::from)?;
-                Ok((AdminReply::SignedIn(is_signed_in), None))
+                match signed_in.map_err(CannotEnroll::from)? {
+                    Some(is_signed_in) => Ok((AdminReply::SignedIn(is_signed_in), None)),
+                    None => Err(AdminRefused::NoFirstMember),
+                }
             }
             AdminRequest::EnrollFirst(new) => {
                 let typed = secret.ok_or(AdminRefused::NoSecret)?;

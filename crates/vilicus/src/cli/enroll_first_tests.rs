@@ -101,7 +101,10 @@ fn the_right_code_gives_a_token_for_the_page() {
     }
     let said = host.said();
     assert!(!said.contains(CODE) && !said.contains(&token));
-    assert!(said.starts_with("Ella is the first member"), "{said}");
+    assert!(
+        said.starts_with("The first member of this instance is Ella"),
+        "{said}"
+    );
     let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
     let readme = std::fs::read_to_string(readme).expect("the README of the package");
     let section = "The first member from the host";
@@ -133,7 +136,11 @@ fn nothing_is_asked_for_where_nobody_is_to_be_enrolled() {
             "a household that core.db does not know",
         ),
     ] {
-        let replies = [status_of(administrator(None)), refused(code)];
+        let replies = [
+            status_of(administrator(None)),
+            refused(code),
+            refused("admin.no_first_member"),
+        ];
         let mut host = Scripted::new(&[], replies);
         let told = told(&mut host);
         assert!(told.contains(words), "no {words} in {told}");
@@ -254,7 +261,7 @@ fn a_member_who_cannot_sign_in_may_be_somebody_else() {
             assert!(said.contains(words), "no {words} in {said}");
         }
         assert!(!said.contains("no household"), "{said}");
-        assert!(host.questions().contains("begins with \"Membre\""));
+        assert!(host.questions().contains("(\"Membre\" in French)"));
         assert_eq!(host.said(), "");
         assert!(!host.asked().contains(&&AdminRequest::FirstMemberSignedIn));
     }
@@ -266,12 +273,16 @@ fn a_member_who_cannot_sign_in_may_be_somebody_else() {
 fn nothing_but_yes_says_that_the_member_signed_in() {
     let others = ["", "", "", "non", "no, refused", "y", "oui", "stop"].map(Some);
     let (ended, host) = checked(&[&others[..], &[None]].concat());
-    assert!(matches!(ended, Err(Failure::Prompt(_))));
+    let said = ended.expect_err("nobody answered").to_string();
+    assert!(said.contains("nobody checked that it is Ella"), "{said}");
     assert!(!host.asked().contains(&&AdminRequest::FirstMemberSignedIn));
     assert_eq!(host.said(), "");
     let (ended, host) = checked(&[&others[..], &[Some("no"), Some("Yes ")]].concat());
     ended.expect("they signed in at the second try");
-    assert!(host.said().starts_with("Ella is the first member"));
+    assert!(
+        host.said()
+            .starts_with("The first member of this instance is Ella")
+    );
 }
 
 /// Each time the operator presses Enter too early, they are told where the token stands.
@@ -327,4 +338,40 @@ fn a_code_is_no_name() {
     );
     told(&mut host);
     assert!(host.questions().contains("looks like a code"));
+}
+
+/// A command that was cut off before the check goes on there when it is run again, once the operator said so. It gives no
+/// token, and says why to whoever does not want the check.
+#[test]
+fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
+    let again = |typed: &[Option<&'static str>], is_there: bool| {
+        let mut host = Scripted::new(
+            typed,
+            [
+                status_of(administrator(None)),
+                refused("admin.has_member"),
+                Ok(AdminReply::SignedIn(is_there)),
+                Ok(AdminReply::FirstMemberSignedOut),
+                Ok(AdminReply::SignedIn(true)),
+            ],
+        );
+        (enroll_first(&mut host), host)
+    };
+    for typed in [None, Some(""), Some("no")] {
+        let (ended, host) = again(&[typed], true);
+        let said = ended.expect_err("there is a member").to_string();
+        assert!(said.contains("has a member"), "{said}");
+        assert!(!host.has_restarted());
+        // Whether somebody has a session says nothing of who it is.
+        assert!(!host.questions().contains("signed in as"));
+    }
+    let (ended, host) = again(&[Some("yes"), Some("yes")], false);
+    ended.expect("checked");
+    assert!(host.has_restarted() && host.seen.contains(&Seen::Held));
+    assert!(!host.seen.contains(&Seen::Secret(CODE.to_owned())));
+    assert!(host.said().contains("is the person you named"));
+    let (ended, _) = again(&[Some("yes"), Some("no"), Some("no")], true);
+    let said = ended.expect_err("an alarm").to_string();
+    assert!(said.contains("MAY BE SOMEBODY ELSE"), "{said}");
+    assert!(!said.contains("no data"), "{said}");
 }

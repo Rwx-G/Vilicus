@@ -2,7 +2,7 @@
 title: 'Unlock from the host'
 epic: 9
 story: 4
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-57, FR-3, D77, D121, D128]
@@ -43,4 +43,39 @@ So that my passphrase never transits through the Gateway.
 **References:**
 - `doc/prd.md` FR-3, FR-57
 - `doc/key-management.md` section 4
-- `doc/decisions.md` D77, D121, D128
+- `doc/decisions.md` D77, D121, D128, D198, D203
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus`, `cli/unlock` | What is asked and told at the terminal |
+| `vilicus`, `cli` | The words after the name of a command, which one command has |
+| `vilicus-core`, `passkeys/access/unlocking` | `unlock_at_host`, beside the unlock of a session: both open the key with `open_dek` and the window with `open_window` |
+| `vilicus-core`, `unlock` | `FirstFactor::at_host`, whose delay is that of no browser |
+| `vilicus-core`, `sockets/admin` | The two requests, their entries and their refusals |
+
+- The command asks twice: who has the name (`FindMember`), then the unlock, with the passphrase in the frame of a secret (Story 5.6). The id of the first answer goes with the second request, so that the passphrase is for the member whose name was shown.
+- The page of the member is told by the change stream, like any other change of the window (Story 9.3). Nothing of the web client changed.
+- The answer has the end of the window, and the command shows it on the clock of the host.
+- Ctrl-C while the Core looks at the passphrase does not take it back: a command that reached the Core runs to its entry (D172).
+
+**What the next stories connect:**
+
+| Story | What it needs |
+|---|---|
+| 9.7 `device pair`, 9.12 `member reenroll` | `FindMember` for the name, and a prompt for the passphrase as in `cli/unlock`. `Access::members_named` is what finds a member |
+| 9.10 | Its check in `CoreDb::start_unlock_window` covers this unlock, which stores its window there. The refusal needs its own code at the host, before `From<ApiError>`. It takes `FirstFactor::at_host` and the refusals of a passphrase from here |
+| 11.2 | Its command takes words after its name too. Both stories add `words_of`, `words_after`, `Host::words` and the second argument of `cli::run` and `Session::installed`, with the same names. Here `words_of` gives the words with what reads them, so that a second command is one more line |
+
+## Deviations
+
+- **AC1, "default":** what the household proposes, as in the browser. It is what FR-12 has while nobody changed it.
+- **AC1:** whole hours only, where the browser offers a choice of lengths.
+- **AC3, "any run":** any run that reaches the Core. One that ends at a prompt has the entry of the search for the name and none of an unlock; one that is not understood, or for which the Core does not run, has none (D172).
+- **AC4, "a failed passphrase":** the delay is of the host, for each member (D203).
+
+## Known limits
+
+- Two members of one name cannot unlock at the host: the command refuses to guess.
+- While a passphrase is looked at on one side, the other side is refused, and may be tried again at once.

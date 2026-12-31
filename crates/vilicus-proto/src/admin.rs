@@ -56,6 +56,18 @@ pub enum AdminRequest {
     },
     /// Make an admin token, for who has the admin recovery code, which comes with this as its secret (Story 8.5).
     Recover,
+    /// Who has this name, before a command that is for one member asks for their passphrase (Story 9.4).
+    FindMember {
+        /// As root typed it.
+        name: String,
+    },
+    /// Unlock a member's data, or set another end to their window. Their own passphrase comes with this as its secret.
+    Unlock {
+        /// The [`FoundMember::id`] the operator was shown.
+        member: Id,
+        /// For how long, from now on.
+        minutes: u16,
+    },
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -118,6 +130,7 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status
             | Self::Health { .. }
+            | Self::FindMember { .. }
             | Self::ClockState
             | Self::AuditLossState
             | Self::OpenSinkRecords { .. } => false,
@@ -131,6 +144,7 @@ impl RequestBody for AdminRequest {
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
+            | Self::Unlock { .. }
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -141,7 +155,7 @@ impl RequestBody for AdminRequest {
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover)
+        matches!(self, Self::Recover | Self::Unlock { .. })
     }
 }
 
@@ -166,6 +180,13 @@ impl Wire for AdminRequest {
             Self::FinishWithoutSignIn => Cbor::from("finish_without_sign_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
+            Self::FindMember { name } => {
+                wire::tagged("find_member", wire::record([("name", name.to_cbor())]))
+            }
+            Self::Unlock { member, minutes } => wire::tagged(
+                "unlock",
+                wire::record([("member", member.to_cbor()), ("minutes", minutes.to_cbor())]),
+            ),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -238,6 +259,21 @@ impl Wire for AdminRequest {
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
+            "find_member" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let name = fields.required("name")?;
+                fields.finish()?;
+                Ok(Self::FindMember { name })
+            }
+            "unlock" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::Unlock {
+                    member: fields.required("member")?,
+                    minutes: fields.required("minutes")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -322,6 +358,13 @@ pub enum AdminReply {
     AdminToken(AdminToken),
     /// To [`AdminRequest::Recover`]: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
+    /// To [`AdminRequest::FindMember`].
+    MemberFound(FoundMember),
+    /// To [`AdminRequest::Unlock`]: they are unlocked.
+    Unlocked {
+        /// When their window ends, unless they lock before.
+        until: UtcMillis,
+    },
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -439,6 +482,10 @@ impl Wire for AdminReply {
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
+            Self::MemberFound(found) => wire::tagged("member_found", found.to_cbor()),
+            Self::Unlocked { until } => {
+                wire::tagged("unlocked", wire::record([("until", until.to_cbor())]))
+            }
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -502,6 +549,13 @@ impl Wire for AdminReply {
             "admin_code_refused" => {
                 WrongCodes::from_cbor(read.payload(TYPE)?).map(Self::AdminCodeRefused)
             }
+            "member_found" => FoundMember::from_cbor(read.payload(TYPE)?).map(Self::MemberFound),
+            "unlocked" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let until = fields.required("until")?;
+                fields.finish()?;
+                Ok(Self::Unlocked { until })
+            }
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -546,6 +600,44 @@ impl Wire for AdminReply {
             }
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// A member whom root named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundMember {
+    /// Their id.
+    pub id: Id,
+    /// Their name as it is stored.
+    pub name: String,
+    /// When their unlock window ends, if they are unlocked.
+    pub unlocked_until: Option<UtcMillis>,
+    /// How long the household proposes that a window lasts.
+    pub proposed_minutes: u16,
+}
+
+impl Wire for FoundMember {
+    fn to_cbor(&self) -> Cbor {
+        let until = self.unlocked_until.as_ref();
+        let until = until.map(|until| ("unlocked_until", until.to_cbor()));
+        let fields = [
+            ("id", self.id.to_cbor()),
+            ("name", self.name.to_cbor()),
+            ("proposed_minutes", self.proposed_minutes.to_cbor()),
+        ];
+        wire::record(fields.into_iter().chain(until))
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "FoundMember")?;
+        let found = Self {
+            id: fields.required("id")?,
+            name: fields.required("name")?,
+            unlocked_until: fields.optional("unlocked_until")?,
+            proposed_minutes: fields.required("proposed_minutes")?,
+        };
+        fields.finish()?;
+        Ok(found)
     }
 }
 
@@ -1282,6 +1374,19 @@ mod tests {
             (AdminRequest::FinishSignedIn, true),
             (AdminRequest::FinishWithoutSignIn, true),
             (AdminRequest::Recover, true),
+            (
+                AdminRequest::FindMember {
+                    name: "Ella".to_owned(),
+                },
+                false,
+            ),
+            (
+                AdminRequest::Unlock {
+                    member: difference().log,
+                    minutes: 60,
+                },
+                true,
+            ),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1330,7 +1435,9 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            assert_eq!(request.carries_secret(), request == AdminRequest::Recover);
+            let takes_secret =
+                matches!(request, AdminRequest::Recover | AdminRequest::Unlock { .. });
+            assert_eq!(request.carries_secret(), takes_secret);
         }
     }
 
@@ -1403,7 +1510,18 @@ mod tests {
             first_seen_at: UtcMillis::UNIX_EPOCH,
             last_seen_at: UtcMillis::from_millis(5).expect("in range"),
         };
+        let found = [None, Some(UtcMillis::UNIX_EPOCH)].map(|unlocked_until| {
+            AdminReply::MemberFound(FoundMember {
+                id: difference().log,
+                name: "Ella".to_owned(),
+                unlocked_until,
+                proposed_minutes: 720,
+            })
+        });
         let kept = [
+            AdminReply::Unlocked {
+                until: UtcMillis::UNIX_EPOCH,
+            },
             AdminReply::AuditCheckKept,
             AdminReply::AuditLossState {
                 losses: Vec::new(),
@@ -1543,7 +1661,8 @@ mod tests {
             ])
             .chain(refused)
             .collect();
-        for reply in states.chain(acknowledged).chain(kept).chain(setups) {
+        let replies = states.chain(acknowledged).chain(kept).chain(found);
+        for reply in replies.chain(setups) {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<AdminReply>(&bytes), Ok(reply));
         }

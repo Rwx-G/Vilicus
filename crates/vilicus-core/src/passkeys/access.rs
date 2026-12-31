@@ -256,6 +256,8 @@ enum Counted {
     Checks,
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
+    /// The unlocks of a member that failed at the host. They take no room from what the member tries in a browser.
+    AtHost(Id),
     /// Everything else a member tries.
     Of(Id),
     /// The same of nobody that is known.
@@ -892,7 +894,6 @@ impl Access {
 
     /// Records a failure, and gives what the client is told of it, which does not wait for the entry.
     fn failed(&self, how: Authentication, failed: Failed) -> ApiError {
-        let now = self.now();
         let of = match (how, failed.member) {
             (Authentication::Login, _) => Counted::Logins,
             (Authentication::PasskeyCheck, _) => Counted::Checks,
@@ -901,6 +902,12 @@ impl Access {
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,
         };
+        self.failed_among(of, how, failed)
+    }
+
+    /// The same, counted with those of `of`.
+    fn failed_among(&self, of: Counted, how: Authentication, failed: Failed) -> ApiError {
+        let now = self.now();
         let entry = {
             let mut state = self.state();
             let entries = state.entries.entry(of);

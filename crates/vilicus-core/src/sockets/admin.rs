@@ -13,10 +13,11 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SinkDifference, Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, FoundMember, OpenedSinkRecord, PendingDelay,
+    PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
+use vilicus_proto::client::ApiError;
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
@@ -67,6 +68,24 @@ pub(crate) enum AdminRefused {
     CodeMistyped,
     /// The command came without what it needs, or with a secret that it does not take.
     NoSecret,
+    /// No member has that name, or that id any more.
+    NoSuchMember,
+    /// More than one member has that name, and nobody guesses which was meant.
+    SeveralMembers,
+    /// That is not their passphrase, and the next one waits.
+    WrongPassphrase,
+    /// The wait after a wrong passphrase at this host is not over. It was not looked at.
+    PassphraseTooSoon,
+    /// Another unlock of the same member runs, here or in a browser.
+    UnlockInFlight,
+    /// Other members unlock, and it did not get its turn in time.
+    UnlockBusy,
+    /// The member was locked while their passphrase was looked at, which wins.
+    LockedMeanwhile,
+    /// Nobody may be unlocked for that long.
+    WindowRefused,
+    /// The keys of the member are not what the Core wrote, so no passphrase helps.
+    KeysRefused,
     /// The setup is not being finished: nobody began, or the Core was started again since.
     FinishNotBegun,
     /// Nothing that counts shows that number.
@@ -132,6 +151,23 @@ impl From<CannotRecover> for AdminRefused {
     }
 }
 
+/// Of what the unlock of a member at the host tells.
+impl From<ApiError> for AdminRefused {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::NotFound => Self::NoSuchMember,
+            ApiError::PassphraseRefused => Self::WrongPassphrase,
+            ApiError::UnlockTooSoon => Self::PassphraseTooSoon,
+            ApiError::UnlockInFlight => Self::UnlockInFlight,
+            ApiError::Busy => Self::UnlockBusy,
+            ApiError::LockedMeanwhile => Self::LockedMeanwhile,
+            ApiError::UnlockWindowRefused => Self::WindowRefused,
+            ApiError::KeysRefused => Self::KeysRefused,
+            _ => Self::CoreDbFailed,
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -163,6 +199,15 @@ impl ClientFacingError for AdminRefused {
             Self::NeverHadCode => "admin.never_had_code",
             Self::CodeMistyped => "admin.code_mistyped",
             Self::NoSecret => "admin.no_secret",
+            Self::NoSuchMember => "admin.no_such_member",
+            Self::SeveralMembers => "admin.several_members",
+            Self::WrongPassphrase => "admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "admin.passphrase_too_soon",
+            Self::UnlockInFlight => "admin.unlock_in_flight",
+            Self::UnlockBusy => "admin.unlock_busy",
+            Self::LockedMeanwhile => "admin.locked_meanwhile",
+            Self::WindowRefused => "admin.window_refused",
+            Self::KeysRefused => "admin.keys_refused",
             Self::FinishNotBegun => "admin.finish_not_begun",
             Self::OtherNumber => "admin.other_number",
             Self::CheckRefused => "admin.check_refused",
@@ -191,6 +236,15 @@ impl ClientFacingError for AdminRefused {
             Self::NeverHadCode => "error.admin.never_had_code",
             Self::CodeMistyped => "error.admin.code_mistyped",
             Self::NoSecret => "error.admin.no_secret",
+            Self::NoSuchMember => "error.admin.no_such_member",
+            Self::SeveralMembers => "error.admin.several_members",
+            Self::WrongPassphrase => "error.admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "error.admin.passphrase_too_soon",
+            Self::UnlockInFlight => "error.admin.unlock_in_flight",
+            Self::UnlockBusy => "error.admin.unlock_busy",
+            Self::LockedMeanwhile => "error.admin.locked_meanwhile",
+            Self::WindowRefused => "error.admin.window_refused",
+            Self::KeysRefused => "error.admin.keys_refused",
             Self::FinishNotBegun => "error.admin.finish_not_begun",
             Self::OtherNumber => "error.admin.other_number",
             Self::CheckRefused => "error.admin.check_refused",
@@ -210,6 +264,9 @@ impl ClientFacingError for AdminRefused {
             | Self::CoreDbFailed
             | Self::NoToken
             | Self::NoAdminCode
+            | Self::PassphraseTooSoon
+            | Self::UnlockInFlight
+            | Self::UnlockBusy
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
@@ -221,6 +278,12 @@ impl ClientFacingError for AdminRefused {
             | Self::NeverHadCode
             | Self::CodeMistyped
             | Self::NoSecret
+            | Self::NoSuchMember
+            | Self::SeveralMembers
+            | Self::WrongPassphrase
+            | Self::LockedMeanwhile
+            | Self::WindowRefused
+            | Self::KeysRefused
             | Self::FinishNotBegun
             | Self::OtherNumber
             | Self::CheckRefused
@@ -467,6 +530,36 @@ impl AdminService {
                     Redeemed::Refused(wrong) => (AdminReply::AdminCodeRefused(wrong), None),
                 })
             }
+            AdminRequest::FindMember { name } => {
+                let mut found = self.names.access.members_named(&name).await?;
+                let first = found.pop().ok_or(AdminRefused::NoSuchMember)?;
+                let found = match &*found {
+                    [] => first,
+                    _ => return Err(AdminRefused::SeveralMembers),
+                };
+                let reply = AdminReply::MemberFound(FoundMember {
+                    id: found.id,
+                    name: found.name,
+                    unlocked_until: found.unlocked_until,
+                    proposed_minutes: self.names.access.proposed_minutes().await?,
+                });
+                Ok((reply, None))
+            }
+            AdminRequest::Unlock { member, minutes } => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                let access = &self.names.access;
+                let until = access.unlock_at_host(member, typed, minutes).await?;
+                // The window is stored with an entry of the member. This one says that it was done at the host.
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                });
+                let owed = owed.map_err(|_| AdminRefused::DoneUnrecorded)?;
+                let kept = core_db.owe(owed.clone()).await;
+                kept.map_err(|_| AdminRefused::DoneUnrecorded)?;
+                Ok((AdminReply::Unlocked { until }, Some(owed)))
+            }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
                 let last_doubt = state.last_doubt;
@@ -624,7 +717,7 @@ impl AdminService {
 /// What the entry of `request` says, and whether the command is of the emergency set. A secret that comes with
 /// a command is no part of its request.
 fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
-    use Standing::Ordinary;
+    use Standing::{Emergency, Ordinary};
     let (action, tier, standing) = match request {
         AdminRequest::Status | AdminRequest::Health { .. } => {
             ("instance.status", Tier::Read, Ordinary)
@@ -643,6 +736,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         }
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
+        // As in a browser, a member unlocks while the audit writer is away (architecture.md, section 17).
+        AdminRequest::FindMember { .. } => ("member.find", Tier::Read, Emergency),
+        AdminRequest::Unlock { .. } => ("member.unlock_at_host", Tier::HumanOnly, Emergency),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -658,6 +754,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     let action = ActionName::from_static(action);
     let audited = match request {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        // Whoever reads the log could try names against the hash, and what was typed may be a passphrase by mistake.
+        AdminRequest::FindMember { .. } => Audited::new(action, tier, &AdminRequest::Status),
         _ => Audited::new(action, tier, request),
     };
     let audited = audited.ok()?;
@@ -711,7 +809,16 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 23] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 32] = [
+    AdminRefused::SeveralMembers,
+    AdminRefused::NoSuchMember,
+    AdminRefused::WrongPassphrase,
+    AdminRefused::PassphraseTooSoon,
+    AdminRefused::UnlockInFlight,
+    AdminRefused::UnlockBusy,
+    AdminRefused::LockedMeanwhile,
+    AdminRefused::WindowRefused,
+    AdminRefused::KeysRefused,
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,

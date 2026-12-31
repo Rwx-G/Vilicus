@@ -397,7 +397,7 @@ fn make_account(
     tables.remove_enrollment_intent()
 }
 
-fn minutes_of(window: UnlockWindowLength) -> u16 {
+pub(super) fn minutes_of(window: UnlockWindowLength) -> u16 {
     u16::try_from(window.as_duration().as_secs().div_ceil(60)).unwrap_or(u16::MAX)
 }
 

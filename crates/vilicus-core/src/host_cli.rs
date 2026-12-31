@@ -9,8 +9,9 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
-    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
+    AuditLoss, ClockState, Fingerprint, FoundMember, OpenStep, OpenedSinkRecord, PasskeyStatus,
+    PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus,
+    WrongCodes,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
@@ -34,7 +35,7 @@ pub use vilicus_proto::wire::ByteString;
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
     AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
-    MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
+    MessageKey, ModuleName, RetryClass, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
 };
 
 pub use crate::audit::watch::UNCHECKED;

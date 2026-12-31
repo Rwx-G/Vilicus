@@ -2583,8 +2583,8 @@ var fr = {
   "unlock.another": "Choisir une autre durée",
   "unlock.keep": "Ne rien changer",
   "unlock.sign_out": "Quand tu te déconnectes, tes données restent déverrouillées jusqu’à la fin de leur durée, pour que Vilicus continue à travailler pour toi. « Verrouiller maintenant » y met fin aussitôt, dans tous tes navigateurs.",
-  "window.left.hours": "Tes données sont déverrouillées encore {hours:number} h {minutes:number} min.",
-  "window.left.minutes": "Tes données sont déverrouillées encore {minutes:number} min.",
+  "window.left.hours": "Tes données restent déverrouillées encore {hours:number} h {minutes:number} min.",
+  "window.left.minutes": "Tes données restent déverrouillées encore {minutes:number} min.",
   "window.over": "La durée est passée : tes données se verrouillent.",
   "window.unknown": "Tes données sont peut-être déverrouillées. Tu peux les verrouiller sans ta clé d’accès.",
   "window.locked_here": "Tu as verrouillé tes données. Si tu les as déverrouillées depuis dans un autre navigateur, cette page ne l’apprendra qu’avec ta clé d’accès.",
@@ -6335,6 +6335,9 @@ var Unlock = class extends Component {
       return;
     }
     this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
+    if (outcome.kind === "refused" && outcome.error.code === "unlock.locked_meanwhile") {
+      this.dispatchEvent(new Event("over"));
+    }
     await this.updateComplete;
     field.focus();
   };
@@ -6352,6 +6355,7 @@ var Unlock = class extends Component {
             spellcheck="false"
           />
         </p>
+        <p class="quiet">${text("enroll.passphrase.browser")}</p>
         <fieldset>
           <legend>${text("unlock.how_long")}</legend>
           ${windowsBeside(this.proposed).map((minutes) => this.choice(minutes))}
@@ -6727,7 +6731,7 @@ var Shell = class extends Component {
   readSessionAgain() {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
-  /** The time of what is unlocked is over, as far as the page knows. */
+  /** What is unlocked is over, or may be, as far as the page knows. */
   timeIsOver = () => {
     void this.lookAgain({ everything: true, records: [] });
   };
@@ -6742,10 +6746,14 @@ var Shell = class extends Component {
     await this.updateComplete;
     this.renderRoot.querySelector("h2")?.focus();
   };
-  /** It is unlocked, or has another end: the answer says all that there is to show. */
-  hasUnlocked = (answer) => {
+  /**
+   * It is unlocked, or has another end: the answer says all that there is to show. It may be older than a lock from
+   * another browser that the page heard of before it, so the page looks once more.
+   */
+  hasUnlocked = async (answer) => {
     this.isChanging = false;
-    void this.showSetup(async () => sessionView({ kind: "answered", answer }));
+    await this.showSetup(async () => sessionView({ kind: "answered", answer }));
+    this.timeIsOver();
   };
   passkeyIsDue = () => this.showSetup(async () => unproven);
   triesAreUsed = () => this.showSetup(async () => triesUsed);
@@ -7143,6 +7151,7 @@ var Shell = class extends Component {
       .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
       @exhausted=${this.triesAreUsed}
+      @over=${this.timeIsOver}
     ></vilicus-unlock>`;
   }
   leavingSession() {

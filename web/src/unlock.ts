@@ -18,7 +18,8 @@ const PASSKEY_DUE = new Map([
 /**
  * Has a member unlock their data with their passphrase, or set another end while it is unlocked. When a passkey is due
  * first it sends `exhausted` after too many wrong passphrases, and `unproven` when the time of the last one is over. A
- * wrong passphrase stays in its field, hidden, for a letter that is to be corrected.
+ * wrong passphrase stays in its field, hidden, for a letter that is to be corrected. It sends `over` when the member was
+ * locked meanwhile.
  */
 class Unlock extends Component {
   static override properties = {
@@ -102,6 +103,9 @@ class Unlock extends Component {
       return;
     }
     this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
+    if (outcome.kind === "refused" && outcome.error.code === "unlock.locked_meanwhile") {
+      this.dispatchEvent(new Event("over"));
+    }
     await this.updateComplete;
     field.focus();
   };
@@ -120,6 +124,7 @@ class Unlock extends Component {
             spellcheck="false"
           />
         </p>
+        <p class="quiet">${text("enroll.passphrase.browser")}</p>
         <fieldset>
           <legend>${text("unlock.how_long")}</legend>
           ${windowsBeside(this.proposed).map((minutes) => this.choice(minutes))}

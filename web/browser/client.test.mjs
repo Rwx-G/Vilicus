@@ -768,6 +768,38 @@ for (const browser of BROWSERS) {
         await assertClean();
       });
 
+      test("Story 9.3: a lock from another browser wins over what is asked for here, and the page says so", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const field = page.getByLabel(text("enroll.passphrase.field"), { exact: true });
+        const give = async (key) => {
+          await field.fill("a passphrase of hers");
+          await press(key);
+        };
+        session = ofElla();
+        ofAdministrator[routes.unlock.path] = refusal("unlock.locked_meanwhile", "not_retryable");
+        await page.goto(`${ANSWERED}/`);
+        await give("unlock.give");
+        await says("error.unlock.locked_meanwhile").waitFor();
+
+        // As another end was asked for, the line above goes as well, though no stream told the page.
+        session = ofElla(300);
+        await page.goto(`${ANSWERED}/`);
+        await press("unlock.another");
+        session = ofElla();
+        await give("unlock.change");
+        await title("member.locked").waitFor();
+        assert.equal(await page.getByRole("button", { name: text("window.lock"), exact: true }).count(), 0);
+
+        // An answer from before the lock is not what stays.
+        ofAdministrator[routes.unlock.path] = ofElla(60);
+        const answered = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+        await give("unlock.give");
+        await answered;
+        await page.waitForTimeout(500);
+        assert.equal(await title("member.locked").count(), 1);
+        await assertClean();
+      });
+
       test("Story 9.1: the pages of an enrollment say nothing of the clock, and the first page of the new member does", async () => {
         answer = json(200, { bootstrap_complete: true });
         const clock = `${routes.clock.path}?${byItself}`;

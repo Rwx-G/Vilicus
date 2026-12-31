@@ -320,7 +320,7 @@ class Shell extends Component {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
 
-  /** The time of what is unlocked is over, as far as the page knows. */
+  /** What is unlocked is over, or may be, as far as the page knows. */
   private readonly timeIsOver = (): void => {
     void this.lookAgain({ everything: true, records: [] });
   };
@@ -338,10 +338,14 @@ class Shell extends Component {
     this.renderRoot.querySelector("h2")?.focus();
   };
 
-  /** It is unlocked, or has another end: the answer says all that there is to show. */
-  private readonly hasUnlocked = (answer: SessionState): void => {
+  /**
+   * It is unlocked, or has another end: the answer says all that there is to show. It may be older than a lock from
+   * another browser that the page heard of before it, so the page looks once more.
+   */
+  private readonly hasUnlocked = async (answer: SessionState): Promise<void> => {
     this.isChanging = false;
-    void this.showSetup(async () => sessionView({ kind: "answered", answer }));
+    await this.showSetup(async () => sessionView({ kind: "answered", answer }));
+    this.timeIsOver();
   };
 
   private readonly passkeyIsDue = (): Promise<void> => this.showSetup(async () => unproven);
@@ -804,6 +808,7 @@ class Shell extends Component {
       .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
       @exhausted=${this.triesAreUsed}
+      @over=${this.timeIsOver}
     ></vilicus-unlock>`;
   }
 

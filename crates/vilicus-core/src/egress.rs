@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ use vilicus_proto::egress::{
     Destination, EGRESS_PROTOCOL, EgressCaller, EgressMessage, EgressRefusal, EgressReply,
     EgressRequest, EgressRules, PrivateDestination,
 };
+use vilicus_proto::health::EgressHealth;
 use vilicus_proto::message::Message;
 use vilicus_storage::{PrivateDestinationRow, PushDestinationRow};
 use vilicus_types::ClientError;
@@ -77,6 +79,7 @@ pub struct EgressProxy {
     rules: watch::Sender<EgressRules>,
     /// The last the proxy took, `None` while there is none.
     in_force: watch::Receiver<Option<EgressRules>>,
+    health: Arc<ProxyHealth>,
     /// What the Core itself may reach.
     reach: Mutex<Reach>,
 }
@@ -119,6 +122,7 @@ impl EgressProxy {
     ) -> io::Result<Self> {
         let (sender, rules) = watch::channel(initial_rules());
         let (told, in_force) = watch::channel(None);
+        let health = Arc::new(ProxyHealth::default());
         let watched = Watched {
             in_force: told,
             socket,
@@ -128,6 +132,7 @@ impl EgressProxy {
             trail,
             stop,
             bounds,
+            health: Arc::clone(&health),
         };
         runtime.spawn(async move {
             // The connection closes with the task, and nobody goes out any more.
@@ -136,8 +141,14 @@ impl EgressProxy {
         Ok(Self {
             rules: sender,
             in_force,
+            health,
             reach: Mutex::default(),
         })
+    }
+
+    /// How it answers the checks.
+    pub(crate) fn health(&self) -> &Arc<ProxyHealth> {
+        &self.health
     }
 
     /// Puts `rules` in the place of the last ones. The proxy checks them, and refuses all of them for one
@@ -269,12 +280,13 @@ struct Watched {
     trail: Trail,
     stop: Stop,
     bounds: Bounds,
+    health: Arc<ProxyHealth>,
 }
 
 impl Watched {
     /// Returns once nobody can change the rules any more.
     async fn keep(&self, mut rules: watch::Receiver<EgressRules>) {
-        let mut checks = Checks::new(self.bounds.every);
+        let mut checks = Checks::new(self.bounds.every, Arc::clone(&self.health));
         let mut told = Told::default();
         while let Err(error) = self.session(&mut rules, &mut checks, &mut told).await {
             self.in_force.send_replace(None);
@@ -372,22 +384,49 @@ impl Told {
     }
 }
 
+/// How many checks of the proxy failed since the last one that passed, for whoever asks how the instance is.
+#[derive(Debug, Default)]
+pub(crate) struct ProxyHealth {
+    pub(crate) failed: AtomicU32,
+    /// One passed or failed.
+    pub(crate) is_checked: AtomicBool,
+}
+
+impl ProxyHealth {
+    pub(crate) fn now(&self) -> EgressHealth {
+        let failed = self.failed.load(Ordering::Relaxed);
+        EgressHealth {
+            failed: failed.into(),
+            is_told: failed >= FAILURES,
+            is_checked: self.is_checked.load(Ordering::Relaxed),
+        }
+    }
+
+    fn checked(&self, failed: u32) {
+        self.failed.store(failed, Ordering::Relaxed);
+        self.is_checked.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The checks of the proxy's health: when the next one is due, and how many failed since the last that
 /// passed. An attempt between two of them counts for nothing, or a proxy started again would be reported.
 struct Checks {
     every: Duration,
     next: Instant,
     failed: u32,
+    /// `failed`, for the others.
+    health: Arc<ProxyHealth>,
     /// What the log said last.
     is_away: bool,
 }
 
 impl Checks {
-    fn new(every: Duration) -> Self {
+    fn new(every: Duration, health: Arc<ProxyHealth>) -> Self {
         Self {
             every,
             next: Instant::now(),
             failed: 0,
+            health,
             is_away: false,
         }
     }
@@ -398,6 +437,7 @@ impl Checks {
             log::line(format_args!("egress: the proxy is back, and has its rules"));
         }
         self.failed = 0;
+        self.health.checked(0);
         self.next = Instant::now() + self.every;
     }
 
@@ -425,6 +465,7 @@ impl Checks {
     fn count(&mut self) -> bool {
         self.next = Instant::now() + self.every;
         self.failed = self.failed.saturating_add(1);
+        self.health.checked(self.failed);
         self.failed == FAILURES
     }
 }

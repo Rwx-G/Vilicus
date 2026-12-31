@@ -47,13 +47,17 @@ const KIND: SocketKind = SocketKind::Control;
 
 /// The requests in progress at once, as many as the Core takes on one connection: the crate of the executable,
 /// which knows both, checks it.
-pub const REQUESTS_AT_ONCE: usize = REQUESTS_OF_CLIENTS + LISTENERS_AT_ONCE + CHANGES_AT_ONCE;
+pub const REQUESTS_AT_ONCE: usize =
+    REQUESTS_OF_CLIENTS + LISTENERS_AT_ONCE + ALIVE_AT_ONCE + CHANGES_AT_ONCE;
 
 /// Those of clients.
 pub(crate) const REQUESTS_OF_CLIENTS: usize = 7;
 
 /// The questions whom to serve.
 const LISTENERS_AT_ONCE: usize = 1;
+
+/// The word that it is alive, which waits for none of the others.
+const ALIVE_AT_ONCE: usize = 1;
 
 /// The questions what the change streams say: the one that waits, and the next, for which the Core ends it.
 const CHANGES_AT_ONCE: usize = 2;
@@ -290,6 +294,8 @@ struct Peer {
     of_peers: Shares<IpAddr>,
     /// That of the question whom to serve, which waits for no client.
     of_the_gateway: Arc<Semaphore>,
+    /// That of the word that it is alive.
+    of_life: Arc<Semaphore>,
     /// Those of the question what the streams say, which waits long.
     of_changes: Arc<Semaphore>,
     /// How long a request waits for its place, and for its answer.
@@ -310,6 +316,7 @@ impl Core {
                 of_clients: Arc::new(Semaphore::new(REQUESTS_OF_CLIENTS)),
                 of_peers: Shares::new(REQUESTS_OF_ONE_PEER),
                 of_the_gateway: Arc::new(Semaphore::new(LISTENERS_AT_ONCE)),
+                of_life: Arc::new(Semaphore::new(ALIVE_AT_ONCE)),
                 of_changes: Arc::new(Semaphore::new(CHANGES_AT_ONCE)),
                 place: PLACE,
                 answer,
@@ -338,6 +345,7 @@ impl Core {
         // Without a place nothing left.
         let all = match ask.request {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
+            GatewayRequest::Alive { .. } => &self.peer.of_life,
             GatewayRequest::Changes { .. } => &self.peer.of_changes,
             GatewayRequest::Instance
             | GatewayRequest::Setup(_)

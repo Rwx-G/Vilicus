@@ -1,5 +1,5 @@
-//! `vilicus status`, `vilicus bootstrap token` and `vilicus bootstrap restart` (PRD FR-4; D32, D185, D186): what root
-//! needs to open the setup page of an instance that is not set up, and to begin again when its name was wrong. The setup code is on the terminal of root alone, never in an argument.
+//! `vilicus bootstrap token` and `vilicus bootstrap restart`, and what `vilicus status` says of the setup (PRD FR-4; D32,
+//! D185, D186): what root needs to open the setup page of an instance that is not set up, and to begin again when its name was wrong. The setup code is on the terminal of root alone, never in an argument.
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, PendingSetup, RESTART_COMMAND, Server, SetupStatus, TOKEN_COMMAND,
@@ -8,15 +8,7 @@ use vilicus_core::host_cli::{
 
 use super::HostCommand;
 use super::finish;
-use super::host::{Failure, Host, NOT_ROOT};
-use super::host_secret;
-
-pub(crate) const STATUS: HostCommand = HostCommand {
-    noun: "status",
-    verb: None,
-    summary: "whether this instance is set up, and how to open its setup page if it is not",
-    run: status,
-};
+use super::host::{Failure, Host};
 
 pub(crate) const TOKEN: HostCommand = HostCommand {
     noun: "bootstrap",
@@ -32,36 +24,15 @@ pub(crate) const RESTART: HostCommand = HostCommand {
     run: restart,
 };
 
-fn status(host: &mut dyn Host) -> Result<(), Failure> {
-    let answer = match host.ask(AdminRequest::Status) {
-        // Whoever may not ask the Core may not read the keys either.
-        Err(failure) if failure.status() == NOT_ROOT => return Err(failure),
-        answer => answer,
-    };
-    let of_the_secret = host_secret::text(&host.host_secret());
-    let answer = match answer {
-        Ok(answer) => answer,
-        // A Core without its key does not run, and this is why.
-        Err(failure) => {
-            host.say(&of_the_secret)?;
-            return Err(failure);
-        }
-    };
-    let AdminReply::Status(status) = answer else {
-        return Err(Failure::OtherAnswer(Server::Core));
-    };
-    let mut said = match status {
-        SetupStatus::Done(administrator) => finish::status(host, &administrator),
+/// Where the setup stands, for `vilicus status`.
+pub(super) fn setup(host: &mut dyn Host, status: &SetupStatus) -> String {
+    match status {
+        SetupStatus::Done(administrator) => finish::status(host, administrator),
         SetupStatus::Closed => format!("{}\n", finish::without_administrator()),
         SetupStatus::Pending(setup) => {
-            format!("This instance is not set up yet.\n\n{}", steps(&setup))
+            format!("This instance is not set up yet.\n\n{}", steps(setup))
         }
-    };
-    if !of_the_secret.is_empty() {
-        said.push('\n');
-        said.push_str(&of_the_secret);
     }
-    host.say(&said)
 }
 
 fn token(host: &mut dyn Host) -> Result<(), Failure> {
@@ -118,6 +89,11 @@ fn steps(setup: &PendingSetup) -> String {
             "The setup page asks for this setup code, which works once, {}:\n\n  {}\n",
             time_left(*seconds_left),
             token.to_text()
+        ),
+        TokenStatus::Unshown { seconds_left } => format!(
+            "A setup code waits, {}. It is shown only at a terminal, and only while the audit log takes entries. \
+             To have one in a script:\n  sudo {TOKEN_COMMAND}\nmakes a new code, and ends the one that waits.\n",
+            time_left(*seconds_left)
         ),
         TokenStatus::InUse { since } => {
             return format!(
@@ -176,8 +152,7 @@ mod tests {
         OneTimeToken, SecretText, SetupPage, UtcMillis,
     };
 
-    use super::super::host_secret::{Copied, Judged, Told};
-
+    use super::super::status::Observed;
     use super::*;
 
     /// A Core that gives one answer, and an operator who reads.
@@ -187,7 +162,6 @@ mod tests {
         said: String,
         /// Standard output takes nothing.
         is_full: bool,
-        secret: Told,
     }
 
     fn scripted(answer: AdminReply) -> Scripted {
@@ -196,22 +170,20 @@ mod tests {
             asked: None,
             said: String::new(),
             is_full: false,
-            secret: Told {
-                judged: Judged::Unused,
-                closed: Vec::new(),
-                copy: Copied::None,
-                is_kept: false,
-                has_way: false,
-                untried: None,
-            },
+        }
+    }
+
+    /// One that nobody asks anything.
+    fn unasked() -> Scripted {
+        Scripted {
+            answer: None,
+            asked: None,
+            said: String::new(),
+            is_full: false,
         }
     }
 
     impl Host for Scripted {
-        fn host_secret(&mut self) -> Told {
-            self.secret.clone()
-        }
-
         fn say(&mut self, text: &str) -> Result<(), Failure> {
             if self.is_full {
                 return Err(Failure::Output(ErrorKind::StorageFull.into()));
@@ -238,6 +210,10 @@ mod tests {
 
         fn local_time(&mut self, _: UtcMillis) -> String {
             panic!("this command tells no local time")
+        }
+
+        fn observe(&mut self) -> Result<Observed, Failure> {
+            panic!("this command does not look at the whole instance")
         }
 
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
@@ -268,20 +244,6 @@ mod tests {
         OneTimeToken::from_bytes([0x5a; 16])
     }
 
-    /// Story 12.7, AC6: a Core without its key does not run, and the status says why all the same.
-    #[test]
-    fn the_status_tells_of_the_secret_of_the_host_without_the_core() {
-        let mut host = scripted(AdminReply::Status(SetupStatus::Closed));
-        host.secret.judged = Judged::Gone;
-        status(&mut host).expect("told");
-        let with_a_core = std::mem::take(&mut host.said);
-        // The Core answers nobody any more.
-        assert!(status(&mut host).is_err());
-        for said in [with_a_core, host.said] {
-            assert!(said.contains("credential.secret is gone"), "{said}");
-        }
-    }
-
     fn waiting(seconds_left: u64) -> TokenStatus {
         TokenStatus::Waiting {
             token: setup_token(),
@@ -308,11 +270,9 @@ mod tests {
     }
 
     fn said_of(setup: PendingSetup) -> String {
-        let mut host = scripted(AdminReply::Status(SetupStatus::Pending(setup)));
-        status(&mut host).expect("said");
-        assert_eq!(host.asked, Some(AdminRequest::Status));
-        assert!(host.said.ends_with('\n') && host.said.starts_with("This instance is not set up"));
-        host.said
+        let said = super::setup(&mut unasked(), &SetupStatus::Pending(setup));
+        assert!(said.ends_with('\n') && said.starts_with("This instance is not set up"));
+        said
     }
 
     /// AC1: the page, the fingerprint and the code, in the order they are needed: who types the code first gives it to
@@ -357,12 +317,24 @@ mod tests {
         }
         assert_eq!(TOKEN_COMMAND, format!("vilicus {TOKEN}"));
 
-        let mut host = scripted(AdminReply::Status(SetupStatus::Closed));
-        status(&mut host).expect("said");
+        let said = super::setup(&mut unasked(), &SetupStatus::Closed);
         // AC10 of Story 8.4: it says what that means, and what to do.
         for words in ["NO ADMINISTRATOR", "core.db", "sudo apt purge vilicus"] {
-            assert!(host.said.contains(words), "no {words} in {}", host.said);
+            assert!(said.contains(words), "no {words} in {said}");
         }
+        // Story 11.1: a code that is not shown is not asked for, and how to have one is said.
+        let unshown = said_of(pending(
+            TokenStatus::Unshown { seconds_left: 840 },
+            Some(page()),
+        ));
+        assert!(
+            unshown.contains("A setup code waits, for 14 more minutes"),
+            "{unshown}"
+        );
+        assert!(
+            unshown.contains(&format!("sudo {TOKEN_COMMAND}")),
+            "{unshown}"
+        );
     }
 
     /// AC11 of Story 8.3: once the instance has its name, that is where root is sent, and nowhere else.
@@ -414,12 +386,7 @@ mod tests {
     #[test]
     fn an_answer_to_another_question_is_not_taken() {
         let done = || AdminReply::Status(SetupStatus::Closed);
-        let made = AdminReply::BootstrapToken(pending(TokenStatus::None, None));
-        for refused in [
-            status(&mut scripted(made)),
-            token(&mut scripted(done())),
-            restart(&mut scripted(done())),
-        ] {
+        for refused in [token(&mut scripted(done())), restart(&mut scripted(done()))] {
             assert!(matches!(refused, Err(Failure::OtherAnswer(Server::Core))));
         }
     }

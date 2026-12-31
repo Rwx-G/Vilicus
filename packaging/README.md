@@ -77,6 +77,8 @@ It shows the addresses of the page, the SHA-256 fingerprint of its temporary cer
    8444 closes.
 6. Make another code with `vilicus bootstrap token`, open `https://<the name>` and type it there.
 
+The code is shown at a terminal alone. Without one, `vilicus bootstrap token` makes a new code and prints it.
+
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
 shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
 itself the administrator, and comparing the fingerprint would not show it. The command of step 8 finds out most of that, and not all ("The administrator").
@@ -758,9 +760,48 @@ has a question, and takes no secret from an argument, a variable, a file or a pi
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
-`vilicus status` says whether the instance is set up, and how to open its setup if it is not. On a host without a TPM it also says
-what is wrong with the secret the keys are sealed under, Core or not. `vilicus bootstrap token`
-makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
+`vilicus status` says how the instance is, and unlocks nothing. What you have to see to comes first, each with the command or
+the page that helps; then the processes, the certificate, the audit log with the date and the result of the last check of its chain, whether the remote audit
+sink takes its records and since when it does not (never where it is), whom the
+alerts do not reach, the module files whose migration failed or runs, the members, and the setup. It is of use when something
+does not run as well: it waits no longer than about ten seconds for whoever hangs, and says what it could not ask. Only the
+Core knows the setup, the members and the alerts, so without it those are not told. On a host without a TPM it also
+says, Core or not, what is wrong with the secret the keys are sealed under ("The machine id" above). What it could not look at, or not lately,
+is never told as well: a chain that was not checked for two weeks is something to see to, whatever the last check found.
+
+The Gateway says to the Core every few seconds that it takes clients, and what it has as the certificate of the instance. When
+the Core hears nothing for 20 seconds, `vilicus status` says that the Gateway does not serve, although systemd has it as active;
+systemd ends a Gateway that hangs after half a minute and starts it again. In the first seconds after a start of the Core it
+says that it did not hear the Gateway yet, which is nothing to see to.
+
+**"NOBODY CAN UNLOCK"** stands first when `wrappers.db`, which has the wrapped keys of the members, is missing, is not a file the
+Core wrote, or is older than the one `core.db` knows. Make no new one and delete nothing: copy the data directory away, then put
+back the files of one backup together. `wrappers.db` alone helps only when it is the latest one: an older one is refused.
+
+**"THE FILES HAVE A HOUSEHOLD THAT core.db DOES NOT KNOW"** says that one of the files was put back without the others. Nothing was
+lost: put back all files of one backup together. **"THE FIRST MEMBER MAY NOT BE ENROLLED"** says that the Core was stopped as it
+stored them, and that `wrappers.db` cannot be read since. Once it can, a restart of `vilicus.target` settles it. Until then keep the
+recovery secret that they wrote down.
+
+On a host without a TPM, a secret of the host that is gone, or belongs to another machine id, and a key that does not open under
+it stand first, since they may be why the Core does not run. A copy that is missing, and what could not be looked at, are to be seen
+to as well. A version of systemd that nobody tried has a section of its own and is nothing to see to: "The machine id" above says
+what it means.
+
+- **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
+  a code waits, and how many members there are. A script that needs a code makes one: `vilicus bootstrap token`.
+- **For a monitor** the status it ends with says whether there is something to see to (the table below): run it every 15 minutes.
+  Each call has its entry in the audit log, so a shorter time fills that log for nothing. **Keep the text beside a 5, and look at
+  each one:** 5 says that there is something, not what or how bad it is, so a grave fault that joins a small one that you know of
+  leaves the status as it was. A script that compares the text with the one before sees the difference.
+- **It is answered when the audit log takes no entry either,** and says so; no other command is. It then shows neither the code
+  nor a name.
+
+The Core has the chain of the audit log checked once a week by itself, also after the host was off, and tells every adult and
+the instance admin once when it is broken. A Core that was taken over can leave that check out, or hide what it found: the
+check that counts is `vilicus audit verify`, which asks the audit writer itself.
+
+`vilicus bootstrap token` makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
 and brings the administrator back.
 
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
@@ -776,11 +817,18 @@ when the log loses entries again while the question waits, the command says so, 
 acknowledgement of its own. If the Core restarts meanwhile as well, nothing is acknowledged. Either way, run the
 command again.
 
-A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
-found the chain of the audit log broken, or the log not as it was noted or as the remote audit sink was sent, with 3, a comparison with the
-sink whose file needs an explanation with 5, and one whose caller may not open the
-administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
-could not be made, and one that found the log whole when the Core did not confirm that it has the result.
+A command ends with one of these:
+
+| Status | What it says |
+|---|---|
+| 0 | It did what it was asked. For `vilicus status`: there is nothing to see to; a first setup that is under way is nothing of the kind |
+| 1 | It did not, for any other reason, "there is nothing to acknowledge" included, a check of the log that could not be made, and one that found the log whole when the Core did not confirm that it has the result |
+| 2 | The command line was not understood; the usage comes with it |
+| 3 | The chain of the audit log is broken, or the log is not as it was noted, or not as the remote audit sink was sent. `vilicus status` ends with it when the last check found the chain broken, and as long as a difference with the sink is neither explained nor acknowledged |
+| 4 | Its caller is not root |
+| 5 | `vilicus status`: there is something to see to, however small or grave, or somebody it asks gave no answer. The text says what. `vilicus audit compare-sink`: something in the file of the sink needs an explanation |
+
+When several hold for `vilicus status`, it is 3 before any other, and it is never 0 on a host whose Core gives no answer.
 
 Each command the Core serves has its entry in the audit log, also one it refuses. One that did what it was asked but
 could not be recorded says both: the Core sends its entry again by itself. A command that does not reach the Core, one

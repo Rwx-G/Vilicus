@@ -63,6 +63,7 @@ kinds!(
     PasskeyAdded,
     Setup,
     Status,
+    Health,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -84,6 +85,7 @@ kinds!(
     Confirmed,
     Intrusion,
     NotificationHeld,
+    ChainCheck,
     EgressRefusal,
 );
 
@@ -98,6 +100,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Command { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
+            Some(AdminRequest::Health { .. }) => Kind::Health,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -140,6 +143,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
         Recorded::NotificationHeld { .. } => Kind::NotificationHeld,
+        Recorded::ChainChecked { .. } => Kind::ChainCheck,
         Recorded::EgressRefused { .. } => Kind::EgressRefusal,
     }
 }
@@ -362,6 +366,12 @@ impl Core {
                 self.wait(asked).expect("answered");
                 "instance.status"
             }
+            Kind::Health => {
+                let is_at_terminal = true;
+                let asked = self.admin.answer(AdminRequest::Health { is_at_terminal });
+                self.wait(asked).expect("answered");
+                "instance.status"
+            }
             Kind::BootstrapToken => {
                 let asked = self.admin.answer(AdminRequest::BootstrapToken);
                 self.wait(asked).expect("made");
@@ -451,6 +461,15 @@ impl Core {
                 self.wait(trail.notification_held(Some(ella())));
                 "notification.send"
             }
+            Kind::ChainCheck => {
+                let audited = audited();
+                let recorded = trail.record(Recorded::ChainChecked {
+                    audited: &audited,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "test.act"
+            }
             Kind::EgressRefusal => {
                 let unit = PeerUnit::parse("vilicus-plugin@a.service").expect("a unit");
                 self.wait(trail.egress_refused(&unit, EgressRefusalReason::NotAllowed));
@@ -494,9 +513,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::DeviceRemoved
             | Kind::Enrolled
             | Kind::Confirmed => Principal::Member,
-            Kind::Reaction | Kind::NotificationHeld => Principal::Event,
+            Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
             Kind::EgressRefusal => Principal::Plugin,
             Kind::Status
+            | Kind::Health
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin

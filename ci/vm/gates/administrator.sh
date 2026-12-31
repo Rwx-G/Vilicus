@@ -22,13 +22,14 @@ cleanup() {
 trap cleanup EXIT
 sudo install -m 0644 -t "$opt" "$here/egress_probe.py" "$here/administrator_browser.py"
 
-# --- An authority of the household, with a certificate for the instance and one for the push server
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=gate authority" \
+# --- An authority of the household, with a certificate for the instance and one for the push server. They
+# last longer than the time from which the Core tells that a certificate ends
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 60 -subj "/CN=gate authority" \
   -addext "keyUsage=critical,keyCertSign" -keyout "$work/authority.key" -out "$work/authority.crt" 2>/dev/null
 certificate() {
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$1" -keyout "$work/$1.key" -out "$work/$1.csr" 2>/dev/null
   printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:false\n' "$1" >"$work/$1.ext"
-  openssl x509 -req -days 2 -in "$work/$1.csr" -CA "$work/authority.crt" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
+  openssl x509 -req -days 60 -in "$work/$1.csr" -CA "$work/authority.crt" -CAkey "$work/authority.key" -extfile "$work/$1.ext" \
     -out "$work/$1.leaf" 2>/dev/null
   cat "$work/$1.leaf" "$work/authority.crt" >"$work/$1.chain"
 }
@@ -77,16 +78,15 @@ root_runs() {
 }
 shows() { echo "$shown" | grep -qF -- "$1" || failed "it does not show '$1'"; echo "ok: it shows '$1'"; }
 code() { echo "$shown" | grep -oE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b'; }
-is_pending() { sudo /usr/bin/vilicus status 2>/dev/null | grep -q "$1"; }
 
 # --- Stories 8.2 and 8.3, whose own gate is bootstrap.sh: the code and the name
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 sudo systemctl start vilicus.target
-wait_for "the code is there" is_pending "asks for this setup code"
+wait_for "the code is there" is_pending "A setup code waits"
 setup=https://127.0.0.1:8444 authority=$work/temporary.crt
 serves() { openssl s_client -connect 127.0.0.1:8444 </dev/null 2>/dev/null | openssl x509 >"$authority" 2>/dev/null; }
 wait_for "the setup has its certificate" serves
-root_runs "vilicus status" 0 status
+status_at_a_terminal "vilicus status" 0
 gets "the code opens the setup" 200 name_needed ask /api/v1/setup/open "{\"code\":\"$(code)\"}"
 gets "a name is chosen" 200 name_chosen ask /api/v1/setup/name "{\"name\":\"$name\",\"certificate_source\":\"files\"}"
 sudo install -D -m u=rw,go= "$work/$name.chain" /etc/credstore/vilicus.tls-certificate
@@ -111,7 +111,8 @@ gets "there is no setup any more" 404 gateway.not_found ask /api/v1/setup
 gets "the instance says so" 200 '"bootstrap_complete":true' ask /api/v1/instance
 sudo test -e $data/bootstrap-ended || failed "nothing beside core.db says that the bootstrap ended"
 root_runs "there is no other code" 1 bootstrap token
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
+shows "The administrator has no recovery code yet"
 shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
 shows "never used to sign in"
 shows "sudo vilicus bootstrap finish"
@@ -141,7 +142,7 @@ test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started 
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
 shows "the setup is being finished, or the administrator brought back, at another terminal"
-root_runs "vilicus status, after the command was cut short" 0 status
+root_runs "vilicus status, after the command was cut short" 5 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
 # signs in at the end; or, with `unchecked`, root has the check passed over and types the number of a session; or, with
@@ -174,7 +175,7 @@ done
 # --- D196: the sign-in at the end is awaited, whatever happens meanwhile, and the command run again asks for it alone
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "DID NOT SIGN IN YET"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
 shows "sudo vilicus bootstrap finish"
 gets "the administrator signs in" 200 '"kind":"signed_in"' sign-in
 gets "and can do nothing before the server saw it" 404 not_found signed GET /api/v1/private-destinations
@@ -218,7 +219,8 @@ groups_of_it() {
 }
 typed=$(groups_of_it)
 gets "it was written down" 200 '"kind":"first_member"' signed POST /api/v1/admin/setup/backup-secret/confirm "{\"groups\":[$typed]}"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
+shows "There is no member yet"
 shows "This instance is set up"
 shows "last used to sign in"
 is "the secret is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret" || true)" 0
@@ -230,11 +232,11 @@ former=$kept
 gets "the administrator asks for another code" 200 request_id signed POST /api/v1/admin/recovery-code/replace
 root_runs "root alone makes none" 1 bootstrap finish
 gets "they confirm it" 200 done confirm "${came#* }"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
 shows "THE ADMIN RECOVERY CODE IS TO BE REPLACED"
 gets "a passkey that is checked while nothing asks for it gives no number" 409 check.not_awaited check
 finishes unchecked
-root_runs "vilicus status, after the check was passed over" 0 status
+root_runs "vilicus status, after the check was passed over" 5 status
 shows "NOBODY CHECKED THAT THE PASSKEY OF THE ADMINISTRATOR IS THEIRS"
 test "$kept" != "$former" || failed "the same code came again"
 echo "ok: another admin recovery code was made"
@@ -265,7 +267,7 @@ case $came in "200 "*) failed "the passkey before still signs in" ;; *) echo "ok
 browser=(python3 "$here/administrator_browser.py" "$work/browser-again")
 gets "the new one signs in" 200 '"kind":"server"' sign-in
 gets "and can do nothing before root checked it" 404 not_found signed GET /api/v1/private-destinations
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
 shows "sudo vilicus bootstrap finish"
 browser_of="python3 $here/administrator_browser.py $others"
 spent=$kept
@@ -273,14 +275,15 @@ finishes
 gets "the administrator is back" 200 '"kind":"destination_again"' signed GET /api/v1/session
 gets "with what is theirs" 200 "$push" signed GET /api/v1/private-destinations
 gets "and the first member waits" 404 not_found signed POST /api/v1/enrollment '{"name":"Ella","language":"fr"}'
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
 shows "DID NOT CONFIRM YET WHERE THEY ARE ALERTED"
 is "their passkey was checked this time" "$(echo "$shown" | grep -c "NOBODY CHECKED" || true)" 0
 gets "a test goes where they are alerted" 200 typed signed POST /api/v1/admin/destination/again
 wait_for "the second test" has_tests 2
 reference=$(last_reference)
 gets "it still reaches them" 200 '"kind":"first_member"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status" 5 status
+shows "There is no member yet"
 shows "This instance is set up."
 printf '%s\n' "$former" "$spent" "$kept" "$token" >"$work/secrets"
 # Which programs wrote one of them. sudo writes the arguments it is given, and the search above gave it a code.
@@ -332,9 +335,15 @@ gets "the administrator signs in" 200 '"kind":"first_member"' sign-in
 sudo find "$work/member" -type f -delete
 enrolls 2
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
-root_runs "vilicus status" 0 status
+root_runs "vilicus status, for a script" 0 status
+shows "There is nothing to see to."
+shows "1 in all: 1 unlocked, 0 locked"
+is "it has no name" "$(echo "$shown" | grep -c Ella || true)" 0
+status_at_a_terminal "vilicus status, at a terminal" 0
+shows "  Ella: unlocked"
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
+wait_for "the member is locked" is_pending "1 in all: 0 unlocked, 1 locked"
 gets "the member signs in after a crash" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
 browser=("${of_administration[@]}")

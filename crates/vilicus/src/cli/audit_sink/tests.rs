@@ -173,8 +173,8 @@ impl Scripted {
 }
 
 impl Host for Scripted {
-    fn host_secret(&mut self) -> super::super::host::Told {
-        panic!("this command does not ask for it")
+    fn observe(&mut self) -> Result<crate::cli::status::Observed, Failure> {
+        panic!("this command does not look at the whole instance")
     }
 
     fn say(&mut self, text: &str) -> Result<(), Failure> {
@@ -734,8 +734,8 @@ fn answers_to_another_question_are_refused() {
 fn without_the_audit_writer_nothing_is_asked() {
     struct NoWriter(Vec<Option<AuditFinding>>);
     impl Host for NoWriter {
-        fn host_secret(&mut self) -> super::super::host::Told {
-            panic!("this command does not ask for it")
+        fn observe(&mut self) -> Result<crate::cli::status::Observed, Failure> {
+            panic!("this command does not look at the whole instance")
         }
         fn say(&mut self, _: &str) -> Result<(), Failure> {
             panic!("nothing to say")

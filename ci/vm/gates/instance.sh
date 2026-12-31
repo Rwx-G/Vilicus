@@ -46,6 +46,18 @@ at_a_terminal() {
   echo "ok: $name"
 }
 create="-- /usr/bin/vilicus instance create"
+# `vilicus status` at a terminal, which alone shows a setup code: `status_at_a_terminal NAME STATUS` leaves it in `shown`.
+status_at_a_terminal() {
+  shown=$(sudo python3 "$here/pty_driver.py" -- /usr/bin/vilicus status | tr -d '\r') || failed "$1: $shown"
+  echo "$shown"
+  echo "$shown" | grep -q -- "^-- exited $2, echo on" || failed "$1: it did not end with $2"
+  echo "ok: $1"
+}
+# What `vilicus status` says to a script has `1` in it, whatever its status. A gate that fails shows what it said last.
+is_pending() {
+  status_said=$(sudo /usr/bin/vilicus status </dev/null 2>&1) || true
+  grep -qF -- "$1" <<<"$status_said"
+}
 
 # The Core opened core.db: the command asks it something only core.db tells.
 opens() {

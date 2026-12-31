@@ -189,6 +189,20 @@ fn the_core_of_the_unit_is_asked() {
     assert!(is_served(&client(&core, &path, PLACE)));
 }
 
+/// Story 11.1: the answer to `vilicus status` reaches the CLI, of a Core that has no `core.db` too.
+#[test]
+fn how_the_instance_is_reaches_the_cli() {
+    let (core, path) = core(admin(), LIMITS);
+    let asked = vilicus_proto::admin::AdminRequest::Health {
+        is_at_terminal: false,
+    };
+    let answer = client(&core, &path, PLACE).ask(asked);
+    let Ok(vilicus_proto::admin::AdminReply::Health(health)) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(health.core_db, vilicus_proto::health::CoreDbState::NotOpen);
+}
+
 /// A listener of this process, whose thread says how many bytes its first client sent.
 fn impostor(path: &Path) -> mpsc::Receiver<usize> {
     let listener = UnixListener::bind(path).expect("bound");

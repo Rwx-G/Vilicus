@@ -22,6 +22,7 @@ pub(crate) mod host_secret;
 mod instance;
 mod program;
 mod sealer;
+mod status;
 mod systemctl;
 
 use std::ffi::{OsStr, OsString};
@@ -99,7 +100,7 @@ impl fmt::Display for HostCommand {
 
 /// The commands of this version.
 pub(crate) const COMMANDS: &[HostCommand] = &[
-    bootstrap::STATUS,
+    status::STATUS,
     bootstrap::TOKEN,
     bootstrap::RESTART,
     finish::FINISH,
@@ -155,6 +156,16 @@ const USAGE_END: &str = "
 Options:
   --help      print this text
   --version   print the version
+
+A command ends with one of these:
+  0  it did what it was asked; for `status`, there is nothing to see to
+  1  it did not, for any reason but those below
+  2  the command line was not understood
+  3  the chain of the audit log is broken, or the log is not as it was noted or as the remote audit sink was sent
+  4  only root may do this
+  5  `status`: there is something to see to, or something gave no answer; `audit compare-sink`: something
+     needs an explanation
+Of several, `status` gives 3 before 5.
 
 No secret and no setting is taken from the command line or from the environment.
 ";

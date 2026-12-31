@@ -32,6 +32,7 @@ use vilicus_proto::audit::{
     AUDIT_PROTOCOL, AuditEntry, AuditError, AuditMessage, AuditPosition, AuditReceipt, AuditReply,
     AuditRequest,
 };
+use vilicus_proto::health::LogEnd;
 use vilicus_proto::message::Message;
 use vilicus_types::{ClientFacingError, Id};
 
@@ -209,6 +210,8 @@ pub(super) struct Link {
     noting: Option<(AuditReceipt, JoinHandle<Result<(), CoreDbError>>)>,
     /// No comparison ended well since then, on whatever connection.
     uncompared: Option<Uncompared>,
+    /// The same, for whoever asks how the instance is.
+    log_end: Arc<Mutex<LogEnd>>,
 }
 
 impl Link {
@@ -218,6 +221,7 @@ impl Link {
         alerts: Arc<Alerts>,
         core_db: Arc<Opening>,
         (held, losses): (Held, Arc<Losses>),
+        log_end: Arc<Mutex<LogEnd>>,
         bounds: Bounds,
     ) -> Self {
         Self {
@@ -245,6 +249,7 @@ impl Link {
             seen: None,
             noting: None,
             uncompared: None,
+            log_end,
         }
     }
 
@@ -397,6 +402,11 @@ impl Link {
             self.reconnect_at = Instant::now() + self.bounds.reconnect;
         })?);
         self.compared = None;
+        self.end_is(if self.uncompared.as_ref().is_some_and(|one| one.is_told) {
+            LogEnd::Unchecked
+        } else {
+            LogEnd::NotYet
+        });
         Ok(())
     }
 
@@ -937,6 +947,8 @@ impl Link {
             AuditReply::Recorded(receipt) => receipt.log,
             AuditReply::Ready(log) => log,
             AuditReply::Compared(compared) => compared.log,
+            // Nothing asks for a step of a check on this connection, and `answer_to` takes no other answer.
+            AuditReply::CheckedTo(_) | AuditReply::Found(_) => return Ok(reply),
         };
         self.note(log);
         if self.compared.is_some_and(|compared| compared != log) {
@@ -989,6 +1001,7 @@ impl Link {
         } else {
             match self.compare_now().await {
                 Ok(()) => {
+                    self.end_is(LogEnd::Compared);
                     if self.uncompared.take().is_some() {
                         log::line(format_args!("audit: the end of the log is compared again"));
                     }
@@ -1001,6 +1014,10 @@ impl Link {
             }
         };
         self.compare_at = Instant::now() + wait;
+    }
+
+    fn end_is(&self, end: LogEnd) {
+        *self.log_end.lock().unwrap_or_else(PoisonError::into_inner) = end;
     }
 
     fn did_not_compare(&mut self, why: &str) {
@@ -1029,6 +1046,7 @@ impl Link {
             .is_some_and(|until| until <= Instant::now());
         if let (true, Some(uncompared)) = (is_due, &mut self.uncompared) {
             uncompared.is_told = true;
+            self.end_is(LogEnd::Unchecked);
             self.alerts.raise(InstanceAdminAlert::AuditEndUnchecked);
         }
     }

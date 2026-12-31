@@ -31,6 +31,7 @@ use vilicus_proto::audit::{
     AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record};
+use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
@@ -60,11 +61,12 @@ use vilicus_proto::health::{
     EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
     LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
-use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
+use vilicus_proto::mcp::{self, Arguments, McpAnswer, McpRequest};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::plugin::{CallTool, Returned};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
@@ -384,6 +386,7 @@ const MCP_SEEDS: &[&str] = &[
     r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
     r#"{"jsonrpc":"2.0","id":"a","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
     r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"a","version":"0"}},"name":"add","arguments":{"label":"milk","count":2}}}"#,
+    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"vilicus/capabilityToken":"0123456789abcdef0123456789abcdef"}}}"#,
 ];
 
 /// The public functions of `vilicus-proto` that take bytes or a reader without decoding them,
@@ -422,6 +425,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "signed::session_bytes",
         "writes what a device signs of the parts it is given",
+    ),
+    (
+        "capability_token::from_bytes",
+        "wraps the bytes of a token, all of which are one",
     ),
     (
         "session::from_bytes",
@@ -992,6 +999,10 @@ fn mcp_request(data: &[u8]) {
         let message: Fields = serde_json::from_slice(data).expect("an object");
         assert!(message.keys().eq(["id", "jsonrpc", "method", "params"]));
         let params: Fields = serde_json::from_str(message["params"].get()).expect("an object");
+        let meta: Fields = serde_json::from_str(params["_meta"].get()).expect("an object");
+        let shown = meta.get("vilicus/capabilityToken");
+        let shown = shown.map(|token| serde_json::from_str::<String>(token.get()).expect("text"));
+        assert_eq!(shown, incoming.token.as_ref().map(CapabilityToken::to_text));
         let McpRequest::CallTool { name, arguments } = request else {
             assert!(params.keys().eq(["_meta"]));
             return match request {
@@ -1011,6 +1022,10 @@ fn mcp_request(data: &[u8]) {
             assert_eq!(given["label"], add.label.as_str());
             let count = given.get("count").and_then(Value::as_u64);
             assert_eq!(count, add.count.map(u64::from));
+        }
+        if let Ok(fields) = arguments.fields() {
+            let given: Fields = serde_json::from_str(arguments.as_json()).expect("an object");
+            assert!(fields.keys().eq(given.keys()));
         }
         McpAnswer::Called(Ok(mcp::Object::new()))
     });
@@ -1301,6 +1316,10 @@ macro_rules! closed_types {
 }
 
 closed_types!(
+    CapabilityToken,
+    Arguments,
+    CallTool,
+    Returned,
     Source,
     Taint,
     Tier,

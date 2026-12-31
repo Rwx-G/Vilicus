@@ -329,7 +329,9 @@ impl<S: Service> Conversation<'_, S> {
                     requests.cancel(id);
                     None
                 }
-                Message::Pong | Message::Response(_) => return Err(Refusal::UnexpectedMessage),
+                Message::Pong | Message::Response(_) | Message::Token(_) => {
+                    return Err(Refusal::UnexpectedMessage);
+                }
                 Message::Request(request) => {
                     // Read whatever becomes of the request: the next frame comes after it.
                     let secret = if request.body.carries_secret() {

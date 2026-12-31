@@ -36,6 +36,8 @@ pub(in crate::cli) struct Scripted {
     pub(in crate::cli) is_full: bool,
     /// The Gateway does not start.
     pub(in crate::cli) is_gateway_gone: bool,
+    /// After the name of the command.
+    pub(in crate::cli) words: Vec<std::ffi::OsString>,
 }
 
 impl Scripted {
@@ -50,6 +52,7 @@ impl Scripted {
             is_held: false,
             is_full: false,
             is_gateway_gone: false,
+            words: Vec::new(),
         }
     }
 
@@ -149,6 +152,10 @@ impl Host for Scripted {
         }
         self.seen.push(Seen::Restarted);
         Ok(())
+    }
+
+    fn words(&self) -> &[std::ffi::OsString] {
+        &self.words
     }
 
     fn local_time(&mut self, at: UtcMillis) -> String {

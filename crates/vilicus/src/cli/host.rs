@@ -1,6 +1,7 @@
 //! What a command of the CLI works with: the operator at the terminal, and the Core and the audit writer that
 //! run.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, IsTerminal as _, Write};
@@ -337,6 +338,11 @@ pub(crate) trait Host {
     /// Starts the Gateway again, which is another process then.
     fn restart_gateway(&mut self) -> Result<(), Failure>;
 
+    /// What stands on the command line after the name of the command, for the one command that takes something there.
+    fn words(&self) -> &[OsString] {
+        &[]
+    }
+
     /// `at` as the clock of the host shows it, with its zone.
     fn local_time(&mut self, at: UtcMillis) -> String;
 
@@ -411,14 +417,17 @@ pub(crate) struct Session {
     audit_writer: AdminClient,
     /// The lock of [`Host::hold_finish`], which the kernel lets go with the process.
     finish: Option<File>,
+    words: Vec<OsString>,
 }
 
 impl Session {
-    pub(crate) fn installed() -> Self {
+    /// That of a command with `words` after its name.
+    pub(crate) fn installed(words: Vec<OsString>) -> Self {
         Self {
             core: AdminClient::installed(Server::Core, Arc::new(Systemctl)),
             audit_writer: AdminClient::installed(Server::AuditWriter, Arc::new(Systemctl)),
             finish: None,
+            words,
         }
     }
 }
@@ -474,6 +483,10 @@ impl Host for Session {
 
     fn restart_gateway(&mut self) -> Result<(), Failure> {
         systemctl::restart_gateway().map_err(|_| Failure::Gateway)
+    }
+
+    fn words(&self) -> &[OsString] {
+        &self.words
     }
 
     fn local_time(&mut self, at: UtcMillis) -> String {

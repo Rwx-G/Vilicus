@@ -513,7 +513,8 @@ impl GatewayService {
             | SessionRequest::Changes
             | SessionRequest::ProofChallenge
             | SessionRequest::Prove(_)
-            | SessionRequest::Logout(_) => true,
+            | SessionRequest::Logout(_)
+            | SessionRequest::Lock(_) => true,
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
             | SessionRequest::ReplaceRecoveryCode
@@ -529,6 +530,7 @@ impl GatewayService {
             | SessionRequest::ConfirmRecoverySecret(_)
             | SessionRequest::TestMemberDestination(_)
             | SessionRequest::FinishEnrollment(_)
+            | SessionRequest::Unlock(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
@@ -681,6 +683,17 @@ impl GatewayService {
                 .to_its_end(async move { access.finish_enrollment(&by, &typed).await })
                 .await
                 .map(GatewayReply::Enrolling),
+            SessionRequest::Unlock(asked) => self
+                .to_its_end(async move { access.unlock(&by, asked).await })
+                .await
+                .map(GatewayReply::Unlocked),
+            SessionRequest::Lock(scope) => {
+                self.to_its_end(async move {
+                    access.lock(&by, &scope);
+                    Ok(GatewayReply::Locked(scope))
+                })
+                .await
+            }
             SessionRequest::ExternalContent(id) => {
                 let content = external::ticketed(&access, &by, id, no_content).await;
                 content

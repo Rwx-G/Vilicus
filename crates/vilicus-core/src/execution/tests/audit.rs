@@ -55,6 +55,8 @@ kinds!(
     SinkAcknowledge,
     InstanceCreation,
     Unlock,
+    Extended,
+    WindowEnded,
     Lock,
     Recovery,
     Login,
@@ -124,6 +126,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Authentication { how, .. } => match how {
             Authentication::Unlock => Kind::Unlock,
+            Authentication::Extended => Kind::Extended,
+            Authentication::WindowEnded => Kind::WindowEnded,
             Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
             Authentication::Login => Kind::Login,
@@ -336,6 +340,10 @@ impl Core {
                 assert!(matches!(recovered, Ok(Err(RecoveryRefused::WrongSecret))));
                 "member.recover"
             }
+            Kind::Extended => self.authenticate(Authentication::Extended, "member.extend_unlock"),
+            Kind::WindowEnded => {
+                self.authenticate(Authentication::WindowEnded, "member.unlock_ended")
+            }
             Kind::Login => self.authenticate(Authentication::Login, "member.login"),
             Kind::Logout => self.authenticate(Authentication::Logout, "member.logout"),
             Kind::StepUpRefusal => self.authenticate(Authentication::StepUp, "member.step_up"),
@@ -497,6 +505,8 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Action
             | Kind::Refusal
             | Kind::Unlock
+            | Kind::Extended
+            | Kind::WindowEnded
             | Kind::Lock
             | Kind::Recovery
             | Kind::Login

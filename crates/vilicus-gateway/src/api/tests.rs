@@ -13,7 +13,7 @@ use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
     Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod,
+    InstanceState, LockScope, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod,
     NamedDestinations, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState,
     ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
 };
@@ -697,6 +697,8 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::AdministratorBegun(new_passkey()),
         GatewayReply::EnrollmentBegun(new_passkey()),
         GatewayReply::Enrolling(state()),
+        GatewayReply::Unlocked(state()),
+        GatewayReply::Locked(LockScope::OwnData),
         GatewayReply::AdministratorMade(SetupEnd::Ended),
         GatewayReply::RecoveryOpened(secret()),
         GatewayReply::RecoveryBegun(crate::test_support::new_passkey()),

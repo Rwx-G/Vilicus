@@ -37,13 +37,13 @@ use vilicus_proto::client::{
     Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
     ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
     DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer,
-    ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
-    ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, from_json, read_signed, to_json,
+    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
+    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName,
+    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
+    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
+    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1075,6 +1075,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::typed_reference())),
             to_json(&call_of(sample::new_member())),
             to_json(&call_of(sample::new_passphrase())),
+            to_json(&call_of(sample::unlock_request())),
+            to_json(&call_of(LockScope::OwnData)),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1127,6 +1129,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<TypedReference>>(data);
     json_as::<Call<NewMember>>(data);
     json_as::<Call<NewPassphrase>>(data);
+    json_as::<Call<UnlockRequest>>(data);
+    json_as::<Call<LockScope>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1433,6 +1437,8 @@ closed_types!(
     PushServer,
     NewMember,
     NewPassphrase,
+    UnlockRequest,
+    LockScope,
     ShownSecret,
     RetypedGroups,
     PushDestination,
@@ -1610,6 +1616,8 @@ mod tests {
             read::<Call<TypedReference>>(&seeds),
             read::<Call<NewMember>>(&seeds),
             read::<Call<NewPassphrase>>(&seeds),
+            read::<Call<UnlockRequest>>(&seeds),
+            read::<Call<LockScope>>(&seeds),
         ];
         assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
         for (at, seed) in seeds.iter().enumerate() {

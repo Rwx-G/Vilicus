@@ -9,7 +9,7 @@ use crate::client::{
     DestinationToRemove, DeviceProof, Login, MadePasskey, NewMember, NewName, NewPasskey,
     NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ReachedName,
     ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet,
-    StepUp, TypedReference,
+    StepUp, TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -149,6 +149,14 @@ pub fn new_member() -> NewMember {
 pub fn new_passphrase() -> NewPassphrase {
     NewPassphrase {
         passphrase: "not a passphrase of anybody".to_owned(),
+    }
+}
+
+/// An unlock, by its form alone.
+pub fn unlock_request() -> UnlockRequest {
+    UnlockRequest {
+        passphrase: new_passphrase().passphrase,
+        minutes: 720,
     }
 }
 

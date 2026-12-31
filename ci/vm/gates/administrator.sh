@@ -1,4 +1,5 @@
-# Stories 8.4 and 9.1: the whole setup of an installed instance, from its code to its first member, and Story 8.5: another
+# Stories 8.4, 9.1 and 9.3: the whole setup of an installed instance, from its code to its first member, who unlocks and
+# locks, and Story 8.5: another
 # admin recovery code, and the way back with it. On the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
@@ -346,6 +347,23 @@ wait_for "the Core is back" is_pending "last used to sign in"
 wait_for "the member is locked" is_pending "1 in all: 0 unlocked, 1 locked"
 gets "the member signs in after a crash" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+
+# --- Story 9.3: they unlock with their passphrase, for as long as they say, and lock. A restart locks them
+unlocks="{\"passphrase\":\"$passphrase\",\"minutes\":60}"
+gets "another passphrase opens nothing" 403 unlock.passphrase signed POST /api/v1/unlock '{"passphrase":"quartz umbrella ninety candle","minutes":60}'
+sleep 1
+gets "theirs unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+gets "they lock" 200 own_data signed POST /api/v1/lock '{"kind":"own_data"}'
+does signed GET /api/v1/session
+case $came in "200 "*unlocked_minutes*) failed "locked, and the page is told otherwise" ;; "200 "*) echo "ok: the page is told so" ;; *) failed "the session: $came" ;; esac
+took=$("${browser[@]}" "$setup" "$authority" time-of-unlocks "$unlocks") || failed "the unlocks were not timed"
+echo "$took"
+gets "unlocked, as the Core is killed" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "the member signs in" 200 '"name":"Ella"' sign-in
+case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 for one in "$passphrase" "$recovery"; do

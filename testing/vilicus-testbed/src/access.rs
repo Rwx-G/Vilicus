@@ -3,7 +3,8 @@
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
-//! (Story 8.4), of the way back with the admin recovery code (Story 8.5) and of the first member (Story 9.2).
+//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2) and of an adult
+//! who is added (Story 9.5).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -155,6 +156,15 @@ enum Asked {
         language: Language,
         code: String,
     },
+    /// What root does with `vilicus member add`, with the passphrase of the adult who was enrolled first.
+    AddAdult {
+        name: String,
+        language: Language,
+        passphrase: String,
+    },
+    /// Whether root sees the adult who was added signed in, once their sessions were ended.
+    AddedSignOut {},
+    AddedSignedIn {},
     /// The notifications that the phone of the administrator shows, by their topics.
     Pushed {},
     /// The push server of the administrator is away from now on, or is there again.
@@ -359,6 +369,22 @@ impl Test {
                 let new = NewMember { name, language };
                 said(host.enroll_first(new, &code).await)
             }
+            Asked::AddAdult {
+                name,
+                language,
+                passphrase,
+            } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                let adults = match host.ask(AdminRequest::MayAddAdult).await {
+                    Ok(AdminReply::AdultsWhoAdd(who)) => who.adults,
+                    other => return Ok(said(other)),
+                };
+                let by = adults.first().expect("an adult").id;
+                let new = NewMember { name, language };
+                said(host.add_adult(by, new, &passphrase).await)
+            }
+            Asked::AddedSignOut {} => self.at_the_host(AdminRequest::AddedMemberSignOut).await,
+            Asked::AddedSignedIn {} => self.at_the_host(AdminRequest::AddedMemberSignedIn).await,
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 host.phone().set_away(is_away);

@@ -116,13 +116,25 @@ pub fn judge(places: &Places, sealer: &dyn HostSealer) -> Judged {
     }
 }
 
-/// The version of systemd, if anything of Vilicus is sealed under the secret of the host and nobody tried that version.
-pub fn untried_version(places: &Places, sealer: &dyn HostSealer) -> Option<u32> {
+/// Why nobody can say that this systemd does with the secret of the host what Vilicus takes it to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untried {
+    /// Nobody tried this version.
+    Version(u32),
+    /// It did not tell its version.
+    NotTold,
+}
+
+/// Whether systemd is one that nobody tried, if anything of Vilicus is sealed under the secret of the host.
+pub fn untried_version(places: &Places, sealer: &dyn HostSealer) -> Option<Untried> {
     if !has_any_under_it(places) {
         return None;
     }
-    let version = sealer.version().ok()?;
-    (!TRIED_SYSTEMD.contains(&version)).then_some(version)
+    match sealer.version() {
+        Ok(version) if TRIED_SYSTEMD.contains(&version) => None,
+        Ok(version) => Some(Untried::Version(version)),
+        Err(_) => Some(Untried::NotTold),
+    }
 }
 
 fn has_any_under_it(places: &Places) -> bool {
@@ -875,8 +887,8 @@ pub struct Told {
     pub is_kept: bool,
     /// Whether each key opens with a secret that this host has, so that [`Restoration`] helps.
     pub has_way: bool,
-    /// The version of systemd, if nobody tried it.
-    pub untried: Option<u32>,
+    /// Whether systemd is one that nobody tried.
+    pub untried: Option<Untried>,
 }
 
 /// The copy, as [`tell`] finds it.
@@ -884,10 +896,12 @@ pub struct Told {
 pub enum Copied {
     /// None, or one that has not its form.
     None,
-    /// One that opens both keys.
+    /// One that opens both keys. Also when neither is sealed under the secret of the host, which needs no copy then.
     OpensThem,
     /// One that does not.
     OpensThemNot,
+    /// It could not be looked at.
+    Unknown,
 }
 
 /// Looks at the secret of the host, at the keys and at the copy, and changes nothing. The caller is root.
@@ -903,6 +917,9 @@ pub fn tell(places: &Places, sealer: &dyn HostSealer) -> Told {
         untried: untried_version(places, sealer),
     };
     let Some(directory) = keys.first().and_then(|(_, sealed)| sealed.parent()) else {
+        if told.judged == Judged::Fits {
+            told.copy = Copied::OpensThem;
+        }
         return told;
     };
     let may_read = told.judged == Judged::Fits;
@@ -921,6 +938,7 @@ pub fn tell(places: &Places, sealer: &dyn HostSealer) -> Told {
         .ok()
         .and_then(|today| Lent::of(places, &today, directory).ok());
     let Some(lent) = lent else {
+        told.copy = Copied::Unknown;
         return told;
     };
     told.has_way = shut

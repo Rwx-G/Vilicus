@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-pub(super) use vilicus_core::instance::{Copied, Judged, RESTORE_COMMAND, Told};
+pub(super) use vilicus_core::instance::{Copied, Judged, RESTORE_COMMAND, Told, Untried};
 use vilicus_core::instance::{
     HostSealer, Meant, OnHost, Places, Restoration, Restored, start_command_key_memory,
 };
@@ -49,7 +49,7 @@ pub(crate) fn check() -> ExitCode {
 }
 
 /// What the journal says of the check, and whether the start goes on.
-fn found(on_host: &OnHost, untried: Option<u32>) -> (Vec<String>, bool) {
+fn found(on_host: &OnHost, untried: Option<Untried>) -> (Vec<String>, bool) {
     let mut said: Vec<String> = untried.map(not_tried).into_iter().collect();
     let may_start = match on_host {
         OnHost::AsItWas => true,
@@ -75,7 +75,13 @@ fn found(on_host: &OnHost, untried: Option<u32>) -> (Vec<String>, bool) {
     (said, may_start)
 }
 
-fn not_tried(version: u32) -> String {
+pub(super) fn not_tried(untried: Untried) -> String {
+    let Untried::Version(version) = untried else {
+        return format!(
+            "systemd did not tell its version, so it is not known whether what Vilicus knows of the secret of the host \
+             holds for it. {SECTION}"
+        );
+    };
     format!(
         "Nobody tried with systemd {version} what Vilicus knows of the secret of the host. While the machine id stays as it \
          is, nothing depends on it. {SECTION}"
@@ -116,23 +122,23 @@ pub(super) fn told() -> Told {
     vilicus_core::instance::tell(&Places::installed(), &creds)
 }
 
-/// What `vilicus status` says of it: nothing while both keys and the copy are as they should be, on a systemd that was
-/// tried.
-pub(super) fn text(told: &Told) -> String {
-    let mut said = wrong(told);
-    if let Some(version) = told.untried {
-        said.push_str(&format!("{}\n", not_tried(version)));
-    }
-    said
+/// Whether the keys do not open, or are about to be lost.
+pub(super) fn is_at_risk(told: &Told) -> bool {
+    matches!(told.judged, Judged::Gone | Judged::OtherMachine) || !told.closed.is_empty()
 }
 
-fn wrong(told: &Told) -> String {
+/// What is wrong with it, or was not looked at, for `vilicus status`: nothing while both keys and the copy are as they
+/// should be.
+pub(super) fn wrong(told: &Told) -> String {
     let secret = Places::installed().host_secret;
     let secret = secret.display();
     let wrong = match &told.judged {
         Judged::Unused => return String::new(),
         Judged::OtherMachine => {
-            return format!("{}\n", held(not_kept(told.is_kept), told.has_way));
+            return held(
+                not_kept(told.is_kept),
+                told.has_way || told.copy == Copied::Unknown,
+            );
         }
         Judged::Gone => {
             format!("{secret} is gone, and the keys of this host were sealed under it.")
@@ -152,16 +158,19 @@ fn wrong(told: &Told) -> String {
             return match told.copy {
                 Copied::OpensThem => String::new(),
                 Copied::None => format!(
-                    "There is no copy of the secret of the host. The next start of Vilicus makes one. {SECTION}\n"
+                    "There is no copy of the secret of the host. The next start of Vilicus makes one. {SECTION}"
+                ),
+                Copied::Unknown => format!(
+                    "It could not be looked at whether the copy of the secret of the host opens the keys. {SECTION}"
                 ),
                 Copied::OpensThemNot => format!(
                     "The copy of the secret of the host opens the keys no more. The next start of Vilicus makes another. \
-                     {SECTION}\n"
+                     {SECTION}"
                 ),
             };
         }
     };
-    format!("{wrong} {}\n", help(told))
+    format!("{wrong} {}", help(told))
 }
 
 /// What helps where a key does not open.
@@ -174,6 +183,10 @@ fn help(told: &Told) -> String {
     match told.copy {
         Copied::None => format!(
             "There is no copy of the secret of the host that could help. Keep every file. {SECTION}"
+        ),
+        Copied::Unknown => format!(
+            "It could not be looked at whether this host still has what opens them: sudo systemctl stop vilicus.target; \
+             sudo {RESTORE_COMMAND} looks again, and asks before it changes anything. Keep every file. {SECTION}"
         ),
         Copied::OpensThem | Copied::OpensThemNot => format!(
             "The copy of the secret of the host does not open all of them either. Keep every file, the copy too. {SECTION}"
@@ -314,7 +327,7 @@ mod tests {
 
     fn told(judged: Judged, is_closed: bool, copy: Copied, has_way: bool) -> String {
         let closed = is_closed.then(|| PathBuf::from("/a/store/vilicus.audit-key"));
-        text(&Told {
+        wrong(&Told {
             judged,
             closed: closed.into_iter().collect(),
             copy,
@@ -443,23 +456,20 @@ mod tests {
         }
     }
 
-    /// A version nobody tried is told while all is well too, there and in the journal, and holds nothing back.
+    /// A version nobody tried is told while all is well too, and holds nothing back.
     #[test]
     fn an_untried_systemd_is_told_before_it_matters() {
-        let mut told = Told {
-            judged: Judged::Fits,
-            closed: Vec::new(),
-            copy: Copied::OpensThem,
-            is_kept: true,
-            has_way: true,
-            untried: None,
-        };
-        assert_eq!(text(&told), "");
         assert_eq!(found(&OnHost::AsItWas, None), (Vec::new(), true));
-        told.untried = Some(999);
-        assert!(text(&told).contains("systemd 999"), "{}", text(&told));
-        let (said, may_start) = found(&OnHost::AsItWas, Some(999));
-        assert!(may_start && said.len() == 1 && said[0].contains("systemd 999"));
+        for (untried, word) in [
+            (Untried::Version(999), "systemd 999"),
+            (Untried::NotTold, "did not tell its version"),
+        ] {
+            let (said, may_start) = found(&OnHost::AsItWas, Some(untried));
+            assert!(
+                may_start && said.len() == 1 && said[0].contains(word),
+                "{said:?}"
+            );
+        }
     }
 
     /// AC3: of all that the check finds, a secret of another machine alone holds the start back.

@@ -201,9 +201,8 @@ impl fmt::Display for Told<'_> {
             ),
             AskError::NoPlace => write!(
                 formatter,
-                "{server} did not take the connection within {} seconds: every place of its \
-                 administration socket may be taken. Nothing was asked. Try again later.",
-                WAITS.place.as_secs()
+                "{server} did not take the connection in time: every place of its administration socket \
+                 may be taken. Nothing was asked. Try again later."
             ),
             AskError::Closed => write!(
                 formatter,
@@ -348,6 +347,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
 }
 
 /// The administration socket of a process of the instance that runs on this host.
+#[derive(Clone)]
 pub struct AdminClient {
     server: Server,
     socket: PathBuf,
@@ -372,6 +372,13 @@ impl AdminClient {
             cgroup_root: CGROUP_ROOT.into(),
             waits: WAITS,
         }
+    }
+
+    /// The same, which waits for `place` at most until it is greeted, and then for `answer`.
+    #[must_use]
+    pub fn within(self, place: Duration, answer: Duration) -> Self {
+        let waits = Waits { place, answer };
+        Self { waits, ..self }
     }
 
     /// One of a test, whose cgroups are directories of the test.

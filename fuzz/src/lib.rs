@@ -55,6 +55,11 @@ use vilicus_proto::gateway::{
     ListenerAddress, ListenerState, Naming, NewSession, NewSetupSession, SessionRequest,
     TemporaryCertificate, TicketedContent,
 };
+use vilicus_proto::health::{
+    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
+    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
+    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+};
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
@@ -69,9 +74,9 @@ use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
-    ActionName, AuditFlaw, CallId, CertificateSource, ClientError, DataType, DeadlineKind,
-    ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName, OperatorSetting,
-    Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
+    ActionName, AuditFlaw, AvailabilityState, CallId, CertificateSource, ClientError, DataType,
+    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName,
+    OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -1324,6 +1329,26 @@ closed_types!(
     WrongCodes,
     OpenStep,
     PasskeyStatus,
+    ChainCheck,
+    ChainResult,
+    CoreDbState,
+    WrappersState,
+    FirstMember,
+    LogEnd,
+    CounterFinding,
+    CounterFound,
+    GatewayHealth,
+    CertificateHealth,
+    EgressHealth,
+    EntryState,
+    FileHealth,
+    InstanceHealth,
+    KeptHealth,
+    SinkHealth,
+    MemberHealth,
+    PartitionKind,
+    SuspendedDelays,
+    Unreached,
     ClockState,
     Suspension,
     PendingDelay,
@@ -1364,6 +1389,7 @@ closed_types!(
     AuditCheckStep,
     AuditFinding,
     AuditFlaw,
+    AvailabilityState,
     SinkBackup,
     SinkNote,
     SinkRecord,

@@ -159,7 +159,7 @@ development_status:
   epic-10-retrospective: optional
 
   epic-11: in-progress
-  11-1-vilicus-status: ready-for-dev
+  11-1-vilicus-status: done
   11-2-exposure-setting-from-the-host: ready-for-dev
   11-3-rename-the-instance: ready-for-dev
   11-4-unencrypted-swap-guard: ready-for-dev

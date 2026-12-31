@@ -3,7 +3,7 @@
 //! the runtime policy, the accumulated uptime and the durable deadlines, the suspensions of the
 //! security delays, the alert queue, the copy of the `wrappers.db` counter, the household key
 //! version each member last confirmed, the audit entries of its own changes that the audit writer has not
-//! acknowledged, the id of the log that has the others, what the last check of its chain found, which
+//! acknowledged, the id of the log that has the others, what the last check of its chain found and since when the next one waits, which
 //! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
 //! it, whether its bootstrap ended, who administers it, its members by the name they chose, their passkeys and device
 //! keys, the account that is being stored, and where the notifications of each recipient are pushed.
@@ -61,7 +61,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// of the counter is what an older `wrappers.db` is found with (D155), as the versions are what an older
 /// household key is (D162). Without its audit entry a change made here would be hidden, and with an older
 /// id of the log so would be the log that took its place (D172), with an older place of its end what was cut
-/// from it (D178), as with an older check what the last one found (D174). Without the losses that nobody acknowledged,
+/// from it (D178), as with an older check what the last one found (D174), and with an older count since then that no
+/// check ends (D195). Without the losses that nobody acknowledged,
 /// their alerts would not come back. With older numbers of the audit spool, entries that were taken out of it would be
 /// hidden (D173). An older passkey has an older signature counter, and may be one that was removed since; it is bound
 /// to the name of the instance (D183), and an older choice of the setup would have the setup listener open again
@@ -85,7 +86,9 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("audit_log", "SELECT * FROM audit_log"),
     ("audit_spool", "SELECT * FROM audit_spool"),
     ("audit_check", "SELECT * FROM audit_check"),
+    ("audit_watch", "SELECT * FROM audit_watch"),
     ("audit_difference", "SELECT * FROM audit_difference"),
+    ("counter_findings", "SELECT * FROM counter_findings"),
     ("audit_loss", "SELECT * FROM audit_loss"),
     ("instance", "SELECT * FROM instance"),
     ("setup_choice", "SELECT * FROM setup_choice"),
@@ -174,6 +177,10 @@ const SCHEMA: &str = "
         confirmed INTEGER CHECK (confirmed >= 0),
         intended INTEGER CHECK (intended >= 0)
     ) STRICT;
+    CREATE TABLE counter_findings (
+        finding TEXT PRIMARY KEY NOT NULL,
+        found_at INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE rows_mac (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         mac BLOB NOT NULL
@@ -210,6 +217,19 @@ const SCHEMA: &str = "
         flaw TEXT,
         CHECK ((log IS NULL) = (hash IS NULL) AND (log IS NULL) = (flaw IS NOT NULL))
     ) STRICT;
+    CREATE TABLE audit_watch (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        waiting_since INTEGER NOT NULL,
+        waiting_uptime INTEGER NOT NULL CHECK (waiting_uptime >= 0),
+        failing_since INTEGER,
+        failing_uptime INTEGER CHECK (failing_uptime >= 0),
+        is_unchecked_told INTEGER NOT NULL CHECK (is_unchecked_told IN (0, 1)),
+        is_broken_told INTEGER NOT NULL CHECK (is_broken_told IN (0, 1)),
+        is_cut_since INTEGER NOT NULL CHECK (is_cut_since IN (0, 1)),
+        is_replaced_since INTEGER NOT NULL CHECK (is_replaced_since IN (0, 1)),
+        CHECK ((failing_since IS NULL) = (failing_uptime IS NULL))
+    ) STRICT;
+
     CREATE TABLE audit_difference (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         found_at INTEGER NOT NULL,
@@ -593,6 +613,23 @@ pub enum AuditCheckResult {
         /// Why.
         flaw: AuditFlaw,
     },
+}
+
+/// What is known of the checks of the audit chain beside what the last one found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditWatchRow {
+    /// Since when the chain waits for its next check: the end of the last one, or the first look at whether one is due.
+    pub waiting_since: Moment,
+    /// Since when each attempt fails, once one did.
+    pub failing_since: Option<Moment>,
+    /// The instance admin was told that none ends.
+    pub is_unchecked_told: bool,
+    /// It was told that the chain is broken.
+    pub is_broken_told: bool,
+    /// The log lost its last entries after the last check.
+    pub is_cut_since: bool,
+    /// Another log took the place of the one the last check was about.
+    pub is_replaced_since: bool,
 }
 
 /// A place that the remote audit sink was sent and that the audit log had not (Story 11.6). A check of the chain sees
@@ -2600,6 +2637,27 @@ impl CoreTables<'_> {
         )
     }
 
+    /// Notes that a comparison of the counter found `finding`, a word of the Core's, at `found_at`. The last time of each
+    /// is kept.
+    pub fn set_counter_finding(&self, finding: &str, found_at: UtcMillis) -> Result<()> {
+        self.change_one(
+            "INSERT OR REPLACE INTO counter_findings (finding, found_at) VALUES (?1, ?2)",
+            rusqlite::params![finding, found_at.as_millis()],
+        )
+    }
+
+    /// What such comparisons found, each with the last time.
+    pub fn counter_findings(&self) -> Result<Vec<(String, UtcMillis)>> {
+        self.rows(
+            "SELECT finding, found_at FROM counter_findings ORDER BY finding",
+            [],
+            |row| {
+                let found_at = instant(row.get(1)?, malformed("counter_findings", "found_at"))?;
+                Ok((row.get(0)?, found_at))
+            },
+        )
+    }
+
     /// The household key version `member` last confirmed; `None` when none was stored.
     pub fn household_key_version(&self, member: Id) -> Result<Option<u32>> {
         let every = self.rows(
@@ -2875,6 +2933,32 @@ impl CoreTables<'_> {
         Ok(found.pop())
     }
 
+    /// What is known of the checks of the audit chain; `None` before the first look.
+    pub fn audit_watch(&self) -> Result<Option<AuditWatchRow>> {
+        let column = |column| malformed("audit_watch", column);
+        let mut found = self.rows(
+            "SELECT waiting_since, waiting_uptime, failing_since, failing_uptime, is_unchecked_told, is_broken_told,
+                    is_cut_since, is_replaced_since
+             FROM audit_watch",
+            [],
+            |row| {
+                let failing: Option<i64> = row.get(2)?;
+                Ok(AuditWatchRow {
+                    waiting_since: moment(row.get(0)?, row.get(1)?, column("waiting_since"))?,
+                    failing_since: failing
+                        .zip(row.get(3)?)
+                        .map(|(wall, uptime)| moment(wall, uptime, column("failing_since")))
+                        .transpose()?,
+                    is_unchecked_told: row.get(4)?,
+                    is_broken_told: row.get(5)?,
+                    is_cut_since: row.get(6)?,
+                    is_replaced_since: row.get(7)?,
+                })
+            },
+        )?;
+        Ok(found.pop())
+    }
+
     /// Stores `difference` in the place of the one there is.
     pub fn set_audit_difference(&self, difference: &AuditDifferenceRow) -> Result<()> {
         let sequence = signed(
@@ -2907,6 +2991,27 @@ impl CoreTables<'_> {
             },
         )?;
         Ok(found.pop())
+    }
+
+    /// Stores `watch` in the place of what was known.
+    pub fn set_audit_watch(&self, watch: &AuditWatchRow) -> Result<()> {
+        let uptime = |since: Moment| signed(since.uptime, malformed("audit_watch", "uptime"));
+        self.change_one(
+            "INSERT OR REPLACE INTO audit_watch
+             (id, waiting_since, waiting_uptime, failing_since, failing_uptime, is_unchecked_told, is_broken_told,
+              is_cut_since, is_replaced_since)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                watch.waiting_since.wall.as_millis(),
+                uptime(watch.waiting_since)?,
+                watch.failing_since.map(|since| since.wall.as_millis()),
+                watch.failing_since.map(uptime).transpose()?,
+                watch.is_unchecked_told,
+                watch.is_broken_told,
+                watch.is_cut_since,
+                watch.is_replaced_since,
+            ],
+        )
     }
 
     /// Forgets the difference there is.

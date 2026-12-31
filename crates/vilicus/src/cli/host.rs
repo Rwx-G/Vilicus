@@ -3,10 +3,11 @@
 
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use vilicus_core::host_cli::{
     AdminClient, AdminReply, AdminRequest, AskError, AuditAdminReply, AuditAdminRequest, AuditFlaw,
@@ -15,10 +16,9 @@ use vilicus_core::host_cli::{
 
 use vilicus_core::instance::{InstanceError, RestoreError};
 
-pub(super) use super::host_secret::Told;
-
-use super::date;
+use super::status::{self, Observed, Service};
 use super::systemctl::{self, Systemctl};
+use super::{date, host_secret};
 
 /// What the operator types to go on.
 const CONFIRMED: &str = "yes";
@@ -98,6 +98,14 @@ pub(crate) enum Failure {
     OutputAfter(&'static str, io::Error),
     /// The process could not be protected.
     Process(KeyMemoryError),
+    /// Only root is told how the instance is.
+    NotRoot,
+    /// The report has this many things to see to.
+    ToSeeTo(usize),
+    /// The chain of the audit log was found broken by its last check, as the report says.
+    ChainNotWhole,
+    /// The audit log is not what the remote audit sink was sent, and nobody explained or acknowledged it.
+    LogNotAsSent,
 }
 
 impl fmt::Display for Failure {
@@ -171,6 +179,17 @@ impl fmt::Display for Failure {
                 write!(formatter, "{done}, but the result could not be written: {error}.")
             }
             Self::Process(error) => write!(formatter, "this process could not be protected: {error}."),
+            Self::NotRoot => formatter.write_str("only root may ask how the instance is. Nothing was asked."),
+            Self::ToSeeTo(count) => {
+                let things = if *count == 1 { "thing" } else { "things" };
+                write!(formatter, "{count} {things} to see to: the report begins with them.")
+            }
+            Self::LogNotAsSent => formatter.write_str(
+                "THE AUDIT LOG IS NOT WHAT THE REMOTE AUDIT SINK WAS SENT, as a comparison found: the report begins with it.",
+            ),
+            Self::ChainNotWhole => formatter.write_str(
+                "THE CHAIN OF THE AUDIT LOG IS BROKEN, as its last check found: the report begins with it.",
+            ),
         }
     }
 }
@@ -229,12 +248,20 @@ fn broken(sequence: u64, flaw: AuditFlaw, formatter: &mut fmt::Formatter<'_>) ->
 /// [`Failure::status`] of a caller to whom a socket is closed.
 pub(crate) const NOT_ROOT: u8 = 4;
 
+/// [`Failure::status`] when the instance needs somebody, or did not say that it needs nobody.
+pub(crate) const TO_SEE_TO: u8 = 5;
+
 impl Failure {
     /// The status the command ends with.
     pub(crate) fn status(&self) -> u8 {
         match self {
-            Self::Broken { .. } | Self::NotAsNoted { .. } | Self::NotAsSent { .. } => 3,
-            Self::Unexplained { .. } => 5,
+            Self::Broken { .. }
+            | Self::NotAsNoted { .. }
+            | Self::NotAsSent { .. }
+            | Self::ChainNotWhole
+            | Self::LogNotAsSent => 3,
+            Self::NotRoot => NOT_ROOT,
+            Self::Unexplained { .. } | Self::ToSeeTo(_) => TO_SEE_TO,
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
             {
@@ -281,9 +308,6 @@ pub(crate) trait Host {
     /// Shows `text` to the operator, on standard output.
     fn say(&mut self, text: &str) -> Result<(), Failure>;
 
-    /// What this host has of the secret its keys are sealed under, without the Core.
-    fn host_secret(&mut self) -> Told;
-
     /// Asks the operator to confirm at the terminal, where `question` is shown with all it depends on; [`Failure::Declined`] for any answer but one.
     fn confirm(&mut self, question: &str) -> Result<(), Failure>;
 
@@ -315,6 +339,48 @@ pub(crate) trait Host {
 
     /// `at` as the clock of the host shows it, with its zone.
     fn local_time(&mut self, at: UtcMillis) -> String;
+
+    /// Asks systemd, the Core and the audit writer how the instance is, and looks at the secret of the host, beside each
+    /// other and each for a bounded time.
+    /// [`Failure::NotRoot`] for anybody else, who would be told only that nobody answers.
+    fn observe(&mut self) -> Result<Observed, Failure>;
+}
+
+/// How long `vilicus status` waits for a place at the Core and at the audit writer, and then for an answer. The Core
+/// takes less for its own waits. `[ASSUMPTION]`.
+const STATUS_PLACE: Duration = Duration::from_secs(4);
+const STATUS_ANSWER: Duration = Duration::from_secs(6);
+
+/// What `work` gives, if it does within `bound` from now. It is asked for by calling the answer, and goes on without
+/// anybody when that is over: a program that hangs, or a file that another command has locked, keeps nobody.
+fn within<T: Send + 'static>(
+    bound: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> Option<T> {
+    let until = Instant::now() + bound;
+    let (gives, given) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        // Nobody may wait any more.
+        let _ = gives.send(work());
+    });
+    move || {
+        given
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+    }
+}
+
+/// Whether this process acts as root. The owner of `/proc/self` does not say it: that is root for any process that is
+/// protected as this one is.
+fn is_root() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    has_uid_of_root(&status)
+}
+
+/// The second of the four on its line is the effective one (proc_pid_status(5)).
+fn has_uid_of_root(status: &str) -> bool {
+    let uids = status.lines().find_map(|line| line.strip_prefix("Uid:"));
+    uids.and_then(|uids| uids.split_whitespace().nth(1)) == Some("0")
 }
 
 /// Where nobody but root makes a file, and none outlives the run of the host.
@@ -358,10 +424,6 @@ impl Session {
 }
 
 impl Host for Session {
-    fn host_secret(&mut self) -> Told {
-        super::host_secret::told()
-    }
-
     fn say(&mut self, text: &str) -> Result<(), Failure> {
         let mut output = io::stdout();
         output
@@ -417,11 +479,57 @@ impl Host for Session {
     fn local_time(&mut self, at: UtcMillis) -> String {
         date::local_time(at)
     }
+
+    fn observe(&mut self) -> Result<Observed, Failure> {
+        if !is_root() {
+            return Err(Failure::NotRoot);
+        }
+        let core = self.core.clone().within(STATUS_PLACE, STATUS_ANSWER);
+        let audit_writer = self.audit_writer.clone();
+        let audit_writer = audit_writer.within(STATUS_PLACE, STATUS_ANSWER);
+        let host_secret = within(STATUS_PLACE + STATUS_ANSWER, host_secret::told);
+        let question = status::question(io::stdout().is_terminal());
+        Ok(std::thread::scope(|scope| {
+            let units = scope.spawn(|| systemctl::states(&Service::ALL.map(Service::unit)));
+            let log = scope.spawn(|| audit_writer.ask(AuditAdminRequest::Status));
+            let core = core.ask(question);
+            let ended = "a panic aborts the process";
+            Observed {
+                units: units.join().expect(ended).ok(),
+                core,
+                audit_writer: log.join().expect(ended).map(|reply| match reply {
+                    AuditAdminReply::Status { head, .. } => Some(head.sequence),
+                    _ => None,
+                }),
+                host_secret: host_secret(),
+            }
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_is_who_acts_as_root() {
+        let of = |uids: &str| {
+            has_uid_of_root(&format!("Name:\tvilicus\nUid:\t{uids}\nGid:\t0\t0\t0\t0\n"))
+        };
+        assert!(of("0\t0\t0\t0") && of("1000\t0\t0\t0"));
+        assert!(!of("0\t1000\t0\t0") && !of("1000\t1000\t1000\t1000"));
+        assert!(!has_uid_of_root("") && !has_uid_of_root("Gid:\t0\t0\t0\t0\n"));
+    }
+
+    /// `vilicus status` ends, whatever hangs.
+    #[test]
+    fn what_hangs_is_waited_for_no_longer_than_its_bound() {
+        assert_eq!(within(Duration::from_secs(60), || 4)(), Some(4));
+        let (ends, waits) = mpsc::channel::<()>();
+        let hangs = within(Duration::from_millis(50), move || waits.recv().is_ok());
+        assert_eq!(hangs(), None);
+        drop(ends);
+    }
 
     /// Story 8.4, AC10: two at once, and one after another that was killed.
     #[test]

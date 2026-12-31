@@ -77,9 +77,9 @@ pub use connection::initialise;
 pub use core_db::{
     Acknowledger, AdministratorRow, AlertDeliveryRow, AlertId, AlertPushRow, AlertRecipient,
     AlertRow, AuditCheckResult, AuditCheckRow, AuditDifferenceRow, AuditLossRow, AuditSinkRow,
-    AuditSpoolRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockMove, ClockRow, CoreStore,
-    CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow, MemberRow, Moment,
-    NewAlert, NewDeadline, PasskeyRow, PrivateDestinationRow, PushDestinationRow, PushId,
+    AuditSpoolRow, AuditWatchRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockMove, ClockRow,
+    CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow, MemberRow,
+    Moment, NewAlert, NewDeadline, PasskeyRow, PrivateDestinationRow, PushDestinationRow, PushId,
     PushTimeRow, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow, WipedText,
     WrapperCounterRow, create_core, open_core,
 };

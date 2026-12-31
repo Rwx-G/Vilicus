@@ -92,7 +92,8 @@ use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Over};
-use crate::audit::Trail;
+use crate::audit::watch::{ChainWatch, Times};
+use crate::audit::{APPEND_SOCKET, Trail};
 use crate::audit_sink::sender::{Pace, Sender, ThroughProxy};
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
@@ -112,6 +113,7 @@ use crate::push::Stage;
 use crate::push::server::PushServers;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
+use crate::sockets::admin::health::Parts;
 use crate::sockets::{
     Limits, PeerUnit, Peers, RUNTIME_DIRECTORY, SocketError, Sockets, Stop, UnitCgroups,
     units_helper,
@@ -268,10 +270,9 @@ fn listen_gateway(
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
     let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail.clone(), clocks);
-    tell_listening(
-        sockets.listen_peer(unit, cgroups, Arc::new(service)),
-        alerts,
-    );
+    let listened = sockets.listen_peer(unit, cgroups, Arc::new(service));
+    names.setup.has_socket(listened.is_ok());
+    tell_listening(listened, alerts);
 }
 
 /// Says that the Gateway has no socket, or that this is over.
@@ -550,8 +551,10 @@ fn serve(
     initialise_storage().map_err(StartError::Storage)?;
     let states = Arc::new(ModuleStates::new());
     let spool = settings.audit_spool_entries();
-    let (runtime, execution) =
-        Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
+    let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
+    let append = audit.clone();
+    let (runtime, execution) = Execution::start_on_host(handlers, states, Some(audit), spool)
+        .map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let names = setup_of(&execution, &paths, &settings);
     names.access.household().is_of(&execution, &paths.data);
@@ -560,6 +563,10 @@ fn serve(
             path: Path::new(RUNTIME_DIRECTORY),
             is_needed: is_under_its_unit(),
         };
+        let parts = Parts {
+            files: Some(Arc::clone(execution.states())),
+            proxy: Arc::default(),
+        };
         let prepared = prepare(
             runtime,
             &execution,
@@ -567,6 +574,7 @@ fn serve(
             &directory,
             &sockets_stop,
             &names,
+            &parts,
         );
         if prepared.is_err() {
             // Those already made serve nobody while the Core ends.
@@ -576,12 +584,23 @@ fn serve(
         if let Some(sockets) = &sockets {
             listen(sockets, &execution, &names);
             runtime.spawn(names.clone().begin());
+            ChainWatch::start(
+                runtime.handle(),
+                append,
+                execution.core_db_opening(),
+                execution.trail().clone(),
+                Times::CORE,
+                sockets_stop.clone(),
+            )
+            .map_err(StartError::Runtime)?;
         }
         // Without a runtime directory there is no systemd, which makes the proxy's.
         if sockets.is_some() {
             let proxy = CONTROL_SOCKET.into();
             let (proxy, servers) = reach_out(runtime, &execution, proxy, &sockets_stop)
                 .map_err(StartError::Runtime)?;
+            // Set once.
+            let _ = parts.proxy.set(Arc::clone(proxy.health()));
             let servers = PushServers::through(proxy, servers);
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
@@ -697,6 +716,7 @@ fn prepare(
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
     names: &NameSetup,
+    parts: &Parts,
 ) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
@@ -746,7 +766,8 @@ fn prepare(
             execution.core_db_opening(),
             execution.trail().clone(),
             names.clone(),
-        );
+        )
+        .with_parts(parts.clone());
         sockets
             .listen_admin(Arc::new(admin))
             .map_err(StartError::Sockets)?;

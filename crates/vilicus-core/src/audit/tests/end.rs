@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::Path;
 
+use vilicus_proto::health::LogEnd;
+
 use super::spool::{Core, until};
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert};
@@ -524,9 +526,12 @@ fn a_log_that_is_never_compared_is_told_once() {
         until(|| told() > 0);
         core.writer.wait_compared(core.writer.compared() + 10);
         assert_eq!(told(), 1, "{mode:?}");
+        // Story 11.1: so has `vilicus status` it, over every connection that comes meanwhile.
+        assert_eq!(core.trail.log_end(), LogEnd::Unchecked);
         core.writer.set(Mode::Records);
         until(|| !core.ends_lost().is_empty());
         assert_eq!(core.ends_lost()[0].0, 3, "the cut is found all the same");
+        until(|| core.trail.log_end() == LogEnd::Compared);
         // From then on it is told anew.
         core.writer.set(mode);
         core.writer.hang_up();
@@ -559,6 +564,7 @@ fn a_comparison_that_fails_for_a_moment_is_not_told() {
     core.writer.set(Mode::RefusesComparisons);
     core.writer.hang_up();
     core.writer.wait_compared(before + 2);
+    assert_eq!(core.trail.log_end(), LogEnd::NotYet);
     core.writer.set(Mode::Records);
     until(|| core.writer.compared() > before + 2);
     core.append(3).expect("recorded");

@@ -7,9 +7,9 @@
 //! by the constructor `vilicus-types` provides, so a malformed one is refused, never repaired.
 
 use vilicus_types::{
-    ActionName, AuditFlaw, CallId, CertificateSource, ClientError, DataType, DeadlineKind,
-    ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName, OperatorSetting,
-    Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
+    ActionName, AuditFlaw, AvailabilityState, CallId, CertificateSource, ClientError, DataType,
+    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName,
+    OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
 };
 
 use crate::value::Cbor;
@@ -121,6 +121,7 @@ closed_sets!(
     DeadlineKind,
     SuspensionCause,
     AuditFlaw,
+    AvailabilityState,
     CertificateSource,
     Language,
 );

@@ -895,6 +895,13 @@ fn the_wrapper_counter_is_intended_then_confirmed() {
     settle(9).expect("further than any write known here");
     expected.push(AdultsAlert::CoreDbBehind.into());
     assert_eq!((copy(), adults()), (Some(9), expected.clone()));
+    // Story 11.1: `vilicus status` has both, beside the queue.
+    let health = core
+        .wait(core.db.health(Duration::ZERO, |_| false))
+        .expect("read");
+    let found = health.counter_findings.iter().map(|one| one.finding);
+    let both = [CounterFinding::CoreDbBehind, CounterFinding::WriteMissing];
+    assert_eq!(found.collect::<Vec<_>>(), both);
 
     assert!(matches!(settle(8), Err(CoreDbError::WrapperCounter)));
     assert_eq!((copy(), adults()), (Some(9), expected));
@@ -1086,11 +1093,53 @@ fn wrappers_refused_or_missing_at_the_start_are_told() {
         .expect("confirmed");
     assert_eq!(told(Some(&core.db)), missing);
     assert!(told(None).is_empty(), "nothing is known without core.db");
+    drop(Wrappers::create(&core.paths.data).expect("created"));
+    assert_eq!(
+        told(Some(&core.db)),
+        refused,
+        "an older one, as every unlock"
+    );
 
     fs::write(&file, [0x5a; 4096]).expect("written");
     for core_db in [Some(&core.db), None] {
         assert_eq!(told(core_db), refused);
     }
+}
+
+/// Story 11.1: `vilicus status` has the same look whenever it asks.
+#[test]
+fn how_wrappers_are_is_told_whenever_it_is_asked() {
+    let core = Core::new("core-wrappers-now", BesideNewCoreDb::NewWrappers);
+    let data = &core.paths.data;
+    let file = data.join("wrappers.db");
+    let look = |core_db: Option<&CoreDb>| core.wait(wrappers_state(data, core_db));
+    let now = |core_db: Option<&CoreDb>| look(core_db).map(|(state, _)| state);
+    assert_eq!(now(Some(&core.db)), Some(WrappersState::NoneYet));
+    drop(Wrappers::create(data).expect("created"));
+    assert_eq!(now(Some(&core.db)), Some(WrappersState::Opens));
+    assert_eq!(now(None), None, "nobody knows how old it may be");
+    let mut intended = core.wait(core.db.intend_wrapper_write(0)).expect("next");
+    let on_its_way = now(Some(&core.db));
+    assert_eq!(on_its_way, Some(WrappersState::Opens), "it is not written");
+    core.wait(core.db.confirm_wrapper_write(&mut intended))
+        .expect("confirmed");
+    let (state, why) = look(Some(&core.db)).expect("known");
+    assert_eq!(state, WrappersState::Older, "the file has no such write");
+    assert!(matches!(
+        why,
+        Some(KeyError::RolledBack {
+            wrappers: 0,
+            core: 1
+        })
+    ));
+    fs::remove_file(&file).expect("removed");
+    assert_eq!(now(Some(&core.db)), Some(WrappersState::Missing));
+    assert_eq!(now(None), None, "nobody knows whether there was one");
+    fs::write(&file, [0x5a; 4096]).expect("written");
+    assert_eq!(now(Some(&core.db)), Some(WrappersState::Refused));
+    fs::remove_file(&file).expect("removed");
+    fs::create_dir(&file).expect("made");
+    assert_eq!(now(Some(&core.db)), Some(WrappersState::Unreadable));
 }
 
 pub(crate) fn end_of_a_log(sequence: u64) -> AuditReceipt {

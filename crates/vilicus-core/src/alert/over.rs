@@ -10,6 +10,10 @@ use super::{AdultsAlert, Alert, InstanceAdminAlert};
 pub enum Over {
     /// The Gateway has its socket of the Core.
     GatewaySocketMissing,
+    /// The audit chain is whole again, or another log took its place.
+    AuditChainBroken,
+    /// A check of the audit chain ended.
+    AuditChainUnchecked,
     /// The certificate of the instance was renewed.
     Certificates {
         /// When the new one ends: each that ends earlier is not used any more.
@@ -26,6 +30,15 @@ impl Over {
             (
                 Self::GatewaySocketMissing,
                 Alert::InstanceAdmin(InstanceAdminAlert::GatewaySocketMissing),
+            )
+            | (
+                Self::AuditChainBroken,
+                Alert::InstanceAdmin(InstanceAdminAlert::AuditChainBroken)
+                | Alert::EveryAdult(AdultsAlert::AuditChainBroken),
+            )
+            | (
+                Self::AuditChainUnchecked,
+                Alert::InstanceAdmin(InstanceAdminAlert::AuditChainUnchecked),
             ) => true,
             (
                 Self::Certificates { before },

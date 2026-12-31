@@ -234,6 +234,7 @@ stored! {
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
         CertificateExpiring = "certificate_expiring" { not_after },
+        AuditChainBroken = "audit_chain_broken" {},
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
         MemberEnrolled = "member_enrolled" { member, passkeys, devices },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
@@ -273,6 +274,8 @@ stored! {
         AuditLogReplaced = "audit_log_replaced" { entries_before, logs },
         AuditEndLost = "audit_end_lost" { entries_before, entries_now },
         AuditEndUnchecked = "audit_end_unchecked" {},
+        AuditChainBroken = "audit_chain_broken" {},
+        AuditChainUnchecked = "audit_chain_unchecked" {},
         MemberEnrolled = "member_enrolled" { member },
         HouseholdUnknown = "household_unknown" {},
         GatewaySocketMissing = "gateway_socket_missing" {},
@@ -349,6 +352,8 @@ impl Alert {
                     | InstanceAdminAlert::AuditLogReplaced { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
+                    | InstanceAdminAlert::AuditChainBroken
+                    | InstanceAdminAlert::AuditChainUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
                     | InstanceAdminAlert::MemberEnrolled { .. }
                     | InstanceAdminAlert::HouseholdUnknown

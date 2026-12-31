@@ -130,6 +130,7 @@ mod tests {
 
     use vilicus_core::host_cli::{AuditAdminReply, AuditAdminRequest, SecretText, UtcMillis};
 
+    use super::super::status::Observed;
     use super::*;
 
     /// An operator who gives one answer, and a Core that gives those of the test in order. What each was
@@ -158,10 +159,6 @@ mod tests {
     }
 
     impl Host for Scripted {
-        fn host_secret(&mut self) -> super::super::host::Told {
-            panic!("this command does not ask for it")
-        }
-
         fn say(&mut self, text: &str) -> Result<(), Failure> {
             if self.is_full {
                 return Err(Failure::Output(ErrorKind::StorageFull.into()));
@@ -190,6 +187,10 @@ mod tests {
 
         fn local_time(&mut self, _: UtcMillis) -> String {
             panic!("this command tells no local time")
+        }
+
+        fn observe(&mut self) -> Result<Observed, Failure> {
+            panic!("this command does not look at the whole instance")
         }
 
         fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {

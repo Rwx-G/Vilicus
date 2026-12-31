@@ -49,7 +49,8 @@ pub use vilicus_types::TimeZoneName;
 
 pub use host_secret::{
     Copied, HEAD_LEN, HostSealer, Judged, Meant, OnHost, RESTORE_COMMAND, Restoration,
-    RestoreError, Restored, TRIED_SYSTEMD, Told, check, is_kept, judge, tell, untried_version,
+    RestoreError, Restored, TRIED_SYSTEMD, Told, Untried, check, is_kept, judge, tell,
+    untried_version,
 };
 
 use crate::bootstrap::{ENDED_FILE, name::SETUP_ENDED_FILE};

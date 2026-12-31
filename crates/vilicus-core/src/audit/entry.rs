@@ -347,6 +347,11 @@ pub(crate) enum Event<'a> {
         member: Option<Id>,
         audited: &'a Audited,
     },
+    /// The Core had the audit chain checked, as it does by itself.
+    ChainChecked {
+        audited: &'a Audited,
+        outcome: AuditOutcome,
+    },
     /// The egress proxy did not open a connection that `caller` asked for.
     EgressRefused {
         caller: &'a PeerUnit,
@@ -364,9 +369,9 @@ impl Event<'_> {
             Self::Command {
                 standing, outcome, ..
             } => (*standing, outcome),
-            Self::Confirmed { outcome, .. } | Self::SetupStep { outcome, .. } => {
-                (Standing::Ordinary, outcome)
-            }
+            Self::Confirmed { outcome, .. }
+            | Self::SetupStep { outcome, .. }
+            | Self::ChainChecked { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
             Self::Intrusion { .. } | Self::NotificationHeld { .. } | Self::EgressRefused { .. } => {
@@ -464,6 +469,10 @@ impl Event<'_> {
                 principal: Principal::Event,
                 member,
                 ..plain(id, at, audited, outcome::NOTIFICATION_CAP, hashes)?
+            },
+            Self::ChainChecked { audited, outcome } => AuditEntry {
+                principal: Principal::Event,
+                ..plain(id, at, audited, outcome, hashes)?
             },
             Self::EgressRefused {
                 caller,

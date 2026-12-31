@@ -657,6 +657,11 @@ impl Wrappers {
         Ok(self.store.own_dek_wrapper(member, kind)?)
     }
 
+    /// The counter in the file, whose MAC nothing here checks: enough to know a file that is older than another.
+    pub(crate) fn counter(&self) -> Result<u64, KeyError> {
+        Ok(self.store.snapshot()?.set.counter)
+    }
+
     /// Whether the file is as [`create`](Self::create) made it: no write, no record.
     pub(crate) fn is_fresh(&self) -> Result<bool, KeyError> {
         let set = self.store.snapshot()?.set;

@@ -292,14 +292,20 @@ fn everybody_may_read_a_setting() {
 #[test]
 fn a_file_of_somebody_else_is_no_setting() {
     for path in Setting::paths() {
-        for kind in ["text", "empty", "link", "directory"] {
+        for kind in ["text", "empty", "mask", "link", "directory"] {
             let units = scratch();
             let file = units.join(&path);
             fs::create_dir_all(file.parent().expect("one")).expect("made");
             match kind {
                 "text" => fs::write(&file, format!("[Socket]\n{MARK}\n")).expect("written"),
                 "empty" => fs::write(&file, "").expect("written"),
-                "link" => std::os::unix::fs::symlink("/dev/null", &file).expect("made"),
+                "mask" => std::os::unix::fs::symlink("/dev/null", &file).expect("made"),
+                // Even to a file of ours: what it leads to may change.
+                "link" => {
+                    let ours = units.join("ours");
+                    fs::write(&ours, format!("{MARK}\n")).expect("written");
+                    std::os::unix::fs::symlink(&ours, &file).expect("made");
+                }
                 _ => fs::create_dir(&file).expect("made"),
             }
             match Setting::read(&units) {

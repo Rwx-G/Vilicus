@@ -48,8 +48,8 @@ fn the_right_code_gives_a_token_for_the_page() {
             Some(CODE),
             Some(""),
             Some(""),
-            Some(""),
-            Some(""),
+            Some("yes"),
+            Some("yes"),
         ],
         [
             status_of(administrator(None)),
@@ -93,8 +93,9 @@ fn the_right_code_gives_a_token_for_the_page() {
         "Ella would be the first member, with the pages in French",
         "cannot be undone",
         "Nobody is a member yet",
-        "started its Gateway again and signed them out",
-        "did not sign in since",
+        "restarted and signed them out",
+        "In the same browser they made the passkey with",
+        "nobody signed in as the first member since",
     ] {
         assert!(questions.contains(words), "no {words} in {questions}");
     }
@@ -219,36 +220,58 @@ fn a_member_who_is_not_stored_is_not_said_to_be() {
     assert!(!host.questions().contains(&the_token().to_text()));
 }
 
-/// The page said that all is well, and the person cannot sign in: the member is somebody else's, as far as anybody knows.
-/// So it is when they do not say anything but Enter, however often.
-#[test]
-fn a_member_who_cannot_sign_in_may_be_somebody_else() {
-    let begun = [Some("Ella"), Some("fr"), Some(CODE), Some("")];
-    let not_yet = || Ok(AdminReply::SignedIn(false));
-    let refused_theirs = (vec![Some("no")], vec![]);
-    let waited = (vec![Some(""); 3], vec![not_yet(), not_yet(), not_yet()]);
-    for (typed, replies) in [refused_theirs, waited] {
-        let first = [
+/// What the command makes of `typed` once there is a member, with what it asked and what it says, while the Core says that
+/// somebody signed in as them.
+fn checked(typed: &[Option<&'static str>]) -> (Result<(), Failure>, Scripted) {
+    let mut all = vec![Some("Ella"), Some("fr"), Some(CODE), Some("")];
+    all.extend(typed);
+    let mut host = Scripted::new(
+        &all,
+        [
             status_of(administrator(None)),
             due(),
             given(),
             refused("admin.has_member"),
             Ok(AdminReply::FirstMemberSignedOut),
-        ];
-        let mut host = Scripted::new(&[&begun[..], &typed].concat(), first);
-        // They are taken from the end.
-        host.replies.splice(0..0, replies.into_iter().rev());
-        let said = told(&mut host);
+            Ok(AdminReply::SignedIn(true)),
+        ],
+    );
+    (enroll_first(&mut host), host)
+}
+
+/// The page said that all is well, and the person cannot sign in: the member is somebody else's, as far as anybody knows,
+/// also when the Core has a session of them. Before that the person makes sure of the browser and of the passkey.
+#[test]
+fn a_member_who_cannot_sign_in_may_be_somebody_else() {
+    for typed in [[Some("no"), Some("no")], [Some("N"), Some(" No ")]] {
+        let (ended, host) = checked(&typed);
+        let said = ended.expect_err("an alarm").to_string();
         for words in [
             "MAY BE SOMEBODY ELSE THAN Ella",
-            "cannot be undone",
+            "Neither can be undone",
             "sudo apt purge vilicus",
         ] {
             assert!(said.contains(words), "no {words} in {said}");
         }
         assert!(!said.contains("no household"), "{said}");
+        assert!(host.questions().contains("begins with \"Membre\""));
         assert_eq!(host.said(), "");
+        assert!(!host.asked().contains(&&AdminRequest::FirstMemberSignedIn));
     }
+}
+
+/// Whoever took the token can sign in too, so the Core is asked after a yes alone, and nothing else that is typed ends the
+/// command, well or not.
+#[test]
+fn nothing_but_yes_says_that_the_member_signed_in() {
+    let others = ["", "", "", "non", "no, refused", "y", "oui", "stop"].map(Some);
+    let (ended, host) = checked(&[&others[..], &[None]].concat());
+    assert!(matches!(ended, Err(Failure::Prompt(_))));
+    assert!(!host.asked().contains(&&AdminRequest::FirstMemberSignedIn));
+    assert_eq!(host.said(), "");
+    let (ended, host) = checked(&[&others[..], &[Some("no"), Some("Yes ")]].concat());
+    ended.expect("they signed in at the second try");
+    assert!(host.said().starts_with("Ella is the first member"));
 }
 
 /// Each time the operator presses Enter too early, they are told where the token stands.

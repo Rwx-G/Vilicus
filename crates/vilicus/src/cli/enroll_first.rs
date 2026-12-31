@@ -73,7 +73,7 @@ The admin recovery code, which is not shown as you type it: ",
          {}{ENROLLMENT_PAGE}\n\n\
          Then type this token. It works once, for {} minutes:\n\n  {}\n\n\
          The page asks for this token alone. The admin recovery code is never typed into a page: one that asks for it is \
-         not this instance.\n\nOnce the page says that {who} is a member, one step is left here.\n{WAIT}",
+         not this instance.\n\nThe page is not the last word: once it says that {who} is a member, one step is left here.\n{WAIT}",
         name.origin(),
         given.seconds_left / 60,
         given.token.to_text(),
@@ -83,8 +83,9 @@ The admin recovery code, which is not shown as you type it: ",
     host.restart_gateway().map_err(|_| {
         Failure::NotEnrolled(
             "this instance has its first member, and nobody checked that it is the person you named: the Gateway could \
-             not be started again. `systemctl status vilicus-gateway` says why. Once it runs, have them sign out and \
-             sign in again. If they cannot, see \"The first member from the host\" in \
+             not be started again. `systemctl status vilicus-gateway` says why. Once it runs, have them close every tab \
+             of Vilicus and open it in a new one, in the same browser. They reload it, sign out if it says that they are \
+             signed in, and sign in with their passkey. If they cannot, see \"The first member from the host\" in \
              /usr/share/doc/vilicus/README.md."
                 .to_owned(),
         )
@@ -140,34 +141,55 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
 /// That the person who was named signs in with the passkey that is stored, through a Gateway that was started again. The
 /// page they had cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and
 /// told them the same.
+///
+/// The Core sees that somebody signed in as the member, and whoever took the token can do that too. So a typed yes alone
+/// ends it well, and what the Core sees is told to nobody who typed anything else.
 fn signs_in(host: &mut dyn Host, member: &NewMember, name: &InstanceName) -> Result<(), Failure> {
     let who = &member.name;
-    let ask = format!("Press Enter once {who} is signed in, or type no if they cannot: ");
+    let ask = format!(
+        "Does the page on the device of {who} say that they are signed in, after they used their passkey just now? Type \
+         yes or no: "
+    );
     let mut question = format!(
         "\nThis instance has its first member. Now check that it is {who}: a false page could have used the token for \
-         somebody else, and shown them the same. Vilicus started its Gateway again and signed them out.\n\n\
-         On their device, {who} closes every tab of Vilicus, opens {}/ in a new one, and reloads it with the browser's own \
-         button, with the Shift key held if there is one. Then they sign in with the passkey they just made.\n\n{ask}",
+         somebody else, and shown them the same. Vilicus restarted and signed them out.\n\n\
+         In the same browser they made the passkey with, {who} closes every tab of Vilicus, opens {}/ in a new one, and \
+         reloads it with the browser's own button, with the Shift key held if there is one. Then they sign in with the \
+         passkey they just made.\n\n{ask}",
         name.origin()
     );
-    for _ in 0..TRIES {
-        if host.answer(&question)?.trim().eq_ignore_ascii_case("no") {
-            break;
-        }
-        match host.ask(AdminRequest::FirstMemberSignedIn)? {
-            AdminReply::SignedIn(true) => return Ok(()),
-            AdminReply::SignedIn(false) => {
-                question = format!("The first member did not sign in since. {ask}");
+    let mut was_refused = false;
+    loop {
+        let typed = host.answer(&question)?.trim().to_lowercase();
+        question = match typed.as_str() {
+            "yes" => match host.ask(AdminRequest::FirstMemberSignedIn)? {
+                AdminReply::SignedIn(true) => return Ok(()),
+                AdminReply::SignedIn(false) => format!(
+                    "Vilicus does not know of it: nobody signed in as the first member since it restarted. Let {who} close \
+                     that page, and sign in from a new tab.\n{ask}"
+                ),
+                _ => return Err(Failure::OtherAnswer(Server::Core)),
+            },
+            "no" | "n" if was_refused => break,
+            "no" | "n" => {
+                was_refused = true;
+                format!(
+                    "First make sure that it is the same browser they made the passkey with, that it is no private window, \
+                     and that they take the passkey whose name begins with \"{}\". Then let them try once more.\n{ask}",
+                    match member.language {
+                        Language::French => "Membre",
+                        Language::English => "Member",
+                    }
+                )
             }
-            _ => return Err(Failure::OtherAnswer(Server::Core)),
-        }
+            _ => ask.clone(),
+        };
     }
     Err(Failure::NotEnrolled(format!(
-        "THE FIRST MEMBER OF THIS INSTANCE MAY BE SOMEBODY ELSE THAN {who}. If the page refuses the passkey they made, or \
-         does not know their browser, take it that a false page used the token for the passkey of somebody else. That \
-         cannot be undone. Do not use this instance, and set up a new one: this one has no data yet. {}\n\
-         If they were only not ready, or took another passkey by mistake, let them try again now. Nobody puts data into \
-         this instance before they signed in.\n",
+        "THE FIRST MEMBER OF THIS INSTANCE MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey they \
+         made, in the browser they made it with. Take it that a false page used the token for the passkey of somebody else. \
+         A private window that was closed looks the same, and nobody can tell the two apart. Neither can be undone. Do not \
+         use this instance, and set up a new one: this one has no data yet. {}",
         anew_steps(Some(name))
     )))
 }

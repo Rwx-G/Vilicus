@@ -313,14 +313,14 @@ confirms() {
 root_enrolls() {
   echo "$kept" >"$work/typed"
   mkfifo "$work/go"
-  # The command stays open until the member signed in at the end. What is written to `go` is the Enter of the operator.
+  # The command stays open until the member signed in at the end. What is written to `go` is what the operator types.
   sudo python3 "$here/pty_driver.py" expect "The name of the first member" expect ": " send 'Ella\n' \
     expect "The language" expect ": " send 'fr\n' expect "not shown as you type it: " echo off answer "cat $work/typed" \
     expect "to end this command before: " \
     answer "tee $work/screen | python3 $here/administrator_browser.py $work/member $setup $authority enroll-from-host && touch $work/begun" \
     expect "Nobody is a member yet" expect ": " answer "cat $work/go" \
-    expect "started its Gateway again and signed them out" expect "if they cannot: " send '\n' \
-    expect "did not sign in since" expect "if they cannot: " answer "cat $work/go" \
+    expect "restarted and signed them out" expect "yes or no: " send '\n' expect "yes or no: " send 'yes\n' \
+    expect "nobody signed in as the first member since" expect "yes or no: " answer "cat $work/go" \
     expect "Ella is the first member" -- /usr/bin/vilicus member enroll-first >"$work/shown" 2>&1 &
   command_of_root=$!
   wait_for "root has the token brought" test -e "$work/begun"
@@ -330,14 +330,14 @@ root_enrolls() {
   gets "root has the enrollment begun" 200 '"kind":"passphrase"' signed GET /api/v1/session
   gets "the token is good once" 409 setup.code_used ask /api/v1/enrollment/host/open "{\"code\":\"$token\"}"
 }
-presses_enter() { timeout 60 bash -c 'echo >"$1"' _ "$work/go" || failed "the command does not wait: $(cat "$work/shown")"; }
+types() { timeout 60 bash -c 'echo "$2" >"$1"' _ "$work/go" "$1" || failed "the command does not wait: $(cat "$work/shown")"; }
 is_signed_out() { does signed GET /api/v1/session; echo "$came" | grep -q session.ended; }
 # The end of the command: the member signs in once more, through another Gateway.
 root_checks() {
-  presses_enter
+  types ""
   wait_for "the member is signed out" is_signed_out
   gets "they sign in with the passkey that is stored" 200 '"name":"Ella"' sign-in
-  presses_enter
+  types yes
   wait "$command_of_root" || failed "enroll-first: $(cat "$work/shown")"
   grep -aq '^-- exited 0, echo on$' "$work/shown" || failed "enroll-first: it did not end well: $(cat "$work/shown")"
   is "the code is not on the terminal" "$(grep -caF -- "$kept" "$work/shown" || true)" 0

@@ -110,7 +110,7 @@ No key is on the disk but wrapped, so every start leaves everybody locked (AC6).
 | Story | What it needs |
 |---|---|
 | 9.4 | `prepare` takes a first factor of the host, whose delay is one of its own. `Household::unlock` does the rest |
-| 9.10, 9.12 to 9.14, the kill switch | `Household::begin_to_lock` locks a member there and then. What is left is `finish_locking`, with the reason for the log. Call it for a member who is locked too: it is what an unlock under way loses to |
+| 9.10, 9.12 to 9.14, the kill switch | `Household::begin_to_lock` locks a member there and then. What is left is `finish_locking`, with the reason for the log. Call it for a member who is locked too, after their sessions are ended: an unlock under way looks at its session once, and at a lock to its end |
 | 12.4, and whichever ships the first module | A record of the module files that a partition has, so that one that is gone is not made anew (R219) |
 
 ## Deviations
@@ -122,3 +122,7 @@ No key is on the disk but wrapped, so every start leaves everybody locked (AC6).
 - **AC8, the texts:** they say that the wait can be up to five minutes, and not how long it is.
 - **The browser and the passphrase:** the form does not ask the browser to keep the passphrase or to fill it in. A browser may offer both all the same (T208, R206).
 
+## Known limits
+
+- An extension and a lock at once while `core.db` takes nothing: one end is kept for each member, so the end of the older window can take the place of the newer one's, which then has no entry before the next start, or none after another unlock.
+- A storage error that passes leaves a module out until its partition is opened again: for the member's own once they locked and unlocked, for the household's once everybody is locked. Setting another end opens nothing. A follow-up changes that before the first module ships.

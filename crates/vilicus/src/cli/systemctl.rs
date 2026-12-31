@@ -249,9 +249,18 @@ pub(super) fn restart_gateway() -> io::Result<()> {
     order(Path::new(PROGRAM), &arguments, RESTART_BOUND)
 }
 
-/// The cgroup of the Core below that of the host; empty while it does not run.
-pub(super) fn cgroup_of_the_core() -> io::Result<String> {
-    control_group(Path::new(PROGRAM), "vilicus-core.service", BOUND)
+/// Has systemd run `unit` once, a service without its kind that ends by itself. Whether it ended well is not told: what it left
+/// says more.
+pub(super) fn run_once(unit: &str) -> io::Result<()> {
+    let program = Program {
+        path: Path::new(PROGRAM),
+        bound: BOUND,
+        words: Words::Dropped,
+        variables: &[],
+    };
+    let unit = format!("{unit}.service");
+    let run = program.run(&["start", "--", &unit], &mut |_| Ok(()), &mut |_| Ok(()));
+    run.map(drop)
 }
 
 /// Has systemd start what of Vilicus does not run, and waits for the Core, whose start is none of the target's.

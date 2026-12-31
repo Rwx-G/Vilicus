@@ -220,31 +220,27 @@ fn what_is_not_known_counts_as_clear() {
 fn the_kernel_says_what_can_reach_the_swap() {
     let tree = Tree::new("kernel", &["/dev/sda5"]);
     tree.disk();
-    let risks = |cgroup| tree.0.facts(cgroup).risks();
-    let unit = Some("/system.slice/a.service");
-    tree.has("sys/fs/cgroup/system.slice/a.service/memory.swap.max", "0");
-    assert_eq!(risks(unit), [Risk::Hibernation]);
-    assert_eq!(risks(None), [Risk::Hibernation]);
+    let risks = || tree.0.facts().risks();
+    let limit = "sys/fs/cgroup/system.slice/a.service/memory.swap.max";
+    tree.has("proc/self/cgroup", "0::/system.slice/a.service");
+    tree.has(limit, "0");
+    assert_eq!(risks(), [Risk::Hibernation]);
     tree.has("sys/power/state", "freeze mem");
-    assert_eq!(risks(unit), []);
+    assert_eq!(risks(), []);
     fs::remove_file(tree.0.root.join("sys/power/state")).expect("removed");
-    assert_eq!(risks(unit), []);
+    assert_eq!(risks(), []);
     // It cannot be read: as if the host could.
     fs::create_dir(tree.0.root.join("sys/power/state")).expect("made");
-    assert_eq!(risks(unit), [Risk::Hibernation]);
+    assert_eq!(risks(), [Risk::Hibernation]);
     fs::remove_dir(tree.0.root.join("sys/power/state")).expect("removed");
-    tree.has(
-        "sys/fs/cgroup/system.slice/a.service/memory.swap.max",
-        "max",
-    );
-    assert_eq!(risks(unit), [Risk::Unbounded]);
+    tree.has(limit, "max");
+    assert_eq!(risks(), [Risk::Unbounded]);
     // Without the memory controller nobody has the file.
-    fs::remove_dir_all(tree.0.root.join("sys/fs/cgroup")).expect("removed");
-    for cgroup in [unit, None, Some("")] {
-        assert_eq!(risks(cgroup), [Risk::Unbounded]);
-    }
-    tree.has("proc/self/cgroup", "0::/system.slice/a.service");
-    assert_eq!(tree.0.own_cgroup().expect("one"), "/system.slice/a.service");
+    fs::remove_file(tree.0.root.join(limit)).expect("removed");
+    assert_eq!(risks(), [Risk::Unbounded]);
+    tree.has(limit, "0");
+    fs::remove_file(tree.0.root.join("proc/self/cgroup")).expect("removed");
+    assert_eq!(risks(), [Risk::Unbounded]);
 }
 
 fn facts(can_hibernate: bool, is_bounded: bool) -> Facts {
@@ -265,23 +261,35 @@ fn encrypted() -> Facts {
     }
 }
 
-pub(in crate::cli) fn told(is_clear: bool, is_acknowledged: bool, is_recorded: bool) -> Told {
-    let risks = Risk::ALL.to_vec();
-    Told {
-        facts: if is_clear {
-            facts(true, true)
-        } else {
-            encrypted()
-        },
-        acknowledged: is_acknowledged.then_some(Acknowledged { risks, is_recorded }),
+fn acknowledged_of(facts: &Facts, is_recorded: bool) -> Acknowledged {
+    Acknowledged {
+        risks: facts.risks(),
+        clear: facts.clear.clone(),
+        is_recorded,
     }
 }
 
-/// Swap that is not encrypted, which the memory of Vilicus does not reach, and an acknowledgement of before.
+pub(in crate::cli) fn told(is_clear: bool, is_acknowledged: bool, is_recorded: bool) -> Told {
+    let host = facts(true, true);
+    Told {
+        acknowledged: is_acknowledged.then(|| acknowledged_of(&host, is_recorded)),
+        facts: Some(if is_clear { host } else { encrypted() }),
+    }
+}
+
+/// Swap that is not encrypted, which the memory of Vilicus does not reach.
 pub(in crate::cli) fn told_without_a_risk() -> Told {
     Told {
-        facts: facts(false, true),
-        ..told(true, true, false)
+        facts: Some(facts(false, true)),
+        acknowledged: None,
+    }
+}
+
+/// The check did not run.
+pub(in crate::cli) fn told_without_an_answer() -> Told {
+    Told {
+        facts: None,
+        acknowledged: None,
     }
 }
 
@@ -299,7 +307,7 @@ fn the_core_waits_for_the_acknowledgement() {
     let (said, may_start) = found(&host, None);
     assert!(!may_start);
     for words in [
-        "Vilicus is not started",
+        "Vilicus does not start",
         "/dev/sda5",
         "hibernates",
         COMMAND,
@@ -307,21 +315,99 @@ fn the_core_waits_for_the_acknowledgement() {
     ] {
         assert!(said.contains(words), "{said}");
     }
-    let known = |risks: &[Risk]| Acknowledged {
-        risks: risks.to_vec(),
-        is_recorded: false,
-    };
-    let of_host = known(&host.risks());
+    let of_host = acknowledged_of(&host, false);
     let (said, may_start) = found(&host, Some(&of_host));
     assert!(may_start && said.contains(ACKNOWLEDGED), "{said}");
     // A risk that came since is another one.
     let (said, may_start) = found(&facts(true, false), Some(&of_host));
     assert!(
-        !may_start && said.contains("memory controller is off"),
+        !may_start && said.contains("does not hold the memory"),
         "{said}"
     );
-    assert!(!said.contains("hibernates"), "{said}");
-    assert!(!found(&host, Some(&known(&[]))).1);
+    assert!(said.contains("was less than this"), "{said}");
+}
+
+/// F3: what was acknowledged is what root saw, and holds for nothing that is worse.
+#[test]
+fn an_acknowledgement_is_of_what_was_shown() {
+    let of = |areas: &[(&str, Option<&str>)]| Facts {
+        clear: areas
+            .iter()
+            .map(|(area, why)| Clear {
+                area: (*area).to_owned(),
+                unknown: why.map(str::to_owned),
+            })
+            .collect(),
+        ..facts(true, true)
+    };
+    let (known, unknown) = (("/dev/sda5", None), ("/home/x", Some("closed")));
+    let seen = acknowledged_of(&of(&[known, unknown]), true);
+    for fewer in [
+        &[known][..],
+        &[unknown],
+        &[("/dev/sda5", Some("gone"))],
+        &[],
+    ] {
+        assert!(of(fewer).may_start(Some(&seen)), "{fewer:?}");
+    }
+    let other_reason = ("/home/x", Some("another"));
+    assert!(of(&[known, other_reason]).may_start(Some(&seen)));
+    for worse in [&[known, ("/dev/sdb1", None)][..], &[("/home/x", None)]] {
+        assert!(!of(worse).may_start(Some(&seen)), "{worse:?}");
+    }
+    assert!(!of(&[known]).may_start(None));
+    let no_risk = Acknowledged {
+        risks: Vec::new(),
+        ..seen.clone()
+    };
+    assert!(!of(&[known]).may_start(Some(&no_risk)));
+    // The audit log has no path, which can name a person.
+    let accepted = AcceptedSwap {
+        hibernation: true,
+        unbounded: false,
+        devices: 1,
+        files: 1,
+    };
+    assert_eq!(seen.accepted(), accepted);
+}
+
+/// The command and the status take what the check left when they had it run, and nothing from before.
+#[test]
+fn the_answer_of_the_check_is_of_now() {
+    let directory = std::env::temp_dir().join(format!("vilicus-swap-found-{}", std::process::id()));
+    fs::create_dir(&directory).expect("made");
+    let file = directory.join("found");
+    for (can_hibernate, is_bounded) in [(true, false), (false, true)] {
+        let mut found = facts(can_hibernate, is_bounded);
+        found.clear.push(Clear {
+            area: "/home/a b\\c\nclear /dev/x".to_owned(),
+            unknown: Some("not \u{e9} known: \t(13)".to_owned()),
+        });
+        assert_eq!(look_by(&file, || found.leave(&file)), Some(found));
+    }
+    assert!(Facts::left(&file).is_some());
+    assert_eq!(look_by(&file, || Ok(())), None, "the unit is masked");
+    // Another command took the answer of the first run away.
+    let mut runs = 0;
+    let second = look_by(&file, || {
+        runs += 1;
+        if runs == 1 {
+            Ok(())
+        } else {
+            encrypted().leave(&file)
+        }
+    });
+    assert_eq!(second, Some(encrypted()));
+    for text in [
+        "",
+        "clear /dev/sda5\n",
+        &format!("{ANSWER_LINE}\nanything\n"),
+    ] {
+        let write = || fs::write(&file, text);
+        assert_eq!(look_by(&file, write), None, "{text}");
+        fs::remove_file(&file).expect("removed");
+    }
+    fs::remove_dir_all(directory).expect("removed");
 }
 
 #[test]
@@ -332,10 +418,12 @@ fn the_acknowledgement_is_read_as_it_was_kept() {
     assert_eq!(Acknowledged::read(&file), None);
     for is_recorded in [false, true] {
         for risks in [&Risk::ALL[..], &[Risk::Unbounded], &[]] {
-            let kept = Acknowledged {
-                risks: risks.to_vec(),
-                is_recorded,
-            };
+            let mut kept = acknowledged_of(&facts(true, true), is_recorded);
+            kept.risks = risks.to_vec();
+            kept.clear.push(Clear {
+                area: "/var/a b".to_owned(),
+                unknown: Some("a reason".to_owned()),
+            });
             // A command that was cut off left this.
             fs::write(file.with_extension("new"), "half").expect("written");
             kept.keep(&file).expect("kept");
@@ -362,7 +450,7 @@ enum Step {
 }
 
 struct Scripted {
-    facts: Facts,
+    facts: Option<Facts>,
     before: Option<Acknowledged>,
     confirms: bool,
     cannot_keep: bool,
@@ -375,7 +463,7 @@ struct Scripted {
 impl Scripted {
     fn new(facts: Facts) -> Self {
         Self {
-            facts,
+            facts: Some(facts),
             before: None,
             confirms: true,
             cannot_keep: false,
@@ -392,7 +480,7 @@ impl Scripted {
 }
 
 impl Swap for Scripted {
-    fn facts(&mut self) -> Facts {
+    fn facts(&mut self) -> Option<Facts> {
         self.facts.clone()
     }
 
@@ -476,12 +564,7 @@ impl Host for Scripted {
 fn what_was_shown_is_acknowledged_and_recorded() {
     let mut host = Scripted::new(facts(true, true));
     host.run().expect("done");
-    let kept = |is_recorded| {
-        Step::Kept(Acknowledged {
-            risks: vec![Risk::Hibernation],
-            is_recorded,
-        })
-    };
+    let kept = |is_recorded| Step::Kept(acknowledged_of(&facts(true, true), is_recorded));
     let Step::Confirmed(question) = host.steps.remove(0) else {
         panic!("it did not ask");
     };
@@ -491,7 +574,9 @@ fn what_was_shown_is_acknowledged_and_recorded() {
     let steps = [
         kept(false),
         Step::Started,
-        Step::Asked(AdminRequest::SwapAcknowledged),
+        Step::Asked(AdminRequest::SwapAcknowledged {
+            accepted: acknowledged_of(&facts(true, true), false).accepted(),
+        }),
         kept(true),
     ];
     assert_eq!(host.steps, steps);
@@ -512,6 +597,14 @@ fn nothing_is_acknowledged_without_root_or_without_a_risk() {
             "{said}"
         );
     }
+    // Without the word of the check nobody says that all is well.
+    let mut host = Scripted::new(facts(true, true));
+    host.facts = None;
+    let said = host.run().expect_err("not known");
+    assert!(
+        said.contains("did not run") && host.steps.is_empty(),
+        "{said}"
+    );
     let mut host = Scripted::new(facts(true, true));
     host.cannot_keep = true;
     let said = host.run().expect_err("the disk is full");
@@ -555,12 +648,17 @@ fn the_command_run_again_records_it() {
         assert!(matches!(again.steps[0], Step::Kept(_)), "it asked again");
         assert!(matches!(again.steps.last(), Some(Step::Kept(kept)) if kept.is_recorded));
     }
-    // What is no risk at the moment stays acknowledged.
-    let mut host = Scripted::new(facts(false, false));
-    host.before = Some(Acknowledged {
-        risks: vec![Risk::Hibernation],
-        is_recorded: true,
-    });
+    // The risk is gone, and the audit log still has to have it.
+    let before = acknowledged_of(&facts(true, true), false);
+    let mut host = Scripted::new(encrypted());
+    host.before = Some(before);
     host.run().expect("done");
-    assert!(matches!(host.steps.last(), Some(Step::Kept(kept)) if kept.risks == Risk::ALL));
+    assert!(matches!(host.steps.last(), Some(Step::Kept(kept)) if kept.is_recorded));
+    // What is worse than before is asked about, and is all that is acknowledged then.
+    let mut host = Scripted::new(facts(false, false));
+    host.before = Some(acknowledged_of(&facts(true, true), true));
+    host.run().expect("done");
+    assert!(matches!(host.steps[0], Step::Confirmed(_)));
+    let kept = Step::Kept(acknowledged_of(&facts(false, false), true));
+    assert_eq!(host.steps.last(), Some(&kept));
 }

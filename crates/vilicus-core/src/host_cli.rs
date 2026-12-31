@@ -30,6 +30,7 @@ pub use vilicus_proto::health::{
     LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
+pub use vilicus_proto::swap::AcceptedSwap;
 pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};

@@ -1190,6 +1190,16 @@ fn unencrypted_swap_is_told_with_its_acknowledgement() {
     );
     assert!(said.contains("this host cannot hibernate"), "{said}");
     assert!(!said.contains("Root acknowledged"), "{said}");
+    let (said, status) = of(Some(swap::tests::told(false, true, true)));
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("None that is not encrypted"), "{said}");
+    assert!(said.contains("Root acknowledged"), "it stands: {said}");
+    assert!(
+        said.contains("sudo rm /var/lib/vilicus-host/swap-acknowledged"),
+        "{said}"
+    );
+    let (said, status) = of(Some(swap::tests::told_without_an_answer()));
+    assert!(status == 5 && said.contains("did not run"), "{said}");
     let (said, status) = of(None);
     assert!(
         status == 5 && said.contains("was not looked at in time"),

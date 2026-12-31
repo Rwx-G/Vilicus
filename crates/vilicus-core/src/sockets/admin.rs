@@ -372,7 +372,7 @@ impl AdminService {
                 | AdminRequest::AuditSinkDiffers { .. }
                 | AdminRequest::AuditSinkHolds { .. }
                 | AdminRequest::ListenEnded { .. }
-                | AdminRequest::SwapAcknowledged
+                | AdminRequest::SwapAcknowledged { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -645,7 +645,7 @@ impl AdminService {
                 }
                 Ok((AdminReply::ListenEndKept, Some(owed)))
             }
-            AdminRequest::SwapAcknowledged => {
+            AdminRequest::SwapAcknowledged { .. } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
                     standing,
@@ -724,7 +724,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Listen { .. } | AdminRequest::ListenEnded { .. } => {
             ("instance.listen", Tier::HumanOnly, Ordinary)
         }
-        AdminRequest::SwapAcknowledged => ("host.acknowledge_swap", Tier::HumanOnly, Ordinary),
+        AdminRequest::SwapAcknowledged { .. } => {
+            ("host.acknowledge_swap", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
         AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
             ("audit.compare_sink", Tier::Read, Ordinary)
@@ -733,6 +735,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     let action = ActionName::from_static(action);
     let audited = match request {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        AdminRequest::SwapAcknowledged { accepted } => {
+            Audited::new(action, tier, request).map(|audited| audited.with_accepted_swap(*accepted))
+        }
         _ => Audited::new(action, tier, request),
     };
     let audited = audited.ok()?;

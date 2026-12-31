@@ -6,6 +6,10 @@
 //! all the same, and it does nothing. Hibernation writes all of the memory of the host to the swap, locked or not, and it
 //! stays there after the host is back. So the Core is held back for these two alone, and not for each swap.
 //!
+//! There is one view of it, that of the check in its unit: the command and the status have systemd run the unit, and take
+//! what it found. A shell of root sees more than the unit does, so its own look could say that all is well where the Core does
+//! not start.
+//!
 //! It goes by what the kernel says, and never by a configuration. What it cannot make out counts as not encrypted.
 
 use std::fmt::Write as _;
@@ -15,7 +19,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use vilicus_core::host_cli::{AdminReply, AdminRequest, Server};
+use vilicus_core::host_cli::{AcceptedSwap, AdminReply, AdminRequest, Server};
 
 use super::HostCommand;
 use super::host::{Failure, Host};
@@ -52,7 +56,7 @@ impl Risk {
     const fn name(self) -> &'static str {
         match self {
             Self::Hibernation => "hibernation",
-            Self::Unbounded => "unbounded",
+            Self::Unbounded => "no limit",
         }
     }
 
@@ -63,8 +67,8 @@ impl Risk {
                  stays there after the host is back. The kernel parameter nohibernate rules that out."
             }
             Self::Unbounded => {
-                "This kernel does not hold the memory of Vilicus back from swap, since its memory controller is off: what the \
-                 members have open can be written there at any time."
+                "This kernel does not hold the memory of Vilicus back from swap: what the members have open can be \
+                 written there at any time."
             }
         }
     }
@@ -76,6 +80,36 @@ struct Clear {
     area: String,
     /// Why it is not known, when it is that.
     unknown: Option<String>,
+}
+
+impl Clear {
+    /// Whether root who acknowledged `self` saw `other` too, or worse: one that was not known may have turned out to be
+    /// not encrypted, which they were not told.
+    fn covers(&self, other: &Self) -> bool {
+        self.area == other.area && (self.unknown.is_none() || other.unknown.is_some())
+    }
+
+    /// Its line in a file.
+    fn line(&self) -> String {
+        let area = escaped(&self.area);
+        match &self.unknown {
+            None => format!("clear {area}"),
+            Some(why) => format!("unknown {area} {}", escaped(why)),
+        }
+    }
+
+    fn from_line(line: &str) -> Option<Self> {
+        let words: Vec<_> = line.split(' ').collect();
+        let (area, unknown) = match words[..] {
+            ["clear", area] => (area, None),
+            ["unknown", area, why] => (area, Some(unescaped(why))),
+            _ => return None,
+        };
+        Some(Self {
+            area: unescaped(area),
+            unknown,
+        })
+    }
 }
 
 /// The swap of this host, as the kernel has it now.
@@ -99,26 +133,28 @@ impl Facts {
         risks.filter(|_| !self.clear.is_empty()).collect()
     }
 
-    /// Those for which the Core does not start, with what root acknowledged.
-    fn holding_back(&self, acknowledged: Option<&Acknowledged>) -> Vec<Risk> {
-        let is_known = |risk: &Risk| acknowledged.is_some_and(|known| known.risks.contains(risk));
-        let mut risks = self.risks();
-        risks.retain(|risk| !is_known(risk));
-        risks
+    /// Whether the Core starts: root saw each of its risks and areas, or it has no risk.
+    fn may_start(&self, acknowledged: Option<&Acknowledged>) -> bool {
+        let risks = self.risks();
+        risks.is_empty() || acknowledged.is_some_and(|known| known.covers(&risks, &self.clear))
     }
 
-    /// Its areas, and why one is not known.
     fn areas(&self) -> String {
-        let areas = self.clear.iter().map(|clear| match &clear.unknown {
-            None => shown(&clear.area),
-            Some(why) => format!(
-                "{} (it is not known whether it is encrypted: {})",
-                shown(&clear.area),
-                shown(why)
-            ),
-        });
-        areas.collect::<Vec<_>>().join(", ")
+        areas(&self.clear)
     }
+}
+
+/// Swap areas, and why one is not known.
+fn areas(clear: &[Clear]) -> String {
+    let areas = clear.iter().map(|clear| match &clear.unknown {
+        None => shown(&clear.area),
+        Some(why) => format!(
+            "{} (it is not known whether it is encrypted: {})",
+            shown(&clear.area),
+            shown(why)
+        ),
+    });
+    areas.collect::<Vec<_>>().join(", ")
 }
 
 /// `text` of a file of the host, whose name may hold anything.
@@ -175,9 +211,10 @@ impl Kernel {
             .to_owned())
     }
 
-    /// `cgroup` is the one whose limit is looked at, below that of the host; any unit's when there is none.
-    fn facts(&self, cgroup: Option<&str>) -> Facts {
-        let limit = |cgroup: &str| self.read(&format!("sys/fs/cgroup{cgroup}/memory.swap.max"));
+    /// What this process finds, which is in a unit with the limit that every other one of Vilicus has.
+    fn facts(&self) -> Facts {
+        let limit = self.own_cgroup();
+        let limit = limit.and_then(|own| self.read(&format!("sys/fs/cgroup{own}/memory.swap.max")));
         Facts {
             clear: self.clear(),
             // One that cannot sleep at all has no such file.
@@ -185,10 +222,7 @@ impl Kernel {
                 Ok(states) => states.split_whitespace().any(|state| state == "disk"),
                 Err(error) => error.kind() != io::ErrorKind::NotFound,
             },
-            is_bounded: match cgroup {
-                Some(cgroup) => limit(cgroup).is_ok_and(|limit| limit == "0"),
-                None => limit("/system.slice").is_ok(),
-            },
+            is_bounded: limit.is_ok_and(|limit| limit == "0"),
         }
     }
 
@@ -408,6 +442,41 @@ fn unescaped(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// `text` as such a table has it, so that a blank or a new line in it ends nothing.
+fn escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for one in text.chars() {
+        if one == ' ' || one == '\\' || one.is_ascii_control() {
+            // Writing to a string cannot fail.
+            let _ = write!(escaped, "\\{:03o}", u32::from(one));
+        } else {
+            escaped.push(one);
+        }
+    }
+    escaped
+}
+
+/// Writes `lines` to `file`, for root alone, so that a power cut leaves either these or what was there.
+fn write_lines(file: &Path, lines: &[String]) -> io::Result<()> {
+    let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let new = file.with_extension("new");
+    match fs::remove_file(&new) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(&new)?;
+    for line in lines {
+        writeln!(written, "{line}")?;
+    }
+    written.sync_all()?;
+    fs::rename(&new, file)?;
+    fs::File::open(directory)?.sync_all()
+}
+
 // What root acknowledged
 
 /// In the directory of root that the package makes, which no process of Vilicus but the check sees.
@@ -416,10 +485,11 @@ const KEPT: &str = "/var/lib/vilicus-host/swap-acknowledged";
 const FIRST_LINE: &str = "Written by vilicus host acknowledge-swap, 1";
 const RECORDED: &str = "recorded";
 
-/// What root acknowledged on this host.
+/// What root acknowledged on this host: what they were shown, and nothing beyond it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Acknowledged {
     risks: Vec<Risk>,
+    clear: Vec<Clear>,
     /// The Core has an entry of it.
     is_recorded: bool,
 }
@@ -434,55 +504,74 @@ impl Acknowledged {
         }
         let mut read = Self {
             risks: Vec::new(),
+            clear: Vec::new(),
             is_recorded: false,
         };
         for line in lines {
-            match Risk::ALL.into_iter().find(|risk| risk.name() == line) {
-                Some(risk) => read.risks.push(risk),
-                None if line == RECORDED => read.is_recorded = true,
-                None => return None,
+            if let Some(risk) = Risk::ALL.into_iter().find(|risk| risk.name() == line) {
+                read.risks.push(risk);
+            } else if line == RECORDED {
+                read.is_recorded = true;
+            } else {
+                read.clear.push(Clear::from_line(line)?);
             }
         }
         Some(read)
     }
 
-    /// Writes it to `file` so that a power cut leaves either this or what was there.
+    fn covers(&self, risks: &[Risk], clear: &[Clear]) -> bool {
+        let is_seen = |area: &Clear| self.clear.iter().any(|seen| seen.covers(area));
+        risks.iter().all(|risk| self.risks.contains(risk)) && clear.iter().all(is_seen)
+    }
+
+    /// What the audit log has of it.
+    fn accepted(&self) -> AcceptedSwap {
+        let is_device = |clear: &&Clear| clear.area.starts_with("/dev/");
+        let (all, devices) = (
+            self.clear.len(),
+            self.clear.iter().filter(is_device).count(),
+        );
+        AcceptedSwap {
+            hibernation: self.risks.contains(&Risk::Hibernation),
+            unbounded: self.risks.contains(&Risk::Unbounded),
+            devices: devices as u64,
+            files: (all - devices) as u64,
+        }
+    }
+
     fn keep(&self, file: &Path) -> io::Result<()> {
-        let mut text = format!("{FIRST_LINE}\n");
-        let recorded = self.is_recorded.then_some(RECORDED);
-        for word in self.risks.iter().map(|risk| risk.name()).chain(recorded) {
-            text.push_str(word);
-            text.push('\n');
-        }
-        let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let new = file.with_extension("new");
-        match fs::remove_file(&new) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let mut written = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(&new)?;
-        written.write_all(text.as_bytes())?;
-        written.sync_all()?;
-        fs::rename(&new, file)?;
-        fs::File::open(directory)?.sync_all()
+        let mut lines = vec![FIRST_LINE.to_owned()];
+        lines.extend(self.risks.iter().map(|risk| risk.name().to_owned()));
+        lines.extend(self.clear.iter().map(Clear::line));
+        lines.extend(self.is_recorded.then(|| RECORDED.to_owned()));
+        write_lines(file, &lines)
     }
 }
 
 // The check before each start of the Core
 
+/// The unit that runs it, without its kind.
+const UNIT: &str = "vilicus-swap";
+
+/// What it found, for the command and the status, in the directory of its unit.
+const ANSWER: &str = "/run/vilicus/swap/found";
+
+const ANSWER_LINE: &str = "Written by vilicus swap-check, 1";
+const CAN_HIBERNATE: &str = "can-hibernate";
+const IS_BOUNDED: &str = "bounded";
+
 /// The Core starts once this ended well.
 pub(crate) fn check() -> ExitCode {
-    let kernel = Kernel::installed();
-    // Its own unit has the limit that every other one has.
-    let cgroup = kernel.own_cgroup().unwrap_or_default();
-    let facts = kernel.facts(Some(&cgroup));
+    let facts = Kernel::installed().facts();
+    if let Err(error) = facts.leave(Path::new(ANSWER)) {
+        // Nobody left to tell when standard error is closed.
+        let _ = writeln!(
+            io::stderr(),
+            "vilicus swap: {ANSWER} could not be written, so `vilicus status` does not know what was found: {error}"
+        );
+    }
     let (said, may_start) = found(&facts, Acknowledged::read(Path::new(KEPT)).as_ref());
     if !said.is_empty() {
-        // Nobody left to tell when standard error is closed.
         let _ = writeln!(io::stderr(), "vilicus swap: {said}");
     }
     if may_start {
@@ -492,13 +581,67 @@ pub(crate) fn check() -> ExitCode {
     }
 }
 
+impl Facts {
+    fn leave(&self, file: &Path) -> io::Result<()> {
+        let mut lines = vec![ANSWER_LINE.to_owned()];
+        lines.extend(self.can_hibernate.then(|| CAN_HIBERNATE.to_owned()));
+        lines.extend(self.is_bounded.then(|| IS_BOUNDED.to_owned()));
+        lines.extend(self.clear.iter().map(Clear::line));
+        write_lines(file, &lines)
+    }
+
+    /// What was left in `file`; `None` when it is not there, or not whole.
+    fn left(file: &Path) -> Option<Self> {
+        let text = fs::read_to_string(file).ok()?;
+        let mut lines = text.lines();
+        if lines.next() != Some(ANSWER_LINE) {
+            return None;
+        }
+        let mut facts = Self {
+            clear: Vec::new(),
+            can_hibernate: false,
+            is_bounded: false,
+        };
+        for line in lines {
+            match line {
+                CAN_HIBERNATE => facts.can_hibernate = true,
+                IS_BOUNDED => facts.is_bounded = true,
+                area => facts.clear.push(Clear::from_line(area)?),
+            }
+        }
+        Some(facts)
+    }
+}
+
+/// Has systemd run the check, and takes what it found; `None` when it does not run or left nothing. A Core that runs goes
+/// on, whatever the check says.
+fn look() -> Option<Facts> {
+    look_by(Path::new(ANSWER), || systemctl::run_once(UNIT))
+}
+
+/// The same, with the file and the run of the check.
+fn look_by(file: &Path, mut run: impl FnMut() -> io::Result<()>) -> Option<Facts> {
+    // Another command may have its look at the same time, and take the answer away from this one.
+    (0..3).find_map(|_| {
+        // What an earlier run left is no answer: this one may not begin, as while the unit is masked.
+        match fs::remove_file(file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
+            _ => {}
+        }
+        run().ok()?;
+        Facts::left(file)
+    })
+}
+
+const NO_ANSWER: &str = "the check of the swap did not run, and the Core does not start without it. `systemctl status \
+                         vilicus-swap` and `journalctl -u vilicus-swap` say more.";
+
 /// What the journal says of the check, and whether the start goes on.
 fn found(facts: &Facts, acknowledged: Option<&Acknowledged>) -> (String, bool) {
     if facts.clear.is_empty() {
         return (String::new(), true);
     }
-    let holding = facts.holding_back(acknowledged);
-    if holding.is_empty() {
+    if facts.may_start(acknowledged) {
         let said = format!(
             "this host has swap that is not encrypted: {}. {}",
             facts.areas(),
@@ -510,16 +653,25 @@ fn found(facts: &Facts, acknowledged: Option<&Acknowledged>) -> (String, bool) {
         );
         return (said, true);
     }
-    let said = format!("Vilicus is not started: {}", refused(facts, &holding));
+    // `vilicus status` has the check run as well, while the Core does.
+    let said = format!(
+        "Vilicus does not start while {}",
+        refused(facts, acknowledged)
+    );
     (said, false)
 }
 
-fn refused(facts: &Facts, holding: &[Risk]) -> String {
+fn refused(facts: &Facts, acknowledged: Option<&Acknowledged>) -> String {
+    let before = if acknowledged.is_some() {
+        "What root acknowledged before was less than this.\n"
+    } else {
+        ""
+    };
     format!(
-        "this host has swap that is not encrypted: {}.\n{}Encrypt it, or turn it off for good, and start Vilicus again: sudo \
-         systemctl start vilicus.target. Or have Vilicus start with it: {COMMAND}. {SECTION}",
+        "this host has swap that is not encrypted: {}.\n{}{before}Encrypt it, or turn it off for good, and start Vilicus \
+         again: sudo systemctl start vilicus.target. Or have Vilicus start with it: {COMMAND}. {SECTION}",
         facts.areas(),
-        told_of(holding)
+        told_of(&facts.risks())
     )
 }
 
@@ -527,8 +679,8 @@ fn refused(facts: &Facts, holding: &[Risk]) -> String {
 
 /// This host, as the command looks at it and changes it.
 pub(crate) trait Swap {
-    /// The swap of this host now.
-    fn facts(&mut self) -> Facts;
+    /// The swap of this host now, as the check before the Core sees it; `None` when that did not run.
+    fn facts(&mut self) -> Option<Facts>;
 
     /// What root acknowledged before.
     fn acknowledged(&mut self) -> Option<Acknowledged>;
@@ -544,7 +696,7 @@ pub(crate) trait Swap {
 pub(crate) struct HostSwap;
 
 impl Swap for HostSwap {
-    fn facts(&mut self) -> Facts {
+    fn facts(&mut self) -> Option<Facts> {
         look()
     }
 
@@ -561,37 +713,37 @@ impl Swap for HostSwap {
     }
 }
 
-/// The facts for a process that is in no unit of Vilicus: by the limit of the Core while it runs, and by whether this
-/// kernel has such limits while it does not.
-fn look() -> Facts {
-    let core = systemctl::cgroup_of_the_core().ok();
-    let core = core.filter(|cgroup| !cgroup.is_empty());
-    Kernel::installed().facts(core.as_deref())
-}
-
 fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
     let swap = host.swap()?;
     let facts = swap.facts();
+    let facts = facts
+        .ok_or_else(|| Failure::NotAcknowledged(format!("{NO_ANSWER} Nothing was changed.")))?;
     let before = swap.acknowledged();
     let risks = facts.risks();
-    if risks.is_empty() {
-        return Err(Failure::Nothing(
-            "the memory of Vilicus reaches no swap of this host that is not encrypted. There is nothing to acknowledge, and \
-             nothing was changed.",
-        ));
-    }
-    let is_known = facts.holding_back(before.as_ref()).is_empty();
-    if !is_known {
-        host.confirm(&question(&facts, &risks))?;
-    }
-    // What was acknowledged before stays so, though it is no risk at the moment.
-    let of_before = before.map_or(Vec::new(), |before| before.risks);
-    let mut acknowledged = Acknowledged {
-        risks: Risk::ALL
-            .into_iter()
-            .filter(|risk| risks.contains(risk) || of_before.contains(risk))
-            .collect(),
-        is_recorded: false,
+    let mut acknowledged = match before {
+        // This is known. The Core may not run, or have no entry of it yet, though the risk is gone.
+        Some(before)
+            if facts.may_start(Some(&before)) && !(risks.is_empty() && before.is_recorded) =>
+        {
+            Acknowledged {
+                is_recorded: false,
+                ..before
+            }
+        }
+        _ if risks.is_empty() => {
+            return Err(Failure::Nothing(
+                "the memory of Vilicus reaches no swap of this host that is not encrypted. There is nothing to acknowledge, \
+                 and nothing was changed.",
+            ));
+        }
+        _ => {
+            host.confirm(&question(&facts, &risks))?;
+            Acknowledged {
+                risks,
+                clear: facts.clear,
+                is_recorded: false,
+            }
+        }
     };
     let kept = host.swap()?.keep(&acknowledged);
     kept.map_err(|error| {
@@ -610,7 +762,9 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
              Then run this command again."
         ))
     })?;
-    let unrecorded = match host.ask(AdminRequest::SwapAcknowledged) {
+    let unrecorded = match host.ask(AdminRequest::SwapAcknowledged {
+        accepted: acknowledged.accepted(),
+    }) {
         Ok(AdminReply::SwapAcknowledgementKept) => {
             acknowledged.is_recorded = true;
             let kept = host.swap()?.keep(&acknowledged);
@@ -638,7 +792,7 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
 fn question(facts: &Facts, risks: &[Risk]) -> String {
     format!(
         "This host has swap that is not encrypted: {}.\n{}Whoever gets the disk, or a copy of it, can read that. To encrypt \
-         the swap or to turn it off takes the risk away. {SECTION}\nHave Vilicus start on this host all the same?",
+         the swap or to turn it off takes the risk away, but for what was written there before. {SECTION}\nHave Vilicus start on this host all the same?",
         facts.areas(),
         told_of(risks)
     )
@@ -649,8 +803,9 @@ fn question(facts: &Facts, risks: &[Risk]) -> String {
 /// The swap of this host, and what root acknowledged of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Told {
-    pub(super) facts: Facts,
-    pub(super) acknowledged: Option<Acknowledged>,
+    /// `None` when the check did not run.
+    facts: Option<Facts>,
+    acknowledged: Option<Acknowledged>,
 }
 
 pub(super) fn told() -> Told {
@@ -663,41 +818,53 @@ pub(super) fn told() -> Told {
 impl Told {
     /// What root has to see to, if anything.
     pub(super) fn to_see_to(&self) -> Option<String> {
-        let holding = self.facts.holding_back(self.acknowledged.as_ref());
-        if !holding.is_empty() {
+        let known = self.acknowledged.as_ref();
+        let Some(facts) = &self.facts else {
+            return Some(format!(
+                "It is not known how the swap of this host is: {NO_ANSWER}"
+            ));
+        };
+        if !facts.may_start(known) {
             return Some(format!(
                 "Vilicus does not start again while {}",
-                refused(&self.facts, &holding)
+                refused(facts, known)
             ));
         }
-        let is_unrecorded = self
-            .acknowledged
-            .as_ref()
-            .is_some_and(|known| !known.is_recorded);
-        // Without a risk the command has nothing to acknowledge.
-        (!self.facts.risks().is_empty() && is_unrecorded).then(|| {
+        known.is_some_and(|known| !known.is_recorded).then(|| {
             format!("The acknowledgement of the swap of this host is not in the audit log. Run `{COMMAND}` again.")
         })
     }
 
     /// The lines of its section.
     pub(super) fn lines(&self) -> String {
-        if self.facts.clear.is_empty() {
-            return "  None that is not encrypted.\n".to_owned();
+        let mut lines = match &self.facts {
+            None => "  It is not known.\n".to_owned(),
+            Some(facts) if facts.clear.is_empty() => "  None that is not encrypted.\n".to_owned(),
+            Some(facts) => {
+                let risks = facts.risks();
+                let kept_out = if risks.is_empty() {
+                    format!("  {KEPT_OUT}\n")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "  Not encrypted: {}\n{kept_out}{}",
+                    facts.areas(),
+                    told_of(&risks)
+                )
+            }
+        };
+        // It stands until root takes it back, whatever the swap is now.
+        if let Some(known) = &self.acknowledged {
+            let risks: Vec<_> = known.risks.iter().map(|risk| risk.name()).collect();
+            // Writing to a string cannot fail.
+            let _ = writeln!(
+                lines,
+                "  Root acknowledged that Vilicus starts with: {} ({}). To take that back: sudo rm {KEPT}",
+                areas(&known.clear),
+                risks.join(", ")
+            );
         }
-        let mut lines = format!("  Not encrypted: {}\n", self.facts.areas());
-        let risks = self.facts.risks();
-        // Writing to a string cannot fail.
-        if risks.is_empty() {
-            let _ = writeln!(lines, "  {KEPT_OUT}");
-        } else if self
-            .facts
-            .holding_back(self.acknowledged.as_ref())
-            .is_empty()
-        {
-            let _ = writeln!(lines, "  {ACKNOWLEDGED}");
-        }
-        lines.push_str(&told_of(&risks));
         lines
     }
 }

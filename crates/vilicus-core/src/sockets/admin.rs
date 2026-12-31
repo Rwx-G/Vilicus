@@ -364,7 +364,7 @@ impl AdminService {
         // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
-        // matters. So is how a change of where Vilicus listens ended. Its entry stays in `core.db` when the spool has no
+        // matters. So is how a change of where Vilicus listens ended, and what root acknowledged of the swap. Its entry stays in `core.db` when the spool has no
         // room for it.
         let is_result = matches!(
             request,
@@ -372,6 +372,7 @@ impl AdminService {
                 | AdminRequest::AuditSinkDiffers { .. }
                 | AdminRequest::AuditSinkHolds { .. }
                 | AdminRequest::ListenEnded { .. }
+                | AdminRequest::SwapAcknowledged
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -644,6 +645,15 @@ impl AdminService {
                 }
                 Ok((AdminReply::ListenEndKept, Some(owed)))
             }
+            AdminRequest::SwapAcknowledged => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                core_db.owe(owed.clone()).await?;
+                Ok((AdminReply::SwapAcknowledgementKept, Some(owed)))
+            }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
                 let opened = (0..).zip(&records).filter_map(|(number, record)| {
@@ -714,6 +724,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Listen { .. } | AdminRequest::ListenEnded { .. } => {
             ("instance.listen", Tier::HumanOnly, Ordinary)
         }
+        AdminRequest::SwapAcknowledged => ("host.acknowledge_swap", Tier::HumanOnly, Ordinary),
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
         AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
             ("audit.compare_sink", Tier::Read, Ordinary)

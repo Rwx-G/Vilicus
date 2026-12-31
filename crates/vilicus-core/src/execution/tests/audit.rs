@@ -67,6 +67,7 @@ kinds!(
     Health,
     Listen,
     ListenEnded,
+    SwapAcknowledged,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -106,6 +107,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Health { .. }) => Kind::Health,
             Some(AdminRequest::Listen { .. }) => Kind::Listen,
             Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
+            Some(AdminRequest::SwapAcknowledged) => Kind::SwapAcknowledged,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -396,6 +398,12 @@ impl Core {
                 self.wait(asked).expect("kept");
                 "instance.listen"
             }
+            Kind::SwapAcknowledged => {
+                let asked = self.admin.answer(AdminRequest::SwapAcknowledged);
+                let kept = self.wait(asked).expect("kept");
+                assert_eq!(kept, AdminReply::SwapAcknowledgementKept);
+                "host.acknowledge_swap"
+            }
             Kind::BootstrapToken => {
                 let asked = self.admin.answer(AdminRequest::BootstrapToken);
                 self.wait(asked).expect("made");
@@ -543,6 +551,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Health
             | Kind::Listen
             | Kind::ListenEnded
+            | Kind::SwapAcknowledged
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin

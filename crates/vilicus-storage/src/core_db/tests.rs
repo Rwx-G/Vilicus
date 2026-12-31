@@ -673,6 +673,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_enrollment_intent(&enrollment_intent(2))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
+        assert!(tables.suspend_member(member(1).id, at(9))?);
         tables.set_push_destination(&push_destination(2))?;
         tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
         tables.set_audit_sink(&audit_sink("two.example.org"))?;
@@ -1171,7 +1172,51 @@ fn the_members_are_kept() {
     assert_eq!(kept, [member(1), member(2)]);
 }
 
-/// Story 9.1: one account waits to be stored at a time, everything of it is of its member, and it is read back as it
+/// Story 9.10, AC2: a suspension takes the devices of that member alone, and whom nobody checked is no longer waited
+/// for. All else stays, and it is kept.
+#[test]
+fn a_suspended_member_loses_their_devices_and_nothing_else() {
+    let (dir, mut store) = created("core-suspended");
+    let device_of = |of: u8, number| DeviceRow {
+        member: subject(of),
+        ..device(number)
+    };
+    within(&mut store, |tables| {
+        tables.insert_administrator(&administrator(7))?;
+        for number in [1, 2] {
+            assert!(tables.insert_member(&member(number))?);
+            assert!(tables.insert_passkey(&passkey(number))?);
+        }
+        for row in [device_of(1, 1), device_of(2, 2), device_of(1, 3)] {
+            assert!(tables.insert_device(&row)?);
+        }
+        tables.set_unchecked_member(Some(subject(2)))?;
+        tables.replace_household_key_version(subject(1), 3)?;
+        assert!(!tables.is_suspended(subject(1))?);
+        assert!(!tables.suspend_member(subject(7), at(5))?, "no member");
+        assert!(tables.suspend_member(subject(1), at(5))?);
+        assert!(!tables.suspend_member(subject(1), at(6))?, "already");
+        let unchecked = tables.administrator()?.and_then(|row| row.unchecked_member);
+        assert_eq!(unchecked, Some(subject(2)), "of another member");
+        assert!(!tables.is_suspended(subject(2))?);
+        assert_eq!(tables.devices()?, [device_of(2, 2)]);
+        assert!(tables.suspend_member(subject(2), at(7))?);
+        assert_eq!(tables.administrator()?, Some(administrator(7)));
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.suspended_members()?, [subject(1), subject(2)]);
+        assert_eq!(tables.devices()?, []);
+        assert_eq!(tables.members()?, [member(1), member(2)]);
+        assert_eq!(tables.passkeys()?, [passkey(1), passkey(2)]);
+        assert_eq!(tables.household_key_version(subject(1))?, Some(3));
+        Ok(())
+    });
+}
+
+/// Story 9.1: one account waits to be stored at a time,everything of it is of its member, and it is read back as it
 /// was stored.
 #[test]
 fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {

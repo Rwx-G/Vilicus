@@ -6,7 +6,7 @@
 //! acknowledged, the id of the log that has the others, what the last check of its chain found and since when the next one waits, which
 //! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
 //! it, whether its bootstrap ended, who administers it, its members by the name they chose, their passkeys and device
-//! keys, the account that is being stored, and where the notifications of each recipient are pushed.
+//! keys, who of them is suspended, the account that is being stored, and where the notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -72,7 +72,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// With an older private destination the Core would reach a host of the household that was taken back since (D189). An
 /// older remote audit sink would have the places of the log sent to somebody who was given up, and the one that is meant
 /// left without them (D192). An older intent of an enrollment would be finished again, with the passkey and the device it
-/// was made with (D193).
+/// was made with (D193). Without the row that says so, a member who was suspended would come in again (D208).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -95,6 +95,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("bootstrap", "SELECT * FROM bootstrap"),
     ("administrator", "SELECT * FROM administrator"),
     ("members", "SELECT * FROM members"),
+    ("suspended_members", "SELECT * FROM suspended_members"),
     ("enrollment_intent", "SELECT * FROM enrollment_intent"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
@@ -286,6 +287,11 @@ const SCHEMA: &str = "
         name TEXT NOT NULL,
         language TEXT NOT NULL,
         enrolled_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE suspended_members (
+        seq INTEGER PRIMARY KEY,
+        member BLOB NOT NULL CHECK (length(member) = 16),
+        suspended_at INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE enrollment_intent (
         one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -1930,6 +1936,47 @@ impl CoreTables<'_> {
                 member.enrolled_at.as_millis(),
             ],
         )?;
+        Ok(true)
+    }
+
+    /// Whether `member` is suspended. Whatever lets a member in, or stores something that would, asks this in the
+    /// transaction that does so: an answer from before it may be older than the suspension.
+    pub fn is_suspended(&self, member: Id) -> Result<bool> {
+        Ok(self.suspended_members()?.contains(&member))
+    }
+
+    /// Every member who is suspended, in the order they were.
+    pub fn suspended_members(&self) -> Result<Vec<Id>> {
+        self.rows(
+            "SELECT member FROM suspended_members ORDER BY seq",
+            [],
+            |row| id_of(row.get(0)?, || malformed("suspended_members", "member")),
+        )
+    }
+
+    /// Suspends `member` at `at`: their devices are gone, and nobody has to say any more whether they are who they
+    /// should be. Their passkeys and all else that is stored of them stays. False, and nothing changes, when they are no
+    /// member or are suspended already.
+    pub fn suspend_member(&self, member: Id, at: UtcMillis) -> Result<bool> {
+        let is_member = self.members()?.iter().any(|row| row.id == member);
+        if !is_member || self.is_suspended(member)? {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO suspended_members (member, suspended_at) VALUES (?1, ?2)",
+            rusqlite::params![member.to_bytes(), at.as_millis()],
+        )?;
+        let devices = self.devices()?;
+        let own = devices.iter().filter(|row| row.member == member);
+        self.change_all(
+            "DELETE FROM devices WHERE member = ?1",
+            [member.to_bytes()],
+            own.count(),
+        )?;
+        let administrator = self.administrator()?;
+        if administrator.is_some_and(|row| row.unchecked_member == Some(member)) {
+            self.set_unchecked_member(None)?;
+        }
         Ok(true)
     }
 

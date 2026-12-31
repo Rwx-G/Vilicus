@@ -49,7 +49,7 @@ const refused = (message_key, retry_class) => ({
   error: { code: "newer.code", message_key, retry_class },
 });
 
-const MEMBER = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720 } };
+const MEMBER = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720, has_household: true } };
 
 test("an error is told by its key, and one that is not known by its retry class", () => {
   const key = (message_key, retry_class) => errorTextKey(refused(message_key, retry_class).error);
@@ -288,8 +288,11 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
 });
 
 test("Story 9.1, AC6: a member is told in their language how far they are, and until when their data is open", () => {
-  const account = (more) => ({ kind: "member", value: { name: "Ella", language: "fr", window_minutes: 720, ...more } });
-  const viewOfIt = (answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, ...answer } });
+  const account = (more) => ({
+    kind: "member",
+    value: { name: "Ella", language: "fr", window_minutes: 720, has_household: true, ...more },
+  });
+  const viewOfIt =(answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, ...answer } });
   const server = { host: "push.example.org", port: 443 };
   for (const [enrollment, title, offer] of [
     [{ kind: "passphrase" }, "enroll.passphrase", "enroll_passphrase"],
@@ -310,6 +313,16 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
   assert.ok(open.unlockedUntil.getTime() >= before + 720 * 60_000 && open.unlockedUntil.getTime() <= Date.now() + 720 * 60_000);
   const locked = viewOfIt({ account: account() });
   assert.deepEqual([locked.offer, locked.title, locked.unlockedUntil], ["unlock", "member.locked", undefined]);
+  // Story 9.5: whoever is added is told by when they have to be done, and after it that the household is not open to them.
+  const enrollment = { kind: "passphrase" };
+  assert.equal(viewOfIt({ account: account(), enrollment }).overAt, undefined);
+  const { overAt } = viewOfIt({ account: account(), enrollment, enrollment_seconds_left: 600 });
+  assert.ok(overAt >= before + 600_000 && overAt <= Date.now() + 600_000);
+  for (const [has_household, advice] of [[true, undefined], [false, "member.no_household"]]) {
+    for (const unlocked_minutes of [undefined, 720]) {
+      assert.equal(viewOfIt({ account: account({ has_household, unlocked_minutes }) }).advice, advice);
+    }
+  }
   // One that this page does not have, the administrator, and nobody: the browser's own.
   assert.equal(viewOfIt({ account: account({ language: "de" }) }).language, "of_browser");
   assert.equal(viewOfIt({ account: { kind: "administrator" } }).language, "of_browser");
@@ -320,6 +333,8 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
     { account: { kind: "member" } },
     { account: account({ unlocked_minutes: "1" }) },
     { account: account({ window_minutes: undefined }) },
+    { account: account({ has_household: undefined }) },
+    { enrollment_seconds_left: "60" },
     { enrollment: { kind: "newer" } },
     { enrollment: { kind: "destination" } },
     { enrollment: { kind: "destination", value: { server: { host: "push.example.org" } } } },

@@ -67,6 +67,22 @@ pub enum AdminRequest {
     /// Root saw the person they named signed in as the first member: whether that member has a session, which ends the wait
     /// for this check. The Core does not know who opened it.
     FirstMemberSignedIn,
+    /// Who may add another adult, asked before anything is asked of the operator (Story 9.5).
+    MayAddAdult,
+    /// Make an enrollment token for another adult, on the word of one there is, whose passphrase comes with this as its
+    /// secret. Root by themselves gets none.
+    AddAdult {
+        /// Whose passphrase it is.
+        by: Id,
+        /// Whom they add.
+        new: NewMember,
+    },
+    /// End the addition that is under way. Its token enrolls nobody then.
+    CancelAddition,
+    /// As [`Self::FirstMemberSignOut`], for the adult who was added last.
+    AddedMemberSignOut,
+    /// As [`Self::FirstMemberSignedIn`], for the adult who was added last.
+    AddedMemberSignedIn,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -129,6 +145,7 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status
             | Self::MayEnrollFirst
+            | Self::MayAddAdult
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
@@ -146,6 +163,10 @@ impl RequestBody for AdminRequest {
             | Self::EnrollFirst(_)
             | Self::FirstMemberSignOut
             | Self::FirstMemberSignedIn
+            | Self::AddAdult { .. }
+            | Self::CancelAddition
+            | Self::AddedMemberSignOut
+            | Self::AddedMemberSignedIn
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -156,7 +177,10 @@ impl RequestBody for AdminRequest {
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover | Self::EnrollFirst(_))
+        matches!(
+            self,
+            Self::Recover | Self::EnrollFirst(_) | Self::AddAdult { .. }
+        )
     }
 }
 
@@ -185,6 +209,14 @@ impl Wire for AdminRequest {
             Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
             Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
             Self::FirstMemberSignedIn => Cbor::from("first_member_signed_in"),
+            Self::MayAddAdult => Cbor::from("may_add_adult"),
+            Self::AddAdult { by, new } => wire::tagged(
+                "add_adult",
+                wire::record([("by", by.to_cbor()), ("new", new.to_cbor())]),
+            ),
+            Self::CancelAddition => Cbor::from("cancel_addition"),
+            Self::AddedMemberSignOut => Cbor::from("added_member_sign_out"),
+            Self::AddedMemberSignedIn => Cbor::from("added_member_signed_in"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -261,6 +293,19 @@ impl Wire for AdminRequest {
             "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
             "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
             "first_member_signed_in" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedIn),
+            "may_add_adult" => read.no_payload(TYPE).map(|()| Self::MayAddAdult),
+            "add_adult" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::AddAdult {
+                    by: fields.required("by")?,
+                    new: fields.required("new")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
+            "cancel_addition" => read.no_payload(TYPE).map(|()| Self::CancelAddition),
+            "added_member_sign_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignOut),
+            "added_member_signed_in" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedIn),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -337,18 +382,27 @@ pub enum AdminReply {
     CheckClosed,
     /// To [`AdminRequest::FinishWithoutSignIn`].
     SignInPassedOver,
-    /// To [`AdminRequest::FinishSignedIn`] and [`AdminRequest::FirstMemberSignedIn`]: whether they did.
+    /// To [`AdminRequest::FinishSignedIn`], [`AdminRequest::FirstMemberSignedIn`] and
+    /// [`AdminRequest::AddedMemberSignedIn`]: whether they did.
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
-    /// To [`AdminRequest::Recover`] and [`AdminRequest::EnrollFirst`]: the code is right, and the token waits.
+    /// To [`AdminRequest::Recover`] and [`AdminRequest::EnrollFirst`]: the code is right, and the token waits. To
+    /// [`AdminRequest::AddAdult`]: the passphrase is.
     AdminToken(AdminToken),
-    /// To the same two: it is not, or was not looked at.
+    /// To the first two: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
     /// To [`AdminRequest::MayEnrollFirst`]: it can. What keeps it from that is a refusal.
     FirstMemberDue(HostEnrollment),
     /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
     FirstMemberSignedOut,
+    /// To [`AdminRequest::MayAddAdult`]: one can be added. What keeps one from it is a refusal, but for an addition that
+    /// is under way.
+    AdultsWhoAdd(AdultsWhoAdd),
+    /// To [`AdminRequest::CancelAddition`]: it is over.
+    AdditionCancelled,
+    /// To [`AdminRequest::AddedMemberSignOut`]: they have no session.
+    AddedMemberSignedOut,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -387,6 +441,59 @@ pub enum AdminReply {
         /// The wall clock of the Core.
         now: UtcMillis,
     },
+}
+
+/// Who may add another adult.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdultsWhoAdd {
+    /// Each of them, in the order they were enrolled.
+    pub adults: Vec<Adult>,
+    /// How far the addition is that is under way, if one is.
+    pub stands: HostEnrollment,
+}
+
+impl Wire for AdultsWhoAdd {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("adults", self.adults.to_cbor()),
+            ("stands", self.stands.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdultsWhoAdd")?;
+        let read = Self {
+            adults: fields.required("adults")?,
+            stands: fields.required("stands")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// An adult of the household, for root to say which.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adult {
+    /// Their id.
+    pub id: Id,
+    /// The name the others know them by.
+    pub name: String,
+}
+
+impl Wire for Adult {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([("id", self.id.to_cbor()), ("name", self.name.to_cbor())])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "Adult")?;
+        let adult = Self {
+            id: fields.required("id")?,
+            name: fields.required("name")?,
+        };
+        fields.finish()?;
+        Ok(adult)
+    }
 }
 
 /// A place that the remote audit sink was sent and that the audit log had not when it was compared.
@@ -468,6 +575,9 @@ impl Wire for AdminReply {
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
             Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
             Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
+            Self::AdultsWhoAdd(adults) => wire::tagged("adults_who_add", adults.to_cbor()),
+            Self::AdditionCancelled => Cbor::from("addition_cancelled"),
+            Self::AddedMemberSignedOut => Cbor::from("added_member_signed_out"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -535,6 +645,11 @@ impl Wire for AdminReply {
                 HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
             }
             "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
+            "adults_who_add" => {
+                AdultsWhoAdd::from_cbor(read.payload(TYPE)?).map(Self::AdultsWhoAdd)
+            }
+            "addition_cancelled" => read.no_payload(TYPE).map(|()| Self::AdditionCancelled),
+            "added_member_signed_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedOut),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -582,8 +697,8 @@ impl Wire for AdminReply {
     }
 }
 
-/// A token that lets one browser make the administrator another passkey, or the first member theirs, for root on this
-/// host.
+/// A token that lets one browser make the administrator another passkey, or the first member or an added one theirs, for
+/// root on this host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminToken {
     /// What is typed into the page.
@@ -704,7 +819,7 @@ impl Wire for AdminTokenState {
     }
 }
 
-/// How far the enrollment of the first member has come that root began.
+/// How far the enrollment has come that root began, of the first member or of one who is added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostEnrollment {
     /// There is no token, or it is over with what was begun with it.
@@ -1357,6 +1472,17 @@ mod tests {
             (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::FirstMemberSignOut, true),
             (AdminRequest::FirstMemberSignedIn, true),
+            (AdminRequest::MayAddAdult, false),
+            (
+                AdminRequest::AddAdult {
+                    by: sample::member(),
+                    new: sample::new_member(),
+                },
+                true,
+            ),
+            (AdminRequest::CancelAddition, true),
+            (AdminRequest::AddedMemberSignOut, true),
+            (AdminRequest::AddedMemberSignedIn, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1405,11 +1531,13 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            let takes_code = matches!(
+            let takes_secret = matches!(
                 request,
-                AdminRequest::Recover | AdminRequest::EnrollFirst(_)
+                AdminRequest::Recover
+                    | AdminRequest::EnrollFirst(_)
+                    | AdminRequest::AddAdult { .. }
             );
-            assert_eq!(request.carries_secret(), takes_code);
+            assert_eq!(request.carries_secret(), takes_secret);
         }
     }
 
@@ -1620,6 +1748,15 @@ mod tests {
                 AdminReply::FirstMemberDue(HostEnrollment::InUse),
                 AdminReply::FirstMemberDue(HostEnrollment::Enrolling),
                 AdminReply::FirstMemberSignedOut,
+                AdminReply::AdultsWhoAdd(AdultsWhoAdd {
+                    adults: vec![Adult {
+                        id: sample::member(),
+                        name: "Ella".to_owned(),
+                    }],
+                    stands: HostEnrollment::InUse,
+                }),
+                AdminReply::AdditionCancelled,
+                AdminReply::AddedMemberSignedOut,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

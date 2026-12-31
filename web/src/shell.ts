@@ -39,6 +39,7 @@ import "./setup-name.ts";
 import "./setup-secret.ts";
 import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
+import "./time-left.ts";
 import "./unlock.ts";
 import "./unlocked.ts";
 import { leftUntil } from "./window.ts";
@@ -470,7 +471,7 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of the first member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, and their session says what comes next. */
   private readonly memberIsHere = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -685,7 +686,7 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil, overAt } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
@@ -700,6 +701,7 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
+      ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
         ? nothing

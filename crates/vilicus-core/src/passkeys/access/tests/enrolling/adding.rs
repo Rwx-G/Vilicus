@@ -1,0 +1,805 @@
+//! Story 9.5: another adult is enrolled on the passphrase of one there is, and of nobody else (AC1 to AC7).
+
+use vilicus_crypto::admit_derivation;
+use vilicus_proto::admin::{AdminToken, HostEnrollment};
+use vilicus_proto::client::{LockScope, NamedMember, UnlockRequest};
+use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_storage::{AdditionRow, HouseholdAccess};
+use vilicus_types::{ARGON2ID_CONCURRENCY_LIMIT, ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
+
+use super::*;
+use crate::execution::tests::begun;
+use crate::keys::tests::secret_text;
+use crate::passkeys::access::adding::CannotAdd;
+
+const WRONG: &str = "quartz umbrella ninety candle";
+
+/// The passphrase of the one who is added.
+const THEIRS: &str = "seven brown geese over the lake";
+
+/// The refusal of a browser whose token, and all that came of it, is over.
+const ENDED: ApiError = ApiError::SetupSessionEnded;
+
+fn noah_by_name() -> NewMember {
+    NewMember {
+        name: " Noah ".to_owned(),
+        language: Language::English,
+    }
+}
+
+/// A household of one adult, who is unlocked.
+struct Home {
+    wizard: Wizard,
+    ella: Newcomer,
+}
+
+impl Home {
+    fn new(label: &str) -> Self {
+        let wizard = Wizard::new(label);
+        let ella = wizard.nearly(2);
+        let finished = wizard.finish(&ella, &wizard.made.reference());
+        finished.expect("enrolled");
+        wizard.has_partitions(ella.member, true);
+        Self { wizard, ella }
+    }
+
+    fn core(&self) -> &Core {
+        self.wizard.core()
+    }
+
+    fn add_by(&self, by: Id, new: NewMember, passphrase: &str) -> Result<AdminToken, CannotAdd> {
+        let owed = self.wizard.made.entry();
+        let access = &self.core().access;
+        self.core()
+            .wait(access.add_adult(by, new, secret_text(passphrase), owed))
+    }
+
+    fn add(&self) -> Result<AdminToken, CannotAdd> {
+        self.add_by(self.ella.member, noah_by_name(), PASSPHRASE)
+    }
+
+    fn token(&self) -> SetupCode {
+        SetupCode {
+            code: self.add().expect("a token").token.to_text(),
+        }
+    }
+
+    /// Someone whom Ella adds, with a passkey, the number `number`.
+    fn added(&self, number: u8) -> Newcomer {
+        let held = self.wizard.bring(&self.token()).expect("opened").secret;
+        self.wizard.newcomer_on(&held, number)
+    }
+
+    /// The same, who has everything but the reference of the test.
+    fn nearly(&self, number: u8) -> Newcomer {
+        let noah = self.added(number);
+        self.goes_on(&noah);
+        noah
+    }
+
+    fn goes_on(&self, noah: &Newcomer) {
+        let wizard = &self.wizard;
+        wizard.passphrase(noah, THEIRS).expect("taken");
+        let shown = wizard.secret(noah).expect("shown");
+        wizard.keep(noah, &copied(&shown)).expect("kept");
+        wizard.test(noah).expect("sent");
+    }
+
+    fn ends(&self, noah: &Newcomer) -> Result<SessionState, ApiError> {
+        self.wizard.finish(noah, &self.wizard.made.reference())
+    }
+
+    fn additions(&self) -> Vec<AdditionRow> {
+        self.wizard.read(|tables| tables.additions())
+    }
+
+    /// Whom the Core holds an addition of.
+    fn held(&self) -> Option<Id> {
+        self.core().access.state().adding.member()
+    }
+
+    fn stands(&self) -> Result<HostEnrollment, CannotAdd> {
+        let access = &self.core().access;
+        let told = self.core().wait(access.may_add_adult());
+        told.map(|(_, stands)| stands)
+    }
+
+    /// What `wrappers.db` has of the household for `member`.
+    fn access_of(&self, member: Id) -> Option<HouseholdAccess> {
+        let wrappers = Wrappers::open(&self.core().data).expect("opened");
+        let records = wrappers.own_household_records(member).expect("read");
+        wrappers.close().expect("closed");
+        records.access
+    }
+
+    fn lock(&self, session: &SessionSecret) {
+        let core = self.core();
+        let by = core.admitted(session).expect("let in");
+        core.wait(async { core.access.lock(&by, &LockScope::OwnData) });
+    }
+
+    fn unlock(&self, session: &SessionSecret, passphrase: &str) -> Result<SessionState, ApiError> {
+        self.unlock_for(session, passphrase, 60)
+    }
+
+    fn unlock_for(
+        &self,
+        session: &SessionSecret,
+        passphrase: &str,
+        minutes: u16,
+    ) -> Result<SessionState, ApiError> {
+        let core = self.core();
+        let by = core.admitted(session)?;
+        let asked = UnlockRequest {
+            passphrase: passphrase.to_owned(),
+            minutes,
+        };
+        core.wait(core.access.unlock(&by, asked))
+    }
+
+    /// How often the adults were told that the addition of `member` is over.
+    fn told_of_the_end(&self, member: Id) -> usize {
+        let by = self.ella.member;
+        self.told(&AdultsAlert::AdditionEnded { member, by }.into())
+    }
+
+    fn told(&self, alert: &Alert) -> usize {
+        let core_db = self.core().core_db.get().expect("open");
+        let queued = self.core().wait(core_db.alerts()).expect("read");
+        queued.iter().filter(|one| one.alert == *alert).count()
+    }
+
+    /// Has the main loop of the Core turn until `is_so`.
+    fn turns_until(&self, is_so: impl Fn() -> bool) {
+        let core = self.core();
+        let deadline = std::time::Instant::now() + LONG;
+        while !is_so() {
+            assert!(std::time::Instant::now() < deadline, "never");
+            core.access.turn(core.runtime.handle());
+            core.wait(async { tokio::time::sleep(MOMENT).await });
+        }
+    }
+
+    /// Ella is the only member, and nothing of `member` is stored; `has_row` says whether `wrappers.db` waits for the next
+    /// unlock of an adult.
+    fn has_nothing_of(&self, member: Id, has_row: bool) {
+        let ids: Vec<Id> = self.wizard.members().iter().map(|row| row.id).collect();
+        assert_eq!(ids, [self.ella.member]);
+        assert_eq!((self.additions(), self.held()), (Vec::new(), None));
+        let left = self.wizard.read(move |tables| {
+            Ok((
+                tables.enrollment_intent()?.is_none(),
+                tables.household_key_version(member)?,
+                tables.passkeys()?.iter().any(|row| row.member == member),
+                tables.devices()?.iter().any(|row| row.member == member),
+            ))
+        });
+        assert_eq!(left, (true, None, false, false));
+        assert_eq!(self.wizard.counter().intended, None);
+        let row = self.access_of(member);
+        let is_awaiting = matches!(row, Some(HouseholdAccess::AwaitingEnrollment { .. }));
+        assert_eq!((row.is_some(), is_awaiting), (has_row, has_row));
+    }
+
+    /// `noah` is a member who waits for the key of the household, and was told of once.
+    fn has_all_of(&self, noah: &Newcomer) {
+        let member = noah.member;
+        let by = self.ella.member;
+        let rows = self.wizard.members();
+        assert_eq!(rows.len(), 2);
+        let own = rows.iter().find(|row| row.id == member).expect("there");
+        assert_eq!((&*own.name, own.language), ("Noah", Language::English));
+        let stored = self.wizard.read(move |tables| {
+            let passkeys = tables.passkeys()?.into_iter();
+            let devices = tables.devices()?.into_iter();
+            Ok((
+                tables.enrollment_intent()?.is_none(),
+                tables.household_key_version(member)?,
+                passkeys.filter(|row| row.member == member).count(),
+                devices.filter(|row| row.member == member).count(),
+                tables.push_destinations()?.len(),
+            ))
+        });
+        assert_eq!(stored, (true, Some(1), 1, 1, 3));
+        let [addition] = &*self.additions() else {
+            panic!("one waits");
+        };
+        assert_eq!((addition.member, addition.added_by), (member, by));
+        assert!(addition.enrolled.is_some() && !addition.is_checked);
+        let access = self.access_of(member);
+        assert!(matches!(
+            access,
+            Some(HouseholdAccess::AwaitingHouseholdKey { .. })
+        ));
+        let counter = self.wizard.counter();
+        assert_eq!(counter.intended, None);
+        let wrappers = Wrappers::open(&self.core().data).expect("opened");
+        assert_eq!(counter.confirmed, Some(wrappers.counter().expect("read")));
+        let added = AdultsAlert::AdultAdded {
+            member,
+            by,
+            passkeys: 1,
+            devices: 1,
+        };
+        assert_eq!(self.told(&added.into()), 1);
+        // The administrator is told of the first member alone.
+        for from_host in [true, false] {
+            let to_admin = InstanceAdminAlert::MemberEnrolled { member, from_host };
+            assert_eq!(self.told(&to_admin.into()), 0);
+        }
+        assert_eq!(self.told_of_the_end(member), 0);
+    }
+}
+
+fn has_household(state: &SessionState) -> bool {
+    match &state.account {
+        Account::Member(own) => own.has_household,
+        Account::Administrator => panic!("the administrator"),
+    }
+}
+
+/// AC2, AC3 and AC4: from the passphrase of an adult to another one, who is unlocked with their own data and without that of
+/// the household. What is stored says since when they wait, and who added them.
+#[test]
+fn an_adult_is_added_whole() {
+    let _alone = alone();
+    let mut home = Home::new("adding-whole");
+    let given = home.add().expect("a token");
+    assert_eq!(given.seconds_left, ONE_TIME_TOKEN_LIFETIME.as_secs());
+    assert_eq!(home.stands(), Ok(HostEnrollment::Waiting));
+    let member = home.held().expect("held");
+    assert!(matches!(
+        home.access_of(member),
+        Some(HouseholdAccess::AwaitingEnrollment { .. })
+    ));
+    let token = SetupCode {
+        code: given.token.to_text(),
+    };
+    let passed = Duration::from_secs(60);
+    home.core().clocks.pass(passed);
+    let opened = home.wizard.bring(&token).expect("opened");
+    let seconds = |left: Duration| u16::try_from(left.as_secs()).expect("short");
+    let left = seconds(ONE_TIME_TOKEN_LIFETIME - passed);
+    let named = NamedMember {
+        member: NewMember {
+            name: "Noah".to_owned(),
+            ..noah_by_name()
+        },
+        seconds_left: Some(left),
+    };
+    assert_eq!(opened.named, named);
+    assert_eq!(home.stands(), Ok(HostEnrollment::InUse));
+    let noah = home.wizard.newcomer_on(&opened.secret, 3);
+    assert_eq!(noah.member, member);
+    assert_eq!(home.stands(), Ok(HostEnrollment::Enrolling));
+    home.core().clocks.pass(passed);
+    let state = home.core().session(&noah.session).expect("lasts");
+    let later = seconds(ONE_TIME_TOKEN_LIFETIME - 2 * passed);
+    assert_eq!(state.enrollment_seconds_left, Some(later));
+    assert!(!has_household(&state));
+    home.goes_on(&noah);
+    // Nothing of them is a member before the reference.
+    assert_eq!(home.wizard.members().len(), 1);
+
+    let state = home.ends(&noah).expect("enrolled");
+    assert_eq!(state.enrollment_seconds_left, None);
+    assert!(state.enrollment.is_none() && !has_household(&state));
+    assert!(name_and_language(&state).2.is_some(), "usable at once");
+    home.has_all_of(&noah);
+    let is_own_open = |member: Id| home.wizard.rooms.are_open(member)[1];
+    home.turns_until(|| is_own_open(member));
+    // It is Ella's window that the household is open for.
+    home.lock(&home.ella.session);
+    home.turns_until(|| home.wizard.rooms.are_open(member) == [false, true]);
+    let entries = home.wizard.actions_of(member);
+    for action in [
+        "member.enroll_from_host",
+        "member.add_device",
+        "member.unlock",
+    ] {
+        let times = entries.iter().filter(|one| *one == action).count();
+        assert_eq!(times, 1, "{action}");
+    }
+    let authorized = "member.authorize_addition".to_owned();
+    assert!(
+        home.wizard
+            .actions_of(home.ella.member)
+            .contains(&authorized)
+    );
+
+    // They sign in and unlock like anybody, still without the household, and nobody is alarmed.
+    for partition in [Partition::Member(member), Partition::Household] {
+        let closing = home.wizard.rooms.execution.close_partition(partition, LONG);
+        home.core().wait(closing.finished());
+    }
+    home.wizard.crash();
+    let session = home.core().login_on(&noah.device, &noah.soft);
+    let state = home.unlock(&session, THEIRS).expect("unlocked");
+    assert!(!has_household(&state) && name_and_language(&state).2.is_some());
+    home.turns_until(|| home.wizard.rooms.are_open(member) == [false, true]);
+    let raised = home.core().access.0.alerts.raised();
+    let refused = Alert::from(AdultsAlert::WrappersRefused);
+    assert!(!raised.contains(&refused), "{raised:?}");
+    home.has_all_of(&noah);
+}
+
+/// AC1: without the passphrase of an adult there is no token and nothing is stored, and each try is in the audit log. After
+/// a wrong one the next waits, the right one included.
+#[test]
+fn nobody_is_added_without_the_passphrase_of_an_adult() {
+    let _alone = alone();
+    let home = Home::new("adding-wrong");
+    let (ella, counter) = (home.ella.member, home.wizard.counter());
+    let wrong = home.add_by(ella, noah_by_name(), WRONG).map(drop);
+    assert_eq!(wrong, Err(CannotAdd::Passphrase));
+    let access = &home.core().access;
+    access.put_delays_off_for_tests(LONG * 60);
+    assert_eq!(home.add().map(drop), Err(CannotAdd::TooSoon));
+    assert_eq!((home.additions(), home.held()), (Vec::new(), None));
+    assert_eq!(home.wizard.counter(), counter);
+    let entries = home.core().writer.entries();
+    let tried: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "member.authorize_addition")
+        .map(|entry| (entry.member, entry.outcome == AuditOutcome::Done))
+        .collect();
+    assert_eq!(tried, [(Some(ella), false); 2]);
+    // It holds back nobody in a browser.
+    home.unlock(&home.ella.session, PASSPHRASE)
+        .expect("extended");
+    access.pass_delays_for_tests(LONG * 120);
+    home.add().expect("a token");
+}
+
+/// AC1 and AC5: only a member adds one, and neither the administrator nor somebody who is unknown is one. A name that would
+/// be refused, or is taken, costs no try.
+#[test]
+fn only_a_member_adds_an_adult() {
+    let _alone = alone();
+    let home = Home::new("adding-by-whom");
+    let ella = home.ella.member;
+    let admin = home.wizard.made.row().member;
+    for by in [admin, new_id()] {
+        let refused = home.add_by(by, noah_by_name(), PASSPHRASE).map(drop);
+        assert_eq!(refused, Err(CannotAdd::NotAMember));
+    }
+    for (name, why) in [
+        (" ", CannotAdd::Name),
+        ("Ella", CannotAdd::NameTaken),
+        (" eLLa ", CannotAdd::NameTaken),
+    ] {
+        let new = NewMember {
+            name: name.to_owned(),
+            ..noah_by_name()
+        };
+        let refused = home.add_by(ella, new, WRONG).map(drop);
+        assert_eq!(refused, Err(why), "{name:?}");
+    }
+    let told = home.core().wait(home.core().access.may_add_adult());
+    let (adults, stands) = told.expect("told");
+    let ids: Vec<Id> = adults.iter().map(|row| row.id).collect();
+    assert_eq!((ids, stands), (vec![ella], HostEnrollment::Nothing));
+    home.add().expect("the first try");
+
+    // Where there is no member yet, there is nobody whose passphrase it could be.
+    let empty = Wizard::new("adding-by-nobody");
+    let access = &empty.core().access;
+    let told = empty.core().wait(access.may_add_adult()).map(drop);
+    assert_eq!(told, Err(CannotAdd::NoMember));
+    let (typed, owed) = (secret_text(&empty.code), empty.made.entry());
+    let added = access.add_adult(empty.made.row().member, noah_by_name(), typed, owed);
+    let refused = empty.core().wait(added).map(drop);
+    assert_eq!(refused, Err(CannotAdd::NoMember));
+}
+
+/// The first member whom root had enrolled is checked before they add anybody: it may be somebody else's passphrase.
+#[test]
+fn a_first_member_whom_nobody_checked_adds_nobody() {
+    let _alone = alone();
+    let wizard = Wizard::new("adding-first-unchecked");
+    let held = wizard.bring(&wizard.token()).expect("opened").secret;
+    let ella = wizard.newcomer_on(&held, 2);
+    wizard.goes_on(&ella);
+    let finished = wizard.finish(&ella, &wizard.made.reference());
+    finished.expect("enrolled");
+    let home = Home { wizard, ella };
+    assert_eq!(home.add().map(drop), Err(CannotAdd::FirstUnchecked));
+    assert_eq!(home.stands(), Err(CannotAdd::FirstUnchecked));
+    let owed = home.wizard.made.entry();
+    let checked = home.core().access.first_member_is_checked(owed);
+    assert_eq!(home.core().wait(checked), Ok(true));
+    home.add().expect("a token");
+}
+
+/// AC6: another token asks nobody for anything and ends nothing. The right one is good once, and its browser alone goes on.
+#[test]
+fn only_the_token_that_was_given_goes_on() {
+    let _alone = alone();
+    let home = Home::new("adding-token");
+    let wizard = &home.wizard;
+    let token = home.token();
+    let other = SetupCode {
+        code: OneTimeToken::from_bytes([7; 16]).to_text(),
+    };
+    let refused = |token: &SetupCode| wizard.bring(token).map(drop).expect_err("refused");
+    assert_eq!(refused(&other), ApiError::SetupCodeRefused);
+    let mistyped = SetupCode {
+        code: "x".to_owned(),
+    };
+    assert_eq!(refused(&mistyped), ApiError::SetupCodeMistyped);
+    let held = wizard.bring(&token).expect("opened").secret;
+    assert_eq!(refused(&token), ApiError::SetupCodeUsed);
+    let admin = wizard.made.login();
+    let (made, ..) = wizard.make(&held, 3);
+    for session in [&admin, &home.ella.session] {
+        assert_eq!(wizard.passkey_on(session).map(drop), Err(ENDED));
+        assert_eq!(wizard.send(session, made.clone()).map(drop), Err(ENDED));
+    }
+    // AC5: nor does the administrator begin an enrollment beside it.
+    let begun = wizard.begin(&admin, noah_by_name()).map(drop);
+    assert_eq!(begun, Err(ApiError::NotFound));
+    wizard.send(&held, made).expect("opened");
+}
+
+/// AC6 and AC7: the time is over wherever the enrollment is, whatever the page did meanwhile, and counts from the command.
+/// What was prepared is taken out of both files, and the adults are told once.
+#[test]
+fn an_addition_ends_with_its_time() {
+    let _alone = alone();
+    let home = Home::new("adding-time");
+    let wizard = &home.wizard;
+    let clocks = &home.core().clocks;
+    let second = Duration::from_secs(1);
+    // Before the token is brought.
+    let token = home.token();
+    let member = home.held().expect("held");
+    clocks.pass(ONE_TIME_TOKEN_LIFETIME - second);
+    assert_eq!(home.stands(), Ok(HostEnrollment::Waiting));
+    clocks.pass(second);
+    let late = wizard.bring(&token).map(drop);
+    assert_eq!(late, Err(ApiError::SetupCodeExpired));
+    home.turns_until(|| home.access_of(member).is_none());
+    home.turns_until(|| home.additions().is_empty());
+    home.has_nothing_of(member, false);
+    assert_eq!(home.told_of_the_end(member), 1);
+
+    // A browser that brought it, and one whose passkey is made: they are at the last step.
+    for is_nearly in [false, true] {
+        let held = wizard.bring(&home.token()).expect("opened").secret;
+        let member = home.held().expect("held");
+        clocks.pass(ONE_TIME_TOKEN_LIFETIME / 2);
+        let noah = is_nearly.then(|| {
+            let noah = wizard.newcomer_on(&held, 3);
+            home.goes_on(&noah);
+            noah
+        });
+        // Their session is fresh, and lasts longer than what is left.
+        clocks.pass(ONE_TIME_TOKEN_LIFETIME / 2);
+        let refused = match &noah {
+            Some(noah) => (home.ends(noah).map(drop), ApiError::SessionEnded),
+            None => (wizard.passkey_on(&held).map(drop), ENDED),
+        };
+        assert_eq!(refused.0, Err(refused.1));
+        home.turns_until(|| home.access_of(member).is_none() && home.additions().is_empty());
+        home.has_nothing_of(member, false);
+        assert_eq!(home.told_of_the_end(member), 1);
+    }
+    let noah = home.nearly(4);
+    home.ends(&noah).expect("enrolled");
+    home.has_all_of(&noah);
+}
+
+/// D194: the time runs on the clock that nobody sets. A wall clock that jumps lengthens nothing.
+#[test]
+fn a_clock_that_is_set_back_gives_no_more_time() {
+    let _alone = alone();
+    let home = Home::new("adding-clock");
+    // Unlocked or not, it is the time of the command that counts.
+    home.lock(&home.ella.session);
+    let noah = home.nearly(3);
+    let clocks = &home.core().clocks;
+    clocks.move_wall(-HOUR_MILLIS);
+    clocks.pass(ONE_TIME_TOKEN_LIFETIME);
+    assert_eq!(home.ends(&noah).map(drop), Err(ApiError::SessionEnded));
+    home.turns_until(|| home.additions().is_empty());
+    assert_eq!(home.wizard.members().len(), 1);
+}
+
+/// AC7: once the adult who adds them is locked, by hand or as their window ends, the token enrolls nobody. The row stays in
+/// `wrappers.db`, for which the key is gone, until an adult unlocks.
+#[test]
+fn a_lock_ends_the_addition() {
+    let _alone = alone();
+    let home = Home::new("adding-locked");
+    // A window that ends before the token does.
+    const MINUTES: u16 = 5;
+    for by_hand in [true, false] {
+        let session = home.core().login_on(&home.ella.device, &home.ella.soft);
+        home.unlock_for(&session, PASSPHRASE, MINUTES)
+            .expect("unlocked");
+        let noah = home.nearly(3);
+        if by_hand {
+            home.lock(&session);
+        } else {
+            let window = Duration::from_secs(u64::from(MINUTES) * 60);
+            home.core().clocks.pass(window);
+        }
+        assert_eq!(home.ends(&noah).map(drop), Err(ApiError::SessionEnded));
+        home.turns_until(|| home.additions().is_empty());
+        home.has_nothing_of(noah.member, true);
+        assert_eq!(home.told_of_the_end(noah.member), 1);
+        let session = home.core().login_on(&home.ella.device, &home.ella.soft);
+        home.unlock(&session, PASSPHRASE).expect("unlocked");
+        home.has_nothing_of(noah.member, false);
+    }
+}
+
+/// The adult is locked while their passphrase is looked at: there is no token, and nothing is left of the try.
+#[test]
+fn a_lock_while_the_passphrase_is_looked_at_gives_no_token() {
+    let _alone = alone();
+    let home = Home::new("adding-late-lock");
+    let core = home.core();
+    let cost = crate::unlock::current_cost().expect("cost");
+    // The derivation waits for a slot of the limiter.
+    let slots = [(); ARGON2ID_CONCURRENCY_LIMIT].map(|()| {
+        let admitted = async { admit_derivation(&cost, tokio::time::sleep).await };
+        core.wait(admitted).expect("a slot")
+    });
+    let (access, by) = (core.access.clone(), home.ella.member);
+    let (typed, owed) = (secret_text(PASSPHRASE), home.wizard.made.entry());
+    let added = begun(&home.wizard.rooms.runtime, async move {
+        access.add_adult(by, noah_by_name(), typed, owed).await
+    });
+    home.lock(&home.ella.session);
+    drop(slots);
+    let refused = home.wizard.rooms.runtime.block_on(added).map(drop);
+    assert_eq!(refused, Err(CannotAdd::Locked));
+    assert_eq!((home.additions(), home.held()), (Vec::new(), None));
+    assert_eq!(home.wizard.counter().intended, None);
+    home.add().expect("a token");
+}
+
+/// AC7: one is added at a time. Root ends the one that is under way, wherever it is, and nobody has to be told.
+#[test]
+fn one_adult_is_added_at_a_time() {
+    let _alone = alone();
+    let home = Home::new("adding-one");
+    let cancel = || {
+        let owed = home.wizard.made.entry();
+        home.core().wait(home.core().access.cancel_addition(owed))
+    };
+    assert_eq!(cancel(), Err(CannotAdd::NotUnderWay));
+    let token = home.token();
+    let first = home.held().expect("held");
+    assert_eq!(home.add().map(drop), Err(CannotAdd::UnderWay));
+    assert_eq!(home.held(), Some(first));
+    assert_eq!(cancel(), Ok(()));
+    home.has_nothing_of(first, false);
+    let refused = home.wizard.bring(&token).map(drop);
+    assert_eq!(refused, Err(ApiError::SetupCodeExpired));
+
+    let noah = home.nearly(3);
+    assert_eq!(home.add().map(drop), Err(CannotAdd::UnderWay));
+    assert_eq!(cancel(), Ok(()));
+    assert_eq!(home.ends(&noah).map(drop), Err(ApiError::SessionEnded));
+    home.has_nothing_of(noah.member, false);
+    for member in [first, noah.member] {
+        assert_eq!(home.told_of_the_end(member), 0);
+    }
+    assert_eq!(home.stands(), Ok(HostEnrollment::Nothing));
+}
+
+/// AC7: a Core that starts again holds no addition. `core.db` forgets it at once and says so, and `wrappers.db` at the next
+/// unlock of an adult.
+#[test]
+fn a_restart_ends_the_addition() {
+    let _alone = alone();
+    let mut home = Home::new("adding-restart");
+    let noah = home.nearly(3);
+    home.wizard.crash();
+    assert!(home.ends(&noah).is_err());
+    assert_eq!(home.stands(), Ok(HostEnrollment::Nothing));
+    home.has_nothing_of(noah.member, true);
+    assert_eq!(home.told_of_the_end(noah.member), 1);
+    home.wizard.crash();
+    assert_eq!(home.stands(), Ok(HostEnrollment::Nothing));
+    assert_eq!(home.told_of_the_end(noah.member), 1);
+    let session = home.core().login_on(&home.ella.device, &home.ella.soft);
+    home.unlock(&session, PASSPHRASE).expect("unlocked");
+    home.has_nothing_of(noah.member, false);
+    let noah = home.nearly(4);
+    home.ends(&noah).expect("enrolled");
+    home.has_all_of(&noah);
+}
+
+/// AC3: `core.db` has the version of the household key that they are committed to before `wrappers.db` has the commitment,
+/// in the place of any other. A crash between the two leaves neither.
+#[test]
+fn a_crash_before_the_keys_of_an_added_adult_leaves_nothing() {
+    let _alone = alone();
+    let mut home = Home::new("adding-crash-intent");
+    let noah = home.nearly(3);
+    let member = noah.member;
+    home.wizard
+        .read(move |tables| tables.replace_household_key_version(member, 9));
+    let core = home.core();
+    let by = core.admitted(&noah.session).expect("lasts");
+    home.wizard.confirms_the_destination(&noah);
+    let (intent, ..) = core.access.whole(&by, at_once(noon())).expect("whole");
+    let counter = home.wizard.counter().confirmed.expect("written");
+    let also = core.access.also_intended(intent, 1);
+    let core_db = core.core_db.get().expect("open");
+    let intended = core.wait(core_db.intend_wrapper_write_with(counter, also));
+    drop(intended.expect("stored").expect("may be stored"));
+    let version = move |tables: &CoreTables<'_>| tables.household_key_version(member);
+    assert_eq!(home.wizard.read(version), Some(1));
+    assert_eq!(home.wizard.counter().intended, Some(counter + 1));
+    assert!(matches!(
+        home.access_of(member),
+        Some(HouseholdAccess::AwaitingEnrollment { .. })
+    ));
+    home.wizard.crash();
+    assert_eq!(home.stands(), Ok(HostEnrollment::Nothing));
+    home.has_nothing_of(member, true);
+    assert_eq!(home.told_of_the_end(member), 1);
+}
+
+/// The Core stops once the keys are written: the next start makes the account, which waits as if nothing had been.
+#[test]
+fn a_crash_after_the_keys_of_an_added_adult_leaves_them_a_member() {
+    let _alone = alone();
+    let mut home = Home::new("adding-crash-keys");
+    let noah = home.nearly(3);
+    let core = home.core();
+    let by = core.admitted(&noah.session).expect("lasts");
+    home.wizard.confirms_the_destination(&noah);
+    let (intent, dek, changes) = core.access.whole(&by, at_once(noon())).expect("whole");
+    let written = core.wait(core.access.write_added(intent, dek, changes));
+    let (_, ended) = written.expect("held");
+    let (ended, intended) = ended.expect("begun");
+    ended.expect("written");
+    drop(intended);
+    assert_eq!(home.wizard.members().len(), 1);
+    home.wizard.crash();
+    home.wizard.login(&noah).expect("signed in");
+    home.has_all_of(&noah);
+    home.wizard.crash();
+    home.wizard.login(&noah).expect("signed in");
+    home.has_all_of(&noah);
+}
+
+/// What may have changed since the token was given is looked at in the transaction that stores the intent.
+#[test]
+fn an_added_adult_is_not_stored_after_a_lock() {
+    let _alone = alone();
+    let home = Home::new("adding-again-checked");
+    let noah = home.nearly(3);
+    let core = home.core();
+    let by = core.admitted(&noah.session).expect("lasts");
+    home.wizard.confirms_the_destination(&noah);
+    let (intent, ..) = core.access.whole(&by, at_once(noon())).expect("whole");
+    let counter = home.wizard.counter().confirmed.expect("written");
+    let core_db = core.core_db.get().expect("open");
+    let late = core.access.also_intended(intent, 1);
+    // They are locked once it was let through, and before it is stored.
+    home.lock(&home.ella.session);
+    let refused = core.wait(core_db.intend_wrapper_write_with(counter, late));
+    let refused = refused.expect("ran").map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    assert_eq!(home.wizard.counter().intended, None);
+}
+
+/// Nobody is added whose entries the audit log would not take, and what was typed is still good after it.
+#[test]
+fn nobody_is_added_while_nothing_is_recorded() {
+    let _alone = alone();
+    let home = Home::new("adding-unrecorded");
+    let noah = home.nearly(3);
+    let reference = home.wizard.made.reference();
+    home.core().writer.set(Mode::Leaves);
+    let refused = home.wizard.finish(&noah, &reference).map(drop);
+    assert_eq!(refused, Err(ApiError::NotRecorded));
+    assert_eq!(home.wizard.members().len(), 1);
+    home.core().writer.set(Mode::Records);
+    home.wizard.finish(&noah, &reference).expect("enrolled");
+    home.has_all_of(&noah);
+}
+
+/// The check at the end of the command: until root saw them signed in, nobody else is added. They add nobody themselves,
+/// since they have no key of the household.
+#[test]
+fn the_adult_who_was_added_signs_in_once_more() {
+    let _alone = alone();
+    let mut home = Home::new("adding-check");
+    let nobody = home
+        .core()
+        .wait(home.core().access.is_added_member_signed_in());
+    assert_eq!(nobody, Err(CannotAdd::NotUnderWay));
+    let noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    home.wizard.crash();
+    assert_eq!(home.stands(), Err(CannotAdd::AddedUnchecked));
+    assert_eq!(home.add().map(drop), Err(CannotAdd::AddedUnchecked));
+    let session = home.core().login_on(&noah.device, &noah.soft);
+    let ella = home.core().login_on(&home.ella.device, &home.ella.soft);
+    let core = home.core();
+    let is_signed_in = || core.wait(core.access.is_added_member_signed_in());
+    assert_eq!(is_signed_in(), Ok(true));
+    assert_eq!(core.wait(core.access.sign_added_member_out()), Ok(()));
+    assert!(core.session(&session).is_err() && core.session(&ella).is_ok());
+    assert_eq!(is_signed_in(), Ok(false), "Ella is somebody else");
+    core.login_on(&noah.device, &noah.soft);
+    assert_eq!(is_signed_in(), Ok(true));
+    let checked = || {
+        let owed = home.wizard.made.entry();
+        core.wait(core.access.added_member_is_checked(owed))
+    };
+    assert_eq!(checked(), Ok(()));
+    assert_eq!(checked(), Err(CannotAdd::NotUnderWay));
+    let [addition] = &*home.additions() else {
+        panic!("they wait still");
+    };
+    assert!(addition.is_checked);
+
+    let told = core.wait(core.access.may_add_adult()).expect("told");
+    let ids: Vec<Id> = told.0.iter().map(|row| row.id).collect();
+    assert_eq!(ids, [home.ella.member]);
+    let zoe = || NewMember {
+        name: "Zoe".to_owned(),
+        ..noah_by_name()
+    };
+    let refused = home.add_by(noah.member, zoe(), THEIRS).map(drop);
+    assert_eq!(refused, Err(CannotAdd::NotAdmitted));
+    home.add_by(home.ella.member, zoe(), PASSPHRASE)
+        .expect("a token");
+}
+
+/// Of a member who was not added, a key of the household that is missing is a change behind the back of the Core, and every
+/// adult is told. `core.db` alone says who waits.
+#[test]
+fn only_who_was_added_may_be_without_the_household() {
+    let _alone = alone();
+    let home = Home::new("adding-not-waiting");
+    let noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    let member = noah.member;
+    home.wizard
+        .read(move |tables| tables.remove_addition(member));
+    let access = &home.core().access;
+    home.core()
+        .wait(async { *access.0.known.lock().await = None });
+    home.lock(&noah.session);
+    access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+    let refused = home.unlock(&noah.session, THEIRS).map(drop);
+    assert_eq!(refused, Err(ApiError::KeysRefused));
+    let raised = access.0.alerts.raised();
+    assert!(raised.contains(&AdultsAlert::WrappersRefused.into()));
+}
+
+/// Files that cannot be written give no token, and leave the household as it was.
+#[test]
+fn keys_that_cannot_be_written_give_no_token() {
+    let _alone = alone();
+    let home = Home::new("adding-older-keys");
+    let path = home.core().data.join("wrappers.db");
+    let older = std::fs::read(&path).expect("read");
+    let noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    let owed = home.wizard.made.entry();
+    let access = &home.core().access;
+    home.core()
+        .wait(access.added_member_is_checked(owed))
+        .expect("checked");
+    // A file of before is put back: it is refused as the passphrase is looked at, and nothing is written over it.
+    std::fs::write(&path, &older).expect("written");
+    let zoe = NewMember {
+        name: "Zoe".to_owned(),
+        ..noah_by_name()
+    };
+    let refused = home.add_by(home.ella.member, zoe, PASSPHRASE).map(drop);
+    assert_eq!(refused, Err(CannotAdd::KeysRefused));
+    assert_eq!(std::fs::read(&path).expect("read"), older);
+    assert_eq!(home.additions().len(), 1);
+    assert_eq!(home.held(), None);
+}

@@ -239,6 +239,12 @@ export async function ownDevices(): Promise<
   }
 }
 
+/** Whether this browser has the key of a member who was enrolled in the end. */
+export async function hasEnrolledMember(): Promise<boolean> {
+  const own = await ownDevices();
+  return own.kind === "read" && own.devices.member !== undefined && own.devices.member.isUnsettled !== true;
+}
+
 /** The session this browser has, as far as it knows. */
 export async function ownSession(): Promise<Pick<OwnSession, "id" | "owner"> | null> {
   try {

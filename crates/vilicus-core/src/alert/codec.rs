@@ -237,6 +237,8 @@ stored! {
         AuditChainBroken = "audit_chain_broken" {},
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
         MemberEnrolled = "member_enrolled" { member, passkeys, devices, from_host },
+        AdultAdded = "adult_added" { member, by, passkeys, devices },
+        AdditionEnded = "addition_ended" { member, by },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },

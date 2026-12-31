@@ -13,8 +13,8 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SinkDifference, Suspension,
+    AdminReply, AdminRequest, Adult, AdultsWhoAdd, AuditLoss, ClockState, OpenedSinkRecord,
+    PendingDelay, PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
@@ -31,6 +31,7 @@ use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
+use crate::passkeys::access::adding::CannotAdd;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
@@ -92,6 +93,28 @@ pub(crate) enum AdminRefused {
     NameRefused,
     /// Nobody is the only member.
     NoFirstMember,
+    /// The household has no member who could add an adult.
+    NoMember,
+    /// Nobody checked yet who the adult is who was added last.
+    AddedUnchecked,
+    /// An adult is being added.
+    AdditionUnderWay,
+    /// No adult is being added, or waits to be checked.
+    NoAddition,
+    /// Whoever is to add an adult is no member.
+    NotAMember,
+    /// They were added themselves, and have no key of the household yet.
+    NotAdmitted,
+    /// Another member has that name.
+    NameTaken,
+    /// It is not the passphrase of whoever is to add an adult.
+    PassphraseRefused,
+    /// It was not looked at: another one is, or the last wrong one was too short a time ago.
+    PassphraseTooSoon,
+    /// The keys of the household are not what the Core wrote.
+    KeysRefused,
+    /// Whoever adds an adult was locked before the token was made.
+    AdultLocked,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -160,6 +183,29 @@ impl From<CannotEnroll> for AdminRefused {
     }
 }
 
+impl From<CannotAdd> for AdminRefused {
+    fn from(why: CannotAdd) -> Self {
+        match why {
+            CannotAdd::Unavailable => Self::CoreDbFailed,
+            CannotAdd::Busy => Self::Busy,
+            CannotAdd::NoMember => Self::NoMember,
+            CannotAdd::FirstUnchecked => Self::FirstUnchecked,
+            CannotAdd::AddedUnchecked => Self::AddedUnchecked,
+            CannotAdd::UnderWay => Self::AdditionUnderWay,
+            CannotAdd::NotUnderWay => Self::NoAddition,
+            CannotAdd::NotAMember => Self::NotAMember,
+            CannotAdd::NotAdmitted => Self::NotAdmitted,
+            CannotAdd::Name => Self::NameRefused,
+            CannotAdd::NameTaken => Self::NameTaken,
+            CannotAdd::Passphrase => Self::PassphraseRefused,
+            CannotAdd::TooSoon => Self::PassphraseTooSoon,
+            CannotAdd::KeysRefused => Self::KeysRefused,
+            CannotAdd::Locked => Self::AdultLocked,
+            CannotAdd::NoToken => Self::NoToken,
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -203,6 +249,17 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
             Self::NoFirstMember => "admin.no_first_member",
+            Self::NoMember => "admin.no_member",
+            Self::AddedUnchecked => "admin.added_unchecked",
+            Self::AdditionUnderWay => "admin.addition_under_way",
+            Self::NoAddition => "admin.no_addition",
+            Self::NotAMember => "admin.not_a_member",
+            Self::NotAdmitted => "admin.not_admitted",
+            Self::NameTaken => "admin.name_taken",
+            Self::PassphraseRefused => "admin.passphrase_refused",
+            Self::PassphraseTooSoon => "admin.passphrase_too_soon",
+            Self::KeysRefused => "admin.keys_refused",
+            Self::AdultLocked => "admin.adult_locked",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -237,6 +294,17 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
             Self::NoFirstMember => "error.admin.no_first_member",
+            Self::NoMember => "error.admin.no_member",
+            Self::AddedUnchecked => "error.admin.added_unchecked",
+            Self::AdditionUnderWay => "error.admin.addition_under_way",
+            Self::NoAddition => "error.admin.no_addition",
+            Self::NotAMember => "error.admin.not_a_member",
+            Self::NotAdmitted => "error.admin.not_admitted",
+            Self::NameTaken => "error.admin.name_taken",
+            Self::PassphraseRefused => "error.admin.passphrase_refused",
+            Self::PassphraseTooSoon => "error.admin.passphrase_too_soon",
+            Self::KeysRefused => "error.admin.keys_refused",
+            Self::AdultLocked => "error.admin.adult_locked",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -250,6 +318,8 @@ impl ClientFacingError for AdminRefused {
             | Self::CoreDbFailed
             | Self::NoToken
             | Self::NoAdminCode
+            | Self::PassphraseTooSoon
+            | Self::AdultLocked
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
@@ -272,6 +342,15 @@ impl ClientFacingError for AdminRefused {
             | Self::OtherHousehold
             | Self::NameRefused
             | Self::NoFirstMember
+            | Self::NoMember
+            | Self::AddedUnchecked
+            | Self::AdditionUnderWay
+            | Self::NoAddition
+            | Self::NotAMember
+            | Self::NotAdmitted
+            | Self::NameTaken
+            | Self::PassphraseRefused
+            | Self::KeysRefused
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -551,6 +630,53 @@ impl AdminService {
                 let redeemed = access.enroll_first(new, typed, owed.clone()).await?;
                 Ok(answered(redeemed, owed))
             }
+            AdminRequest::MayAddAdult => {
+                let (adults, stands) = self.names.access.may_add_adult().await?;
+                let adults = adults.into_iter().map(|row| Adult {
+                    id: row.id,
+                    name: row.name,
+                });
+                let adults = adults.collect();
+                let reply = AdminReply::AdultsWhoAdd(AdultsWhoAdd { adults, stands });
+                Ok((reply, None))
+            }
+            AdminRequest::AddAdult { by, new } => {
+                let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let token = access.add_adult(by, new, passphrase, owed.clone()).await?;
+                Ok((AdminReply::AdminToken(token), Some(owed)))
+            }
+            AdminRequest::CancelAddition => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                self.names.access.cancel_addition(owed.clone()).await?;
+                Ok((AdminReply::AdditionCancelled, Some(owed)))
+            }
+            AdminRequest::AddedMemberSignOut => {
+                self.names.access.sign_added_member_out().await?;
+                Ok((AdminReply::AddedMemberSignedOut, None))
+            }
+            AdminRequest::AddedMemberSignedIn => {
+                if !self.names.access.is_added_member_signed_in().await? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                access.added_member_is_checked(owed.clone()).await?;
+                Ok((AdminReply::SignedIn(true), Some(owed)))
+            }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
                 let last_doubt = state.last_doubt;
@@ -739,6 +865,11 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
+        AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
+        AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),
+        AdminRequest::AddedMemberSignOut => ("member.sign_added_out", Tier::HumanOnly, Ordinary),
+        AdminRequest::AddedMemberSignedIn => ("member.added_signed_in", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -756,6 +887,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
         // Nor whose name was typed, which the hash of a guess would show.
         AdminRequest::EnrollFirst(_) => Audited::new(action, tier, &AdminRequest::MayEnrollFirst),
+        // Whose passphrase it was to be, and no name.
+        AdminRequest::AddAdult { by, .. } => Audited::new(action, tier, by),
         _ => Audited::new(action, tier, request),
     };
     let audited = audited.ok()?;
@@ -809,7 +942,18 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 40] = [
+    AdminRefused::NoMember,
+    AdminRefused::AddedUnchecked,
+    AdminRefused::AdditionUnderWay,
+    AdminRefused::NoAddition,
+    AdminRefused::NotAMember,
+    AdminRefused::NotAdmitted,
+    AdminRefused::NameTaken,
+    AdminRefused::PassphraseRefused,
+    AdminRefused::PassphraseTooSoon,
+    AdminRefused::KeysRefused,
+    AdminRefused::AdultLocked,
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,

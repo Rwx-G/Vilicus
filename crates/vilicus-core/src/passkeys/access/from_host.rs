@@ -12,12 +12,17 @@
 //!
 //! The browser that brings it makes the passkey of the member and gets the session of the enrollment. From there on
 //! nothing differs but what is told: the audit log and the alerts say that it was begun at the host.
+//!
+//! An adult who is added (Story 9.5) comes the same way, with a token that [`super::adding`] gives for the passphrase of
+//! the one who adds them. What a token is good for is told by whom it names: that member and nobody else.
 
 use vilicus_crypto::SecretText;
 use vilicus_proto::admin::{AdminTokenState, HostEnrollment};
-use vilicus_proto::client::{NewMember, NewPasskey, SetupCode};
+use vilicus_proto::client::{NamedMember, NewMember, NewPasskey, SetupCode};
 use vilicus_proto::gateway::NewHostEnrollment;
+use vilicus_proto::one_time_token::OneTimeToken;
 
+use super::adding::{ADD_COMMAND, seconds};
 use super::enrolling::checked_name;
 use super::finishing::open_step;
 use super::recovery::{CannotRecover, Redeemed};
@@ -79,6 +84,28 @@ impl FromHost {
     /// Whether the browser of `session` may make the passkey.
     pub(super) fn is_held_by(&mut self, session: SetupSession, now: Duration) -> bool {
         self.redemption.is_held_by(session, now)
+    }
+
+    /// Has `token` wait, for the one member `named`, under the id they get. It is over with the time that began at `now`.
+    pub(super) fn wait_for(
+        &mut self,
+        token: OneTimeToken,
+        (member, new): (Id, NewMember),
+        now: Duration,
+        at: UtcMillis,
+    ) {
+        self.redemption.wait_for(token, now, at);
+        self.named = Some(Named { member, new });
+    }
+
+    /// Whether a token for `member` waits, or a browser has brought it.
+    pub(super) fn is_for(&mut self, member: Id, now: Duration) -> bool {
+        let is_named = self
+            .named
+            .as_ref()
+            .is_some_and(|named| named.member == member);
+        let status = self.redemption.status(now);
+        is_named && status.is_some_and(|token| token.state != AdminTokenState::Over)
     }
 
     /// Whoever has the token, or brought it, makes no passkey any more.
@@ -196,22 +223,20 @@ impl Access {
         // Held to the end: a member who is about to be stored is, and none is stored beside the token.
         let _alone = self.0.step.lock().await;
         self.first_member_due(None).await?;
-        let named = Named {
-            member: new_id(self.0.clocks.read().wall).map_err(|_| CannotRecover::NoToken)?,
-            new: NewMember {
+        let named = (
+            new_id(self.0.clocks.read().wall).map_err(|_| CannotRecover::NoToken)?,
+            NewMember {
                 name: checked_name(&new.name).map_err(|_| CannotEnroll::Name)?,
                 ..new
             },
-        };
+        );
         let due = |known: &Known| due_in(known, None).map_err(CannotEnroll::from);
         let redeemed = self.token_for(typed, owed, due, |state, token, now| {
             state.sessions.end_all(|session| session.is_enrolling);
             state.enrolling = Enrolling::default();
             state
                 .from_host
-                .redemption
-                .wait_for(token, now.monotonic, now.wall);
-            state.from_host.named = Some(named);
+                .wait_for(token, named, now.monotonic, now.wall);
             state.forget_ended(now.monotonic);
         });
         redeemed.await
@@ -291,20 +316,28 @@ impl Access {
     ) -> Result<NewHostEnrollment, ApiError> {
         let how = Authentication::EnrollmentOpened;
         let brought = self.brought(code, |state| &mut state.from_host.redemption);
-        let opened = match brought.await {
-            Ok(secret) => self
-                .held_enrollment(SetupSession::of(&secret))
-                .map(|named| NewHostEnrollment {
-                    secret,
-                    member: named.new,
-                }),
-            Err(told) => Err(told),
+        let opened = brought.await.and_then(|secret| {
+            let named = self.held_enrollment(SetupSession::of(&secret))?;
+            self.token_brought(named.member, code)?;
+            Ok((secret, named))
+        });
+        let (secret, named) = opened.map_err(|told| self.failed(how, Failed::new(told)))?;
+        let left = self.state().adding.left(named.member, self.now());
+        let (whose, command) = match left {
+            None => ("the first member", ENROLL_FIRST_COMMAND),
+            Some(_) => ("the adult who is added", ADD_COMMAND),
         };
-        let opened = opened.map_err(|told| self.failed(how, Failed::new(told)))?;
         log::line(format_args!(
-            "the enrollment token was used: a browser may make the passkey of the first member now. If it is not \
-             yours, run `{ENROLL_FIRST_COMMAND}` as root, which takes that from it"
+            "the enrollment token was used: a browser may make the passkey of {whose} now. If it is not yours, run \
+             `{command}` as root, which takes that from it"
         ));
+        let opened = NewHostEnrollment {
+            secret,
+            named: NamedMember {
+                member: named.new,
+                seconds_left: left.map(seconds),
+            },
+        };
         let trail = &self.0.trail;
         trail.authenticated(None, how, AuditOutcome::Done).await;
         Ok(opened)
@@ -312,6 +345,7 @@ impl Access {
 
     /// Whom the browser of `session` makes a passkey for.
     fn held_enrollment(&self, session: SetupSession) -> Result<Named, ApiError> {
+        self.look_at_addition();
         let now = self.now();
         let from_host = &mut self.state().from_host;
         let is_held = from_host.is_held_by(session, now);
@@ -319,7 +353,7 @@ impl Access {
         named.ok_or(ApiError::SetupSessionEnded)
     }
 
-    /// Begins the passkey of the first member, for the browser that shows `secret`. The one it began before is over.
+    /// Begins the passkey of whom root named, for the browser that shows `secret`. The one it began before is over.
     pub(crate) async fn begin_host_enrollment(
         &self,
         secret: &SessionSecret,
@@ -327,14 +361,14 @@ impl Access {
         let _alone = self.0.step.lock().await;
         let session = SetupSession::of(secret);
         let Named { member, new } = self.held_enrollment(session)?;
-        self.first_member_due(None).await?;
+        self.is_named_due(member).await?;
         // The time to make it is counted from here. How often it is asked for is bounded by what the browser holds.
         let confirmed = (Word::AtHost(session), self.now());
         self.begin_with_passkey(confirmed, (member, new.name, new.language))
             .await
     }
 
-    /// Takes the passkey of the first member and the key of their browser, the one that shows `secret`, and opens the
+    /// Takes the passkey of whom root named and the key of their browser, the one that shows `secret`, and opens the
     /// session of their enrollment. Nothing else is done with the token from then on.
     pub(crate) async fn enroll_from_host(
         &self,
@@ -342,8 +376,8 @@ impl Access {
         made: MadePasskey,
     ) -> Result<NewSession, ApiError> {
         let session = SetupSession::of(secret);
-        self.held_enrollment(session)?;
-        self.first_member_due(None).await?;
+        let named = self.held_enrollment(session)?;
+        self.is_named_due(named.member).await?;
         self.open_on(Word::AtHost(session), None, made).await
     }
 }

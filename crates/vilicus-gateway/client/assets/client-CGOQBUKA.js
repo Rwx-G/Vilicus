@@ -621,8 +621,9 @@ var routes = {
    */
   recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /**
-   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
-   * passkey of the first member. It is told whom root named.
+   * Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+   * lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+   * named. The token is looked at before anything is asked of that person.
    */
   openHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/open", takesId: false, changesState: true, inSession: false },
   /** Has this browser make that passkey. It can be asked again when none was made. */
@@ -958,6 +959,10 @@ async function ownDevices() {
     return unkept(error);
   }
 }
+async function hasEnrolledMember() {
+  const own = await ownDevices();
+  return own.kind === "read" && own.devices.member !== void 0 && own.devices.member.isUnsettled !== true;
+}
 async function ownSession() {
   try {
     return await kept.session() ?? null;
@@ -1203,7 +1208,7 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"]));
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && isOptionalNumber(value["enrollment_seconds_left"]);
 }
 function isAccount(value) {
   if (!hasFields(value)) {
@@ -1212,7 +1217,7 @@ function isAccount(value) {
   return value["kind"] === "administrator" || value["kind"] === "member" && isMemberAccount(value["value"]);
 }
 function isMemberAccount(value) {
-  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && typeof value["window_minutes"] === "number" && (value["unlocked_minutes"] === void 0 || typeof value["unlocked_minutes"] === "number");
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && typeof value["window_minutes"] === "number" && typeof value["has_household"] === "boolean" && isOptionalNumber(value["unlocked_minutes"]);
 }
 var ENROLLMENT_KINDS = {
   passphrase: null,
@@ -1241,6 +1246,7 @@ function isSetupStep(value) {
   }
   return value["kind"] !== "server" || hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean";
 }
+var isOptionalNumber = (value) => value === void 0 || typeof value === "number";
 var isOptionalText = (value) => value === void 0 || typeof value === "string";
 function isShownSecret(value) {
   return hasFields(value) && typeof value["secret"] === "string" && Array.isArray(value["groups"]) && value["groups"].every((group) => typeof group === "number");
@@ -1275,6 +1281,9 @@ function isRecoveryStep(value) {
 }
 function isNewMember(value) {
   return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string";
+}
+function isNamedMember(value) {
+  return hasFields(value) && isNewMember(value["member"]) && isOptionalNumber(value["seconds_left"]);
 }
 function isNewPasskey(value) {
   return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && ["string", "undefined"].includes(typeof value["name"]) && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
@@ -1955,6 +1964,7 @@ var en = {
   "action.administer": "Administer Vilicus",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -1983,7 +1993,7 @@ var en = {
   "window.in_doubt": "Vilicus did not answer. Your data may still be unlocked: try again.",
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
-  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, sign in with the other button. If Vilicus refuses your passkey there, nothing was stored, and the same goes for both.",
   "sign_in.unsettled_alone": "Vilicus has not told this browser that adding you as a member ended well. Try to sign in. If Vilicus refuses your passkey, nothing of yours was stored. If somebody at the server is checking this with you, tell them that it was refused. Then throw away the paper with the recovery secret, if you wrote one, and delete the passkey that begins with “Member”: both are good for nothing.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
@@ -2016,23 +2026,32 @@ var en = {
   "enroll.make": "Create this member’s passkey",
   "enroll.leave": "Stop adding this member",
   "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again the way you began, from the administration or with a new token from the server, and delete the new passkey from your device.",
-  "enroll_host.title": "Become the first member",
-  "enroll_host.explanation": "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
-  "enroll_host.command": "sudo vilicus member enroll-first",
-  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
+  "enroll_host.title": "Join the household",
+  "enroll_host.explanation": "This page is for the person who joins the household, with a token from the server. If that is not you, close it.",
+  "enroll_host.command": "sudo vilicus member add",
+  "enroll_host.step.code": "There, an adult of the household types their own passphrase. Is there no member yet? Then the command is “sudo vilicus member enroll-first”, and the admin recovery code is typed there. Neither the passphrase nor the code is ever typed on this page.",
   "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
   "enroll_host.token": "Enrollment token",
   "enroll_host.token.mistyped": "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
-  "enroll_host.token.refused": "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member enroll-first” gives you one.",
-  "enroll_host.token.expired": "This token no longer works. On the server, “sudo vilicus member enroll-first” gives you a new one.",
-  "enroll_host.token.used": "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
-  "enroll_host.ended": "This browser can no longer make the passkey: it waited too long, its last answer was lost, or a new token was made. If you made a passkey that begins with “Member”, delete it. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+  "enroll_host.token.refused": "This is not a token Vilicus is waiting for. The command on the server gives you one.",
+  "enroll_host.token.expired": "This token no longer works. Start the command on the server again: it gives you a new one.",
+  "enroll_host.token.used": "This token was already used, and each works only once. End the command on the server and start it again: it gives you a new one. If somebody else used this one, that also shuts them out.",
+  "enroll_host.taken": "A member signs in with this browser, and a browser is for one of them. Use another browser or your own device: the token still works. If that member is no longer in Vilicus, delete the data of this site in the browser first.",
+  "enroll_host.ended": "This browser can no longer make the passkey: the time is over, its last answer was lost, or it was ended on the server. If you made a passkey that begins with “Member”, delete it. The command on the server gives you a new token.",
   "enroll_host.other_name": "The server has named somebody else since then. The name above is the one that counts now. If it is yours, press the button again. If not, close this page.",
-  "enroll_host.not_due": "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
+  "enroll_host.not_due": "Vilicus is not waiting for a new member now. On the server, “sudo vilicus status” says how things stand.",
   "enroll_host.passkey": "Create your passkey, {name:text}",
   "enroll_host.passkey.self": "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
   "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
   "enroll_host.make": "Create my passkey",
+  "enroll.time_left": {
+    by: "minutes",
+    cases: {
+      one: "There is {minutes:number} minute left for all the steps.",
+      other: "There are {minutes:number} minutes left for all the steps."
+    }
+  },
+  "enroll.time_over": "The time is over, and nothing of yours was stored. Whoever adds you starts again on the server.",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -2589,6 +2608,7 @@ var fr = {
   "action.administer": "Administrer Vilicus",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert : cette version de Vilicus ne sait pas encore le faire.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -2625,7 +2645,7 @@ var fr = {
   "window.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être encore déverrouillées : réessaie.",
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
-  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, le membre existe : connecte-toi avec l’autre bouton.",
+  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, connecte-toi avec l’autre bouton. Si Vilicus y refuse ta clé d’accès, rien n’a été gardé, et il en va de même pour les deux.",
   "sign_in.unsettled_alone": "Vilicus n’a pas dit à ce navigateur que ton ajout était allé au bout. Essaie de te connecter. Si Vilicus refuse ta clé d’accès, rien de ce qui est à toi n’a été gardé. Si quelqu’un vérifie cela avec toi au serveur, dis-lui que ta clé d’accès a été refusée. Ensuite, jette le papier avec le secret de récupération, si tu en as écrit un, et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
@@ -2659,23 +2679,33 @@ var fr = {
   "enroll.make": "Créer la clé d’accès de ce membre",
   "enroll.leave": "Ne plus ajouter ce membre",
   "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence comme tu as commencé, depuis l’administration ou avec un nouveau jeton du serveur, et supprime la nouvelle clé d’accès de ton appareil.",
-  "enroll_host.title": "Devenir le premier membre",
-  "enroll_host.explanation": "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
-  "enroll_host.command": "sudo vilicus member enroll-first",
-  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
+  "enroll_host.title": "Rejoindre le foyer",
+  "enroll_host.explanation": "Cette page sert à la personne qui rejoint le foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "enroll_host.command": "sudo vilicus member add",
+  "enroll_host.step.code": "Là-bas, un adulte du foyer tape sa propre phrase secrète. Il n’y a encore aucun membre ? Alors la commande est « sudo vilicus member enroll-first », et c’est le code de secours de l’administrateur qu’on y tape. Ni la phrase secrète ni le code ne se tapent jamais sur cette page.",
   "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
   "enroll_host.token": "Jeton d’inscription",
   "enroll_host.token.mistyped": "Ce n’est pas un jeton d’inscription : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
-  "enroll_host.token.refused": "Vilicus n’attend pas ce jeton. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un.",
-  "enroll_host.token.expired": "Ce jeton n’est plus valable. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un nouveau.",
-  "enroll_host.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
-  "enroll_host.ended": "Ce navigateur ne peut plus créer la clé d’accès : il a trop attendu, sa dernière réponse s’est perdue, ou un nouveau jeton a été fait. Si tu as créé une clé d’accès qui commence par « Membre », supprime-la. Sur le serveur, « sudo vilicus member enroll-first » te donne un nouveau jeton.",
+  "enroll_host.token.refused": "Vilicus n’attend pas ce jeton. La commande sur le serveur t’en donne un.",
+  "enroll_host.token.expired": "Ce jeton n’est plus valable. Relance la commande sur le serveur : elle t’en donne un nouveau.",
+  "enroll_host.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Arrête la commande sur le serveur et relance-la : elle t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "enroll_host.taken": "Un membre se connecte avec ce navigateur, et un navigateur ne sert qu’à un seul membre. Prends un autre navigateur ou ton propre appareil : le jeton est toujours valable. Si ce membre n’est plus dans Vilicus, efface d’abord les données de ce site dans le navigateur.",
+  "enroll_host.ended": "Ce navigateur ne peut plus créer la clé d’accès : le temps est écoulé, sa dernière réponse s’est perdue, ou on y a mis fin sur le serveur. Si tu as créé une clé d’accès qui commence par « Membre », supprime-la. La commande sur le serveur te donne un nouveau jeton.",
   "enroll_host.other_name": "Le serveur a nommé quelqu’un d’autre depuis. Le nom ci-dessus est celui qui compte maintenant. Si c’est le tien, appuie encore sur le bouton. Sinon, ferme cette page.",
-  "enroll_host.not_due": "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, « sudo vilicus status » dit où en est l’installation.",
+  "enroll_host.not_due": "Vilicus n’attend pas de nouveau membre pour l’instant. Sur le serveur, « sudo vilicus status » dit où on en est.",
   "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
   "enroll_host.passkey.self": "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
   "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
   "enroll_host.make": "Créer ma clé d’accès",
+  "enroll.time_left": {
+    by: "minutes",
+    cases: {
+      one: "Il reste {minutes:number} minute pour toutes les étapes.",
+      many: "Il reste {minutes:number} de minutes pour toutes les étapes.",
+      other: "Il reste {minutes:number} minutes pour toutes les étapes."
+    }
+  },
+  "enroll.time_over": "Le temps est écoulé, et rien de ce qui est à toi n’a été gardé. La personne qui t’ajoute recommence sur le serveur.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
@@ -3884,18 +3914,19 @@ var signedOut = {
   offer: "sign_in",
   language: "of_browser"
 };
-function signedIn({ member: own, account, proof_minutes, setup, enrollment }) {
+function signedIn({ member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left }) {
   if (account.kind === "member") {
     const member = account.value;
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view2 = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view2, member, own, language: spoken };
+    return { ...view2, member, own, language: spoken, ...left !== void 0 && { overAt: Date.now() + left * 1e3 } };
   }
   const view = setup ? stepView(setup, proof_minutes) : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
   return { ...view, language: "of_browser" };
 }
-function memberView({ unlocked_minutes }, proofMinutes) {
-  const view = { again: "when_seen", proofMinutes };
+function memberView({ unlocked_minutes, has_household }, proofMinutes) {
+  const advice = has_household ? {} : { advice: "member.no_household" };
+  const view = { again: "when_seen", proofMinutes, ...advice };
   return unlocked_minutes === void 0 ? { ...view, title: "member.locked", explanation: "member.locked.explanation", offer: "unlock" } : {
     ...view,
     title: "session.signed_in",
@@ -4678,6 +4709,70 @@ var ByToken = class extends Component {
   }
 };
 
+// src/window.ts
+var WINDOWS = [60, 240, 720, 1440];
+function windowsBeside(proposed) {
+  const all = WINDOWS.some((minutes) => minutes === proposed) ? [...WINDOWS] : [...WINDOWS, proposed];
+  return all.sort((one, other) => one - other);
+}
+function leftUntil(until, now) {
+  const minutes = Math.ceil((until - now) / 6e4);
+  return minutes > 0 ? { hours: Math.trunc(minutes / 60), minutes: minutes % 60 } : null;
+}
+function nextChange(until, now) {
+  return (until - now) % 6e4 || 6e4;
+}
+
+// src/time-left.ts
+var TimeLeft = class extends Component {
+  static properties = {
+    overAt: { attribute: false },
+    now: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      p {
+        margin: 0 0 1rem;
+        font-weight: 600;
+      }
+    `
+  ];
+  next;
+  constructor() {
+    super();
+    this.overAt = Date.now();
+    this.now = this.overAt;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.tick();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearTimeout(this.next);
+  }
+  willUpdate(changed) {
+    if (changed.has("overAt")) {
+      this.tick();
+    }
+  }
+  tick = () => {
+    clearTimeout(this.next);
+    this.now = Date.now();
+    if (this.isConnected && leftUntil(this.overAt, this.now) !== null) {
+      this.next = setTimeout(this.tick, nextChange(this.overAt, this.now));
+    }
+  };
+  render() {
+    const left = leftUntil(this.overAt, this.now);
+    return b2`
+      <p>${left === null ? text("enroll.time_over") : text("enroll.time_left", { minutes: left.hours * 60 + left.minutes })}</p>
+    `;
+  }
+};
+customElements.define("vilicus-time-left", TimeLeft);
+
 // src/enroll-from-host.ts
 var EnrollFromHost = class extends ByToken {
   words = {
@@ -4690,10 +4785,20 @@ var EnrollFromHost = class extends ByToken {
   };
   /** Whom root named; not known when the answer to the token was lost. */
   named;
+  /**
+   * When the time for the whole enrollment is over, by the clock of this device: `null` for the first member, who has none
+   * but that of their session, and `undefined` when the answer that says so was lost.
+   */
+  overAt;
   async whatKeptShut(code) {
-    const outcome = await change(routes.openHostEnrollment, { code }, isNewMember);
+    if (await hasEnrolledMember()) {
+      return "enroll_host.taken";
+    }
+    const outcome = await change(routes.openHostEnrollment, { code }, isNamedMember);
     if (outcome.kind === "answered") {
-      this.named = outcome.answer.name;
+      const { member, seconds_left } = outcome.answer;
+      this.named = member.name;
+      this.overAt = seconds_left === void 0 ? null : Date.now() + seconds_left * 1e3;
       return null;
     }
     const begun = mayHaveOpened(outcome) ? await read(routes.beginHostEnrollment, isNewPasskey) : outcome;
@@ -4701,6 +4806,7 @@ var EnrollFromHost = class extends ByToken {
       return hostErrorKey(keptShut(outcome, begun));
     }
     this.named = begun.answer.name;
+    this.overAt = void 0;
     return null;
   }
   make = async () => {
@@ -4717,6 +4823,7 @@ var EnrollFromHost = class extends ByToken {
     }
     if (made.kind === "other_name") {
       this.named = made.name;
+      this.overAt = void 0;
       this.error = "enroll_host.other_name";
       return;
     }
@@ -4724,12 +4831,14 @@ var EnrollFromHost = class extends ByToken {
     this.isOpen = !(made.kind === "refused" && made.error.code === "setup.session_ended");
   };
   beforehand() {
+    const { overAt } = this;
     return b2`
       <h2 tabindex="-1">${text("enroll_host.passkey", { name: this.named ?? "" })}</h2>
+      ${typeof overAt === "number" ? b2`<vilicus-time-left .overAt=${overAt}></vilicus-time-left>` : A}
       <ul>
         <li>${text("enroll_host.passkey.self")}</li>
         <li>${text("enroll.before.time")}</li>
-        <li>${text("enroll.before.ends", enrollmentMinutes)}</li>
+        ${overAt === null ? b2`<li>${text("enroll.before.ends", enrollmentMinutes)}</li>` : A}
         <li>${text("enroll_host.passkey.browser")}</li>
       </ul>
     `;
@@ -6446,20 +6555,6 @@ function setLanguage(chosen) {
   document.documentElement.lang = chosen ?? served;
 }
 
-// src/window.ts
-var WINDOWS = [60, 240, 720, 1440];
-function windowsBeside(proposed) {
-  const all = WINDOWS.some((minutes) => minutes === proposed) ? [...WINDOWS] : [...WINDOWS, proposed];
-  return all.sort((one, other) => one - other);
-}
-function leftUntil(until, now) {
-  const minutes = Math.ceil((until - now) / 6e4);
-  return minutes > 0 ? { hours: Math.trunc(minutes / 60), minutes: minutes % 60 } : null;
-}
-function nextChange(until, now) {
-  return (until - now) % 6e4 || 6e4;
-}
-
 // src/unlock.ts
 var PASSKEY_DUE = /* @__PURE__ */ new Map([
   ["unlock.tries_used", "exhausted"],
@@ -7049,7 +7144,7 @@ var Shell = class extends Component {
     this.page = "home";
     return this.showSetup(async () => administratorBack);
   };
-  /** The passkey of the first member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, and their session says what comes next. */
   memberIsHere = () => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -7232,7 +7327,7 @@ var Shell = class extends Component {
     if (this.isSilent) {
       return b2`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil, overAt } = this.instance;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
@@ -7243,6 +7338,7 @@ var Shell = class extends Component {
         ${proofMinutes === void 0 ? A : b2`<p class="quiet">${proofMinutes % 60 === 0 ? text("session.proof_every.hours", { hours: proofMinutes / 60 }) : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
+      ${overAt === void 0 ? A : b2`<vilicus-time-left .overAt=${overAt}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : A}
       ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}

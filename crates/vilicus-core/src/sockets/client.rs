@@ -312,7 +312,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "that is not how an admin recovery code is written: a character is missing, wrong or too many. It counts as \
              no try. Read the paper again, and run the command again."
         }
-        "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
+        "admin.no_secret" => "the command came without the secret it needs. Nothing was changed.",
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \
              administrator came back with the recovery code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \
@@ -350,6 +350,44 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "admin.no_first_member" => {
             "nobody waits for the check of the first member. Nothing was changed."
+        }
+        "admin.no_member" => {
+            "the household has no member yet who could add an adult. `sudo vilicus status` says how the first one is \
+             enrolled."
+        }
+        "admin.added_unchecked" => {
+            "nobody checked yet who the adult is who was added last. Nobody else is added before that. Run \
+             `sudo vilicus member add` at a terminal, with that person beside you, to check it. Nothing was changed."
+        }
+        "admin.addition_under_way" => {
+            "an adult is being added already. Nobody else is added before that is over. Nothing was changed."
+        }
+        "admin.no_addition" => {
+            "no adult is being added now, and none waits to be checked. Nothing was changed."
+        }
+        "admin.not_a_member" => {
+            "whoever was to add the new adult is no member of this household. Nothing was changed."
+        }
+        "admin.not_admitted" => {
+            "whoever was to add the new adult was added themselves, and has no data of the household yet. Another adult \
+             has to do it. Nothing was changed."
+        }
+        "admin.name_taken" => {
+            "another member has that name, and the household could not tell the two apart. Nothing was changed."
+        }
+        "admin.passphrase_refused" => {
+            "that is not their passphrase. Nobody was added, and the audit log has the attempt."
+        }
+        "admin.passphrase_too_soon" => {
+            "the passphrase was not looked at: a wrong one was typed too short a time ago, here or in a browser, or \
+             another one is looked at now. Nobody was added. Wait a while, and run the command again."
+        }
+        "admin.keys_refused" => {
+            "the keys of the household are not what the Core wrote, so nobody is added. Every adult is told. The journal \
+             of the Core says more: `journalctl -u vilicus-core`."
+        }
+        "admin.adult_locked" => {
+            "whoever adds the new adult was locked meanwhile, so nobody was added. Run the command again."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

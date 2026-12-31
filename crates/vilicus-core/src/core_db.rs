@@ -2062,6 +2062,20 @@ impl CoreDb {
         &self,
         counter: u64,
     ) -> Result<IntendedWrapperWrite, CoreDbError> {
+        let nothing = |_: &CoreTables<'_>| Ok(Ok::<(), core::convert::Infallible>(()));
+        let Ok(intended) = self.intend_wrapper_write_with(counter, nothing).await?;
+        Ok(intended)
+    }
+
+    /// The same, with what `also` stores of that write in one transaction with the intent. What `also` refuses is not
+    /// intended either: it stores nothing then.
+    pub(crate) async fn intend_wrapper_write_with<E: Send + 'static>(
+        &self,
+        counter: u64,
+        also: impl FnOnce(&CoreTables<'_>) -> Result<Result<(), E>, vilicus_storage::Error>
+        + Send
+        + 'static,
+    ) -> Result<Result<IntendedWrapperWrite, E>, CoreDbError> {
         let alone = self.alone_on_wrappers().await?;
         self.run(move |keeper| {
             keeper.store.transaction(|tables| {
@@ -2070,14 +2084,17 @@ impl CoreDb {
                     .checked_add(1)
                     .filter(|_| row.confirmed == Some(counter) && row.intended.is_none())
                     .ok_or(CoreDbError::WrapperCounter)?;
+                if let Err(refused) = also(tables)? {
+                    return Ok(Err(refused));
+                }
                 tables.set_wrapper_counter(WrapperCounterRow {
                     intended: Some(next),
                     ..row
                 })?;
-                Ok(IntendedWrapperWrite {
+                Ok(Ok(IntendedWrapperWrite {
                     counter: next,
                     alone: Some(alone),
-                })
+                }))
             })
         })
         .await

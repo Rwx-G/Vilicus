@@ -232,6 +232,24 @@ pub enum AdultsAlert {
         /// Whether root had it begun at the host, and not the administrator in a browser.
         from_host: bool,
     },
+    /// Another adult is enrolled, whom one there is added at the host (Story 9.5). They have no key of the household yet.
+    AdultAdded {
+        /// The new member.
+        member: Id,
+        /// Whose passphrase was typed for it.
+        by: Id,
+        /// How many passkeys the new one has.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+    },
+    /// An adult was being added, and is not: the time was over, who added them was locked, or the Core ended.
+    AdditionEnded {
+        /// Who was to be added.
+        member: Id,
+        /// Who added them, and is to do it again.
+        by: Id,
+    },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
         /// Its name.
@@ -367,6 +385,24 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "member {member} was enrolled{}, with {passkeys} passkey(s) and {devices} paired device(s)",
                 if *from_host { " from the host" } else { "" }
+            ),
+            Self::AdultAdded {
+                member,
+                by,
+                passkeys,
+                devices,
+            } => write!(
+                formatter,
+                "member {member} was added at the host with the passphrase of member {by}, and has {passkeys} \
+                 passkey(s) and {devices} paired device(s). They have no data of the household yet. If member {by} did \
+                 not add them, somebody has that passphrase and is root on the host: take the host off the network, and \
+                 see its log before it is used again"
+            ),
+            Self::AdditionEnded { member, by } => write!(
+                formatter,
+                "member {member}, whom member {by} was adding at the host, was not enrolled: the time was over, member \
+                 {by} was locked, or the Core ended. The token is good for nothing now. If they are still to be added, \
+                 member {by} does it again at the host"
             ),
             Self::PrivateDestinationRemoved {
                 host,

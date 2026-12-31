@@ -367,11 +367,12 @@ export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion
 }
 
 /**
- * The same with the enrollment token of the server, in a browser that has no session (Story 9.2). The Core takes the passkey
- * only while there is no member and as long as this browser has the token's place, of which another tab makes no passkey
- * beside this one. So the new key takes the place of the one that was here for a member only when the Core said that the
- * session is open, and before any other tab has its turn: a dialog that is answered late overwrites nothing. When that
- * answer is lost the key is gone, and nothing was stored: the server gives another token.
+ * The same with the enrollment token of the server, in a browser that has no session (Stories 9.2 and 9.5). The Core takes
+ * the passkey only as long as this browser has the token's place, of which another tab makes no passkey beside this one. So
+ * the new key takes the place of the one that was here for a member only when the Core said that the session is open, and
+ * before any other tab has its turn: a dialog that is answered late overwrites nothing. That one is of an enrollment that
+ * did not end: the page takes no token where a member signs in. When that answer is lost the key is gone, and nothing was
+ * stored: the server gives another token.
  */
 export async function enrollFromHost(shown: string | undefined): Promise<Outcome<SessionState> | NoAssertion | OtherName> {
   const found: { name?: string } = {};

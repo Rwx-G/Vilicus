@@ -13,11 +13,11 @@ use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
     DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    UnlockRequest, base64url, from_base64url,
+    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NamedMember, NewMember, NewName,
+    NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep,
+    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
+    SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -95,7 +95,8 @@ pub enum GatewayRequest {
         /// What it made.
         made: MadePasskey,
     },
-    /// An enrollment token, which lets this browser alone make the passkey of the first member (Story 9.2).
+    /// An enrollment token, which lets this browser alone make the passkey of the first member (Story 9.2), or of one who
+    /// is added (Story 9.5).
     OpenHostEnrollment(SetupCode),
     /// What that passkey is made for, asked with what the browser holds since. The Core forgets it by itself.
     BeginHostEnrollment(SessionSecret),
@@ -882,15 +883,15 @@ impl Wire for NewSetupSession {
 pub struct NewHostEnrollment {
     /// What it shows from now on, in the cookie of the setup.
     pub secret: SessionSecret,
-    /// Whom it may make a passkey for, as root named them.
-    pub member: NewMember,
+    /// Whom it may make a passkey for.
+    pub named: NamedMember,
 }
 
 impl Wire for NewHostEnrollment {
     fn to_cbor(&self) -> Cbor {
         wire::record([
             ("secret", self.secret.to_cbor()),
-            ("member", self.member.to_cbor()),
+            ("named", self.named.to_cbor()),
         ])
     }
 
@@ -898,7 +899,7 @@ impl Wire for NewHostEnrollment {
         let mut fields = Fields::open(value, "NewHostEnrollment")?;
         let opened = Self {
             secret: fields.required("secret")?,
-            member: fields.required("member")?,
+            named: fields.required("named")?,
         };
         fields.finish()?;
         Ok(opened)
@@ -1588,6 +1589,7 @@ mod tests {
             proof_minutes: 15,
             setup: None,
             enrollment: None,
+            enrollment_seconds_left: None,
         };
         let enrolling = |step| SessionState {
             account: Account::Member(MemberAccount {
@@ -1595,8 +1597,10 @@ mod tests {
                 language: Language::French,
                 unlocked_minutes: Some(720),
                 window_minutes: 720,
+                has_household: false,
             }),
             enrollment: Some(step),
+            enrollment_seconds_left: Some(840),
             ..state.clone()
         };
         let server = Some(PushServer {
@@ -1677,7 +1681,17 @@ mod tests {
             GatewayReply::Recovered(RecoveryStep::Recovered),
             GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
                 secret: secret(),
-                member: sample::new_member(),
+                named: NamedMember {
+                    member: sample::new_member(),
+                    seconds_left: None,
+                },
+            }),
+            GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
+                secret: secret(),
+                named: NamedMember {
+                    member: sample::new_member(),
+                    seconds_left: Some(840),
+                },
             }),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::CheckChallenge(challenge.clone()),

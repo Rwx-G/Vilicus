@@ -156,6 +156,8 @@ impl Access {
         request: &SessionRequest,
         call_id: Option<CallId>,
     ) -> Result<Admitted, ApiError> {
+        // The session of an addition that is over ends with it, whenever that is noticed.
+        self.look_at_addition();
         let handle = SessionHandle::of(&signed.session);
         let now = self.now();
         let session = self.state().sessions.look(handle, now);

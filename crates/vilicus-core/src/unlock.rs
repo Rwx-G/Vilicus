@@ -51,7 +51,8 @@
 //! }
 //! ```
 //!
-//! The web client unlocks this way (`passkeys/access/unlocking.rs`); the host path is of Story 9.4.
+//! The web client unlocks this way (`passkeys/access/unlocking.rs`), and an adult who adds another one at the host
+//! (`passkeys/access/adding.rs`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -119,6 +120,16 @@ impl FirstFactor {
             member,
             kind: FirstFactorKind::PasskeyLogin,
             device: Some(device),
+        }
+    }
+
+    /// That of `member` at the console of the host, for one try: root says on the administration socket who they are,
+    /// and their passphrase alone shows it (AD-8). Its delay after a wrong one is that of the host, for whoever tries.
+    pub(crate) fn of_host(member: Id) -> Self {
+        Self {
+            member,
+            kind: FirstFactorKind::HostCli,
+            device: None,
         }
     }
 

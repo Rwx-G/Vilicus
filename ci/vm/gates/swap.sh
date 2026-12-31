@@ -17,7 +17,7 @@ cleanup() {
   reset_units
 }
 trap cleanup EXIT
-is "the guest has no swap" "$(swapon --show=NAME --noheadings)" ""
+is "the guest has no swap" "$(sudo swapon --show=NAME --noheadings)" ""
 
 starts() {
   sudo systemctl start vilicus.target $core || failed "$1"
@@ -84,13 +84,15 @@ starts "swap that is encrypted"
 status_at_a_terminal "vilicus status, with encrypted swap" 5
 echo "$shown" | grep -qF "None that is not encrypted" || failed "it is taken for one that is not"
 sudo swapoff /dev/mapper/$crypt
+sudo dmsetup remove $crypt
 sudo modprobe zram num_devices=1
 echo 64M | sudo tee /sys/block/zram0/disksize >/dev/null
 sudo mkswap /dev/zram0 >/dev/null
 sudo swapon /dev/zram0
 sudo systemctl stop vilicus.target
 starts "swap in memory"
-sudo swapon "$loop"  2>/dev/null || { sudo mkswap "$loop" >/dev/null; sudo swapon "$loop"; }
+sudo mkswap "$loop" >/dev/null
+sudo swapon "$loop"
 is_refused "one area of two that is not encrypted, through the file behind it"
 root_runs() { sudo /usr/bin/vilicus "${@:3}" || test "$?" = "$2" || failed "$1"; echo "ok: $1"; }
 sudo swapoff "$loop"

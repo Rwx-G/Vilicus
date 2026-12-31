@@ -4,7 +4,9 @@
 //! member. The setup code and the names of the members are there only when root reads them at a terminal and the
 //! command has its entry in the audit log ([`InstanceHealth::entry`]).
 
-use vilicus_types::{AuditFlaw, AvailabilityState, ModuleName, SuspensionCause, UtcMillis};
+use vilicus_types::{
+    ActionName, AuditFlaw, AvailabilityState, Id, ModuleName, SuspensionCause, UtcMillis,
+};
 
 use crate::admin::{SetupStatus, SinkDifference};
 use crate::client::CertificateFinding;
@@ -78,6 +80,8 @@ pub struct InstanceHealth {
     pub egress: Option<EgressHealth>,
     /// The module files that are open or could not be.
     pub files: Vec<FileHealth>,
+    /// The events that a consumer kept failing; `None` when nobody could say.
+    pub dead_letters: Option<DeadLetters>,
 }
 
 impl Wire for InstanceHealth {
@@ -106,6 +110,9 @@ impl Wire for InstanceHealth {
         if let Some(egress) = &self.egress {
             fields.push(("egress", egress.to_cbor()));
         }
+        if let Some(dead_letters) = &self.dead_letters {
+            fields.push(("dead_letters", dead_letters.to_cbor()));
+        }
         wire::record(fields)
     }
 
@@ -124,6 +131,7 @@ impl Wire for InstanceHealth {
             kept: fields.optional("kept")?,
             egress: fields.optional("egress")?,
             files: fields.required("files")?,
+            dead_letters: fields.optional("dead_letters")?,
         };
         fields.finish()?;
         Ok(read)
@@ -687,6 +695,78 @@ words! {
     }
 }
 
+/// The events that wait for a replay, in the module files that are open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadLetters {
+    /// The oldest of them, that one first.
+    pub oldest: Vec<DeadLetterHealth>,
+    /// How many there are.
+    pub count: u64,
+    /// How many files that are open gave no answer.
+    pub unasked: u64,
+}
+
+impl Wire for DeadLetters {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("oldest", self.oldest.to_cbor()),
+            ("count", self.count.to_cbor()),
+            ("unasked", self.unasked.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "DeadLetters")?;
+        let read = Self {
+            oldest: fields.required("oldest")?,
+            count: fields.required("count")?,
+            unasked: fields.required("unasked")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// An event that a consumer kept failing. Nothing of what it says is here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadLetterHealth {
+    /// What a replay names it by.
+    pub id: Id,
+    /// The module that emitted the event.
+    pub module: ModuleName,
+    /// Whose partition it is in.
+    pub partition: PartitionKind,
+    /// The consumer, with its module.
+    pub consumer: ActionName,
+    /// When it failed last.
+    pub failed_at: UtcMillis,
+}
+
+impl Wire for DeadLetterHealth {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("id", self.id.to_cbor()),
+            ("module", self.module.to_cbor()),
+            ("partition", self.partition.to_cbor()),
+            ("consumer", self.consumer.to_cbor()),
+            ("failed_at", self.failed_at.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "DeadLetterHealth")?;
+        let read = Self {
+            id: fields.required("id")?,
+            module: fields.required("module")?,
+            partition: fields.required("partition")?,
+            consumer: fields.required("consumer")?,
+            failed_at: fields.required("failed_at")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use vilicus_types::Id;
@@ -772,6 +852,17 @@ pub(crate) mod tests {
                 partition: PartitionKind::Member,
                 state: AvailabilityState::FailedMigration,
             }],
+            dead_letters: Some(DeadLetters {
+                oldest: vec![DeadLetterHealth {
+                    id: Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c073900").expect("an id"),
+                    module: ModuleName::from_static("notes"),
+                    partition: PartitionKind::Household,
+                    consumer: ActionName::from_static("tasks.react"),
+                    failed_at: at(9),
+                }],
+                count: 2,
+                unasked: 1,
+            }),
         }
     }
 
@@ -791,6 +882,7 @@ pub(crate) mod tests {
                 kept: None,
                 egress: None,
                 files: vec![],
+                dead_letters: None,
                 ..full()
             });
         }

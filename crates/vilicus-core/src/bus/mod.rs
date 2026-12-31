@@ -374,7 +374,7 @@ pub fn deliver_outbox(
 
 /// The retention step of the outbox of the file `handle` writes (AD-26): deletes every closed
 /// event and link request and every `done` effect intent created before `now` minus
-/// [`OUTBOX_RETENTION`], an event that still has a dead letter excepted, under `secure_delete` =
+/// [`OUTBOX_RETENTION`], an event with a dead letter nobody replayed excepted, under `secure_delete` =
 /// ON, then checkpoints in TRUNCATE mode until the WAL is empty ([`Handle::purge_outbox`]).
 pub fn purge_expired_outbox(
     handle: &Handle<Write>,
@@ -438,13 +438,160 @@ enum Readiness<'a> {
 }
 
 /// What one attempt to deliver an event to a consumer became.
-enum Attempt {
+#[derive(Debug)]
+pub(crate) enum Attempt {
     /// The consumer's call committed, or had already run.
     Done(CallResult<()>),
     /// The attempt failed, and counts.
     Failed(FailureCause),
     /// The consumer's file stopped being ready before its code ran: no attempt.
     NotReady(AvailabilityState),
+}
+
+/// What an attempt to deliver an event of `emitter` works with: that of a pass, and that of a replay.
+pub(crate) struct Attempting<'a> {
+    pub(crate) emitter: &'static ModuleDeclaration,
+    pub(crate) boundary: &'a Boundary<'a>,
+    pub(crate) stamper: &'a mut dyn Stamper,
+    /// Those that the attempt raises.
+    pub(crate) alerts: &'a mut Vec<InstanceAdminAlert>,
+}
+
+impl Attempting<'_> {
+    /// One attempt to deliver `event` to `consumer` of `module`, on `handle`, the consumer
+    /// module's file: the consumer's code in a call of its own, principal `Event`, inside the
+    /// boundary of AD-9. A panic or an overrun of the consumer's code faults its module, with an
+    /// alert, and fails the attempt; a typed API read of a file on its way to serving (a retryable
+    /// `module_unavailable`) makes no attempt, the event waiting, while one of a file in a lasting
+    /// state fails the attempt; a panic of the Core around it unwinds on, out of the pass. An
+    /// event whose provenance does not decode fails its delivery without running the consumer, so
+    /// it ends in the dead letters rather than block the outbox (AD-29).
+    pub(crate) fn consume(
+        &mut self,
+        handle: &Handle<Write>,
+        module: &'static ModuleDeclaration,
+        consumer: &'static Consumer,
+        event: &EventRow,
+        code: &mut dyn ConsumerCode,
+    ) -> Attempt {
+        let Ok(emitting_record) = decode_provenance(&event.provenance) else {
+            return self.malformed(handle, module, consumer, event.id, Some(event));
+        };
+        let call = Call {
+            principal: Principal::Event,
+            source: Source::Event(event.id),
+            session: emitting_record.labels.overall(),
+            consumed: Consumed::NOTHING,
+            authority: Authority::Unapproved {
+                author: event.author,
+                acting_for: event.member,
+            },
+            read: Vec::new(),
+            implicit_inputs: vec![emitting_record],
+        };
+        let Some(audited) = reaction(module, consumer, event.id) else {
+            return Attempt::Failed(FailureCause::Refused(RecordError::NoAuditEntry));
+        };
+        let invocation = Invocation {
+            audited,
+            call_id: event.call_id,
+            request_hash: None,
+            delivery: Some(EventDelivery {
+                event: event.id,
+                consumer: consumer.name,
+            }),
+        };
+        let delivered = Event {
+            id: event.id,
+            topic: &event.topic,
+            emitter: self.emitter.name,
+            version: event.version,
+            record: event.record,
+            payload: &event.payload,
+        };
+        let attempt = self.boundary.run(
+            handle,
+            module,
+            &call,
+            &invocation,
+            self.stamper,
+            |records| code.consume(module, consumer, &delivered, records),
+        );
+        let refusal = attempt.as_ref().err().map(outcome::of_call);
+        let attempt = match attempt {
+            // Its entry is in the consumer's file, and is sent once the partition serves.
+            Ok(result) => Attempt::Done(result),
+            Err(HandlerError::Faulted { fault, alert }) => {
+                self.alerts.extend(alert.map(|alert| *alert));
+                Attempt::Failed(match fault {
+                    Fault::Panicked => FailureCause::Panicked,
+                    Fault::TimeBudget => FailureCause::TimeBudget,
+                })
+            }
+            Err(HandlerError::Unavailable(unavailable)) => Attempt::NotReady(unavailable.state()),
+            // A file the consumer read through a typed API was on its way to serving: the event
+            // waits for it, as for a consumer that is not ready, and no attempt counts (AD-54).
+            Err(HandlerError::Refused(RecordError::Unavailable(unavailable)))
+                if unavailable.retry_class() == RetryClass::Retryable =>
+            {
+                Attempt::NotReady(unavailable.state())
+            }
+            Err(HandlerError::Refused(error)) => Attempt::Failed(FailureCause::Refused(error)),
+            Err(_) => Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall)),
+        };
+        if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal) {
+            let made = EntryOf {
+                invocation: &invocation,
+                hashes: self.boundary.hashes,
+            };
+            let left = leave_refusal(handle, &call, made, refusal, self.stamper);
+            say_unaudited(handle, left);
+        }
+        attempt
+    }
+
+    /// A failed attempt to deliver the event `id` to `consumer`, whose row, or its provenance alone, does not
+    /// decode. Its entry says what is known; its content counts as that of a stranger.
+    fn malformed(
+        &mut self,
+        handle: &Handle<Write>,
+        module: &'static ModuleDeclaration,
+        consumer: &'static Consumer,
+        id: Id,
+        row: Option<&EventRow>,
+    ) -> Attempt {
+        let call = Call {
+            principal: Principal::Event,
+            source: Source::Event(id),
+            session: Taint::External,
+            consumed: Consumed::NOTHING,
+            authority: Authority::Unapproved {
+                author: row.and_then(|row| row.author),
+                acting_for: row.and_then(|row| row.member),
+            },
+            read: Vec::new(),
+            implicit_inputs: Vec::new(),
+        };
+        let left = match reaction(module, consumer, id) {
+            Some(audited) => {
+                let invocation = Invocation {
+                    audited,
+                    call_id: row.map_or(CallId::from(id), |row| row.call_id),
+                    request_hash: None,
+                    delivery: None,
+                };
+                let refusal = outcome::MALFORMED_EVENT;
+                let made = EntryOf {
+                    invocation: &invocation,
+                    hashes: self.boundary.hashes,
+                };
+                leave_refusal(handle, &call, made, refusal, self.stamper)
+            }
+            None => Err(RecordError::NoAuditEntry),
+        };
+        say_unaudited(handle, left);
+        Attempt::Failed(FailureCause::Malformed)
+    }
 }
 
 impl<'a> Pass<'a> {
@@ -538,9 +685,17 @@ impl<'a> Pass<'a> {
                         self.not_ready(id, module, consumer, event, state)?
                     }
                     Readiness::Ready(handle) => {
+                        let mut attempting = Attempting {
+                            emitter: self.emitter,
+                            boundary: self.boundary,
+                            stamper: &mut *self.stamper,
+                            alerts: &mut self.report.alerts,
+                        };
                         let attempt = match event {
-                            Some(event) => self.consume(handle, module, consumer, event, code),
-                            None => self.malformed(handle, module, consumer, id, None),
+                            Some(event) => {
+                                attempting.consume(handle, module, consumer, event, code)
+                            }
+                            None => attempting.malformed(handle, module, consumer, id, None),
                         };
                         self.settle(id, module, consumer, attempt)?
                     }
@@ -603,141 +758,6 @@ impl<'a> Pass<'a> {
             state,
         });
         Ok(DeliveryOutcome::Expired { dead_letter, state })
-    }
-
-    /// One attempt to deliver `event` to `consumer` of `module`, on `handle`, the consumer
-    /// module's file: the consumer's code in a call of its own, principal `Event`, inside the
-    /// boundary of AD-9. A panic or an overrun of the consumer's code faults its module, with an
-    /// alert, and fails the attempt; a typed API read of a file on its way to serving (a retryable
-    /// `module_unavailable`) makes no attempt, the event waiting, while one of a file in a lasting
-    /// state fails the attempt; a panic of the Core around it unwinds on, out of the pass. An
-    /// event whose provenance does not decode fails its delivery without running the consumer, so
-    /// it ends in the dead letters rather than block the outbox (AD-29).
-    fn consume(
-        &mut self,
-        handle: &Handle<Write>,
-        module: &'static ModuleDeclaration,
-        consumer: &'static Consumer,
-        event: &EventRow,
-        code: &mut dyn ConsumerCode,
-    ) -> Attempt {
-        let Ok(emitting_record) = decode_provenance(&event.provenance) else {
-            return self.malformed(handle, module, consumer, event.id, Some(event));
-        };
-        let call = Call {
-            principal: Principal::Event,
-            source: Source::Event(event.id),
-            session: emitting_record.labels.overall(),
-            consumed: Consumed::NOTHING,
-            authority: Authority::Unapproved {
-                author: event.author,
-                acting_for: event.member,
-            },
-            read: Vec::new(),
-            implicit_inputs: vec![emitting_record],
-        };
-        let Some(audited) = reaction(module, consumer, event.id) else {
-            return Attempt::Failed(FailureCause::Refused(RecordError::NoAuditEntry));
-        };
-        let invocation = Invocation {
-            audited,
-            call_id: event.call_id,
-            request_hash: None,
-            delivery: Some(EventDelivery {
-                event: event.id,
-                consumer: consumer.name,
-            }),
-        };
-        let delivered = Event {
-            id: event.id,
-            topic: &event.topic,
-            emitter: self.emitter.name,
-            version: event.version,
-            record: event.record,
-            payload: &event.payload,
-        };
-        let attempt = self.boundary.run(
-            handle,
-            module,
-            &call,
-            &invocation,
-            self.stamper,
-            |records| code.consume(module, consumer, &delivered, records),
-        );
-        let refusal = attempt.as_ref().err().map(outcome::of_call);
-        let attempt = match attempt {
-            // Its entry is in the consumer's file, and is sent once the partition serves.
-            Ok(result) => Attempt::Done(result),
-            Err(HandlerError::Faulted { fault, alert }) => {
-                self.report.alerts.extend(alert.map(|alert| *alert));
-                Attempt::Failed(match fault {
-                    Fault::Panicked => FailureCause::Panicked,
-                    Fault::TimeBudget => FailureCause::TimeBudget,
-                })
-            }
-            Err(HandlerError::Unavailable(unavailable)) => Attempt::NotReady(unavailable.state()),
-            // A file the consumer read through a typed API was on its way to serving: the event
-            // waits for it, as for a consumer that is not ready, and no attempt counts (AD-54).
-            Err(HandlerError::Refused(RecordError::Unavailable(unavailable)))
-                if unavailable.retry_class() == RetryClass::Retryable =>
-            {
-                Attempt::NotReady(unavailable.state())
-            }
-            Err(HandlerError::Refused(error)) => Attempt::Failed(FailureCause::Refused(error)),
-            Err(_) => Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall)),
-        };
-        if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal) {
-            let made = EntryOf {
-                invocation: &invocation,
-                hashes: self.boundary.hashes,
-            };
-            let left = leave_refusal(handle, &call, made, refusal, self.stamper);
-            say_unaudited(handle, left);
-        }
-        attempt
-    }
-
-    /// A failed attempt to deliver the event `id` to `consumer`, whose row, or its provenance alone, does not
-    /// decode. Its entry says what is known; its content counts as that of a stranger.
-    fn malformed(
-        &mut self,
-        handle: &Handle<Write>,
-        module: &'static ModuleDeclaration,
-        consumer: &'static Consumer,
-        id: Id,
-        row: Option<&EventRow>,
-    ) -> Attempt {
-        let call = Call {
-            principal: Principal::Event,
-            source: Source::Event(id),
-            session: Taint::External,
-            consumed: Consumed::NOTHING,
-            authority: Authority::Unapproved {
-                author: row.and_then(|row| row.author),
-                acting_for: row.and_then(|row| row.member),
-            },
-            read: Vec::new(),
-            implicit_inputs: Vec::new(),
-        };
-        let left = match reaction(module, consumer, id) {
-            Some(audited) => {
-                let invocation = Invocation {
-                    audited,
-                    call_id: row.map_or(CallId::from(id), |row| row.call_id),
-                    request_hash: None,
-                    delivery: None,
-                };
-                let refusal = outcome::MALFORMED_EVENT;
-                let made = EntryOf {
-                    invocation: &invocation,
-                    hashes: self.boundary.hashes,
-                };
-                leave_refusal(handle, &call, made, refusal, self.stamper)
-            }
-            None => Err(RecordError::NoAuditEntry),
-        };
-        say_unaudited(handle, left);
-        Attempt::Failed(FailureCause::Malformed)
     }
 
     /// Records in the source file what became of one attempt, after the consumer's call ended.

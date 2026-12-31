@@ -39,9 +39,12 @@ pub(crate) fn of_egress(reason: EgressRefusalReason) -> AuditOutcome {
 /// Of a command of the CLI that gave no result.
 pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {
-        AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-            AuditOutcome::Failed(error.code())
-        }
+        AdminRefused::CoreDbFailed
+        | AdminRefused::NoAdminCode
+        | AdminRefused::EventMalformed
+        | AdminRefused::ReplayFailed
+        | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(error.code()),
+        AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
         AdminRefused::CoreDbNotOpen
         | AdminRefused::Busy
         | AdminRefused::NotSuspended
@@ -62,6 +65,12 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::CheckRefused
         | AdminRefused::SomebodySignedIn
         | AdminRefused::CodeNotCopied
+        | AdminRefused::DeadLetterUnknown
+        | AdminRefused::DeadLetterLocked
+        | AdminRefused::DeadLetterNotLookedAt
+        | AdminRefused::AlreadyReplayed
+        | AdminRefused::NoConsumer
+        | AdminRefused::ConsumerNotReady
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
     }
 }

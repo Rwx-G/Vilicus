@@ -241,7 +241,7 @@ impl FileWriter {
     }
 
     /// The audit log has the entry `id` of the file, which is removed from it later, with others.
-    pub(super) fn recorded(&self, id: Id) {
+    pub(crate) fn recorded(&self, id: Id) {
         let is_due = {
             let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
             recorded.push(id);

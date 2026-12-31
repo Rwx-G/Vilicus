@@ -492,9 +492,12 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-                AuditOutcome::Failed(refused.code())
-            }
+            AdminRefused::CoreDbFailed
+            | AdminRefused::NoAdminCode
+            | AdminRefused::EventMalformed
+            | AdminRefused::ReplayFailed
+            | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(refused.code()),
+            AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);

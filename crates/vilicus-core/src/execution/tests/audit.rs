@@ -64,6 +64,7 @@ kinds!(
     Setup,
     Status,
     Health,
+    EventReplay,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -101,6 +102,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Command { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
+            Some(AdminRequest::EventReplay { .. }) => Kind::EventReplay,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -372,6 +374,12 @@ impl Core {
                 self.wait(asked).expect("answered");
                 "instance.status"
             }
+            Kind::EventReplay => {
+                let dead_letter = ella();
+                let asked = self.admin.answer(AdminRequest::EventReplay { dead_letter });
+                self.wait(asked).expect_err("no file is known");
+                "events.replay"
+            }
             Kind::BootstrapToken => {
                 let asked = self.admin.answer(AdminRequest::BootstrapToken);
                 self.wait(asked).expect("made");
@@ -517,6 +525,7 @@ fn each_kind_of_event_has_one_entry() {
             Kind::EgressRefusal => Principal::Plugin,
             Kind::Status
             | Kind::Health
+            | Kind::EventReplay
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin

@@ -111,6 +111,11 @@ pub enum AdminRequest {
         /// As they were shown it. One that was found since is not acknowledged by it.
         difference: SinkDifference,
     },
+    /// Deliver the event of this dead letter to its consumer once more (Story 11.5).
+    EventReplay {
+        /// The id of the dead letter, as [`DeadLetterHealth::id`](crate::health::DeadLetterHealth::id) has it.
+        dead_letter: Id,
+    },
 }
 
 impl RequestBody for AdminRequest {
@@ -136,7 +141,8 @@ impl RequestBody for AdminRequest {
             | Self::AuditLossAcknowledge { .. }
             | Self::AuditSinkDiffers { .. }
             | Self::AuditSinkHolds { .. }
-            | Self::AuditSinkAcknowledge { .. } => true,
+            | Self::AuditSinkAcknowledge { .. }
+            | Self::EventReplay { .. } => true,
         }
     }
 
@@ -208,6 +214,10 @@ impl Wire for AdminRequest {
             Self::AuditSinkAcknowledge { difference } => {
                 wire::tagged("audit_sink_acknowledge", difference.to_cbor())
             }
+            Self::EventReplay { dead_letter } => wire::tagged(
+                "event_replay",
+                wire::record([("dead_letter", dead_letter.to_cbor())]),
+            ),
         }
     }
 
@@ -287,6 +297,12 @@ impl Wire for AdminRequest {
             }
             "audit_sink_acknowledge" => SinkDifference::from_cbor(read.payload(TYPE)?)
                 .map(|difference| Self::AuditSinkAcknowledge { difference }),
+            "event_replay" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let dead_letter = fields.required("dead_letter")?;
+                fields.finish()?;
+                Ok(Self::EventReplay { dead_letter })
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -360,6 +376,8 @@ pub enum AdminReply {
         /// The wall clock of the Core.
         now: UtcMillis,
     },
+    /// To [`AdminRequest::EventReplay`]: the consumer has the event, and the dead letter is marked.
+    EventReplayed,
 }
 
 /// A place that the remote audit sink was sent and that the audit log had not when it was compared.
@@ -461,6 +479,7 @@ impl Wire for AdminReply {
                 wire::tagged("audit_sink_held", wire::record(waits))
             }
             Self::AuditSinkAcknowledged => Cbor::from("audit_sink_acknowledged"),
+            Self::EventReplayed => Cbor::from("event_replayed"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
@@ -522,6 +541,7 @@ impl Wire for AdminReply {
             "audit_sink_acknowledged" => {
                 read.no_payload(TYPE).map(|()| Self::AuditSinkAcknowledged)
             }
+            "event_replayed" => read.no_payload(TYPE).map(|()| Self::EventReplayed),
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let is_lost_again = fields.required("is_lost_again")?;
@@ -1323,6 +1343,12 @@ mod tests {
                 },
                 true,
             ),
+            (
+                AdminRequest::EventReplay {
+                    dead_letter: Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c073900").expect("an id"),
+                },
+                true,
+            ),
         ]
         .into_iter()
         .chain(checked)
@@ -1414,6 +1440,7 @@ mod tests {
                 waits: Some(difference()),
             },
             AdminReply::AuditSinkAcknowledged,
+            AdminReply::EventReplayed,
             AdminReply::AuditLossState {
                 losses: vec![
                     loss,

@@ -312,6 +312,45 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "that is not how an admin recovery code is written: a character is missing, wrong or too many. It counts as \
              no try. Read the paper again, and run the command again."
         }
+        "admin.dead_letter_unknown" => {
+            "no module file has a dead letter with that id. Nothing was changed. `sudo vilicus status` shows \
+             those that wait. One that was replayed goes with its event after a while."
+        }
+        "admin.dead_letter_locked" => {
+            "nothing that is unlocked now has that dead letter, or can take its event. It may be in what a \
+             member who is locked has: have each member unlock Vilicus, and run the command again. Nothing \
+             was changed, and the event stays."
+        }
+        "admin.dead_letter_not_looked_at" => {
+            "not every module file could be looked at, and no other one has that dead letter. Nothing was \
+             changed. `sudo vilicus status` says which files are not in use."
+        }
+        "admin.already_replayed" => "that dead letter was replayed already. Nothing was changed.",
+        "admin.no_consumer" => {
+            "no module of this version takes that event any more. Nothing was changed, and the event stays."
+        }
+        "admin.consumer_not_ready" => {
+            "the module that takes that event is not in use now. Nothing was changed, and the event stays. \
+             `sudo vilicus status` says why. A module that failed is used again once `sudo systemctl restart \
+             vilicus.target` ran, which locks every member."
+        }
+        "admin.event_malformed" => {
+            "that event cannot be read, so no module can be given it. Nothing was changed. The file it is in \
+             is damaged, or somebody changed it."
+        }
+        "admin.replay_failed" => {
+            "the module failed on that event again. What it did was undone, and the event stays. `journalctl \
+             -u vilicus-core` may say more, and `sudo vilicus status` whether the module is out of use since. \
+             An upgrade of Vilicus may be what it needs."
+        }
+        "admin.replay_not_noted" => {
+            "the event was delivered, but its dead letter could not be marked. Run the command again: it \
+             marks it, and delivers nothing twice."
+        }
+        "admin.replay_unknown" => {
+            "the module did not end in time, or the disk failed. Whether it has the event is not known. Run the command again: \
+             nothing is delivered twice."
+        }
         "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \

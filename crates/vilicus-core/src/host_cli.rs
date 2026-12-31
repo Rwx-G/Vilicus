@@ -25,16 +25,17 @@ pub use vilicus_proto::client::{CertificateFinding, ReadyCertificate, RetypedGro
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
+    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
+    SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
-    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
-    MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
+    ActionName, AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id,
+    InstanceName, MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
 };
 
 pub use crate::audit::watch::UNCHECKED;

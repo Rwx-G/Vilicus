@@ -22,6 +22,7 @@ use vilicus_core::host_cli::{
     shown_at_terminal,
 };
 
+use super::events::REPLAY_COMMAND;
 use super::host::{Failure, Host};
 use super::systemctl::UnitState;
 use super::{HostCommand, bootstrap, host_secret};
@@ -261,7 +262,7 @@ fn without_the_core(error: &AskError, observed: &Observed, report: &mut Report) 
     report.section(
         "Not known, since the Core gave no answer",
         "  Whether the Gateway serves and with which certificate, the setup, the members, the alerts, wrappers.db, the \
-         module files, and what the last check of the audit log found.\n  \
+         module files, the events that a module did not take, and what the last check of the audit log found.\n  \
          `sudo vilicus audit verify` checks that log without the Core.\n",
     );
 }
@@ -299,6 +300,7 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
         alerts(host, kept, report);
     }
     files(&health.files, report);
+    dead_letters(host, health, report);
     if let Some(kept) = &health.kept {
         members(&kept.members, health.entry, report);
     }
@@ -715,12 +717,7 @@ fn alerts(host: &mut dyn Host, kept: &KeptHealth, report: &mut Report) {
 fn files(files: &[FileHealth], report: &mut Report) {
     let mut lines = String::new();
     for file in files {
-        let of = match file.partition {
-            PartitionKind::Household => "the household",
-            PartitionKind::Home => "the home",
-            PartitionKind::Member => "a member",
-        };
-        let file_of = format!("{} of {of}", file.module);
+        let file_of = format!("{} of {}", file.module, whose(file.partition));
         let (state, is_to_see_to) = match file.state {
             AvailabilityState::FailedMigration => (
                 "its migration failed; the file from before is kept, and is not used",
@@ -754,6 +751,72 @@ fn files(files: &[FileHealth], report: &mut Report) {
             .push_str("  No migration waits or failed. Files that are locked are not looked at.\n");
     }
     report.section("Module files", &lines);
+}
+
+/// The events that wait for a replay. An id is told anywhere: it says nothing of what is in the event.
+fn dead_letters(host: &mut dyn Host, health: &InstanceHealth, report: &mut Report) {
+    const TITLE: &str = "Events that a module did not take";
+    let Some(letters) = &health.dead_letters else {
+        report.section(TITLE, "  The Core cannot say yet whether there are any.\n");
+        if !health.is_starting {
+            report.needs(
+                "Whether an event waits to be delivered again is not known. Run the command again; if it stays so, \
+                 `journalctl -u vilicus-core` says why.",
+            );
+        }
+        return;
+    };
+    let mut lines = String::new();
+    for letter in &letters.oldest {
+        let _ = writeln!(
+            lines,
+            "  {}: from {} to {}, of {}, failed last at {}",
+            letter.id,
+            letter.module,
+            letter.consumer,
+            whose(letter.partition),
+            host.local_time(letter.failed_at),
+        );
+    }
+    let told = u64::try_from(letters.oldest.len()).unwrap_or(u64::MAX);
+    let more = letters.count.saturating_sub(told);
+    if more > 0 {
+        let _ = writeln!(lines, "  And {more} more.");
+    }
+    if letters.count == 0 && letters.unasked == 0 {
+        lines.push_str("  None waits. Files that are locked are not looked at.\n");
+    }
+    if letters.count > 0 {
+        report.needs(format!(
+            "A module failed on {} each time, so it lacks what they say: see \"{TITLE}\" below. Once the module is \
+             mended, by an upgrade for instance, `sudo {REPLAY_COMMAND} <id>` has it take one again.",
+            if letters.count == 1 {
+                "an event".to_owned()
+            } else {
+                format!("{} events", letters.count)
+            }
+        ));
+    }
+    if letters.unasked > 0 {
+        let _ = writeln!(
+            lines,
+            "  Of {} files it is not known: they gave no answer in time.",
+            letters.unasked
+        );
+        report.needs(
+            "Not every module file said whether an event waits to be delivered again. Run the command again; if it stays \
+             so, `journalctl -u vilicus-core` says more.",
+        );
+    }
+    report.section(TITLE, &lines);
+}
+
+fn whose(partition: PartitionKind) -> &'static str {
+    match partition {
+        PartitionKind::Household => "the household",
+        PartitionKind::Home => "the home",
+        PartitionKind::Member => "a member",
+    }
 }
 
 fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {

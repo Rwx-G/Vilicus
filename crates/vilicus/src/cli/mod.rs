@@ -5,7 +5,8 @@
 //! be a secret typed there by mistake.
 //!
 //! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status`
-//! of the whole instance (PRD FR-4). It is an
+//! of the whole instance (PRD FR-4). A few take the id of what they work on, which the Core showed ([`OnOneCommand`]).
+//! It is an
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
 
@@ -16,6 +17,7 @@ mod audit_sink;
 mod bootstrap;
 mod clock;
 mod date;
+mod events;
 mod finish;
 pub(crate) mod host;
 pub(crate) mod host_secret;
@@ -32,6 +34,7 @@ use std::process::ExitCode;
 
 use host::{Failure, Host, Session};
 use host_secret::RESTORE_COMMAND;
+use vilicus_core::host_cli::Id;
 
 /// What `vilicus` was asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +52,8 @@ pub(crate) enum Command<'a> {
     Help,
     Version,
     Host(&'a HostCommand),
+    /// The same, with the id that came with it.
+    HostOnOne(&'static OnOneCommand, Id),
 }
 
 /// A process whose unit gives it a key.
@@ -98,6 +103,37 @@ impl fmt::Display for HostCommand {
     }
 }
 
+/// A command of the host's CLI that does something with one thing, which the operator names by its id. An id is no secret
+/// and no setting: the Core showed it.
+#[derive(Debug)]
+pub(crate) struct OnOneCommand {
+    pub(crate) noun: &'static str,
+    pub(crate) verb: &'static str,
+    /// What the id is of, for the usage.
+    pub(crate) of: &'static str,
+    /// What it does, for the usage.
+    pub(crate) summary: &'static str,
+    pub(crate) run: fn(&mut dyn Host, Id) -> Result<(), Failure>,
+}
+
+impl PartialEq for OnOneCommand {
+    fn eq(&self, other: &Self) -> bool {
+        (self.noun, self.verb) == (other.noun, other.verb)
+    }
+}
+
+impl Eq for OnOneCommand {}
+
+/// As it is typed after `vilicus`, without the id.
+impl fmt::Display for OnOneCommand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} {}", self.noun, self.verb)
+    }
+}
+
+/// Those of this version.
+const ON_ONE: &[OnOneCommand] = &[events::REPLAY];
+
 /// The commands of this version.
 pub(crate) const COMMANDS: &[HostCommand] = &[
     status::STATUS,
@@ -136,7 +172,7 @@ pub(crate) const USAGE_ERROR: u8 = 2;
 
 const USAGE: &str = "\
 Usage: vilicus <role>
-       vilicus <noun> [<verb>]
+       vilicus <noun> [<verb> [<id>]]
 
 Runs one process of the instance. The systemd units start them; each role is a process of its own.
 
@@ -182,7 +218,11 @@ pub(crate) fn usage(commands: &[HostCommand]) -> String {
     let lines = commands
         .iter()
         .map(|command| format!("  {command}\n      {}\n", command.summary));
-    USAGE.to_owned() + &lines.collect::<String>() + USAGE_END
+    let on_one = ON_ONE.iter().map(|command| {
+        let OnOneCommand { of, summary, .. } = command;
+        format!("  {command} <{of}>\n      {summary}\n")
+    });
+    USAGE.to_owned() + &lines.chain(on_one).collect::<String>() + USAGE_END
 }
 
 /// The command `arguments` ask for, the executable's name left out, one of `commands` if it is no role;
@@ -211,8 +251,16 @@ pub(crate) fn parse(
             let is_it = |command: &&HostCommand| {
                 command.noun == noun && command.verb.map(OsStr::new) == verb.as_deref()
             };
-            let command = commands.iter().find(is_it);
-            Command::Host(command?)
+            if let Some(command) = commands.iter().find(is_it) {
+                Command::Host(command)
+            } else {
+                let is_it = |command: &&OnOneCommand| {
+                    command.noun == noun && verb.as_deref() == Some(OsStr::new(command.verb))
+                };
+                let command = ON_ONE.iter().find(is_it)?;
+                let id = arguments.next()?;
+                Command::HostOnOne(command, Id::parse(id.to_str()?).ok()?)
+            }
         }
     };
     arguments.next().is_none().then_some(command)
@@ -222,13 +270,14 @@ pub(crate) fn parse(
 /// none of them.
 pub(crate) fn refused(arguments: &[OsString], commands: &[HostCommand]) -> String {
     // How many words of `command` are there, the noun first.
-    let words_of = |command: &HostCommand| {
-        let name = [Some(command.noun), command.verb];
+    let words_of = |name: [Option<&str>; 2]| {
         let name = name.into_iter().flatten().map(OsStr::new);
         let read = arguments.iter().zip(name);
         read.take_while(|(typed, word)| typed == word).count()
     };
-    let read = commands.iter().map(words_of).max().unwrap_or(0);
+    let names = commands.iter().map(|one| [Some(one.noun), one.verb]);
+    let on_one = ON_ONE.iter().map(|one| [Some(one.noun), Some(one.verb)]);
+    let read = names.chain(on_one).map(words_of).max().unwrap_or(0);
     let has_more = read > 0 && read < arguments.len();
     let more = if has_more { IF_SECRET } else { "" };
     usage(commands) + more
@@ -245,9 +294,21 @@ fn end(status: &OsStr) -> End {
 /// Runs `command` in this process, which must have one thread. It is protected as the Core is before it
 /// asks for anything: it may hold a passphrase for a moment.
 pub(crate) fn run(command: &HostCommand) -> ExitCode {
+    run_as(command, command.run)
+}
+
+/// The same, on what `id` names.
+pub(crate) fn run_on_one(command: &OnOneCommand, id: Id) -> ExitCode {
+    run_as(command, |host| (command.run)(host, id))
+}
+
+fn run_as(
+    command: &dyn fmt::Display,
+    run: impl FnOnce(&mut dyn Host) -> Result<(), Failure>,
+) -> ExitCode {
     let done = vilicus_core::host_cli::harden_process()
         .map_err(Failure::from)
-        .and_then(|()| (command.run)(&mut Session::installed()));
+        .and_then(|()| run(&mut Session::installed()));
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
@@ -388,6 +449,45 @@ mod tests {
         }
         for line in ["admin", "nothing", "core more"] {
             assert_eq!(told(line), usage(COMMANDS), "{line}");
+        }
+    }
+
+    /// Story 11.5: the id is read, and anything else in its place is refused and not repeated.
+    #[test]
+    fn a_command_on_one_thing_takes_its_id_alone() {
+        const ID: &str = "0198c5a0-0000-7000-8000-000000000001";
+        let id = Id::parse(ID).expect("an id");
+        for command in ON_ONE {
+            let (noun, verb) = (command.noun, command.verb);
+            assert!(
+                COMMANDS
+                    .iter()
+                    .all(|one| one.to_string() != command.to_string())
+            );
+            assert_eq!(
+                parsed(&[noun, verb, ID]),
+                Some(Command::HostOnOne(command, id))
+            );
+            let line = format!(
+                "\n  {command} <{}>\n      {}\n",
+                command.of, command.summary
+            );
+            assert!(usage(COMMANDS).contains(&line));
+            for refused in [
+                &[noun][..],
+                &[noun, verb],
+                &[noun, ID],
+                &[noun, verb, ""],
+                &[noun, verb, &ID[1..]],
+                &[noun, verb, &format!(" {ID}")],
+                &[noun, verb, ID, ID],
+                &[noun, verb, ID, "--force"],
+            ] {
+                assert_eq!(parsed(refused), None, "{refused:?}");
+            }
+            let typed = [noun, verb, "ACODE-11111"].map(OsString::from);
+            let told = refused(&typed, COMMANDS);
+            assert!(told.contains("have it replaced") && !told.contains("11111"));
         }
     }
 

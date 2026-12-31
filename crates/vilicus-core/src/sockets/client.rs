@@ -330,6 +330,10 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "this instance has a member, and only its first one is enrolled from the host. Nothing was changed. Whoever \
              lost their passkey is still a member: that is no reason for another first one."
         }
+        "admin.first_unchecked" => {
+            "this instance has a member who was enrolled from the host, and nobody checked who they are. There is no other token. \
+             Run `sudo vilicus member enroll-first` at a terminal, with the person beside you, to check it. Nothing was changed."
+        }
         "admin.setup_open" => {
             "the setup of this instance waits for something else first: `sudo vilicus status` says for what. Nothing was \
              changed."
@@ -345,7 +349,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              Nothing was changed."
         }
         "admin.no_first_member" => {
-            "nobody is the only member of this instance, so there is no first one to check. Nothing was changed."
+            "nobody waits for the check of the first member. Nothing was changed."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

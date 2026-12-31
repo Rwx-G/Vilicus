@@ -35,6 +35,7 @@
 use std::io;
 
 use vilicus_crypto::{MemberDek, Recovery, SecretText, ShownRecoverySecret, admit_derivation};
+use vilicus_proto::admin::HostEnrollment;
 use vilicus_proto::client::{
     Account, DestinationNext, DestinationStep, EnrollmentStep, MemberAccount, NewMember,
     NewPasskey, NewPassphrase, PushDestination, PushServer, RetypedGroups, SessionState,
@@ -421,6 +422,9 @@ fn make_account(
         from_host: intent.is_from_host(),
     };
     queue::raise(tables, &told.into(), 1, at)?;
+    if intent.is_from_host() {
+        tables.set_unchecked_member(Some(member))?;
+    }
     tables.remove_enrollment_intent()
 }
 
@@ -508,24 +512,30 @@ impl Access {
         due.map_err(ApiError::from)
     }
 
-    /// Why there is no member, for whoever asks at the host. It enrolls nobody, and alerts nobody.
+    /// What the first member waits for, for whoever asks at the host. It enrolls nobody, and alerts nobody.
     pub(crate) async fn first_member(&self) -> Result<Option<FirstMember>, ApiError> {
         // An enrollment that is being stored holds this until it is.
         let known = self.known().await?;
+        let own = known.administrator.as_ref();
         if !known.members.is_empty() {
-            return Ok(None);
+            let unchecked = own.and_then(|own| own.unchecked_member);
+            return Ok(unchecked.map(|_| FirstMember::Unchecked));
         }
         if known.is_unsettled {
             return Ok(Some(FirstMember::Unsettled));
         }
-        let own = known.administrator.as_ref();
         let is_due = own.is_some_and(|own| open_step(own).is_none());
         drop(known);
         // Looked at now, as for whoever begins an enrollment.
         if self.has_other_household().await? {
             return Ok(Some(FirstMember::OtherHousehold));
         }
-        Ok(is_due.then_some(FirstMember::Due))
+        Ok(is_due.then(|| match self.host_enrollment() {
+            HostEnrollment::Nothing => FirstMember::Due,
+            HostEnrollment::Waiting => FirstMember::TokenWaits,
+            HostEnrollment::InUse => FirstMember::TokenInUse,
+            HostEnrollment::Enrolling => FirstMember::Enrolling,
+        }))
     }
 
     /// Whether the data directory has a household. It is asked while `core.db` has no member.

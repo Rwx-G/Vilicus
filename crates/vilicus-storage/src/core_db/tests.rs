@@ -1029,6 +1029,11 @@ fn the_instance_has_one_administrator() {
         assert_eq!(row.sign_in_due_at, None);
         assert_eq!(row.sign_in_passed_over_at, Some(at(12)));
         tables.end_sign_in_due(None)?;
+        // Story 9.2: whom nobody checked, until somebody did.
+        tables.set_unchecked_member(Some(administrator(7).member))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.unchecked_member, Some(administrator(7).member));
+        tables.set_unchecked_member(None)?;
         tables.set_destination_confirmed(at(12))?;
         tables.set_backup_key(&[3; 80], at(13))
     });

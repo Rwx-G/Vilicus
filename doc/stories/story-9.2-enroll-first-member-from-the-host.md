@@ -63,6 +63,7 @@ New risks: R215 to R218 (`doc/architecture.md`). New threats: T215 to T218 (`doc
 - `crates/vilicus/src/cli/enroll_first.rs` is the command. The page is `web/src/enroll-from-host.ts`; what it shares with the recovery of the administrator is `web/src/by-token.ts`.
 - The routes that a token opens are marked `BY_TOKEN` in `crates/vilicus-proto/src/client/route.rs`. The Gateway limits the tries of an address over all of them together.
 
+- Which member waits for the check is `unchecked_member` in the row of the administrator in `core.db`. It names them, so another member (Story 9.5) changes nothing of it. `vilicus status` reads it, and how far a token has come (`FirstMember` in `crates/vilicus-proto/src/health.rs`).
 - The end of the command is `is_stored` and `signs_in` there. The Core ends every session of the first member (`sign_first_member_out`), so that one it knows afterwards is one of the Gateway that was started again.
 
 ## Deviations
@@ -70,12 +71,11 @@ New risks: R215 to R218 (`doc/architecture.md`). New threats: T215 to T218 (`doc
 - **The command does not end with the token.** It waits for the member, starts the Gateway again and has them sign in once more, since a Gateway that was taken over could use the token for somebody else (D200, point 9).
 - **The person does not choose their name or language on the page.** Root types both before the code. The token is for that member alone (D200, point 2).
 - **The command is refused in more cases than AC3 names**: while a step of the setup is open, and beside a household that `core.db` does not know. In these the browser does not offer the enrollment either (D193, point 9).
-- **Once there is one member, the command offers the check instead of ending at once** (AC3). It gives no token then, and without a terminal or a yes it is refused as before.
+- **While the first member was enrolled from the host and nobody checked who they are, the command offers the check instead of ending at once** (AC3). It gives no token then, and without a terminal or a yes it is refused as before.
 - **"In full" does not have the second passkey prompt of the administrator**, which the code and root replace.
 
 ## Open points
 
-- The check of the first member is for the only member there is (`first_member` in `from_host.rs`). Story 9.5 has to say who the first one is before there can be a second.
 - The passkey can be made after the 15 minutes, by a browser that brought the token within them (R217).
 - The sign-in at the end does not find a false page that the browser keeps over a reload, nor a Gateway that is taken over again before it (R216). A command that was ended before it goes on there when it is run again.
 

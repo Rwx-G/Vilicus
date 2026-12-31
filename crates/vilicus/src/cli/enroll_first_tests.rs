@@ -56,7 +56,7 @@ fn the_right_code_gives_a_token_for_the_page() {
             due(),
             given(),
             due(),
-            refused("admin.has_member"),
+            refused("admin.first_unchecked"),
             Ok(AdminReply::FirstMemberSignedOut),
             Ok(AdminReply::SignedIn(false)),
             Ok(AdminReply::SignedIn(true)),
@@ -114,7 +114,7 @@ fn the_right_code_gives_a_token_for_the_page() {
             status_of(administrator(None)),
             due(),
             given(),
-            refused("admin.has_member"),
+            refused("admin.first_unchecked"),
         ],
     );
     host.starts_left = 2;
@@ -136,11 +136,7 @@ fn nothing_is_asked_for_where_nobody_is_to_be_enrolled() {
             "a household that core.db does not know",
         ),
     ] {
-        let replies = [
-            status_of(administrator(None)),
-            refused(code),
-            refused("admin.no_first_member"),
-        ];
+        let replies = [status_of(administrator(None)), refused(code)];
         let mut host = Scripted::new(&[], replies);
         let told = told(&mut host);
         assert!(told.contains(words), "no {words} in {told}");
@@ -238,7 +234,7 @@ fn checked(typed: &[Option<&'static str>]) -> (Result<(), Failure>, Scripted) {
             status_of(administrator(None)),
             due(),
             given(),
-            refused("admin.has_member"),
+            refused("admin.first_unchecked"),
             Ok(AdminReply::FirstMemberSignedOut),
             Ok(AdminReply::SignedIn(true)),
         ],
@@ -344,13 +340,12 @@ fn a_code_is_no_name() {
 /// token, and says why to whoever does not want the check.
 #[test]
 fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
-    let again = |typed: &[Option<&'static str>], is_there: bool| {
+    let again = |typed: &[Option<&'static str>]| {
         let mut host = Scripted::new(
             typed,
             [
                 status_of(administrator(None)),
-                refused("admin.has_member"),
-                Ok(AdminReply::SignedIn(is_there)),
+                refused("admin.first_unchecked"),
                 Ok(AdminReply::FirstMemberSignedOut),
                 Ok(AdminReply::SignedIn(true)),
             ],
@@ -358,19 +353,17 @@ fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
         (enroll_first(&mut host), host)
     };
     for typed in [None, Some(""), Some("no")] {
-        let (ended, host) = again(&[typed], true);
+        let (ended, host) = again(&[typed]);
         let said = ended.expect_err("there is a member").to_string();
-        assert!(said.contains("has a member"), "{said}");
+        assert!(said.contains("nobody checked who they are"), "{said}");
         assert!(!host.has_restarted());
-        // Whether somebody has a session says nothing of who it is.
-        assert!(!host.questions().contains("signed in as"));
     }
-    let (ended, host) = again(&[Some("yes"), Some("yes")], false);
+    let (ended, host) = again(&[Some("yes"), Some("yes")]);
     ended.expect("checked");
     assert!(host.has_restarted() && host.seen.contains(&Seen::Held));
     assert!(!host.seen.contains(&Seen::Secret(CODE.to_owned())));
     assert!(host.said().contains("is the person you named"));
-    let (ended, _) = again(&[Some("yes"), Some("no"), Some("no")], true);
+    let (ended, _) = again(&[Some("yes"), Some("no"), Some("no")]);
     let said = ended.expect_err("an alarm").to_string();
     assert!(said.contains("MAY BE SOMEBODY ELSE"), "{said}");
     assert!(!said.contains("no data"), "{said}");

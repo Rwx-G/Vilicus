@@ -6,7 +6,7 @@
 //! is named here, and the command is refused before it asks for anything once there is a member.
 //!
 //! At its end the member signs in once more, through a Gateway that was started again. A command that was cut off before
-//! that goes on there when it is run again, while they are the only member.
+//! that goes on there when it is run again.
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, ENROLL_FIRST_COMMAND, ENROLLMENT_PAGE, HostEnrollment, InstanceName,
@@ -31,8 +31,8 @@ const TRIES: usize = 3;
 /// What the operator types to end the command before there is a member.
 const STOP: &str = "stop";
 
-/// The refusal of the Core once there is a member.
-const HAS_MEMBER: &str = "admin.has_member";
+/// The refusal of the Core once there is a member who was enrolled with a token, until the check.
+const UNCHECKED: &str = "admin.first_unchecked";
 
 /// How the command waits for the page.
 const WAIT: &str = "Press Enter then, or type stop to end this command before: ";
@@ -48,8 +48,8 @@ fn is_due(host: &mut dyn Host) -> Result<HostEnrollment, Failure> {
 fn enroll_first(host: &mut dyn Host) -> Result<(), Failure> {
     // Before the terminal: root may look for what to do from a script.
     let administrator = to_recover(host)?;
-    let has_member = match is_due(host) {
-        Err(failure) if is_refused(&failure, HAS_MEMBER) => Some(failure),
+    let unchecked = match is_due(host) {
+        Err(failure) if is_refused(&failure, UNCHECKED) => Some(failure),
         due => {
             due?;
             None
@@ -60,7 +60,7 @@ fn enroll_first(host: &mut dyn Host) -> Result<(), Failure> {
             "this instance has no name, and a passkey is made for one.",
         ));
     };
-    if let Some(refused) = has_member {
+    if let Some(refused) = unchecked {
         return check_again(host, &name, refused);
     }
     host.hold_finish()?;
@@ -96,16 +96,12 @@ The admin recovery code, which is not shown as you type it: ",
     check(host, &member.name, &name, "This one has no data yet.")
 }
 
-/// What there is to do while there is a member, which `refused` says: the check of who they are, if they are the only one
-/// and the operator wants it. The command that enrolled them may have been cut off before it.
+/// The check of the member who is there, which a command before was cut off from, once the operator says so. `refused` is
+/// what the Core says of them.
 fn check_again(host: &mut dyn Host, name: &InstanceName, refused: Failure) -> Result<(), Failure> {
-    // Refused beside others. What it says of the one is no answer for the operator.
-    if host.ask(AdminRequest::FirstMemberSignedIn).is_err() {
-        return Err(refused);
-    }
     let typed = host.answer(
-        "This instance has its first member already, and gives no other token. If nobody checked yet who they are, it can \
-         be done now, with the person beside you: Vilicus restarts, signs them out, and they sign in again.\n\
+        "This instance has its first member already, and gives no other token. Nobody checked yet who they are. It is done now, \
+         with the person beside you: Vilicus restarts, signs them out, and they sign in again.\n\
          Type yes to check it: ",
     );
     match typed {
@@ -156,7 +152,7 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
     loop {
         let typed = host.answer(&question)?;
         let stands = match is_due(host) {
-            Err(failure) if is_refused(&failure, HAS_MEMBER) => return Ok(()),
+            Err(failure) if is_refused(&failure, UNCHECKED) => return Ok(()),
             Err(failure) => return Err(failure),
             Ok(stands) => stands,
         };

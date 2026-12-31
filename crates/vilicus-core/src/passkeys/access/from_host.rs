@@ -99,6 +99,8 @@ pub(crate) enum NotDue {
     OpenStep,
     /// There is a member.
     HasMember,
+    /// There is one whom root had enrolled, and nobody said yet that it is the person who was named.
+    Unchecked,
     /// The data directory has a household that `core.db` does not know.
     OtherHousehold,
 }
@@ -114,7 +116,9 @@ impl From<NotDue> for ApiError {
     fn from(why: NotDue) -> Self {
         match why {
             NotDue::Unavailable => Self::StorageUnavailable,
-            NotDue::NoAdministrator | NotDue::OpenStep | NotDue::HasMember => Self::NotFound,
+            NotDue::NoAdministrator | NotDue::OpenStep | NotDue::HasMember | NotDue::Unchecked => {
+                Self::NotFound
+            }
             NotDue::OtherHousehold => Self::OtherHousehold,
         }
     }
@@ -157,7 +161,10 @@ fn due_in(known: &Known, by: Option<Id>) -> Result<(), NotDue> {
     let own = own.filter(|own| by.is_none_or(|by| by == own.member));
     let own = own.ok_or(NotDue::NoAdministrator)?;
     if !known.members.is_empty() {
-        return Err(NotDue::HasMember);
+        return Err(match own.unchecked_member {
+            Some(_) => NotDue::Unchecked,
+            None => NotDue::HasMember,
+        });
     }
     match open_step(own) {
         Some(_) => Err(NotDue::OpenStep),
@@ -230,30 +237,51 @@ impl Access {
         }
     }
 
-    /// The first member, while they are the only one.
-    async fn only_member(&self) -> Result<Option<Id>, NotDue> {
+    /// The first member, while nobody said that it is the person whom root named.
+    async fn unchecked_member(&self) -> Result<Option<Id>, NotDue> {
         let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(NotDue::Unavailable);
         }
-        Ok(match &known.members[..] {
-            [only] => Some(only.id),
-            _ => None,
-        })
+        Ok(known
+            .administrator
+            .as_ref()
+            .and_then(|own| own.unchecked_member))
     }
 
-    /// Ends every session of the first member: root had the Gateway started again, and they sign in once more. False when
-    /// nobody is the only member.
+    /// Ends every session of the first member, whom nobody checked yet: root had the Gateway started again, and they sign
+    /// in once more. False when there is no such member.
     pub(crate) async fn sign_first_member_out(&self) -> Result<bool, NotDue> {
-        let first = self.only_member().await?;
+        let first = self.unchecked_member().await?;
         Ok(first.map(|member| self.end_sessions_of(member)).is_some())
     }
 
-    /// Whether the first member has a session; `None` when nobody is the only member.
+    /// Whether the first member, whom nobody checked yet, has a session; `None` when there is no such member.
     pub(crate) async fn is_first_member_signed_in(&self) -> Result<Option<bool>, NotDue> {
-        let first = self.only_member().await?;
+        let first = self.unchecked_member().await?;
         let now = self.now();
         Ok(first.map(|member| self.state().sessions.has_one_of(member, now)))
+    }
+
+    /// Stores, with the entry `owed`, that root saw the person they named signed in as the first member. False when nobody
+    /// waited for that any more.
+    pub(crate) async fn first_member_is_checked(&self, owed: OwedEntry) -> Result<bool, NotDue> {
+        let mut known = self.known().await?;
+        let checked = self.core_db()?.passkeys(move |tables| {
+            let own = tables.administrator()?;
+            if own.and_then(|own| own.unchecked_member).is_none() {
+                return Ok(None);
+            }
+            tables.set_unchecked_member(None)?;
+            keep_entry(tables, &owed)?;
+            tables.administrator()
+        });
+        let checked = checked.await.map_err(|_| NotDue::Unavailable)?;
+        let is_checked = checked.is_some();
+        if is_checked {
+            known.administrator = checked;
+        }
+        Ok(is_checked)
     }
 
     /// Has the browser that brings `code`, which is spent by it, make the passkey of whoever root named.

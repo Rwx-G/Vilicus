@@ -82,6 +82,8 @@ pub(crate) enum AdminRefused {
     NoAdminCode,
     /// The instance has a member, and the first one is enrolled from the host alone.
     HasMember,
+    /// It has one whom root had enrolled, and nobody checked yet who they are.
+    FirstUnchecked,
     /// The setup waits for something else than its first member.
     SetupOpen,
     /// The data directory has a household that `core.db` does not know.
@@ -150,6 +152,7 @@ impl From<CannotEnroll> for AdminRefused {
             CannotEnroll::NotDue(NotDue::NoAdministrator) => Self::NoAdministrator,
             CannotEnroll::NotDue(NotDue::OpenStep) => Self::SetupOpen,
             CannotEnroll::NotDue(NotDue::HasMember) => Self::HasMember,
+            CannotEnroll::NotDue(NotDue::Unchecked) => Self::FirstUnchecked,
             CannotEnroll::NotDue(NotDue::OtherHousehold) => Self::OtherHousehold,
             CannotEnroll::Name => Self::NameRefused,
             CannotEnroll::Code(why) => why.into(),
@@ -195,6 +198,7 @@ impl ClientFacingError for AdminRefused {
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
             Self::HasMember => "admin.has_member",
+            Self::FirstUnchecked => "admin.first_unchecked",
             Self::SetupOpen => "admin.setup_open",
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
@@ -228,6 +232,7 @@ impl ClientFacingError for AdminRefused {
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
             Self::HasMember => "error.admin.has_member",
+            Self::FirstUnchecked => "error.admin.first_unchecked",
             Self::SetupOpen => "error.admin.setup_open",
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
@@ -262,6 +267,7 @@ impl ClientFacingError for AdminRefused {
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
             | Self::HasMember
+            | Self::FirstUnchecked
             | Self::SetupOpen
             | Self::OtherHousehold
             | Self::NameRefused
@@ -519,9 +525,19 @@ impl AdminService {
             }
             AdminRequest::FirstMemberSignedIn => {
                 let signed_in = self.names.access.is_first_member_signed_in().await;
-                match signed_in.map_err(CannotEnroll::from)? {
-                    Some(is_signed_in) => Ok((AdminReply::SignedIn(is_signed_in), None)),
-                    None => Err(AdminRefused::NoFirstMember),
+                let signed_in = signed_in.map_err(CannotEnroll::from)?;
+                if !signed_in.ok_or(AdminRefused::NoFirstMember)? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let checked = self.names.access.first_member_is_checked(owed.clone());
+                match checked.await.map_err(CannotEnroll::from)? {
+                    true => Ok((AdminReply::SignedIn(true), Some(owed))),
+                    false => Err(AdminRefused::NoFirstMember),
                 }
             }
             AdminRequest::EnrollFirst(new) => {
@@ -722,7 +738,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::MayEnrollFirst => ("member.may_enroll_first", Tier::Read, Ordinary),
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
-        AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::Read, Ordinary),
+        AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -793,7 +809,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 28] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -815,6 +831,7 @@ pub(super) const ALL_REFUSED: [AdminRefused; 28] = [
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
     AdminRefused::HasMember,
+    AdminRefused::FirstUnchecked,
     AdminRefused::SetupOpen,
     AdminRefused::OtherHousehold,
     AdminRefused::NameRefused,

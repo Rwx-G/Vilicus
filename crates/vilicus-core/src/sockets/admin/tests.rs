@@ -1098,6 +1098,7 @@ fn with_a_code(label: &str, is_set_up: bool) -> Core {
         check_passed_over_at: None,
         sign_in_due_at: None,
         sign_in_passed_over_at: None,
+        unchecked_member: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;

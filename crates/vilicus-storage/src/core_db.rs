@@ -277,7 +277,8 @@ const SCHEMA: &str = "
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
         recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
-        replacing_at INTEGER CHECK (replacing_at IS NULL OR recovery_code IS NOT NULL)
+        replacing_at INTEGER CHECK (replacing_at IS NULL OR recovery_code IS NOT NULL),
+        unchecked_member BLOB CHECK (unchecked_member IS NULL OR length(unchecked_member) = 16)
     ) STRICT;
     CREATE TABLE members (
         seq INTEGER PRIMARY KEY,
@@ -712,6 +713,8 @@ pub struct AdministratorRow {
     pub sign_in_due_at: Option<UtcMillis>,
     /// When root went on without that sign-in, until the next code.
     pub sign_in_passed_over_at: Option<UtcMillis>,
+    /// The first member, while root had them enrolled and did not say yet that it is the person they named (D200).
+    pub unchecked_member: Option<Id>,
     /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
     pub backup_key: Option<(Vec<u8>, UtcMillis)>,
     /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
@@ -1417,6 +1420,10 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         check_passed_over_at: at(10, "check_passed_over_at")?,
         sign_in_due_at: at(11, "sign_in_due_at")?,
         sign_in_passed_over_at: at(12, "sign_in_passed_over_at")?,
+        unchecked_member: row
+            .get::<_, Option<Vec<u8>>>(13)?
+            .map(|id| id_of(id, || column("unchecked_member")))
+            .transpose()?,
     })
 }
 
@@ -1583,6 +1590,7 @@ impl AdministratorRow {
             check_passed_over_at: None,
             sign_in_due_at: None,
             sign_in_passed_over_at: None,
+            unchecked_member: None,
         }
     }
 }
@@ -1769,7 +1777,8 @@ impl CoreTables<'_> {
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
             "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
-             recovered_at, replacing_at, destination_again_at, check_passed_over_at, sign_in_due_at, sign_in_passed_over_at FROM administrator",
+             recovered_at, replacing_at, destination_again_at, check_passed_over_at, sign_in_due_at, sign_in_passed_over_at, \
+             unchecked_member FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1809,6 +1818,14 @@ impl CoreTables<'_> {
         self.change_one(
             "UPDATE administrator SET sign_in_due_at = NULL, sign_in_passed_over_at = ?1",
             rusqlite::params![passed_over_at.map(UtcMillis::as_millis)],
+        )
+    }
+
+    /// Stores that root did not say yet who the first member `member` is, or that they did.
+    pub fn set_unchecked_member(&self, member: Option<Id>) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET unchecked_member = ?1",
+            rusqlite::params![member.map(Id::to_bytes)],
         )
     }
 

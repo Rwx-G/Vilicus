@@ -331,12 +331,16 @@ root_enrolls() {
   # Root made it, as the one who types at the terminal.
   sudo chown -R "$(id -u)" "$work/member"
   gets "root has the enrollment begun" 200 '"kind":"passphrase"' signed GET /api/v1/session
+  root_runs "vilicus status, while the page goes on" 5 status
+  shows "a passkey was made with the enrollment token"
   gets "the token is good once" 409 setup.code_used ask /api/v1/enrollment/host/open "{\"code\":\"$token\"}"
 }
 types() { timeout 60 bash -c 'echo "$2" >"$1"' _ "$work/go" "$1" || failed "the command does not wait: $(cat "$work/shown")"; }
 is_signed_out() { does signed GET /api/v1/session; echo "$came" | grep -q session.ended; }
 # The end of the command: the member signs in once more, through another Gateway.
 root_checks() {
+  root_runs "vilicus status, before the check" 5 status
+  shows "NOBODY CHECKED WHO THE FIRST MEMBER IS"
   types ""
   wait_for "the member is signed out" is_signed_out
   types yes

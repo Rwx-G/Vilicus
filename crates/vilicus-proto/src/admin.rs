@@ -64,7 +64,8 @@ pub enum AdminRequest {
     /// End every session of the first member, once root had the Gateway started again: they sign in once more, and show
     /// by it that the passkey which is stored is theirs.
     FirstMemberSignOut,
-    /// Whether the first member has a session. It does not say who opened it.
+    /// Root saw the person they named signed in as the first member: whether that member has a session, which ends the wait
+    /// for this check. The Core does not know who opened it.
     FirstMemberSignedIn,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
@@ -128,7 +129,6 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status
             | Self::MayEnrollFirst
-            | Self::FirstMemberSignedIn
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
@@ -145,6 +145,7 @@ impl RequestBody for AdminRequest {
             | Self::Recover
             | Self::EnrollFirst(_)
             | Self::FirstMemberSignOut
+            | Self::FirstMemberSignedIn
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -1355,7 +1356,7 @@ mod tests {
             (AdminRequest::MayEnrollFirst, false),
             (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::FirstMemberSignOut, true),
-            (AdminRequest::FirstMemberSignedIn, false),
+            (AdminRequest::FirstMemberSignedIn, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),

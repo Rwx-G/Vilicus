@@ -139,10 +139,10 @@ fn the_first_member_is_enrolled_from_the_host() {
     assert_eq!(wizard.setup_of(&admin), None);
 
     // AC3: there is a member, so there is no token, whatever is typed.
-    assert_eq!(wizard.due(), Err(NotDue::HasMember));
+    assert_eq!(wizard.due(), Err(NotDue::Unchecked));
     for typed in [&*wizard.code, "x"] {
         let refused = wizard.enroll_first(ella_by_name(), typed);
-        assert_eq!(refused, Err(CannotEnroll::NotDue(NotDue::HasMember)));
+        assert_eq!(refused, Err(CannotEnroll::NotDue(NotDue::Unchecked)));
     }
 }
 
@@ -175,6 +175,23 @@ fn the_first_member_signs_in_once_more() {
     };
     assert!(wizard.login(&theirs).is_err());
     assert_eq!(is_signed_in(), Ok(Some(false)));
+    // Until root says that they saw it, a crash included, the command goes to the check, and status says so.
+    let mut wizard = wizard;
+    wizard.crash();
+    assert_eq!(
+        wizard.status(false).first_member,
+        Some(FirstMember::Unchecked)
+    );
+    let access = &wizard.core().access;
+    let checked = |owed| wizard.core().wait(access.first_member_is_checked(owed));
+    assert_eq!(checked(wizard.made.entry()), Ok(true));
+    assert_eq!(checked(wizard.made.entry()), Ok(false));
+    assert_eq!(wizard.due(), Err(NotDue::HasMember));
+    assert_eq!(wizard.status(false).first_member, None);
+    assert_eq!(
+        wizard.core().wait(access.sign_first_member_out()),
+        Ok(false)
+    );
 }
 
 /// AC1 and AC2: a token is good once and for its time, and so is what its browser holds. The next one ends both.
@@ -411,12 +428,24 @@ fn root_learns_how_far_the_enrollment_is() {
     assert_eq!(stands(), HostEnrollment::Nothing);
     let token = wizard.token();
     assert_eq!(stands(), HostEnrollment::Waiting);
+    assert_eq!(
+        wizard.status(false).first_member,
+        Some(FirstMember::TokenWaits)
+    );
     let held = wizard.bring(&token).expect("opened").secret;
     assert_eq!(stands(), HostEnrollment::InUse);
+    assert_eq!(
+        wizard.status(false).first_member,
+        Some(FirstMember::TokenInUse)
+    );
     let ella = wizard.newcomer_on(&held, 2);
     assert_eq!(stands(), HostEnrollment::Enrolling);
     wizard.goes_on(&ella);
     assert_eq!(stands(), HostEnrollment::Enrolling);
+    assert_eq!(
+        wizard.status(false).first_member,
+        Some(FirstMember::Enrolling)
+    );
     wizard.core().clocks.pass(SESSION_IDLE);
     assert_eq!(stands(), HostEnrollment::Nothing);
 }

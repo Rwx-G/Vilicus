@@ -177,10 +177,18 @@ words! {
 }
 
 words! {
-    /// Why an instance has no member.
+    /// What is awaited of the first member of an instance.
     FirstMember {
         /// Their enrollment is the next step of the setup. One that was left before its last step left nothing behind.
         Due => "due",
+        /// The same, and root has a token for them that no browser brought yet.
+        TokenWaits => "token_waits",
+        /// A browser brought it, and made no passkey yet.
+        TokenInUse => "token_in_use",
+        /// A passkey was made with it, and the page goes on.
+        Enrolling => "enrolling",
+        /// They are a member, whom root had enrolled, and nobody said yet that it is the person who was named (D200).
+        Unchecked => "unchecked",
         /// Their enrollment was cut as their keys were written, and `wrappers.db` cannot be read to say whether it has
         /// them.
         Unsettled => "unsettled",

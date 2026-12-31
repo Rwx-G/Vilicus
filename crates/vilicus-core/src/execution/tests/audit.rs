@@ -392,7 +392,7 @@ impl Core {
             }
             Kind::FirstMemberSignedIn => {
                 let asked = self.admin.answer(AdminRequest::FirstMemberSignedIn);
-                assert_eq!(self.wait(asked), Ok(AdminReply::SignedIn(false)));
+                self.wait(asked).expect_err("no member");
                 "member.first_signed_in"
             }
             Kind::EnrollmentOpened => {

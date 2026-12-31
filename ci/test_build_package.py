@@ -60,7 +60,8 @@ class MaintainerScriptsTest(unittest.TestCase):
                 self.assertIn("\nset -e\n", script)
 
     def test_only_the_target_is_started_and_stopped(self) -> None:
-        """AC7. chrony is not of Vilicus (AC8). A purge ends what systemd kept of units that are gone."""
+        """AC7. chrony is not of Vilicus (AC8). A purge ends what systemd kept of units that are gone. The check of the
+        swap starts nothing else: it is asked for its verdict, which the installation tells (Story 11.4)."""
         acts = []
         for script in SCRIPTS.values():
             script = re.sub(r"\$\(systemctl list-units .*? --state=not-found [^)]*\)", "", script)
@@ -72,6 +73,7 @@ class MaintainerScriptsTest(unittest.TestCase):
                 ("daemon-reload", ""),
                 ("restart", "chrony.service"),
                 ("start", "vilicus.target"),
+                ("start", "vilicus-swap.service"),
                 ("stop", "vilicus.target"),
                 ("stop", '"$unit"'),
                 ("reset-failed", '"$unit"'),

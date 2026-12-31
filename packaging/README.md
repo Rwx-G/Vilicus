@@ -849,7 +849,7 @@ setup of a new instance) and hands them over; the Gateway does not run without t
   host and has them listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
   After the host got another address: `sudo vilicus instance listen --private-addresses`, which looks for them again and
-  locks nobody. A fixed address, or
+  locks nobody. Add the interface of your overlay network if you named one: without it the command ends that. A fixed address, or
   one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
 - **Addresses that you say.** Root says them at the host, and nobody can in the web client: a Gateway or a session that was

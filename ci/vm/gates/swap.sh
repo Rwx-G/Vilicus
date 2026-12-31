@@ -4,6 +4,7 @@
 . "$here/instance.sh"
 
 check=vilicus-swap.service
+look=vilicus-swap-look.service
 kept=/var/lib/vilicus-host/swap-acknowledged
 file="/var/gate swap.img"
 acknowledge="-- /usr/bin/vilicus host acknowledge-swap"
@@ -69,7 +70,7 @@ status_at_a_terminal "vilicus status, on a host that cannot hibernate" 5
 if echo "$shown" | grep -qF "does not start again"; then failed "it speaks of a refusal"; fi
 echo "$shown" | grep -qF "Not encrypted: $file" || failed "it does not name the file"
 # The unit of the check without its limit is as a kernel that does not enforce it.
-override $check MemorySwapMax=infinity
+override $look MemorySwapMax=infinity
 sudo systemctl daemon-reload
 is_refused "a limit that is not in force"
 wait_for "the journal says that" said $check 'does not hold the memory of Vilicus back'
@@ -79,7 +80,7 @@ echo "$shown" | grep -qF "does not start again" || failed "it does not say that 
 # shellcheck disable=SC2086
 at_a_terminal "that can be acknowledged" 0 expect "Have Vilicus start" send 'yes\n' expect "in the audit log" $acknowledge
 is "the Core runs with it" "$(systemctl is-active $core)" active
-sudo rm -r "$overrides/$check.d"
+sudo rm -r "$overrides/$look.d"
 sudo systemctl daemon-reload
 starts "with the limit in force again"
 sudo umount /sys/power/state
@@ -109,6 +110,11 @@ sudo swapon "$closed/swap.img"
 status_at_a_terminal "vilicus status, with one more area, in a directory closed to the check" 5
 echo "$shown" | grep -qF "$closed/swap.img (it is not known" || failed "it does not name it as not known"
 is "vilicus status has the check run, and the Core goes on" "$(main_pid $core)" "$running"
+is "and no unit failed" "$(systemctl --failed --no-legend --plain 'vilicus-*')" ""
+sleep 1
+asked=$(date '+%Y-%m-%d %H:%M:%S')
+for _ in 1 2 3; do sudo /usr/bin/vilicus status >/dev/null 2>&1 || true; done
+is "nor has the journal anything of it" "$(sudo journalctl --quiet --no-pager -o cat --since "$asked" -u $check -u $look | without_erase)" ""
 is_refused "one more area than was acknowledged"
 # shellcheck disable=SC2086
 at_a_terminal "what is not known can be acknowledged" 0 expect "it is not known" expect "Have Vilicus start" send 'yes\n' \

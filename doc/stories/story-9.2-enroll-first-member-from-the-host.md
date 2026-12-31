@@ -2,7 +2,7 @@
 title: 'Enroll the first member from the host'
 epic: 9
 story: 2
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-7, FR-3, D101, UJ-1]

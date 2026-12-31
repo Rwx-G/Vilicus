@@ -47,6 +47,7 @@ So that a compromised account or a departing adult loses every access immediatel
 
 **Dependencies:**
 - Story 9.3 (unlock window to revoke: once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
+- Story 9.2 (`unchecked_member` in the row of the administrator in `core.db` names a first member whom nobody checked yet. Whatever takes a member away clears it in the same transaction, or `vilicus status` asks for the check of somebody who is gone)
 - Story 9.7 (paired devices to revoke)
 
 **References:**

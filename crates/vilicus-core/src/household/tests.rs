@@ -90,6 +90,14 @@ struct Home {
     rooms: Rooms,
 }
 
+impl Drop for Home {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.core.records_all();
+        }
+    }
+}
+
 impl Home {
     fn new(label: &str) -> Self {
         let rooms = Rooms::new();

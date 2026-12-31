@@ -1481,15 +1481,23 @@ for (const browser of BROWSERS) {
       });
 
       test("AC2: no page of another origin holds the client in a frame", async () => {
+        const ranIn = async () => {
+          const origins = await Promise.all(
+            page.frames().map(async (frame) => {
+              const has = await frame.evaluate(() => globalThis.probed !== undefined).catch(() => false);
+              return has ? new URL(frame.url()).origin : undefined;
+            }),
+          );
+          return origins.filter((origin) => origin !== undefined);
+        };
         await page.goto(`https://${NAME}:9444/around`);
+        const until = Date.now() + 30_000;
+        while (!(await ranIn()).includes(CONTROL)) {
+          assert.ok(Date.now() < until, "the frame that nothing refuses runs");
+          await page.waitForTimeout(100);
+        }
         await page.waitForTimeout(1500);
-        const ran = await Promise.all(
-          page.frames().map(async (frame) => {
-            const has = await frame.evaluate(() => globalThis.probed !== undefined).catch(() => false);
-            return has ? new URL(frame.url()).origin : undefined;
-          }),
-        );
-        assert.deepEqual(ran.filter((origin) => origin !== undefined), [CONTROL]);
+        assert.deepEqual(await ranIn(), [CONTROL]);
       });
 
       test("screenshots", async () => {

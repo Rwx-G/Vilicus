@@ -125,6 +125,7 @@ Later addition, not in V0.1. The design below is kept for when PRF unlock lands.
 |------|-------|--------|
 | Passkey + passphrase (V0.1) | Authenticator for login, passphrase for unlock | Login then unlock. One passkey, of the login or asked for again in the session, is good for five tries of the passphrase; a right one gives them back (D198) |
 | Host unlock (V0.1) | `vilicus unlock` on the host with the passphrase of the member being unlocked, never another adult's (D77) | Unlock without the passphrase transiting through the Gateway; sets an unlock window and is audited (PRD FR-57) |
+| Pairing a browser at the host (V0.1) | `vilicus device pair` with the member's own passphrase (D77, D206) | No unlock. The passphrase opens the DEK, and that the confirmed HK, as in an unlock and with its delay; both are dropped at once. What it gives is a pairing code |
 | Fallback login (TOTP) + passphrase | TOTP code and passphrase | Login and unlock on a device with no passkey; the session cannot do tier 2, pairing or step-up |
 | Passkey with PRF (later) | Authenticator present, user verification | Login and unlock in one gesture |
 | Recovery | See section 6 | Slow path with waiting period |

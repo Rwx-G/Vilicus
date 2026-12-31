@@ -234,7 +234,7 @@ Rules:
 
 ### 7.2 Pairing a device
 
-Two flows exist. The native app is paired by a QR code and a validation code (below, D32). A browser is never paired by QR: it is paired during an enrollment, or with a PAKE-bound pairing code (D35, section 7.3). A household display is a browser paired the same way, through an H action by an adult (D55). From the home milestone, adding a phone or computer as a WireGuard peer is an H action tied to that device's pairing, and removing the device removes the peer (D60, section 15).
+Two flows exist. The native app is paired by a QR code and a validation code (below, D32). A browser is never paired by QR: it is paired during an enrollment, or with a pairing code (D35, D206, section 7.3). A household display is a browser paired the same way, through an H action by an adult (D55). From the home milestone, adding a phone or computer as a WireGuard peer is an H action tied to that device's pairing, and removing the device removes the peer (D60, section 15).
 
 Native app pairing:
 
@@ -279,30 +279,39 @@ Properties and limits:
 A browser becomes a paired device in one of two ways (D35):
 
 - **Enrollment pairing**: the browser used to complete an enrollment (first member, added adult, recovery, re-enrollment after a lost passkey, a rename or a restore, D77) with an enrollment token becomes a paired device of that member.
-- **Pairing code**: a member asks an already-paired device, or the host CLI (`vilicus device pair`, with that member's own passphrase, D77), for a short code. The code is single use, expires after 2 minutes and allows 3 attempts. It is bound to the new browser's device key registration by a password-authenticated key exchange (OPAQUE, spine AD-21), so a party that observes or relays network traffic cannot use it.
+- **Pairing code from the host** (D77, D206; Story 9.7): `vilicus device pair` has the member type their own passphrase at the terminal of the host, and gives a short code. The code is single use, expires after 2 minutes and allows 3 attempts. It pairs nothing by itself, since the Gateway sees it as it is typed: the page of the new browser shows a number made from the key it made, that number is typed at the terminal, and the Core stores the key it was sent only if it has that number.
+- **Pairing code from a paired browser** (Story 9.15, not built): a member asks a browser that is paired for 24 hours for the code. There is no terminal to type the number at, so the code is to be bound to the registration of the new key by a password-authenticated key exchange (OPAQUE, spine AD-21), and a party that observes or relays network traffic cannot use it.
+
+From the host:
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor U as Member
-  participant P as Paired device or host CLI
+  participant P as Host CLI
   participant C as Core
   participant N as New browser
-  U->>P: ask for a pairing code
+  P->>P: start the Gateway again
+  U->>N: open the page of the pairing
+  U->>P: type the own passphrase
   P->>C: request code
   C->>P: short code, 2 minutes, single use, 3 attempts
   U->>N: type the code
   N->>N: create a non-extractable device key
-  N->>C: PAKE run with the code, binding the device key registration (via Gateway)
-  alt PAKE succeeds
-    C->>C: register device public key, pairing date set, no pairing codes from it for 24 hours
-    C-->>U: notification on every paired device, and on the out-of-browser notification channel when the code came from the CLI
-  else 3 failures or expiry
-    C->>C: destroy code
+  N->>C: code, public key and proof of possession (via Gateway)
+  N-->>U: number made from the code and the key
+  U->>P: type the number
+  P->>C: number
+  alt it is the number of the key the Core was sent
+    C->>C: store the key as a device of the member, with the audit entries and the alert
+    C-->>U: alert to every adult, with the passkeys and devices the member has now
+    N->>C: sign in with a passkey of the member and the new key
+  else 3 wrong numbers, 5 minutes, or the command is stopped
+    C->>C: forget the key and the code
   end
 ```
 
-Limit: a compromised Gateway serves the page's code, so it can capture a code typed into a browser and pair a browser of its own (R18).
+Limit: a compromised Gateway serves the page's code, so it can show the number of a key of its own (R238). The device it pairs so opens no session without a passkey of the member.
 
 ## 8. Keys and unlocking (summary)
 
@@ -698,7 +707,7 @@ Two read-only reviews (one on failures and coherence, one adversarial) were run 
 | R15 | Reproducible builds and two independent builders need a second party | Goal, not a claim, until a second builder exists |
 | R16 | Light confirmations can be forged by a compromised Gateway, so elevated tier 1 writes are only as safe as undo and the digest | Accepted; tier 1 stays within the household's own data and the member's own external accounts (D44, D67), never reaches a third party |
 | R17 | A malicious admin can install a plugin and receive the data that legitimate tool calls hand to it | Mitigated by the delay and adult veto, manifest diff, passkey step-up, audit and egress allowlist; a colluding adult remains possible |
-| R18 | Until the native app exists, the human guard is a tap in a browser served by the Gateway, so a compromised Gateway is the nominal case, not an edge case: it serves the page's code, so it can alter what a light confirmation shows, make the device key sign an approval the member did not intend, and capture pairing codes. Signing, the PAKE and device binding protect against network attackers and replay, not against the Gateway: it can also have the open page sign requests ahead and send them later, or hold a request back, such as a logout | Accepted for V0.1; no tier 2 registered (D46); tier 1 stays journaled and undoable; native app as the remedy. Each step-up is bound to one action (D71), and unlocking, disarming, opening and cutting infrastructure power are not offered before the native app (D69); the H actions that stay in the browser are R40. Requests signed ahead are good until the member next uses a passkey in the session, at most 4 hours after the one before. So is a logout signed ahead, which alone needs no passkey after these 4 hours and is good until one is used or the session ends (D184) |
+| R18 | Until the native app exists, the human guard is a tap in a browser served by the Gateway, so a compromised Gateway is the nominal case, not an edge case: it serves the page's code, so it can alter what a light confirmation shows, make the device key sign an approval the member did not intend, and capture pairing codes. Signing and device binding protect against network attackers and replay, not against the Gateway: it can also have the open page sign requests ahead and send them later, or hold a request back, such as a logout | Accepted for V0.1; no tier 2 registered (D46); tier 1 stays journaled and undoable; native app as the remedy. Each step-up is bound to one action (D71), and unlocking, disarming, opening and cutting infrastructure power are not offered before the native app (D69); the H actions that stay in the browser are R40. Requests signed ahead are good until the member next uses a passkey in the session, at most 4 hours after the one before. So is a logout signed ahead, which alone needs no passkey after these 4 hours and is good until one is used or the session ends (D184) |
 | R19 | The operator is an adult: in a self-hosted household the person with root on the host is usually one of the adults, so isolation between adults is a matter of policy, audit and friction against that adult, not a cryptographic guarantee (see R1, R17) | Accepted, documented |
 | R20 | Injection between adults: the other adult's household text reaches the planner as quoted data (D37), so a hostile or compromised adult account can try to steer the other adult's assistant. Because a write the member approves stores its structured fields `trusted` (D70), the structured fields of an injected proposal the member approves become trusted data; its model-drafted free text stays `external` (D99) | Contained, not prevented, by session taint on `member` free text, the member's approval and undo |
 | R21 | Recovery depends on the operator, and the recovery secret is a bearer token: a member without host access cannot start their own recovery, and only the waiting period and the out-of-browser alerts protect a member whose secret is stolen (D39) | Accepted; waiting period extended until the member redeems the alert's one-time token, up to a cap (D75, R41) |
@@ -870,6 +879,10 @@ Two read-only reviews (one on failures and coherence, one adversarial) were run 
 | R217 | The browser that brought the token has as long as a session without requests to make the passkey, so the 15 minutes are those of the token alone, and a page that is left open can go on after them | Proposed as accepted (D200), as for the recovery of the administrator (D191). Another token, a recovery and a new start of the Core each end it, and so does a member who is stored |
 | R218 | The alert to the administrator goes where they were alerted before, which may be a device they lost. An operator who takes this way because their browser and phone are gone does not see it | Proposed as accepted (D200). The operator sits at the terminal, which says whether there is a member. An administrator who cannot sign in comes back with `vilicus admin recover`, which has the destination confirmed again (D196) |
 | R219 | A module file that is gone with all that lies beside it, after a partial restore for example, is made anew and empty at the next unlock: no record says that there was one | Open: the restore says what has to be there (Story 12.4), and no module is shipped before that. Each file that is made is named in the journal. One that is damaged, or lost a part, is never made anew: its module is not served, and the instance admin is told |
+| R238 | A page that is false from its first byte shows the number of a key that somebody else holds, and the person types it at the host: the device of a stranger is paired with the member | Proposed as accepted (D206). It is R3 at this step. The Gateway is started again before the page is opened, so it takes a Gateway that is taken over again since, a proxy in front of it that ends TLS, or something an old Gateway left in the browser (R195), which is why a browser that never opened the instance is asked for. A device opens no session without a passkey of the member, no data without their passphrase, which is typed at the host alone, and it is counted in what the terminal and every adult are told |
+| R239 | Every further browser takes somebody with root at the host and the member beside them, until a paired browser gives codes (Story 9.15) | Proposed as accepted (D206), as the owner chose the host path alone first. A household whose server is out of reach pairs nothing further, and whoever lost all their browsers comes back at the host |
+| R240 | A paired browser is of no use without a passkey that can be used there: one that never leaves another computer opens nothing in it | Open until a member can add a passkey (Story 9.9). The page says it before the code is asked for, and says what to do with a passkey on a phone, on a security key and in an account that follows its owner |
+| R241 | Whoever reaches the Gateway can use up the three tries of a code that waits, if they guess its handle, or the tries of an address that many devices share behind a proxy | Proposed as accepted (D206), as D122 does of its codes. A code waits for 2 minutes and only while somebody at the host asks for it, a wrong handle uses no try, and the next code costs a passphrase. Nothing is paired by it but by a right guess of 11 digits, which still has another number |
 
 ## 21. Out of scope for v1
 

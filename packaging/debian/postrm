@@ -240,6 +240,9 @@ for socket in vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gate
   if [ -d $generated ]; then rmdir --ignore-fail-on-non-empty $generated; fi
 done
 
+# The locks of commands of root, which hold nothing.
+rm -f /run/vilicus-listen.lock /run/vilicus-finish.lock || failed=yes
+
 # What `vilicus instance listen` wrote, by its first line: a file of the operator stays.
 mark='# Written by `vilicus instance listen`, which replaces it. Do not change it.'
 of_command="vilicus-gateway.socket.d/addresses.conf vilicus-gateway-content.socket.d/addresses.conf vilicus-gateway-setup.socket.d/addresses.conf vilicus-gateway-overlay.socket vilicus-gateway-overlay-content.socket vilicus-gateway.service.d/overlay.conf"

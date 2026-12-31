@@ -453,6 +453,44 @@ export const fr = {
     "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
   "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
   "enroll_host.make": "Créer ma clé d’accès",
+  "pair.title": "Associer ce navigateur",
+  "pair.explanation":
+    "Cette page sert à un membre du foyer qui veut utiliser Vilicus dans ce navigateur aussi. Il faut quelqu’un devant le serveur. Si ce n’est pas toi, ferme-la.",
+  "pair.never_here": "Ne tape jamais ta phrase secrète sur cette page. Tu ne la tapes que sur le serveur. Cette page demande le code que le serveur montre ensuite.",
+  "pair.paired_already":
+    "Ce navigateur est déjà associé à un membre. Si tu l’associes à quelqu’un d’autre, ce membre ne pourra plus s’y connecter. Deux membres qui partagent un ordinateur ont chacun leur profil de navigateur.",
+  "pair.passkey": "D’abord, ta clé d’accès",
+  "pair.passkey.needed": "Un navigateur associé ne laisse entrer personne sans clé d’accès. Vérifie que tu peux utiliser la tienne ici\u202f:",
+  "pair.passkey.synchronised":
+    "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil.",
+  "pair.passkey.phone":
+    "Si ta clé d’accès est sur ton téléphone et que tu es sur un ordinateur, garde le téléphone avec toi et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un téléphone, et scanne le code affiché.",
+  "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi\u202f: tu la branches ici, ou tu la poses contre le téléphone.",
+  "pair.passkey.elsewhere":
+    "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+  "pair.steps": "Ensuite, sur le serveur",
+  "pair.command": "sudo vilicus device pair",
+  "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
+  "pair.step.code": "Le serveur montre alors un code d’association pendant {minutes:number}\u00a0minutes. C’est ce code que tu tapes ici.",
+  "pair.code": "Code d’association",
+  "pair.code.hint": "Seul le serveur donne ce code. Vilicus n’en envoie aucun par message, et personne ne t’appelle pour t’en donner un.",
+  "pair.code.mistyped": "Ce n’est pas un code d’association. Compare-le avec celui que montre le serveur.",
+  "pair.code.refused":
+    "Vilicus n’accepte pas ce code\u202f: il est périmé, il a servi, ou un chiffre est faux. Après quelques codes faux, le bon ne vaut plus rien non plus. «\u202fsudo vilicus device pair\u202f» en donne un nouveau.",
+  "pair.too_many_tries":
+    "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie, avec un nouveau code si celui-ci est périmé.",
+  "pair.in_doubt": "Vilicus n’a pas répondu. Réessaie une fois avec le même code.",
+  "pair.give": "Continuer",
+  "pair.trying": "Création de la clé de ce navigateur.",
+  "pair.number": "Tape ce nombre sur le serveur",
+  "pair.number.words": "{number:text}",
+  "pair.number.refused":
+    "Si le serveur refuse ce nombre, ou n’en a demandé aucun, ne va pas plus loin\u202f: tape «\u202fstop\u202f» là-bas. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
+  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé.",
+  "pair.over":
+    "Ce navigateur n’a pas été associé\u202f: le temps est passé, la commande a été arrêtée, ou le nombre n’était pas le bon. Recommence sur le serveur.",
+  "pair.not_kept":
+    "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Autorise ce site à enregistrer des données, puis recommence sur le serveur.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",
@@ -514,7 +552,7 @@ export const fr = {
   "session.lost": "Il faut te reconnecter",
   "device.not_paired": "Vilicus ne connaît pas ce navigateur",
   "device.not_paired.explanation":
-    "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cette version de Vilicus ne sait pas encore le faire.",
+    "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cela se fait sur le serveur, avec la commande «\u202fsudo vilicus device pair\u202f» et la phrase secrète du membre. Rien d’autre ne donne de code d’association.",
   "device.no_storage": "Ce navigateur ne garde rien pour Vilicus",
   "device.no_storage.explanation":
     "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
@@ -772,6 +810,8 @@ export const fr = {
     "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
   "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40\u00a0caractères, et pas un code.",
+  "error.pairing.code_mistyped": "Ce n’est pas un code d’association. Compare-le avec celui que montre le serveur.",
+  "error.pairing.code_refused": "Vilicus n’accepte pas ce code d’association. Le serveur en donne un nouveau.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member":
     "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",

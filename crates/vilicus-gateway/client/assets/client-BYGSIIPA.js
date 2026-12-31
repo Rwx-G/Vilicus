@@ -632,6 +632,13 @@ var routes = {
    * but this enrollment until it is finished. Nothing is stored yet.
    */
   enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
+  /**
+   * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+   * same code and key again are answered as before. Any other code is refused in the same words.
+   */
+  openPairing: { method: "POST", path: "/api/v1/pairing/open", takesId: false, changesState: true, inSession: false },
+  /** Whether the number of that browser was typed at the host, by the id it was given. */
+  pairing: { method: "GET", path: "/api/v1/pairing", takesId: true, changesState: false, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -755,6 +762,12 @@ var signing = {
 };
 var byItself = "by-itself";
 var oneTimeTokenLength = 28;
+var pairing = {
+  codeLength: 11,
+  codeMinutes: 2,
+  numberLength: 12,
+  numberDomain: "vilicus/v1/pair-number"
+};
 var enrollmentMinutes = { idle: 15, whole: 60 };
 
 // src/api/values.ts
@@ -822,6 +835,9 @@ function requestBytes(session, counter, method, path, bodyHash) {
 }
 function possessionBytes(context, key) {
   return joined(encoder.encode(signing.possessionDomain), sized(context), key);
+}
+function numberBytes(code, key) {
+  return joined(encoder.encode(pairing.numberDomain), sized(code), key);
 }
 function openingBytes(device, nonce) {
   const id = Uint8Array.fromHex(device.replaceAll("-", ""));
@@ -1281,6 +1297,17 @@ function isNewPasskey(value) {
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
   );
 }
+function isPendingDevice(value) {
+  return hasFields(value) && typeof value["device"] === "string";
+}
+var PAIRING_KINDS = {
+  waiting: null,
+  paired: null,
+  over: null
+};
+function isPairingState(value) {
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(PAIRING_KINDS, value["kind"]) && (value["kind"] !== "paired" || hasFields(value["value"]) && typeof value["value"]["user_handle"] === "string");
+}
 function isSetupMark(value) {
   return hasFields(value) && typeof value["mark"] === "string";
 }
@@ -1536,7 +1563,7 @@ function decodeCbor(bytes) {
     next = from + count;
     return bytes.slice(from, next);
   };
-  const numberOf = (short) => {
+  const numberOf2 = (short) => {
     if (short < 24) {
       return BigInt(short);
     }
@@ -1559,7 +1586,7 @@ function decodeCbor(bytes) {
     if (kind === 7) {
       return simpleOf(first);
     }
-    const whole = numberOf(first & 31);
+    const whole = numberOf2(first & 31);
     switch (kind) {
       case 0:
         return whole;
@@ -2033,6 +2060,34 @@ var en = {
   "enroll_host.passkey.self": "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
   "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
   "enroll_host.make": "Create my passkey",
+  "pair.title": "Pair this browser",
+  "pair.explanation": "This page is for a member of the household who wants to use Vilicus in this browser too. Somebody has to be at the server for it. If that is not you, close this page.",
+  "pair.never_here": "Never type your passphrase on this page. You type it at the server only. This page asks for the code that the server then shows.",
+  "pair.paired_already": "This browser is paired with a member already. Whoever that is can no longer sign in here if you pair it with somebody else. Two members who share a computer each use a browser profile of their own.",
+  "pair.passkey": "Your passkey first",
+  "pair.passkey.needed": "A paired browser lets nobody in without a passkey. Make sure that you can use yours here:",
+  "pair.passkey.synchronised": "If your passkeys follow you through an account or a password manager, sign in to it on this device first.",
+  "pair.passkey.phone": "If your passkey is on your phone and this is a computer, have the phone with you and turn Bluetooth on for both. When the browser asks for the passkey, choose to use a phone, and scan the code it shows.",
+  "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
+  "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+  "pair.steps": "Then at the server",
+  "pair.command": "sudo vilicus device pair",
+  "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
+  "pair.step.code": "The server then shows a pairing code for {minutes:number} minutes. Type that code here.",
+  "pair.code": "Pairing code",
+  "pair.code.hint": "Only the server gives this code. Vilicus sends none in a message, and nobody calls you with one.",
+  "pair.code.mistyped": "This is not a pairing code. Compare it with the one the server shows.",
+  "pair.code.refused": "Vilicus does not accept this code: it is over, was used, or a digit is wrong. After a few wrong ones the right one is over too. “sudo vilicus device pair” gives a new one.",
+  "pair.too_many_tries": "Too many tries came from the address of this device. Wait half a minute, then try again, with a new code if this one is over.",
+  "pair.in_doubt": "Vilicus did not answer. Try once more with the same code.",
+  "pair.give": "Go on",
+  "pair.trying": "Making the key of this browser.",
+  "pair.number": "Type this number at the server",
+  "pair.number.words": "{number:text}",
+  "pair.number.refused": "If the server refuses this number, or did not ask for one, do not go on: type “stop” there. Somebody may be between this browser and Vilicus.",
+  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed.",
+  "pair.over": "This browser was not paired: the time was over, the command was stopped, or the number was not the right one. Start again at the server.",
+  "pair.not_kept": "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. Allow this site to store data, then start again at the server.",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -2090,7 +2145,7 @@ var en = {
   "session.unproven.explanation": "Vilicus asks for your passkey again from time to time, so that nobody else goes on in your place.",
   "session.lost": "You have to sign in again",
   "device.not_paired": "Vilicus does not know this browser",
-  "device.not_paired.explanation": "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. This version of Vilicus cannot do that yet.",
+  "device.not_paired.explanation": "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. That is done at the server, with the command “sudo vilicus device pair” and the passphrase of the member. Nothing else gives a pairing code.",
   "device.no_storage": "This browser keeps nothing for Vilicus",
   "device.no_storage.explanation": "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
   "device.busy": "Vilicus is waiting for another tab",
@@ -2285,6 +2340,8 @@ var en = {
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
   "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters, and no code.",
+  "error.pairing.code_mistyped": "This is not a pairing code. Compare it with the one the server shows.",
+  "error.pairing.code_refused": "Vilicus does not accept this pairing code. The server gives a new one.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
   "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
@@ -2676,6 +2733,34 @@ var fr = {
   "enroll_host.passkey.self": "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
   "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
   "enroll_host.make": "Créer ma clé d’accès",
+  "pair.title": "Associer ce navigateur",
+  "pair.explanation": "Cette page sert à un membre du foyer qui veut utiliser Vilicus dans ce navigateur aussi. Il faut quelqu’un devant le serveur. Si ce n’est pas toi, ferme-la.",
+  "pair.never_here": "Ne tape jamais ta phrase secrète sur cette page. Tu ne la tapes que sur le serveur. Cette page demande le code que le serveur montre ensuite.",
+  "pair.paired_already": "Ce navigateur est déjà associé à un membre. Si tu l’associes à quelqu’un d’autre, ce membre ne pourra plus s’y connecter. Deux membres qui partagent un ordinateur ont chacun leur profil de navigateur.",
+  "pair.passkey": "D’abord, ta clé d’accès",
+  "pair.passkey.needed": "Un navigateur associé ne laisse entrer personne sans clé d’accès. Vérifie que tu peux utiliser la tienne ici :",
+  "pair.passkey.synchronised": "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil.",
+  "pair.passkey.phone": "Si ta clé d’accès est sur ton téléphone et que tu es sur un ordinateur, garde le téléphone avec toi et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un téléphone, et scanne le code affiché.",
+  "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi : tu la branches ici, ou tu la poses contre le téléphone.",
+  "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+  "pair.steps": "Ensuite, sur le serveur",
+  "pair.command": "sudo vilicus device pair",
+  "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
+  "pair.step.code": "Le serveur montre alors un code d’association pendant {minutes:number} minutes. C’est ce code que tu tapes ici.",
+  "pair.code": "Code d’association",
+  "pair.code.hint": "Seul le serveur donne ce code. Vilicus n’en envoie aucun par message, et personne ne t’appelle pour t’en donner un.",
+  "pair.code.mistyped": "Ce n’est pas un code d’association. Compare-le avec celui que montre le serveur.",
+  "pair.code.refused": "Vilicus n’accepte pas ce code : il est périmé, il a servi, ou un chiffre est faux. Après quelques codes faux, le bon ne vaut plus rien non plus. « sudo vilicus device pair » en donne un nouveau.",
+  "pair.too_many_tries": "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie, avec un nouveau code si celui-ci est périmé.",
+  "pair.in_doubt": "Vilicus n’a pas répondu. Réessaie une fois avec le même code.",
+  "pair.give": "Continuer",
+  "pair.trying": "Création de la clé de ce navigateur.",
+  "pair.number": "Tape ce nombre sur le serveur",
+  "pair.number.words": "{number:text}",
+  "pair.number.refused": "Si le serveur refuse ce nombre, ou n’en a demandé aucun, ne va pas plus loin : tape « stop » là-bas. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
+  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé.",
+  "pair.over": "Ce navigateur n’a pas été associé : le temps est passé, la commande a été arrêtée, ou le nombre n’était pas le bon. Recommence sur le serveur.",
+  "pair.not_kept": "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Autorise ce site à enregistrer des données, puis recommence sur le serveur.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
@@ -2735,7 +2820,7 @@ var fr = {
   "session.unproven.explanation": "Vilicus te redemande ta clé d’accès de temps en temps, pour que personne ne continue à ta place.",
   "session.lost": "Il faut te reconnecter",
   "device.not_paired": "Vilicus ne connaît pas ce navigateur",
-  "device.not_paired.explanation": "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cette version de Vilicus ne sait pas encore le faire.",
+  "device.not_paired.explanation": "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cela se fait sur le serveur, avec la commande « sudo vilicus device pair » et la phrase secrète du membre. Rien d’autre ne donne de code d’association.",
   "device.no_storage": "Ce navigateur ne garde rien pour Vilicus",
   "device.no_storage.explanation": "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
   "device.busy": "Vilicus attend un autre onglet",
@@ -2933,6 +3018,8 @@ var fr = {
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
   "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40 caractères, et pas un code.",
+  "error.pairing.code_mistyped": "Ce n’est pas un code d’association. Compare-le avec celui que montre le serveur.",
+  "error.pairing.code_refused": "Vilicus n’accepte pas ce code d’association. Le serveur en donne un nouveau.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
   "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
@@ -3865,6 +3952,7 @@ var pages = {
   "/": "home",
   "/admin-recovery": "admin_recovery",
   "/enroll": "enroll_from_host",
+  "/pair": "pair",
   "/check": "check",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink"
@@ -4193,6 +4281,19 @@ function enrollErrorKey(failure) {
       return isInDoubt(failure) ? "enroll.in_doubt" : refusedKey(failure);
   }
 }
+function pairErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "pairing.code_mistyped":
+        return "pair.code.mistyped";
+      case "pairing.code_refused":
+        return "pair.code.refused";
+      case "setup.too_many_tries":
+        return "pair.too_many_tries";
+    }
+  }
+  return failure.kind !== "unsigned" && isInDoubt(failure) ? "pair.in_doubt" : refusedKey(failure);
+}
 var SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
 var GROUPS = 5;
 var GROUP = 5;
@@ -4322,6 +4423,10 @@ var steps = i`
   a:focus-visible {
     outline: 0.1875rem solid var(--focus);
     outline-offset: 0.1875rem;
+  }
+  .number {
+    font: 600 2rem / 1.3 ui-monospace, monospace;
+    overflow-wrap: normal;
   }
   .said p {
     margin: 0.5rem 0 0;
@@ -5069,6 +5174,191 @@ var AuditSink = class extends Component {
   }
 };
 customElements.define("vilicus-audit-sink", AuditSink);
+
+// src/pair-number.ts
+var GROUP2 = 4;
+function codeDigits(typed) {
+  const digits = typed.replaceAll(/[ -]/g, "");
+  return digits.length === pairing.codeLength && /^[0-9]+$/.test(digits) ? digits : null;
+}
+async function numberOf(digits, key) {
+  const code = new TextEncoder().encode(digits);
+  const hash = await crypto.subtle.digest("SHA-256", numberBytes(code, bytesFromBase64Url(key)));
+  const number = new DataView(hash).getBigUint64(0) % 10n ** BigInt(pairing.numberLength);
+  const all = number.toString().padStart(pairing.numberLength, "0");
+  const groups = Array.from({ length: pairing.numberLength / GROUP2 }, (_2, at) => all.slice(at * GROUP2, (at + 1) * GROUP2));
+  return groups.join(" ");
+}
+
+// src/pair.ts
+var ASK_MS = 2e3;
+var Pair = class extends Component {
+  static properties = {
+    error: { state: true },
+    isBusy: { state: true },
+    shown: { state: true },
+    isPairedAlready: { state: true }
+  };
+  static styles = [controls, steps];
+  /** The key of the last try, which is brought again with the same code: its answer may have been lost. */
+  last = null;
+  next;
+  constructor() {
+    super();
+    this.error = null;
+    this.isBusy = false;
+    this.shown = null;
+    this.isPairedAlready = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.lookAtOwn();
+    this.askLater();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearTimeout(this.next);
+  }
+  async lookAtOwn() {
+    const own = await ownDevices();
+    this.isPairedAlready = own.kind === "read" && own.devices.member !== void 0;
+  }
+  giveCode = async (submit) => {
+    submit.preventDefault();
+    const field = this.renderRoot.querySelector("input");
+    if (this.isBusy || field === null) {
+      return;
+    }
+    const digits = codeDigits(field.value);
+    if (digits === null) {
+      field.value = "";
+      this.error = "pair.code.mistyped";
+    } else {
+      this.isBusy = true;
+      this.error = await this.bring(digits);
+      this.isBusy = false;
+    }
+    await this.updateComplete;
+    if (this.shown === null) {
+      field.focus();
+    } else {
+      this.renderRoot.querySelector("h2")?.focus();
+    }
+  };
+  /** Brings a key of this browser with the code, and says what kept it from it. */
+  async bring(digits) {
+    const refused = await keepsAnything();
+    if (refused !== null) {
+      return pairErrorKey(refused);
+    }
+    const isSame = this.last?.digits === digits;
+    const made = isSame && this.last !== null ? this.last : { digits, device: await newDevice(new TextEncoder().encode(digits)) };
+    this.last = made;
+    const { key, proof } = made.device;
+    const brought = await change(
+      routes.openPairing,
+      { code: digits, device_key: key, device_proof: proof },
+      isPendingDevice
+    );
+    if (brought.kind !== "answered") {
+      return pairErrorKey(brought);
+    }
+    this.shown = { made, id: brought.answer.device, number: await numberOf(digits, key) };
+    this.askLater();
+    return null;
+  }
+  askLater() {
+    clearTimeout(this.next);
+    if (this.shown !== null && this.isConnected) {
+      this.next = setTimeout(() => {
+        void this.ask();
+      }, ASK_MS);
+    }
+  }
+  async ask() {
+    const { shown } = this;
+    if (shown === null) {
+      return;
+    }
+    const asked = await read(routes.pairing, isPairingState, shown.id);
+    if (asked.kind !== "answered" || asked.answer.kind === "waiting") {
+      this.askLater();
+      return;
+    }
+    this.shown = null;
+    this.last = null;
+    if (asked.answer.kind === "over") {
+      this.error = "pair.over";
+    } else if (await this.keep(shown, asked.answer.value.user_handle)) {
+      this.dispatchEvent(new Event("made"));
+      return;
+    } else {
+      this.error = "pair.not_kept";
+    }
+    await this.updateComplete;
+    this.renderRoot.querySelector("input")?.focus();
+  }
+  async keep({ made, id }, userHandle) {
+    try {
+      await made.device.keep("member", { id, userHandle });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  render() {
+    return this.shown === null ? this.code() : this.number(this.shown.number);
+  }
+  number(number) {
+    return b2`
+      <h2 tabindex="-1">${text("pair.number")}</h2>
+      <p class="number">${text("pair.number.words", { number })}</p>
+      <p>${text("pair.number.refused")}</p>
+      <p class="quiet">${text("pair.number.waiting")}</p>
+    `;
+  }
+  code() {
+    return b2`
+      <p><strong>${text("pair.never_here")}</strong></p>
+      ${this.isPairedAlready ? b2`<p>${text("pair.paired_already")}</p>` : A}
+      <h2>${text("pair.passkey")}</h2>
+      <p>${text("pair.passkey.needed")}</p>
+      <ul>
+        <li>${text("pair.passkey.synchronised")}</li>
+        <li>${text("pair.passkey.phone")}</li>
+        <li>${text("pair.passkey.security_key")}</li>
+        <li>${text("pair.passkey.elsewhere")}</li>
+      </ul>
+      <h2>${text("pair.steps")}</h2>
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("pair.command")}</code></li>
+        <li>${text("pair.step.passphrase")}</li>
+        <li>${text("pair.step.code", { minutes: pairing.codeMinutes })}</li>
+      </ol>
+      <form @submit=${this.giveCode}>
+        <label for="code">${text("pair.code")}</label>
+        <input
+          id="code"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="said"
+          aria-invalid=${this.error === null ? "false" : "true"}
+        />
+        <div id="said" class="said" role="status">${this.said()}</div>
+        <button type="submit" ?disabled=${this.isBusy}>${text("pair.give")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isBusy) {
+      return b2`<p class="quiet">${text("pair.trying")}</p>`;
+    }
+    return this.error === null ? b2`<p class="quiet">${text("pair.code.hint")}</p>` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-pair", Pair);
 
 // src/check.ts
 function checkErrorKey(failure) {
@@ -6842,7 +7132,7 @@ var Shell = class extends Component {
   };
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   get isOfInstance() {
-    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
+    return !["admin_recovery", "enroll_from_host", "pair", "check", "not_found"].includes(this.page);
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   look(isByItself) {
@@ -7049,7 +7339,7 @@ var Shell = class extends Component {
     this.page = "home";
     return this.showSetup(async () => administratorBack);
   };
-  /** The passkey of the first member is made, and their session says what comes next. */
+  /** The passkey of the first member is made, or this browser is paired: the instance says what comes next. */
   memberIsHere = () => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -7127,6 +7417,8 @@ var Shell = class extends Component {
         return "recovery.title";
       case "enroll_from_host":
         return "enroll_host.title";
+      case "pair":
+        return "pair.title";
       case "check":
         return "check.title";
       case "not_found":
@@ -7193,6 +7485,14 @@ var Shell = class extends Component {
       <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
     `;
   }
+  /** Nor this one: whether a pairing is under way is not said either. */
+  pairing() {
+    return b2`
+      <h1 tabindex="-1">${text("pair.title")}</h1>
+      <p>${text("pair.explanation")}</p>
+      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+    `;
+  }
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   checking() {
     return b2`
@@ -7209,6 +7509,8 @@ var Shell = class extends Component {
         return this.recovery();
       case "enroll_from_host":
         return this.enrollingFromHost();
+      case "pair":
+        return this.pairing();
       case "check":
         return this.checking();
       case "not_found":

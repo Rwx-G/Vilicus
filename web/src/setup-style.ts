@@ -85,6 +85,10 @@ export const steps = css`
     outline: 0.1875rem solid var(--focus);
     outline-offset: 0.1875rem;
   }
+  .number {
+    font: 600 2rem / 1.3 ui-monospace, monospace;
+    overflow-wrap: normal;
+  }
   .said p {
     margin: 0.5rem 0 0;
   }

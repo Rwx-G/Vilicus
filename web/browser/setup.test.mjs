@@ -39,7 +39,7 @@ let held;
 const faults = [];
 /** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
 const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
-const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "check"].includes(pages[path]));
+const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
 
@@ -706,6 +706,96 @@ test(`Story 9.3: a member locks and unlocks their data, in ${browser?.name}`, as
   await unlockAndLock();
   assert.deepEqual(faults, []);
 });
+
+test(`Story 9.7: a member pairs a further browser from the server, in ${browser?.name}`, async () => {
+  const other = await launched.newContext({ locale: language });
+  try {
+    const where = await other.newPage();
+    const goOn = await held.shareWith(where);
+    await pairFurtherBrowser(where);
+    await goOn();
+  } finally {
+    await other.close();
+  }
+  assert.deepEqual(faults, []);
+});
+
+/** Story 9.7: Ella, of {@link enrollFirstMember}, in the page `where` of a browser that has nothing of the instance. */
+async function pairFurtherBrowser(where) {
+  const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
+  const told = (key) => where.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+  const shootThere = (name) => where.screenshot({ path: `/tmp/shots/pair-${browser.name}-${language}-${name}.png`, fullPage: true });
+  const sent = [];
+  where.on("request", (request) => sent.push(request.postData() ?? ""));
+  const begin = async (passphrase = ella.passphrase) => {
+    for (;;) {
+      const given = await host({ pair_begin: { name: "Ella", passphrase } });
+      if (given.refused !== "admin.passphrase_too_soon") {
+        return given;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+  await where.goto(`${ORIGIN}/pair`);
+  await title("pair.title", where).waitFor();
+  await where.getByText(text("pair.never_here"), { exact: true }).waitFor();
+  const field = where.getByRole("textbox", { name: text("pair.code"), exact: true });
+  const give = async (typed) => {
+    await field.fill(typed);
+    await pressed("pair.give").click();
+  };
+  // AC1: what is no code does not leave the page, a passphrase above all.
+  await give(ella.passphrase);
+  await told("pair.code.mistyped");
+  assert.equal(await field.inputValue(), "");
+  assert.ok(!sent.some((body) => body.includes(ella.passphrase)), "it left the page");
+  await give("000-0000-0000");
+  await told("pair.code.refused");
+  await shootThere("code");
+  assert.deepEqual(await begin("nobody chose this one"), { refused: "admin.wrong_passphrase" });
+
+  // The answer is lost, and the same code goes on with the same key.
+  const first = await begin();
+  assert.match(first, /^\d{3}-\d{4}-\d{4}$/);
+  await lose(routes.openPairing.path, where);
+  await give(first);
+  await told("pair.in_doubt");
+  await pressed("pair.give").click();
+  const number = where.locator(".number");
+  await number.waitFor();
+  const refused = await number.textContent();
+  assert.match(refused, /^\d{4} \d{4} \d{4}$/);
+  await where.getByRole("heading", { level: 2, name: text("pair.number"), exact: true }).waitFor();
+  await shootThere("number");
+  // AC2: another number pairs nothing, and after three of them the page begins again.
+  const wrong = refused.startsWith("0") ? "1111 1111 1111" : "0000 0000 0000";
+  for (const code of ["admin.other_pairing_number", "admin.other_pairing_number", "admin.pairing_numbers_used"]) {
+    assert.deepEqual(await host({ pair_number: { number: wrong } }), { refused: code });
+  }
+  await told("pair.over");
+  assert.equal(await where.evaluate(memberKey), undefined);
+  await shootThere("over");
+
+  await give(await begin());
+  await number.waitFor();
+  const counts = await host({ pair_number: { number: await number.textContent() } });
+  assert.equal(counts.devices, 2);
+  // AC4: the passkey they have opens the session here, and nothing else does.
+  await pressed("action.sign_in").waitFor();
+  assert.equal(new URL(where.url()).pathname, "/");
+  assert.match((await where.evaluate(memberKey)).id, /^\w{8}-/);
+  await shootThere("paired");
+  await pressed("action.sign_in").click();
+  const spoken = language === "fr" ? "en" : "fr";
+  await where.getByRole("heading", { level: 1, name: textIn(spoken, "member.locked"), exact: true }).waitFor();
+  // Whoever comes back to the page is told that this browser has a key already.
+  await where.goto(`${ORIGIN}/pair`);
+  await where.getByText(text("pair.paired_already"), { exact: true }).waitFor();
+  await shootThere("again");
+  const log = String(await host({ audited: {} }));
+  assert.ok(log.includes("member.open_pairing Done") && log.includes("device.confirm_pairing Done"), log);
+  assert.ok(!log.includes(first), log);
+}
 
 /** The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with. */
 const ella = {};

@@ -17,6 +17,8 @@ import type {
   NewMember,
   NewPasskey,
   NamedDestinations,
+  PairingState,
+  PendingDevice,
   ClockStatus,
   PushServer,
   RecoveryStep,
@@ -512,6 +514,26 @@ export function isNewPasskey(value: unknown): value is NewPasskey {
     value["algorithms"].every(
       (one: unknown) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256"),
     )
+  );
+}
+
+export function isPendingDevice(value: unknown): value is PendingDevice {
+  return hasFields(value) && typeof value["device"] === "string";
+}
+
+/** Each kind of a `PairingState`, or this does not compile. */
+const PAIRING_KINDS = {
+  waiting: null,
+  paired: null,
+  over: null,
+} satisfies Record<PairingState["kind"], null>;
+
+export function isPairingState(value: unknown): value is PairingState {
+  return (
+    hasFields(value) &&
+    typeof value["kind"] === "string" &&
+    Object.hasOwn(PAIRING_KINDS, value["kind"]) &&
+    (value["kind"] !== "paired" || (hasFields(value["value"]) && typeof value["value"]["user_handle"] === "string"))
   );
 }
 

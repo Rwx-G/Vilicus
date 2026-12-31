@@ -117,7 +117,9 @@ impl Home {
         });
         happens();
         drop(slots);
-        self.wizard.rooms.runtime.block_on(unlocked)
+        let unlocked = self.wizard.rooms.runtime.block_on(unlocked);
+        core.records_all();
+        unlocked
     }
 
     fn lock_in(&self, session: &SessionSecret) -> Option<u16> {

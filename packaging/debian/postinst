@@ -80,7 +80,8 @@ fi
 
 if [ -d /run/systemd/system ]; then
   # The target starts without the Core, so nobody would hear of it here. Many new hosts have swap that is not encrypted.
-  if ! deb-systemd-invoke start vilicus-swap.service >/dev/null 2>&1; then
+  # deb-systemd-invoke starts no unit that is not enabled. This one starts nothing of Vilicus.
+  if ! systemctl start vilicus-swap.service 2>/dev/null; then
     echo "vilicus: Vilicus does not start on this host yet. Its check of the swap did not pass: most often the swap is not" \
       "encrypted, and this host can hibernate, which would write the keys there. Do one of these:" >&2
     echo "  - rule hibernation out: the kernel parameter nohibernate, and a restart of the host" >&2

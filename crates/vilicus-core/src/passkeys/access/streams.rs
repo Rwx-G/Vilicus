@@ -1,8 +1,8 @@
 //! The change streams of the running Core (AD-56, D187; Story 7.8).
 //!
-//! **Nothing in the product announces a change yet**: no module is served to a client. The story of the first route
-//! that reads the data of one calls [`Access::announce`] once a change is committed, and whichever changes what a
-//! member may read calls [`Access::rights_changed`].
+//! What the product announces is the unlock window of a member (Story 9.3): no module is served to a client yet. The
+//! story of the first route that reads the data of one calls [`Access::announce`] once a change is committed, and
+//! whichever changes what a member may read calls [`Access::rights_changed`].
 
 use tokio::time::{Instant, timeout_at};
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamNews};

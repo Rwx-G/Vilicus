@@ -56,7 +56,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PassphraseTooShort
         | ApiError::PassphraseTooLong
         | ApiError::PassphraseCharacter
-        | ApiError::PassphraseGuessable => StatusCode::BAD_REQUEST,
+        | ApiError::PassphraseGuessable
+        | ApiError::UnlockWindowRefused => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
@@ -74,6 +75,9 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
         | ApiError::InstanceAdminOnly
+        | ApiError::PassphraseRefused
+        | ApiError::PassphraseTriesUsed
+        | ApiError::KeysRefused
         | ApiError::ClockNotTheirs
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound
@@ -100,7 +104,10 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::ClockMovedAgain
         | ApiError::DestinationsFull
         | ApiError::OtherHousehold => StatusCode::CONFLICT,
-        ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
+        ApiError::SetupTooManyTries
+        | ApiError::PushTooMany
+        | ApiError::UnlockTooSoon
+        | ApiError::UnlockInFlight => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ApiError::BodyTooSlow => StatusCode::REQUEST_TIMEOUT,

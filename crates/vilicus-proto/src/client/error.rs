@@ -169,6 +169,18 @@ client_errors! {
         PassphraseCharacter: "passphrase.character", NotRetryable;
         /// The passphrase would be guessed.
         PassphraseGuessable: "passphrase.too_guessable", NotRetryable;
+        /// The passphrase did not open the data. The next try has to wait a moment, longer each time.
+        PassphraseRefused: "unlock.passphrase", NotRetryable;
+        /// It was the last wrong one that a passkey is good for: the member shows with a passkey that it is them.
+        PassphraseTriesUsed: "unlock.tries_used", NotRetryable;
+        /// A wrong passphrase came just before. Nothing was looked at.
+        UnlockTooSoon: "unlock.too_soon", Retryable;
+        /// The member unlocks already, in another tab or browser.
+        UnlockInFlight: "unlock.in_flight", Retryable;
+        /// Nobody can choose this window: it is no time, or longer than a day.
+        UnlockWindowRefused: "unlock.window", NotRetryable;
+        /// The stored keys are not what the Core wrote. Nothing was opened, and every adult is told.
+        KeysRefused: "unlock.keys_refused", NotRetryable;
         /// The push server has no name of the DNS, or a port that is none.
         PushHostRefused: "push.host", NotRetryable;
         /// The topic has characters that no topic has, or too many.

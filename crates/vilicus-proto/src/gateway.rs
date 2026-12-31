@@ -12,12 +12,12 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login,
+    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
     LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NewMember, NewName, NewPasskey,
     NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
     SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
     SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    base64url, from_base64url,
+    UnlockRequest, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -171,6 +171,10 @@ pub enum SessionRequest {
     TestMemberDestination(PushDestination),
     /// That it arrived, with which the member is stored.
     FinishEnrollment(TypedReference),
+    /// The passphrase of the member, and for how long their data is unlocked from now on.
+    Unlock(UnlockRequest),
+    /// The end of that, at once.
+    Lock(LockScope),
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
     /// the client may read it: that is for the Core to find out, by the session.
     ExternalContent(Id),
@@ -224,7 +228,9 @@ impl RequestBody for SessionRequest {
             | Self::SetPassphrase(_)
             | Self::ConfirmRecoverySecret(_)
             | Self::TestMemberDestination(_)
-            | Self::FinishEnrollment(_) => true,
+            | Self::FinishEnrollment(_)
+            | Self::Unlock(_)
+            | Self::Lock(_) => true,
         }
     }
 }
@@ -259,6 +265,8 @@ impl Wire for SessionRequest {
                 wire::tagged("test_member_destination", given.to_cbor())
             }
             Self::FinishEnrollment(typed) => wire::tagged("finish_enrollment", typed.to_cbor()),
+            Self::Unlock(asked) => wire::tagged("unlock", asked.to_cbor()),
+            Self::Lock(scope) => wire::tagged("lock", scope.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
@@ -314,6 +322,8 @@ impl Wire for SessionRequest {
             "finish_enrollment" => {
                 TypedReference::from_cbor(read.payload(TYPE)?).map(Self::FinishEnrollment)
             }
+            "unlock" => UnlockRequest::from_cbor(read.payload(TYPE)?).map(Self::Unlock),
+            "lock" => LockScope::from_cbor(read.payload(TYPE)?).map(Self::Lock),
             "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
             "private_destinations" => read.no_payload(TYPE).map(|()| Self::PrivateDestinations),
             "name_destination" => {
@@ -729,6 +739,10 @@ pub enum GatewayReply {
     EnrollmentBegun(NewPasskey),
     /// To what is asked in the session of an enrollment: how far it is, or who the member is once it is finished.
     Enrolling(SessionState),
+    /// The data of the member is unlocked, and until when.
+    Unlocked(SessionState),
+    /// It is locked. The answer says nothing of the member, who may not have shown for a while that it is them.
+    Locked(LockScope),
     /// To [`SessionRequest::TestDestination`] and [`SessionRequest::TestMemberDestination`].
     DestinationTaken(DestinationNext),
     /// To [`SessionRequest::ConfirmDestination`]: it is kept, and this is how far the setup is.
@@ -851,6 +865,8 @@ impl GatewayReply {
             | Self::BackupSecretKept(_)
             | Self::EnrollmentBegun(_)
             | Self::Enrolling(_)
+            | Self::Unlocked(_)
+            | Self::Locked(_)
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
@@ -896,6 +912,8 @@ impl Wire for GatewayReply {
             Self::BackupSecretKept(state) => wire::tagged("backup_secret_kept", state.to_cbor()),
             Self::EnrollmentBegun(prompt) => wire::tagged("enrollment_begun", prompt.to_cbor()),
             Self::Enrolling(state) => wire::tagged("enrolling", state.to_cbor()),
+            Self::Unlocked(state) => wire::tagged("unlocked", state.to_cbor()),
+            Self::Locked(scope) => wire::tagged("locked", scope.to_cbor()),
             Self::DestinationTaken(next) => wire::tagged("destination_taken", next.to_cbor()),
             Self::DestinationKept(state) => wire::tagged("destination_kept", state.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
@@ -941,6 +959,8 @@ impl Wire for GatewayReply {
             "backup_secret_kept" => SessionState::from_cbor(payload).map(Self::BackupSecretKept),
             "enrollment_begun" => NewPasskey::from_cbor(payload).map(Self::EnrollmentBegun),
             "enrolling" => SessionState::from_cbor(payload).map(Self::Enrolling),
+            "unlocked" => SessionState::from_cbor(payload).map(Self::Unlocked),
+            "locked" => LockScope::from_cbor(payload).map(Self::Locked),
             "destination_taken" => DestinationNext::from_cbor(payload).map(Self::DestinationTaken),
             "destination_kept" => SessionState::from_cbor(payload).map(Self::DestinationKept),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
@@ -1253,6 +1273,8 @@ mod tests {
             SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
             SessionRequest::TestMemberDestination(sample::push_destination()),
             SessionRequest::FinishEnrollment(sample::typed_reference()),
+            SessionRequest::Unlock(sample::unlock_request()),
+            SessionRequest::Lock(LockScope::OwnData),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
@@ -1317,6 +1339,8 @@ mod tests {
                     | SessionRequest::ConfirmRecoverySecret(_)
                     | SessionRequest::TestMemberDestination(_)
                     | SessionRequest::FinishEnrollment(_)
+                    | SessionRequest::Unlock(_)
+                    | SessionRequest::Lock(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
@@ -1453,6 +1477,7 @@ mod tests {
                 name: "Ella".to_owned(),
                 language: Language::French,
                 unlocked_minutes: Some(720),
+                window_minutes: 720,
             }),
             enrollment: Some(step),
             ..state.clone()
@@ -1484,6 +1509,8 @@ mod tests {
             GatewayReply::EnrollmentBegun(sample::new_passkey()),
             GatewayReply::Enrolling(enrolling(EnrollmentStep::Passphrase)),
             GatewayReply::Enrolling(enrolling(EnrollmentStep::RecoverySecret)),
+            GatewayReply::Unlocked(enrolling(EnrollmentStep::Passphrase)),
+            GatewayReply::Locked(LockScope::OwnData),
             GatewayReply::Enrolling(enrolling(EnrollmentStep::Destination(DestinationStep {
                 server,
             }))),

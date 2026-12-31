@@ -1658,6 +1658,46 @@ impl CoreDb {
         self.run(move |keeper| keeper.start_deadline(start)).await
     }
 
+    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither.
+    pub(crate) async fn start_unlock_window(
+        &self,
+        member: Id,
+        length: UnlockWindowLength,
+        owed: OwedEntry,
+    ) -> Result<DeadlineId, CoreDbError> {
+        self.run(move |keeper| {
+            // A doubt from before it is not the new window's.
+            keeper.try_turn(false)?;
+            let now = keeper.clocks.read();
+            let Keeper { store, time, .. } = keeper;
+            store.transaction(|tables| {
+                let window = StartDeadline::UnlockWindow { member, length };
+                let id = time.start(tables, now, window)?;
+                keep_entry(tables, &owed)?;
+                id.ok_or(CoreDbError::DeadlineExists)
+            })
+        })
+        .await
+    }
+
+    /// Forgets the unlock window `id`, which ended, and keeps the entry `owed` that says so, in one commit. The window
+    /// may be gone already, when the member unlocked again meanwhile.
+    pub(crate) async fn end_unlock_window(
+        &self,
+        id: DeadlineId,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                if tables.deadlines()?.iter().any(|row| row.id == id) {
+                    tables.remove_deadline(id)?;
+                }
+                Ok(keep_entry(tables, &owed)?)
+            })
+        })
+        .await
+    }
+
     /// Starts both deadlines of the recovery of `member`, or neither. They are kept once this returns.
     pub async fn start_recovery(&self, member: Id) -> Result<RecoveryDeadlines, CoreDbError> {
         self.run(move |keeper| keeper.start_recovery(member)).await

@@ -54,6 +54,7 @@ use super::*;
 use crate::alert::{InstanceAdminAlert, queue};
 use crate::bootstrap::administrator;
 use crate::core_db::record_owed;
+use crate::deadlines::UnlockWindowLength;
 use crate::keys::{KeyError, Wrappers};
 use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, MemberKeyRefused, found_household};
 use crate::passkeys::step_up::Done;
@@ -225,7 +226,7 @@ fn told_of_passphrase(refused: PassphraseRefused) -> ApiError {
 }
 
 /// `text` in the locked memory of a secret. What it came in is wiped.
-fn secret(text: WipedText) -> Result<SecretText, ApiError> {
+pub(super) fn secret(text: WipedText) -> Result<SecretText, ApiError> {
     let unavailable = |_| ApiError::StorageUnavailable;
     if text.len() > SecretText::MAX_LEN {
         return Err(ApiError::PassphraseTooLong);
@@ -395,9 +396,25 @@ fn make_account(
     tables.remove_enrollment_intent()
 }
 
+fn minutes_of(window: UnlockWindowLength) -> u16 {
+    u16::try_from(window.as_duration().as_secs().div_ceil(60)).unwrap_or(u16::MAX)
+}
+
 impl Access {
+    /// The window that is proposed to a member, and that a new one begins with.
+    pub(super) async fn proposed_window(&self) -> Result<UnlockWindowLength, ApiError> {
+        let policy = self.core_db()?.policy().await;
+        let policy = policy.map_err(|_| ApiError::StorageUnavailable)?;
+        Ok(policy.proposed_unlock_window)
+    }
+
     /// Who a session of `member` is told that it is of.
-    pub(super) fn account_of(&self, known: &Known, member: Id) -> Account {
+    pub(super) fn account_of(
+        &self,
+        known: &Known,
+        member: Id,
+        proposed: UnlockWindowLength,
+    ) -> Account {
         let row = known.members.iter().find(|row| row.id == member);
         // Without a row they were registered by `begin_registration` alone, which no route leads to.
         let (name, language) = row.map_or((member.to_string(), Language::English), |row| {
@@ -410,6 +427,7 @@ impl Access {
             name,
             language,
             unlocked_minutes: minutes.map(|minutes| u16::try_from(minutes).unwrap_or(u16::MAX)),
+            window_minutes: minutes_of(proposed),
         })
     }
 
@@ -418,6 +436,10 @@ impl Access {
         &self,
         session: SessionHandle,
     ) -> Result<Option<SessionState>, ApiError> {
+        if self.state().enrolling.open(session).is_none() {
+            return Ok(None);
+        }
+        let proposed = self.proposed_window().await?;
         let (state, due) = {
             let mut state = self.state();
             let Some((one, open)) = state.enrolling.open(session) else {
@@ -429,6 +451,7 @@ impl Access {
                     name: one.name.clone(),
                     language: one.language,
                     unlocked_minutes: None,
+                    window_minutes: minutes_of(proposed),
                 }),
                 proof_minutes: proof_minutes(),
                 setup: None,
@@ -898,17 +921,17 @@ impl Access {
         });
         // A member whose keys are written and who is not unlocked now unlocks with the passphrase (Story 9.3).
         if let Some((dek, household_key)) = dek.zip(founded)
-            && self.household().unlock(dek, household_key).await.is_ok()
+            && let Ok(length) = self.proposed_window().await
+            && let Ok(Some(openings)) = self.household().unlock(dek, household_key, length).await
         {
-            let (how, done) = (Authentication::Unlock, AuditOutcome::Done);
-            self.0.trail.authenticated(Some(member), how, done).await;
+            self.open_in_the_background(member, openings);
         }
         self.state_in(by.handle, member).await
     }
 
     /// Stores who is enrolled in the session `by` was let into, or nothing of them. The household key is of this try
     /// alone: `None` when an earlier one, whose answer was lost, had written the keys.
-    async fn store_enrolled(
+    pub(super) async fn store_enrolled(
         &self,
         by: &Admitted,
     ) -> Result<Option<vilicus_crypto::HouseholdKey>, ApiError> {
@@ -1100,9 +1123,13 @@ impl Access {
     pub(crate) fn turn(&self, runtime: &tokio::runtime::Handle) {
         let now = self.now();
         self.state().forget_ended(now);
-        if self.household().is_due() {
-            let household = self.household().clone();
-            runtime.spawn(async move { household.turn().await });
+        if self.household().has_windows() {
+            let access = self.clone();
+            runtime.spawn(async move {
+                for closing in access.household().take_ended().await {
+                    access.end_window(closing, Authentication::WindowEnded);
+                }
+            });
         }
     }
 }

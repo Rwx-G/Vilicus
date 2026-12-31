@@ -16,6 +16,7 @@ mod private_destinations;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
+mod unlocking;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
@@ -87,11 +88,11 @@ impl StepUpAction for Pay {
 
 /// A Core with a name, whose clocks move as the test says.
 pub(crate) struct Core {
-    runtime: Runtime,
-    clocks: Arc<SetClocks>,
-    core_db: Arc<Opening>,
-    data: std::path::PathBuf,
-    writer: Writer,
+    pub(crate) runtime: Runtime,
+    pub(crate) clocks: Arc<SetClocks>,
+    pub(crate) core_db: Arc<Opening>,
+    pub(crate) data: std::path::PathBuf,
+    pub(crate) writer: Writer,
     pub(crate) access: Access,
     pub(crate) trail: Trail,
     alerts: Arc<Alerts>,
@@ -231,7 +232,7 @@ impl Core {
     }
 
     /// The service of another run of the Core, or of one whose trail waits as `bounds` says.
-    fn again(&mut self, bounds: Bounds) {
+    pub(crate) fn again(&mut self, bounds: Bounds) {
         let core_db = Arc::clone(&self.core_db);
         let (trail, alerts) = trail_to(self.runtime.handle(), &self.writer, core_db, bounds);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&self.clocks);
@@ -483,6 +484,7 @@ fn state_of(member: Id) -> SessionState {
             name: member.to_string(),
             language: Language::English,
             unlocked_minutes: None,
+            window_minutes: 720,
         }),
         proof_minutes: super::finishing::proof_minutes(),
         setup: None,

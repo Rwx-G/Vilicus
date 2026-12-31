@@ -457,6 +457,8 @@ impl FakeCore {
                     SessionRequest::SetPassphrase(_)
                     | SessionRequest::ConfirmRecoverySecret(_)
                     | SessionRequest::FinishEnrollment(_) => GatewayReply::Enrolling(self::state()),
+                    SessionRequest::Unlock(_) => GatewayReply::Unlocked(self::state()),
+                    SessionRequest::Lock(scope) => GatewayReply::Locked(scope.clone()),
                     SessionRequest::BeginBackupSecret | SessionRequest::BeginRecoverySecret => {
                         GatewayReply::SecretShown(vilicus_proto::client::ShownSecret {
                             secret: "K0000".to_owned(),

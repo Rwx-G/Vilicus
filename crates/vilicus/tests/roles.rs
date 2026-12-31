@@ -307,7 +307,6 @@ fn the_core_reports_ready_keeps_alive_and_ends_in_order() {
     }
     let (status, messages) = core.ended();
     assert_eq!(status.code(), Some(0), "{messages}");
-    assert!(messages.contains("this version is not finished"));
     assert!(messages.contains("vilicus core: stopped"), "{messages}");
     assert!(!messages.contains(SECRET), "{messages}");
 }

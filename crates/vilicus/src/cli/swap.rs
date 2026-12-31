@@ -4,9 +4,9 @@
 //! What it is about was measured on Debian 13. `MemorySwapMax=0` keeps the memory of every unit of Vilicus out of swap,
 //! that of its files in a tmpfs too, as long as the kernel has its memory controller; without that, systemd shows the line
 //! all the same, and it does nothing. Hibernation writes all of the memory of the host to the swap, locked or not, and it
-//! stays there after the host is back. And a command of root at a terminal is in no unit.
+//! stays there after the host is back. So the Core is held back for these two alone, and not for each swap.
 //!
-//! So it goes by what the kernel says, and never by a configuration. What it cannot make out counts as not encrypted.
+//! It goes by what the kernel says, and never by a configuration. What it cannot make out counts as not encrypted.
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -24,41 +24,35 @@ use super::systemctl;
 pub(crate) const ACKNOWLEDGE: HostCommand = HostCommand {
     noun: "host",
     verb: Some("acknowledge-swap"),
-    summary: "have Vilicus start on this host although its swap is not encrypted, once you know what that means",
+    summary: "have Vilicus start on this host although its memory can reach swap that is not encrypted",
     run: acknowledge,
 };
 
 const COMMAND: &str = "sudo vilicus host acknowledge-swap";
 
+/// Said of a host with such a swap and no risk.
+const KEPT_OUT: &str = "The memory of Vilicus does not reach it: the kernel keeps it out, and this host cannot hibernate.";
+const ACKNOWLEDGED: &str = "Root acknowledged that Vilicus starts with it.";
+
 const SECTION: &str = "See \"Swap\" in /usr/share/doc/vilicus/README.md.";
 
-/// What can reach a swap that is not encrypted.
+/// How the memory of Vilicus can reach a swap that is not encrypted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Risk {
     /// All of the memory of the host, when it hibernates.
     Hibernation,
     /// The memory of the processes of Vilicus, at any time: this kernel does not hold it back.
     Unbounded,
-    /// What a command of root holds at a terminal.
-    Commands,
 }
 
 impl Risk {
-    const ALL: [Self; 3] = [Self::Hibernation, Self::Unbounded, Self::Commands];
-
-    /// Whether the Core does not start with it until root acknowledged it. This is the one place that says so.
-    const fn holds_back(self) -> bool {
-        match self {
-            Self::Hibernation | Self::Unbounded | Self::Commands => true,
-        }
-    }
+    const ALL: [Self; 2] = [Self::Hibernation, Self::Unbounded];
 
     /// Its name in the file of the acknowledgement.
     const fn name(self) -> &'static str {
         match self {
             Self::Hibernation => "hibernation",
             Self::Unbounded => "unbounded",
-            Self::Commands => "commands",
         }
     }
 
@@ -71,9 +65,6 @@ impl Risk {
             Self::Unbounded => {
                 "This kernel does not hold the memory of Vilicus back from swap, since its memory controller is off: what the \
                  members have open can be written there at any time."
-            }
-            Self::Commands => {
-                "What a command of Vilicus at a terminal has in memory, such as what you type there, can be written there."
             }
         }
     }
@@ -98,12 +89,11 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    /// What can reach its swap.
+    /// How the memory of Vilicus can reach its swap: the one rule for whether the Core starts.
     fn risks(&self) -> Vec<Risk> {
         let is_there = |risk: &Risk| match risk {
             Risk::Hibernation => self.can_hibernate,
             Risk::Unbounded => !self.is_bounded,
-            Risk::Commands => true,
         };
         let risks = Risk::ALL.into_iter().filter(is_there);
         risks.filter(|_| !self.clear.is_empty()).collect()
@@ -113,7 +103,7 @@ impl Facts {
     fn holding_back(&self, acknowledged: Option<&Acknowledged>) -> Vec<Risk> {
         let is_known = |risk: &Risk| acknowledged.is_some_and(|known| known.risks.contains(risk));
         let mut risks = self.risks();
-        risks.retain(|risk| risk.holds_back() && !is_known(risk));
+        risks.retain(|risk| !is_known(risk));
         risks
     }
 
@@ -510,8 +500,13 @@ fn found(facts: &Facts, acknowledged: Option<&Acknowledged>) -> (String, bool) {
     let holding = facts.holding_back(acknowledged);
     if holding.is_empty() {
         let said = format!(
-            "this host has swap that is not encrypted: {}.",
-            facts.areas()
+            "this host has swap that is not encrypted: {}. {}",
+            facts.areas(),
+            if facts.risks().is_empty() {
+                KEPT_OUT
+            } else {
+                ACKNOWLEDGED
+            }
         );
         return (said, true);
     }
@@ -581,7 +576,7 @@ fn acknowledge(host: &mut dyn Host) -> Result<(), Failure> {
     let risks = facts.risks();
     if risks.is_empty() {
         return Err(Failure::Nothing(
-            "this host has no swap, or only what is encrypted or stays in its memory. There is nothing to acknowledge, and \
+            "the memory of Vilicus reaches no swap of this host that is not encrypted. There is nothing to acknowledge, and \
              nothing was changed.",
         ));
     }
@@ -679,8 +674,8 @@ impl Told {
             .acknowledged
             .as_ref()
             .is_some_and(|known| !known.is_recorded);
-        let is_there = !self.facts.clear.is_empty();
-        (is_there && is_unrecorded).then(|| {
+        // Without a risk the command has nothing to acknowledge.
+        (!self.facts.risks().is_empty() && is_unrecorded).then(|| {
             format!("The acknowledgement of the swap of this host is not in the audit log. Run `{COMMAND}` again.")
         })
     }
@@ -691,15 +686,18 @@ impl Told {
             return "  None that is not encrypted.\n".to_owned();
         }
         let mut lines = format!("  Not encrypted: {}\n", self.facts.areas());
-        let is_acknowledged = self
+        let risks = self.facts.risks();
+        // Writing to a string cannot fail.
+        if risks.is_empty() {
+            let _ = writeln!(lines, "  {KEPT_OUT}");
+        } else if self
             .facts
             .holding_back(self.acknowledged.as_ref())
-            .is_empty();
-        if is_acknowledged && self.acknowledged.is_some() {
-            lines.push_str("  Root acknowledged that Vilicus starts with it.\n");
+            .is_empty()
+        {
+            let _ = writeln!(lines, "  {ACKNOWLEDGED}");
         }
-        // Writing to a string cannot fail.
-        let _ = write!(lines, "{}", told_of(&self.facts.risks()));
+        lines.push_str(&told_of(&risks));
         lines
     }
 }

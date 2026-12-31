@@ -223,21 +223,25 @@ fn the_kernel_says_what_can_reach_the_swap() {
     let risks = |cgroup| tree.0.facts(cgroup).risks();
     let unit = Some("/system.slice/a.service");
     tree.has("sys/fs/cgroup/system.slice/a.service/memory.swap.max", "0");
-    assert_eq!(risks(unit), [Risk::Hibernation, Risk::Commands]);
-    assert_eq!(risks(None), [Risk::Hibernation, Risk::Commands]);
+    assert_eq!(risks(unit), [Risk::Hibernation]);
+    assert_eq!(risks(None), [Risk::Hibernation]);
     tree.has("sys/power/state", "freeze mem");
-    assert_eq!(risks(unit), [Risk::Commands]);
+    assert_eq!(risks(unit), []);
     fs::remove_file(tree.0.root.join("sys/power/state")).expect("removed");
-    assert_eq!(risks(unit), [Risk::Commands]);
+    assert_eq!(risks(unit), []);
+    // It cannot be read: as if the host could.
+    fs::create_dir(tree.0.root.join("sys/power/state")).expect("made");
+    assert_eq!(risks(unit), [Risk::Hibernation]);
+    fs::remove_dir(tree.0.root.join("sys/power/state")).expect("removed");
     tree.has(
         "sys/fs/cgroup/system.slice/a.service/memory.swap.max",
         "max",
     );
-    assert_eq!(risks(unit), [Risk::Unbounded, Risk::Commands]);
+    assert_eq!(risks(unit), [Risk::Unbounded]);
     // Without the memory controller nobody has the file.
     fs::remove_dir_all(tree.0.root.join("sys/fs/cgroup")).expect("removed");
     for cgroup in [unit, None, Some("")] {
-        assert_eq!(risks(cgroup), [Risk::Unbounded, Risk::Commands]);
+        assert_eq!(risks(cgroup), [Risk::Unbounded]);
     }
     tree.has("proc/self/cgroup", "0::/system.slice/a.service");
     assert_eq!(tree.0.own_cgroup().expect("one"), "/system.slice/a.service");
@@ -273,10 +277,24 @@ pub(in crate::cli) fn told(is_clear: bool, is_acknowledged: bool, is_recorded: b
     }
 }
 
+/// Swap that is not encrypted, which the memory of Vilicus does not reach, and an acknowledgement of before.
+pub(in crate::cli) fn told_without_a_risk() -> Told {
+    Told {
+        facts: facts(false, true),
+        ..told(true, true, false)
+    }
+}
+
 /// AC1, AC2 and AC3: which start goes on, and what the journal has of one that does not.
 #[test]
 fn the_core_waits_for_the_acknowledgement() {
     assert_eq!(found(&encrypted(), None), (String::new(), true));
+    // The memory of Vilicus does not reach this one.
+    let (said, may_start) = found(&facts(false, true), None);
+    assert!(
+        may_start && said.contains("/dev/sda5") && said.contains(KEPT_OUT),
+        "{said}"
+    );
     let host = facts(true, true);
     let (said, may_start) = found(&host, None);
     assert!(!may_start);
@@ -295,7 +313,7 @@ fn the_core_waits_for_the_acknowledgement() {
     };
     let of_host = known(&host.risks());
     let (said, may_start) = found(&host, Some(&of_host));
-    assert!(may_start && said.contains("/dev/sda5"), "{said}");
+    assert!(may_start && said.contains(ACKNOWLEDGED), "{said}");
     // A risk that came since is another one.
     let (said, may_start) = found(&facts(true, false), Some(&of_host));
     assert!(
@@ -327,7 +345,7 @@ fn the_acknowledgement_is_read_as_it_was_kept() {
     let mode = fs::metadata(&file).expect("there").mode();
     assert_eq!(mode & 0o777, 0o400);
     fs::remove_file(&file).expect("removed");
-    for text in ["", "commands\n", &format!("{FIRST_LINE}\nanything\n")] {
+    for text in ["", "hibernation\n", &format!("{FIRST_LINE}\nanything\n")] {
         fs::write(&file, text).expect("written");
         assert_eq!(Acknowledged::read(&file), None, "{text}");
         fs::remove_file(&file).expect("removed");
@@ -460,14 +478,14 @@ fn what_was_shown_is_acknowledged_and_recorded() {
     host.run().expect("done");
     let kept = |is_recorded| {
         Step::Kept(Acknowledged {
-            risks: vec![Risk::Hibernation, Risk::Commands],
+            risks: vec![Risk::Hibernation],
             is_recorded,
         })
     };
     let Step::Confirmed(question) = host.steps.remove(0) else {
         panic!("it did not ask");
     };
-    for words in ["/dev/sda5", "hibernates", "at a terminal", "\"Swap\""] {
+    for words in ["/dev/sda5", "hibernates", "\"Swap\""] {
         assert!(question.contains(words), "{question}");
     }
     let steps = [
@@ -486,12 +504,14 @@ fn nothing_is_acknowledged_without_root_or_without_a_risk() {
     host.confirms = false;
     host.run().expect_err("declined");
     assert_eq!(host.steps.len(), 1);
-    let mut host = Scripted::new(encrypted());
-    let said = host.run().expect_err("nothing to do");
-    assert!(
-        said.contains("nothing to acknowledge") && host.steps.is_empty(),
-        "{said}"
-    );
+    for facts in [encrypted(), facts(false, true)] {
+        let mut host = Scripted::new(facts);
+        let said = host.run().expect_err("nothing to do");
+        assert!(
+            said.contains("nothing to acknowledge") && host.steps.is_empty(),
+            "{said}"
+        );
+    }
     let mut host = Scripted::new(facts(true, true));
     host.cannot_keep = true;
     let said = host.run().expect_err("the disk is full");

@@ -1183,6 +1183,13 @@ fn unencrypted_swap_is_told_with_its_acknowledgement() {
     ] {
         assert!(said.contains(words), "{said}");
     }
+    let (said, status) = of(Some(swap::tests::told_without_a_risk()));
+    assert!(
+        status == 0 && said.contains("Not encrypted: /dev/sda5"),
+        "{said}"
+    );
+    assert!(said.contains("this host cannot hibernate"), "{said}");
+    assert!(!said.contains("Root acknowledged"), "{said}");
     let (said, status) = of(None);
     assert!(
         status == 5 && said.contains("was not looked at in time"),

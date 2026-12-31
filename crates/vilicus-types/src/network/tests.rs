@@ -78,3 +78,24 @@ fn the_shared_address_space_is_not_private() {
         assert!(!is_private_address(ip(address)), "{address}");
     }
 }
+
+/// Whatever systemd would read as something else than a name is none.
+#[test]
+fn the_name_of_an_interface_holds_nothing_else() {
+    for name in ["tailscale0", "wg0", "br-1_a.2", "exactly-15-char"] {
+        assert_eq!(InterfaceName::new(name).expect(name).to_string(), name);
+    }
+    for name in [
+        "",
+        "a-name-of-16-chr",
+        "eth0\nListenStream=80",
+        "%i",
+        "a b",
+        ".",
+        "..",
+        "a/b",
+        "\u{e9}th0",
+    ] {
+        assert_eq!(InterfaceName::new(name), None, "{name:?}");
+    }
+}

@@ -4,6 +4,7 @@
 //! makes the temporary certificate for no other. The address rules of the Gateway's socket units say the same
 //! to the kernel, and a test of the Gateway holds them to it.
 
+use core::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// An address and how many of its bits count.
@@ -62,6 +63,46 @@ pub fn is_private_address(address: IpAddr) -> bool {
 /// Whether `address` is one of [`SHARED_ADDRESSES`].
 pub fn is_shared_address(address: IpAddr) -> bool {
     is_in_prefix(address, SHARED_ADDRESSES)
+}
+
+/// Longest name of an interface (`IFNAMSIZ`, less the byte that ends it).
+const MAX_INTERFACE_LEN: usize = 15;
+
+/// The name of a network interface of a host, as Linux writes it.
+///
+/// It is narrower than what the kernel takes, which lets a name have a `%` or a quote that systemd reads in its own
+/// way.
+///
+/// ```
+/// use vilicus_types::InterfaceName;
+///
+/// assert_eq!(InterfaceName::new("tailscale0").unwrap().as_str(), "tailscale0");
+/// assert!(InterfaceName::new("eth0\nListenStream=80").is_none());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceName(String);
+
+impl InterfaceName {
+    /// The name `text` is, if it is one.
+    pub fn new(text: &str) -> Option<Self> {
+        let is_named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+        let is_name = !text.is_empty()
+            && text.len() <= MAX_INTERFACE_LEN
+            && text.bytes().all(is_named)
+            && ![".", ".."].contains(&text);
+        is_name.then(|| Self(text.to_owned()))
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for InterfaceName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
 }
 
 #[cfg(test)]

@@ -56,8 +56,8 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 
 ## What was built
 
-- `vilicus-swap.service` runs before the Core and follows each active swap area down to its disks (`crates/vilicus/src/cli/swap.rs`). `vilicus host acknowledge-swap` shows the areas and the risks, asks, keeps the answer in `/var/lib/vilicus-host/swap-acknowledged`, starts Vilicus and has the Core write the audit entry `host.acknowledge_swap`. The command and `vilicus status` have systemd run that unit and take what it found, so that the three never disagree. `vilicus status` has a section for the swap, and the installation says when the start is held back.
-- An acknowledgement is of the areas and the risks that root was shown. The entry has the risks and the number of areas, and no path (`AuditEntry::accepted_swap`).
+- `vilicus-swap-look.service` follows each active swap area down to its disks and leaves what it finds; `vilicus-swap.service` judges that before each start of the Core (`crates/vilicus/src/cli/swap.rs`). `vilicus host acknowledge-swap` shows the areas and the risks, asks, keeps the answer in `/var/lib/vilicus-host/swap-acknowledged`, starts Vilicus and has the Core write the audit entry `host.acknowledge_swap`. The command and `vilicus status` have systemd run the look and take what it found, so that the three never disagree. `vilicus status` has a section for the swap, and the installation says when the start is held back.
+- An acknowledgement is of the areas and the risks that root was shown. An area is told by what stays over a restart, and where there is nothing of that kind the acknowledgement says what more it is for. The entry has the risks and the number of areas, and no path (`AuditEntry::accepted_swap`).
 - The decision task: hibernation is one of the risks that are refused and acknowledged (D202, point 3).
 
 ## What was measured

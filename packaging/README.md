@@ -441,9 +441,12 @@ Otherwise you can do one of these:
   run `sudo update-grub`, and restart the host.
 - **Take the risk:** `sudo vilicus host acknowledge-swap` shows what it is for this host, asks, starts Vilicus and has
   it in the audit log, with the number of areas and without their names. It holds for the areas and the risks you were
-  shown, and is asked for again when there is more: another area, an area under another name, or a kernel that can
-  hibernate and could not before. `vilicus status` shows it as long as it stands, also when the swap is encrypted later.
-  To take it back: `sudo rm /var/lib/vilicus-host/swap-acknowledged`; the next start is without it.
+  shown, and is asked for again when there is more: another area, or a kernel that can hibernate and could not before.
+  An area is known again by what stays over a restart: the identity of its volume, its disk and partition number, or the
+  path of the file and the disk that is on. Where a disk tells no such name, as that of some virtual machines, the
+  acknowledgement is for every swap device without one, or for that path on any disk; the command and `vilicus status`
+  say so. `vilicus status` shows it as long as it stands, also when the swap is encrypted later. To take it back: `sudo
+  rm /var/lib/vilicus-host/swap-acknowledged`; the next start is without it.
 
 To encrypt the swap or to turn it off does nothing about what was written there before. Overwrite the old area, or treat
 the disk as one that has the keys.
@@ -454,12 +457,13 @@ then counts. What the check cannot make out counts as not encrypted, and it says
 does not say so, and counts as not encrypted, and so does a volume on encrypted ZFS. What is not noticed: a device
 mapper that encrypts with no key (`cipher_null`), and a volume that is still being encrypted in place. The check looks
 from its sandbox, which cannot enter a directory that is closed to other users, nor `/tmp` and `/var/tmp`: keep a swap
-file elsewhere, such as in `/`. The command and `vilicus status` have the check run, and tell what it saw. The check
-runs at each start of the Core. **What becomes possible after that is not seen while the Core runs:** swap that you add,
-or hibernation. A service that turns swap on by itself, and not by a swap unit or `/etc/fstab`, may do so after the
-check: that start passes, and the next is held back. And while a program holds memory that no image may have
-(`memfd_secret`), the kernel says that it cannot hibernate: it can once that program ends. `vilicus status` looks again
-each time, and tells you before the next start is held back, which may be one after a crash.
+file elsewhere, such as in `/`. The look is a unit of its own, `vilicus-swap-look.service`. The command and `vilicus
+status` have it run and tell what it saw, and it neither fails nor fills the journal for what it finds. The check runs
+at each start of the Core. **What becomes possible after that is not seen while the Core runs:** swap that you add, or
+hibernation. A service that turns swap on by itself, and not by a swap unit or `/etc/fstab`, may do so after the check:
+that start passes, and the next is held back. And while a program holds memory that no image may have (`memfd_secret`),
+the kernel says that it cannot hibernate: it can once that program ends. `vilicus status` looks again each time, and
+tells you before the next start is held back, which may be one after a crash.
 
 ## When a key does not open
 

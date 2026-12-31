@@ -186,6 +186,12 @@ checks = "root alone says where Vilicus listens: private addresses at once, a pu
 timeout = 420
 command = 'bash ../files/ci/gates/listen.sh'
 
+# Story 11.4.
+[gate.package-waits-for-unencrypted-swap]
+target = "package"
+checks = "the Core does not start on a host with a swap file that is not encrypted until root acknowledged it at a terminal, and says why in the journal and in `vilicus status`; it starts without a question where there is no swap, where it is encrypted and where it stays in memory; one area of several is enough, and the check sees all of it from its sandbox"
+command = 'bash ../files/ci/gates/swap.sh'
+
 # Story 8.2.
 [gate.package-setup-is-opened-with-a-code]
 target = "package"

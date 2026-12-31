@@ -16,13 +16,13 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 
 **Acceptance Criteria:**
 
-**AC1 (NFR-5)**
-**Given** a Debian 13 VM with an unencrypted swap device active and no acknowledgement recorded
+**AC1 (NFR-5)**, changed by the owner on 2026-12-31 (D202, point 5)
+**Given** a Debian 13 VM with an unencrypted swap device active and no acknowledgement recorded, where the memory of Vilicus can reach it: the host can hibernate, or its kernel does not enforce the swap limit of the units
 **When** the Core starts
 **Then** it refuses to start and logs the reason to the journal
 
 **AC2 (NFR-5)**
-**Given** a host with encrypted swap, or no swap
+**Given** a host with encrypted swap, or no swap, or unencrypted swap that the memory of Vilicus cannot reach
 **When** the Core starts
 **Then** it starts normally without any acknowledgement
 
@@ -39,10 +39,10 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 **AC5 (D131, NFR-5)**
 **Given** a host whose active swap is a swap file rather than a partition (as the E16 VM run used)
 **When** the Core starts
-**Then** the check covers every active swap area the kernel lists, swap files included, because the Argon2id working memory (up to the limit times m, 1 GiB at most) is wiped but not locked, and any key object that must outlive one operation sits in unlocked memory, so both reach swap in clear on an unencrypted swap area (D131; Story 1.10, `swap-control-unlocked-page-swapped`).
+**Then** the check covers every active swap area the kernel lists, swap files included, because a hibernation image is written to whichever area the kernel is given, with all of the memory in it, locked or not, and because a limit that is not enforced lets unlocked memory into any of them (measured in this story; D202).
 
 **Decision tasks:**
-- [ ] Decide whether the guard also covers hibernation: `doc/architecture.md` section 4 requires swap disabled or encrypted and hibernation disabled (D131, Story 1.10 "Limits": hibernation images are outside the E16 claim), and no V0.1 story checks hibernation. Recommended: refuse to start, with the same acknowledgement path as AC3, when hibernation is enabled to an unencrypted swap area. Gives up: one more host check and acknowledgement to explain.
+- [x] Decide whether the guard also covers hibernation: `doc/architecture.md` section 4 requires swap disabled or encrypted and hibernation disabled (D131, Story 1.10 "Limits": hibernation images are outside the E16 claim), and no V0.1 story checks hibernation. Recommended: refuse to start, with the same acknowledgement path as AC3, when hibernation is enabled to an unencrypted swap area. Gives up: one more host check and acknowledgement to explain.
 
 **Dependencies:**
 - Story 11.1 (status output)
@@ -63,7 +63,10 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 
 On Debian 13, with a swap file that is not encrypted and too little memory: `MemorySwapMax=0` keeps the memory of a unit and of its tmpfs out of swap and off the disk. It does nothing under `cgroup_disable=memory`, where systemd shows it all the same. A hibernation image has all pages, locked ones included, and they stay in the swap file after the host is back. The reason that AC5 gives does not hold any more: the memory of Argon2id is locked since Story 4.4, and the Core's memory is not swapped while the kernel holds the limit.
 
+## What is not seen
+
+Swap that is turned on, or hibernation that becomes possible, after the Core started: it holds back the next start only. `vilicus status` looks again each time (R225).
+
 ## Open
 
-- The owner decides which risks hold the start back (D202, point 5). `Risk::holds_back` is the one place that says so.
 - AC4, the wizard: not built. It follows on the base that has stories 9.2 and 9.3.

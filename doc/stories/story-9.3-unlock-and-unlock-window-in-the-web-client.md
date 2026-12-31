@@ -2,7 +2,7 @@
 title: 'Unlock and unlock window in the web client'
 epic: 9
 story: 3
-status: draft
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-11, FR-12, AD-30, AD-54, D36, D113, UX-DR4, UJ-3, NFR-4, UJ-1, D121, D128, DC-80]

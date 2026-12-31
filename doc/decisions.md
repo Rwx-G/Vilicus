@@ -131,7 +131,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D125 | Peer identity by cgroup membership and pidfd; default template profile | Accepted, amended by D166, D167, D168, D169, D171 and D175 |
 | D126 | Extension loading off on every connection; authorizer setup order | Accepted, amended by D127, D144, D148 and D149 |
 | D127 | FTS5 virtual tables allowed in module migrations, under `SQLITE_DBCONFIG_DEFENSIVE` | Accepted, amended by D144 and D149 |
-| D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160 and D163 |
+| D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160, D163 and D198 |
 | D129 | Exception to D28 for the `argon2` crate, without its `parallel` feature | Accepted, amended by D153 and D156 |
 | D130 | Canonical CBOR profile and libraries | Accepted, amended by D161 |
 | D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156, D165 and D170 |
@@ -159,7 +159,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D153 | Version 1 wrapper format, derivation encoding, the primitive source list and where key operations live | Accepted, amended by D155, D158 and D159 |
 | D154 | Key memory in `vilicus-crypto`, its wipe, the start order of the Core, and the key memory regression test | Accepted, amended by D156, D164, D165, D169, D172 and D176 |
 | D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted |
-| D156 | Argon2id in locked working memory, one limiter counting a memory budget, and the passphrase unlock | Accepted, amended by D159 and D167 |
+| D156 | Argon2id in locked working memory, one limiter counting a memory budget, and the passphrase unlock | Accepted, amended by D159, D167 and D198 |
 | D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted |
 | D158 | `hpke` 0.15.3, the public-key wrapper, its HPKE `info`, and an oracle with a tree of its own | Accepted, amended by D163 |
 | D159 | The passphrase strength check is the Core's own | Accepted |
@@ -201,6 +201,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D195 | What `vilicus status` says, and the weekly check of the audit chain | Accepted; points 14, 19 and 21 and the changes after the review to points 1 to 13 proposed |
 | D196 | The passkey of the administrator is checked in a clean window, and the destination again | Accepted |
 | D197 | A second copy of the secret of the host, and the way back | Accepted |
+| D198 | The unlock in the web client, its tries, and what ends a window | Accepted on points 1, 2 and 6, and in point 3 that a clock jump ends a window; the rest is proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1583,3 +1584,23 @@ Context: without a TPM both keys are sealed under `/var/lib/systemd/credential.s
 **7. No secret of before is lost.** The copy that a new one replaces, and the file that systemd may delete, are kept as `credential.secret.before-<n>` in the same directory, with the same rights. None is overwritten, one that is kept already is not kept twice, and the purge erases them with the copy. They may be the last that open `vilicus.tls-key` or what another service sealed. The guide says how to open that with them, and when to delete them. It gives up that old secrets stay on the disk until the operator deletes them (R198).
 
 Alternatives. Putting the file of systemd back: it breaks whatever other services sealed since, and needs the first machine id. A hard link in place of a copy: systemd refuses a secret with two names. A key of our own under which the two keys are sealed as well: a second way to open them on the same disk, with a format of ours. Only telling the operator to keep a copy, as before: whoever did not is the one who loses the keys.
+
+## D198. The unlock in the web client, its tries, and what ends a window
+
+Made by Story 9.3. **Accepted** by the owner on 2026-12-31: points 1, 2 and 6, and in point 3 that a clock jump ends a window. The rest of point 3 and points 4, 5, 7 and 8 are **Proposed**. Amends D128 and D156, builds on D36, D113, D121, D162, D165, D184, D187, D193 and D194.
+
+**1. One passkey is good for five tries.** Context: D156 has a first factor spent by the one request it is presented with, so each typing error would ask for the passkey again; without any limit, whoever sits down at an open session could go on guessing for as long as it lasts. Decision: one use of the passkey, the login or the one that is asked for again after four hours, gives at most five tries of the passphrase. After the fifth wrong one the session waits for the passkey, as it does after four hours, and that one gives five more. A right passphrase gives them all back. A try that never got to look at the passphrase, because the limiter was busy or the delay was not over, does not count. What it gives up: whoever has a session has five guesses rather than one. Alternatives: one try for each passkey; most errors are of typing, and people would choose something shorter. No limit but the delay; a session of twelve hours has room for more than a hundred guesses.
+
+**2. The delay is of one member and one device.** Decision: the delay after a wrong passphrase doubles from one second to five minutes, as before, and is counted for each device of a member. It goes on over a new passkey, and a right passphrase ends it. So nobody who types nonsense in one browser holds the member up in another one. One unlock of a member runs at a time all the same, whichever device it comes from: that bounds the memory. What it gives up: with several paired browsers there are several delays (R202). Restarting the Core forgets them, as D156 accepted.
+
+**3. When a window is over.** Decision: the deadline in `core.db` decides (AD-30): it is over by the wall clock or by the uptime, whichever comes first, or at a doubt about the clocks, which every clock jump is (D194). Beside it the Core counts in memory from the clocks at the unlock, with the same rule, so a host that slept wakes up to windows that are over, and a clock that is set back lengthens none. When `core.db` cannot be read, the two clocks in memory go on deciding. What it gives up: a host that sleeps while its clock is set back by less than a minute (R203). Alternative: to take a failed reading for the end; one slow disk would lock everybody in the middle of their work, and the clocks in memory know the end just as well.
+
+**4. What a lock does.** Decision: whoever locks, and a window that ends, takes the partition away first: nothing new begins, a write that runs is finished whole and one that waits is refused whole. Then the files close, the keys go, and the end is stored with its entry. The household's partition closes after its last member. A lock wins over an unlock that was asked for before it, and another end for a window is refused once that window is over. A lock needs neither the passphrase nor a passkey, not even in a session that waits for one, and works from every session of the member. What it gives up: whoever sits at an open session can lock its member out until they type their passphrase. A module whose file is damaged is left out of an unlock, and the instance admin is told; the others open.
+
+**5. What the pages say.** Decision: every page of the member has what is left of the window and "lock now", one that does not exist too. They are told of a change as of any record, and only the pages of that member are. A session that waits for a passkey is told nothing of the window: the page says that it may be open, and offers to lock. What still works while locked is said where one unlocks: alerts arrive, and what Vilicus does with the data waits. Signing out leaves the data unlocked (D113), and the page says so.
+
+**6. How long.** Decision: one hour, four, twelve or a day, and what the household proposes, which is chosen at first: twelve hours. Another end takes the passphrase, and may be earlier than the one before.
+
+**7. What the log has.** Decision: an unlock, another end, a lock, and an end that the Core brought about, with its time, whichever of time, doubt, a file that does not open or a restart it was. An unlock and its window are stored in one transaction with the entry. The windows that a stopped Core left are ended, each with its entry, as the next one starts and before anybody can unlock.
+
+**8. Not in this version.** A wrapper at another cost than today's is opened and not written again: there is one cost, and the story that changes it brings that.

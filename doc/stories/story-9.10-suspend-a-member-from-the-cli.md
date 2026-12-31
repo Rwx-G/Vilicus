@@ -46,7 +46,7 @@ So that a compromised account or a departing adult loses every access immediatel
 **And** the same job of a registration stores no passkey for a suspended member, and a test holds a login at the writer while the suspension is stored
 
 **Dependencies:**
-- Story 9.3 (unlock window to revoke)
+- Story 9.3 (unlock window to revoke: once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
 - Story 9.7 (paired devices to revoke)
 
 **References:**

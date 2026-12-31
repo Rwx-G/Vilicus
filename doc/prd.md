@@ -392,7 +392,7 @@ A member who lost every passkey but kept their passphrase, or whose passkeys sto
 A member can unlock their partition with their passphrase after a passkey login.
 
 **Consequences (testable):**
-- Argon2id runs only after a successful first factor, under a global concurrency limit of at most two derivations at once in arrival order, with one request in flight per member and a backoff after a failed passphrase; a request that cannot start within 4 seconds is refused as retryable; parameters are stored in the wrapper header and checked against a floor and a ceiling (DC-80).
+- Argon2id runs only after a successful first factor, under a global concurrency limit of at most two derivations at once in arrival order, with one request in flight per member and a backoff after a failed passphrase, for each of their devices; one use of the passkey is good for five tries of the passphrase (D198); a request that cannot start within 4 seconds is refused as retryable; parameters are stored in the wrapper header and checked against a floor and a ceiling (DC-80).
 - Unlock completes within a target latency on the reference host (section 7). `[ASSUMPTION]` under 2 seconds, parameters set by E12. Unlock completes when keys are derived and the session is usable; each file then goes through re-key, migration, ingestion and outbox delivery in the background (architecture spine AD-54).
 - A restart leaves every member locked; there is no automatic unlock.
 

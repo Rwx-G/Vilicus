@@ -54,6 +54,7 @@ So that I regain access without the waiting period of a recovery.
 
 **Dependencies:**
 - Story 9.9 (passkey management and destination)
+- Story 9.3 (once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
 
 **References:**
 - `doc/prd.md` FR-3, FR-56, FR-108

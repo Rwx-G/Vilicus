@@ -51,6 +51,7 @@ So that I get my partition back while a thief of my secret is slowed down and se
 **Dependencies:**
 - Story 9.12 (re-enrollment flow and revocation machinery)
 - Story 4.5 (recovery secret and recovery KEK)
+- Story 9.3 (once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
 
 **References:**
 - `doc/prd.md` FR-14, FR-50, FR-56

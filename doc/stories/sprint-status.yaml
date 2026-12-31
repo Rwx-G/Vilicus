@@ -128,7 +128,7 @@ development_status:
   epic-9: in-progress
   9-1-first-member-enrollment-in-the-wizard: done
   9-2-enroll-the-first-member-from-the-host: ready-for-dev
-  9-3-unlock-and-unlock-window-in-the-web-client: ready-for-dev
+  9-3-unlock-and-unlock-window-in-the-web-client: done
   9-4-unlock-from-the-host: ready-for-dev
   9-5-add-an-adult-from-the-cli: ready-for-dev
   9-6-member-addition-delay-veto-and-household-key-wrap: ready-for-dev

@@ -19,6 +19,7 @@
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`audit_sink`]: what the remote audit sink is sent.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
+//! - [`pairing`]: the code that pairs a further browser, and the number of its key.
 //! - [`session`]: the secret of a web session.
 //! - [`signed`]: what a paired device signs.
 //! - [`step_up`]: the request a member confirms.
@@ -55,6 +56,7 @@ pub mod health;
 pub mod mcp;
 pub mod message;
 pub mod one_time_token;
+pub mod pairing;
 pub mod profile;
 pub mod secret;
 pub mod session;

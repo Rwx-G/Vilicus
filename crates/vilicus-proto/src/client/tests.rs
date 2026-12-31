@@ -17,6 +17,7 @@ use super::typescript::{self, Declarations, HEADER};
 use super::*;
 use crate::frame::{SocketKind, message_bytes};
 use crate::message::{Message, Request, RequestBody};
+use crate::pairing::{PairingCode, PairingNumber, number_bytes};
 use crate::profile;
 use crate::signed::{SignedRequest, possession_bytes, request_bytes, session_bytes};
 use crate::step_up::{STEP_UP_ID_LEN, StepUpRequest};
@@ -247,6 +248,24 @@ const NOT_IDS: &[&str] = &[
     "017f22e2-79b0-7cc3-18c4-dc0c0c07398f",
     "017f22e2-79b0-7cc3-98c4-dc0c0c07398f\n",
 ];
+
+/// Texts that are typed and are no pairing code.
+const NOT_PAIRING_CODES: &[&str] = &[
+    "",
+    "012-3456-789",
+    "012-3456-78901",
+    "O12-3456-7890",
+    "012.3456.7890",
+    "\u{661}12-3456-7890",
+];
+
+#[test]
+fn what_is_no_pairing_code_is_refused() {
+    for text in NOT_PAIRING_CODES {
+        assert_eq!(PairingCode::from_text(text), None, "{text:?}");
+    }
+}
+
 /// Texts for `values.ts`, which are not those of an instant.
 const NOT_TIMES: &[&str] = &[
     "",
@@ -673,6 +692,29 @@ fn signed_openings() -> String {
     )
 }
 
+/// Pairing codes as a person types them, with their digits, a key and the number of it.
+fn pairings() -> String {
+    let codes = [
+        ("012-3456-7890", [4; 65]),
+        (" 012 34567890 ", [5; 65]),
+        ("999-9999-9999", [4; 65]),
+        ("000-0000-0000", [0; 65]),
+    ];
+    let lines = codes.map(|(typed, key)| {
+        let code = PairingCode::from_text(typed).expect("a code");
+        let bytes = number_bytes(&code, &key);
+        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
+        let number = PairingNumber::of(hash.as_ref().try_into().expect("its length"));
+        format!(
+            "  {{ typed: {typed:?}, digits: {:?}, key: {}, number: {:?} }},\n",
+            str::from_utf8(code.digits()).expect("digits"),
+            part(&ByteString(key.to_vec())),
+            number.to_text()
+        )
+    });
+    lines.concat()
+}
+
 /// The vectors in TypeScript: values the compiler checks against the printed types, and their JSON.
 fn samples() -> String {
     let mut declarations = Declarations::default();
@@ -737,7 +779,9 @@ fn samples() -> String {
          export const notBase64Url: ReadonlyArray<string> = [\n{}];\n\n\
          /** What a member confirms, as the Core encodes it, and what it says. */\nexport const stepUp = {};\n\n\
          /** Requests of a session, and the bytes that the Core has their device sign. */\nexport const signedRequests = [\n{}] as const;\n\n\
-         /** The same of the opening of a session, and of the registration of a device. */\nexport const signedOpenings = {} as const;\n",
+         /** The same of the opening of a session, and of the registration of a device. */\nexport const signedOpenings = {} as const;\n\n\
+         /** Pairing codes as they are typed, and the number that the Core has for a key in the pairing of each. */\nexport const pairings = [\n{}] as const;\n\n\
+         export const notPairingCodes: ReadonlyArray<string> = [\n{}];\n",
         declarations.into_text(),
         list(json.clone()),
         list(json.iter().map(|json| text(json)).collect()),
@@ -756,6 +800,8 @@ fn samples() -> String {
         step_up(),
         signed_requests(),
         signed_openings(),
+        pairings(),
+        texts(NOT_PAIRING_CODES),
     )
 }
 

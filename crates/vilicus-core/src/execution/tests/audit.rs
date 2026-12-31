@@ -7,6 +7,7 @@ use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::client::sample;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::pairing::PairingNumber;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
@@ -79,6 +80,10 @@ kinds!(
     Recover,
     MayEnrollFirst,
     EnrollFirst,
+    FindMember,
+    BeginPairing,
+    ConfirmPairing,
+    EndPairing,
     FirstMemberSignOut,
     FirstMemberSignedIn,
     AdminRecovery,
@@ -86,6 +91,7 @@ kinds!(
     SetupStep,
     RequestRefusal,
     SessionProof,
+    PairingOpened,
     DeviceAdded,
     DeviceRemoved,
     Enrolled,
@@ -122,6 +128,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Recover) => Kind::Recover,
             Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
+            Some(AdminRequest::FindMember { .. }) => Kind::FindMember,
+            Some(AdminRequest::BeginPairing { .. }) => Kind::BeginPairing,
+            Some(AdminRequest::ConfirmPairing { .. }) => Kind::ConfirmPairing,
+            Some(AdminRequest::EndPairing) => Kind::EndPairing,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
             Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -150,6 +160,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::PasskeyCheck => Kind::PasskeyCheck,
             Authentication::Request => Kind::RequestRefusal,
             Authentication::SessionProof => Kind::SessionProof,
+            Authentication::PairingOpened => Kind::PairingOpened,
             Authentication::DeviceAdded => Kind::DeviceAdded,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
             Authentication::Enrolled => Kind::Enrolled,
@@ -393,6 +404,29 @@ impl Core {
                 self.wait(asked).expect_err("no administrator");
                 "member.enroll_first"
             }
+            Kind::FindMember => {
+                let name = "Ella".to_owned();
+                let asked = self.admin.answer(AdminRequest::FindMember { name });
+                self.wait(asked).expect_err("no member");
+                "member.find"
+            }
+            Kind::BeginPairing => {
+                let asked = AdminRequest::BeginPairing { member: ella() };
+                let asked = self.admin.answer_to(asked, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "device.pair"
+            }
+            Kind::ConfirmPairing => {
+                let number = PairingNumber::of(&[0; 32]);
+                let asked = self.admin.answer(AdminRequest::ConfirmPairing { number });
+                self.wait(asked).expect_err("no pairing");
+                "device.confirm_pairing"
+            }
+            Kind::EndPairing => {
+                let asked = self.admin.answer(AdminRequest::EndPairing);
+                self.wait(asked).expect("ended");
+                "device.end_pairing"
+            }
             Kind::FirstMemberSignOut => {
                 let asked = self.admin.answer(AdminRequest::FirstMemberSignOut);
                 self.wait(asked).expect_err("no member");
@@ -486,6 +520,9 @@ impl Core {
             Kind::SessionProof => {
                 self.authenticate(Authentication::SessionProof, "member.prove_session")
             }
+            Kind::PairingOpened => {
+                self.authenticate(Authentication::PairingOpened, "member.open_pairing")
+            }
             Kind::DeviceAdded => {
                 self.authenticate(Authentication::DeviceAdded, "member.add_device")
             }
@@ -561,6 +598,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::SetupStep
             | Kind::RequestRefusal
             | Kind::SessionProof
+            | Kind::PairingOpened
             | Kind::DeviceAdded
             | Kind::DeviceRemoved
             | Kind::Enrolled
@@ -583,6 +621,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Recover
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
+            | Kind::FindMember
+            | Kind::BeginPairing
+            | Kind::ConfirmPairing
+            | Kind::EndPairing
             | Kind::FirstMemberSignOut
             | Kind::FirstMemberSignedIn
             | Kind::ClockState

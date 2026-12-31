@@ -12,6 +12,7 @@ use crate::gateway::ListenerAddress;
 use crate::health::InstanceHealth;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
+use crate::pairing::{PairingCode, PairingNumber};
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
@@ -67,6 +68,25 @@ pub enum AdminRequest {
     /// Root saw the person they named signed in as the first member: whether that member has a session, which ends the wait
     /// for this check. The Core does not know who opened it.
     FirstMemberSignedIn,
+    /// Who has this name, before a command that is for one member asks for their passphrase.
+    FindMember {
+        /// As root typed it.
+        name: String,
+    },
+    /// Make a pairing code for a further browser of a member (Story 9.7). Their own passphrase comes with this as its
+    /// secret. A pairing that is under way is over then.
+    BeginPairing {
+        /// The [`FoundMember::id`] the operator was shown.
+        member: Id,
+    },
+    /// The browser in front of the member shows this number. If the key that came with the code has it, that browser is
+    /// paired.
+    ConfirmPairing {
+        /// The number.
+        number: PairingNumber,
+    },
+    /// No browser is to be paired with the code any more.
+    EndPairing,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -129,6 +149,7 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status
             | Self::MayEnrollFirst
+            | Self::FindMember { .. }
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
@@ -146,6 +167,9 @@ impl RequestBody for AdminRequest {
             | Self::EnrollFirst(_)
             | Self::FirstMemberSignOut
             | Self::FirstMemberSignedIn
+            | Self::BeginPairing { .. }
+            | Self::ConfirmPairing { .. }
+            | Self::EndPairing
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -156,7 +180,10 @@ impl RequestBody for AdminRequest {
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover | Self::EnrollFirst(_))
+        matches!(
+            self,
+            Self::Recover | Self::EnrollFirst(_) | Self::BeginPairing { .. }
+        )
     }
 }
 
@@ -185,6 +212,18 @@ impl Wire for AdminRequest {
             Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
             Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
             Self::FirstMemberSignedIn => Cbor::from("first_member_signed_in"),
+            Self::FindMember { name } => {
+                wire::tagged("find_member", wire::record([("name", name.to_cbor())]))
+            }
+            Self::BeginPairing { member } => wire::tagged(
+                "begin_pairing",
+                wire::record([("member", member.to_cbor())]),
+            ),
+            Self::ConfirmPairing { number } => wire::tagged(
+                "confirm_pairing",
+                wire::record([("number", number.to_cbor())]),
+            ),
+            Self::EndPairing => Cbor::from("end_pairing"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -261,6 +300,25 @@ impl Wire for AdminRequest {
             "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
             "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
             "first_member_signed_in" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedIn),
+            "find_member" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let name = fields.required("name")?;
+                fields.finish()?;
+                Ok(Self::FindMember { name })
+            }
+            "begin_pairing" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::BeginPairing { member })
+            }
+            "confirm_pairing" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let number = fields.required("number")?;
+                fields.finish()?;
+                Ok(Self::ConfirmPairing { number })
+            }
+            "end_pairing" => read.no_payload(TYPE).map(|()| Self::EndPairing),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -349,6 +407,14 @@ pub enum AdminReply {
     FirstMemberDue(HostEnrollment),
     /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
     FirstMemberSignedOut,
+    /// To [`AdminRequest::FindMember`].
+    MemberFound(FoundMember),
+    /// To [`AdminRequest::BeginPairing`]: the passphrase was right, and the code waits for a browser.
+    PairingBegun(PendingPairing),
+    /// To [`AdminRequest::ConfirmPairing`]: the browser is paired.
+    DevicePaired(PairedCounts),
+    /// To [`AdminRequest::EndPairing`]: none is under way.
+    PairingEnded,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -468,6 +534,10 @@ impl Wire for AdminReply {
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
             Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
             Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
+            Self::MemberFound(found) => wire::tagged("member_found", found.to_cbor()),
+            Self::PairingBegun(pending) => wire::tagged("pairing_begun", pending.to_cbor()),
+            Self::DevicePaired(counts) => wire::tagged("device_paired", counts.to_cbor()),
+            Self::PairingEnded => Cbor::from("pairing_ended"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -535,6 +605,12 @@ impl Wire for AdminReply {
                 HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
             }
             "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
+            "member_found" => FoundMember::from_cbor(read.payload(TYPE)?).map(Self::MemberFound),
+            "pairing_begun" => {
+                PendingPairing::from_cbor(read.payload(TYPE)?).map(Self::PairingBegun)
+            }
+            "device_paired" => PairedCounts::from_cbor(read.payload(TYPE)?).map(Self::DevicePaired),
+            "pairing_ended" => read.no_payload(TYPE).map(|()| Self::PairingEnded),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -608,6 +684,88 @@ impl Wire for AdminToken {
         };
         fields.finish()?;
         Ok(token)
+    }
+}
+
+/// A member whom root named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundMember {
+    /// Their id.
+    pub id: Id,
+    /// Their name as it is stored.
+    pub name: String,
+}
+
+impl Wire for FoundMember {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([("id", self.id.to_cbor()), ("name", self.name.to_cbor())])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "FoundMember")?;
+        let found = Self {
+            id: fields.required("id")?,
+            name: fields.required("name")?,
+        };
+        fields.finish()?;
+        Ok(found)
+    }
+}
+
+/// A pairing code that waits, for root on this host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingPairing {
+    /// What is typed into the page of the browser.
+    pub code: PairingCode,
+    /// How long it is good for.
+    pub seconds_left: u64,
+}
+
+impl Wire for PendingPairing {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("code", self.code.to_cbor()),
+            ("seconds_left", self.seconds_left.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "PendingPairing")?;
+        let pending = Self {
+            code: fields.required("code")?,
+            seconds_left: fields.required("seconds_left")?,
+        };
+        fields.finish()?;
+        Ok(pending)
+    }
+}
+
+/// How many ways in the member of a new device has now, that one included. One more than they know of is that of somebody
+/// else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairedCounts {
+    /// Their passkeys.
+    pub passkeys: u32,
+    /// The devices they are paired with.
+    pub devices: u32,
+}
+
+impl Wire for PairedCounts {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("passkeys", self.passkeys.to_cbor()),
+            ("devices", self.devices.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "PairedCounts")?;
+        let counts = Self {
+            passkeys: fields.required("passkeys")?,
+            devices: fields.required("devices")?,
+        };
+        fields.finish()?;
+        Ok(counts)
     }
 }
 
@@ -1357,6 +1515,25 @@ mod tests {
             (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::FirstMemberSignOut, true),
             (AdminRequest::FirstMemberSignedIn, true),
+            (
+                AdminRequest::FindMember {
+                    name: "Ella".to_owned(),
+                },
+                false,
+            ),
+            (
+                AdminRequest::BeginPairing {
+                    member: difference().log,
+                },
+                true,
+            ),
+            (
+                AdminRequest::ConfirmPairing {
+                    number: PairingNumber::of(&[7; SHA256_LEN]),
+                },
+                true,
+            ),
+            (AdminRequest::EndPairing, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1405,11 +1582,13 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            let takes_code = matches!(
+            let takes_secret = matches!(
                 request,
-                AdminRequest::Recover | AdminRequest::EnrollFirst(_)
+                AdminRequest::Recover
+                    | AdminRequest::EnrollFirst(_)
+                    | AdminRequest::BeginPairing { .. }
             );
-            assert_eq!(request.carries_secret(), takes_code);
+            assert_eq!(request.carries_secret(), takes_secret);
         }
     }
 
@@ -1620,6 +1799,19 @@ mod tests {
                 AdminReply::FirstMemberDue(HostEnrollment::InUse),
                 AdminReply::FirstMemberDue(HostEnrollment::Enrolling),
                 AdminReply::FirstMemberSignedOut,
+                AdminReply::MemberFound(FoundMember {
+                    id: difference().log,
+                    name: "Ella".to_owned(),
+                }),
+                AdminReply::PairingBegun(PendingPairing {
+                    code: PairingCode::of(1_234_567_890).expect("a code"),
+                    seconds_left: 120,
+                }),
+                AdminReply::DevicePaired(PairedCounts {
+                    passkeys: 1,
+                    devices: 2,
+                }),
+                AdminReply::PairingEnded,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

@@ -147,18 +147,13 @@ impl Access {
             is_last
         };
         let (wrappers, opened, _in_flight) = opened.map_err(|refused| {
-            if let Some(alert) = refused.alert() {
-                self.0.alerts.raise(alert);
-            }
-            Failed {
-                member: None,
-                told: if is_last {
-                    ApiError::PassphraseTriesUsed
-                } else {
-                    told_of(&refused)
-                },
-                outcome: outcome::of_unlock::<()>(&Err(refused)),
-            }
+            let failed = self.not_opened(refused);
+            let told = if is_last {
+                ApiError::PassphraseTriesUsed
+            } else {
+                failed.told
+            };
+            Failed { told, ..failed }
         })?;
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
         let now = self.now();
@@ -180,8 +175,20 @@ impl Access {
         Ok(())
     }
 
+    /// What there is to say of a key that did not open. Every adult is told of a wrapper that no Core writes.
+    pub(super) fn not_opened(&self, refused: UnlockRefused) -> Failed {
+        if let Some(alert) = refused.alert() {
+            self.0.alerts.raise(alert);
+        }
+        Failed {
+            member: None,
+            told: told_of(&refused),
+            outcome: outcome::of_unlock::<()>(&Err(refused)),
+        }
+    }
+
     /// Steps 2 and 3: the key of the member, and the file it was in. The request is in flight while the ticket lives.
-    async fn open_dek(
+    pub(super) async fn open_dek(
         &self,
         member: Id,
         factor: crate::unlock::FirstFactor,
@@ -212,7 +219,7 @@ impl Access {
     }
 
     /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it.
-    async fn receive_household_key(
+    pub(super) async fn receive_household_key(
         &self,
         wrappers: Wrappers,
         opened: OpenedDek,

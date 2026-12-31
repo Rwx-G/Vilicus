@@ -13,10 +13,11 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SinkDifference, Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, FoundMember, OpenedSinkRecord, PendingDelay,
+    PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
+use vilicus_proto::client::ApiError;
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
@@ -33,6 +34,7 @@ use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
+use crate::passkeys::access::pairing::CannotPair;
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 
 pub(crate) mod health;
@@ -92,6 +94,28 @@ pub(crate) enum AdminRefused {
     NameRefused,
     /// Nobody is the only member.
     NoFirstMember,
+    /// No member has that name, or that id any more.
+    NoSuchMember,
+    /// More than one member has that name, and nobody guesses which was meant.
+    SeveralMembers,
+    /// That is not their passphrase, and the next one waits.
+    WrongPassphrase,
+    /// The wait after a wrong passphrase at this host is not over. It was not looked at.
+    PassphraseTooSoon,
+    /// The passphrase of the same member is looked at already, here or for a browser.
+    UnlockInFlight,
+    /// Those of other members are, and it did not get its turn in time.
+    UnlockBusy,
+    /// The keys of the member are not what the Core wrote, so no passphrase helps.
+    KeysRefused,
+    /// No pairing is under way, or it is over.
+    NoPairing,
+    /// No browser brought the pairing code yet.
+    NoBrowser,
+    /// The key that came with the pairing code has another number.
+    OtherPairingNumber,
+    /// It has, and that was the last number that was looked at.
+    PairingNumbersUsed,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -160,6 +184,34 @@ impl From<CannotEnroll> for AdminRefused {
     }
 }
 
+/// Of what the passphrase of a member at the host tells.
+impl From<ApiError> for AdminRefused {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::NotFound => Self::NoSuchMember,
+            ApiError::PassphraseRefused => Self::WrongPassphrase,
+            ApiError::UnlockTooSoon => Self::PassphraseTooSoon,
+            ApiError::UnlockInFlight => Self::UnlockInFlight,
+            ApiError::Busy => Self::UnlockBusy,
+            ApiError::KeysRefused => Self::KeysRefused,
+            ApiError::LockedMeanwhile => Self::NoPairing,
+            _ => Self::CoreDbFailed,
+        }
+    }
+}
+
+impl From<CannotPair> for AdminRefused {
+    fn from(why: CannotPair) -> Self {
+        match why {
+            CannotPair::Unavailable => Self::CoreDbFailed,
+            CannotPair::NotBegun => Self::NoPairing,
+            CannotPair::NoBrowser => Self::NoBrowser,
+            CannotPair::OtherNumber => Self::OtherPairingNumber,
+            CannotPair::NumbersUsed => Self::PairingNumbersUsed,
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -203,6 +255,17 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
             Self::NoFirstMember => "admin.no_first_member",
+            Self::NoSuchMember => "admin.no_such_member",
+            Self::SeveralMembers => "admin.several_members",
+            Self::WrongPassphrase => "admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "admin.passphrase_too_soon",
+            Self::UnlockInFlight => "admin.unlock_in_flight",
+            Self::UnlockBusy => "admin.unlock_busy",
+            Self::KeysRefused => "admin.keys_refused",
+            Self::NoPairing => "admin.no_pairing",
+            Self::NoBrowser => "admin.no_browser_yet",
+            Self::OtherPairingNumber => "admin.other_pairing_number",
+            Self::PairingNumbersUsed => "admin.pairing_numbers_used",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -237,6 +300,17 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
             Self::NoFirstMember => "error.admin.no_first_member",
+            Self::NoSuchMember => "error.admin.no_such_member",
+            Self::SeveralMembers => "error.admin.several_members",
+            Self::WrongPassphrase => "error.admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "error.admin.passphrase_too_soon",
+            Self::UnlockInFlight => "error.admin.unlock_in_flight",
+            Self::UnlockBusy => "error.admin.unlock_busy",
+            Self::KeysRefused => "error.admin.keys_refused",
+            Self::NoPairing => "error.admin.no_pairing",
+            Self::NoBrowser => "error.admin.no_browser_yet",
+            Self::OtherPairingNumber => "error.admin.other_pairing_number",
+            Self::PairingNumbersUsed => "error.admin.pairing_numbers_used",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -250,6 +324,10 @@ impl ClientFacingError for AdminRefused {
             | Self::CoreDbFailed
             | Self::NoToken
             | Self::NoAdminCode
+            | Self::PassphraseTooSoon
+            | Self::UnlockInFlight
+            | Self::UnlockBusy
+            | Self::NoBrowser
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
@@ -272,6 +350,13 @@ impl ClientFacingError for AdminRefused {
             | Self::OtherHousehold
             | Self::NameRefused
             | Self::NoFirstMember
+            | Self::NoSuchMember
+            | Self::SeveralMembers
+            | Self::WrongPassphrase
+            | Self::KeysRefused
+            | Self::NoPairing
+            | Self::OtherPairingNumber
+            | Self::PairingNumbersUsed
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -551,6 +636,32 @@ impl AdminService {
                 let redeemed = access.enroll_first(new, typed, owed.clone()).await?;
                 Ok(answered(redeemed, owed))
             }
+            AdminRequest::FindMember { name } => {
+                let mut found = self.names.access.members_named(&name).await?;
+                let (id, name) = found.pop().ok_or(AdminRefused::NoSuchMember)?;
+                if !found.is_empty() {
+                    return Err(AdminRefused::SeveralMembers);
+                }
+                Ok((AdminReply::MemberFound(FoundMember { id, name }), None))
+            }
+            AdminRequest::BeginPairing { member } => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                let pending = self.names.access.begin_pairing(member, typed).await?;
+                Ok((AdminReply::PairingBegun(pending), None))
+            }
+            AdminRequest::ConfirmPairing { number } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let confirmed = self.names.access.confirm_pairing(number, owed.clone());
+                Ok((AdminReply::DevicePaired(confirmed.await?), Some(owed)))
+            }
+            AdminRequest::EndPairing => {
+                self.names.access.end_pairing();
+                Ok((AdminReply::PairingEnded, None))
+            }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
                 let last_doubt = state.last_doubt;
@@ -739,6 +850,12 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::FindMember { .. } => ("member.find", Tier::Read, Ordinary),
+        AdminRequest::BeginPairing { .. } => ("device.pair", Tier::HumanOnly, Ordinary),
+        AdminRequest::ConfirmPairing { .. } => {
+            ("device.confirm_pairing", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::EndPairing => ("device.end_pairing", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -756,6 +873,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
         // Nor whose name was typed, which the hash of a guess would show.
         AdminRequest::EnrollFirst(_) => Audited::new(action, tier, &AdminRequest::MayEnrollFirst),
+        // Nor here, and what was typed may be a passphrase by mistake.
+        AdminRequest::FindMember { .. } => Audited::new(action, tier, &AdminRequest::Status),
         _ => Audited::new(action, tier, request),
     };
     let audited = audited.ok()?;
@@ -809,7 +928,18 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 40] = [
+    AdminRefused::NoSuchMember,
+    AdminRefused::SeveralMembers,
+    AdminRefused::WrongPassphrase,
+    AdminRefused::PassphraseTooSoon,
+    AdminRefused::UnlockInFlight,
+    AdminRefused::UnlockBusy,
+    AdminRefused::KeysRefused,
+    AdminRefused::NoPairing,
+    AdminRefused::NoBrowser,
+    AdminRefused::OtherPairingNumber,
+    AdminRefused::PairingNumbersUsed,
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,

@@ -146,6 +146,10 @@ client_errors! {
         SetupCodeUsed: "setup.code_used", NotRetryable;
         /// Too many setup codes came from this address. The next one is looked at in a while.
         SetupTooManyTries: "setup.too_many_tries", Retryable;
+        /// What was typed is no pairing code: digits are missing, or there are too many.
+        PairingCodeMistyped: "pairing.code_mistyped", NotRetryable;
+        /// The pairing code is not one that waits. Whether it is wrong, over, used or never was one is not said.
+        PairingCodeRefused: "pairing.code_refused", NotRetryable;
         /// This browser does not have the setup any more: it takes a new setup code.
         SetupSessionEnded: "setup.session_ended", NotRetryable;
         /// The instance cannot have this name: it is no name of the DNS with a dot in it.

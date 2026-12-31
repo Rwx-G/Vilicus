@@ -102,13 +102,19 @@ impl Wizard {
             .wait(NameSetup::new(bootstrap, access, Arc::default()).begin());
     }
 
-    /// What `vilicus status` gets of the Core.
-    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+    /// What the CLI of the host talks to.
+    pub(super) fn admin_service(&self) -> AdminService {
         let core = self.core();
         let bootstrap = self.made.first.bootstrap.clone();
         let names = NameSetup::new(bootstrap, core.access.clone(), Arc::default());
-        let service = AdminService::new(Arc::clone(&core.core_db), core.trail.clone(), names);
-        match core.wait(service.answer(AdminRequest::Health { is_at_terminal })) {
+        AdminService::new(Arc::clone(&core.core_db), core.trail.clone(), names)
+    }
+
+    /// What `vilicus status` gets of the Core.
+    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+        let service = self.admin_service();
+        let asked = service.answer(AdminRequest::Health { is_at_terminal });
+        match self.core().wait(asked) {
             Ok(AdminReply::Health(health)) => *health,
             other => panic!("{other:?}"),
         }

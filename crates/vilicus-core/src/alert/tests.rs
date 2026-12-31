@@ -107,6 +107,13 @@ fn samples() -> Vec<Alert> {
             from_host: true,
         }
         .into(),
+        AdultsAlert::DevicePaired {
+            member: ella(),
+            passkeys: 1,
+            devices: 2,
+            at: noon(),
+        }
+        .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,

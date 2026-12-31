@@ -456,6 +456,8 @@ impl Access {
             enrolling,
             // Nor is an enrollment token of these.
             from_host: _,
+            // Nor is a pairing.
+            pairing: _,
             clock_news: _,
         } = &*state;
         (

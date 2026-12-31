@@ -1,9 +1,9 @@
 //! The paired devices (D35, D184; Story 7.7).
 //!
 //! **No route leads here.** Whoever calls [`Access::register_device`] has settled that the member may have another
-//! device: an enrollment token (Story 9.1), or a pairing that the member confirmed (Story 9.7). Story 9.8 removes one.
-//! Nothing here can tell. The browser of the first administrator is paired with their passkey
-//! ([`Access::finish_first_registration`]).
+//! device. Nothing here can tell. No product path does yet: a browser is paired with the passkey that is made in it, at an
+//! enrollment or by the administrator, and a further one from the host ([`super::pairing`]), each in the transaction of
+//! what goes with it. Story 9.8 removes one.
 
 use vilicus_storage::DeviceRow;
 

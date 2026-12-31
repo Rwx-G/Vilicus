@@ -358,6 +358,49 @@ The setup page is then at the address again, port 8444, with a new code from `vi
 - **Through a tunnel,** such as `ssh -L`, forward port 8444 to the same port 8444 of your device. From another port the
   page opens, and its check of the name always fails.
 
+## One more browser
+
+A browser that is not paired lets nobody in, not even with their passkey. A member pairs one more with their own passphrase, typed
+at a terminal of the host. You need root there, the member, and the new browser, best with its screen in sight.
+
+**The passkey first.** A paired browser still asks for a passkey, so the member has to be able to use theirs in it:
+
+| Where the passkey is | What to do |
+|---|---|
+| It follows an account or a password manager | Sign in to that on the new device first |
+| On a phone, and the new browser is on a computer | Have the phone there, with Bluetooth on for both. As the browser asks for the passkey, choose to use a phone and scan the code it shows |
+| On a security key | Have the key there: it is plugged in, or held to a phone |
+| On another computer alone | It cannot be used here. Pair a browser on a device that has the passkey |
+
+```
+sudo vilicus device pair
+```
+
+1. Type the name of the member. The command starts the Gateway again, and whoever uses Vilicus waits a moment.
+2. Open the page it names in the new browser, and reload it. A browser that never opened this instance is best: what a Gateway that was
+   taken over once left in another could show a false page.
+3. The member types their own passphrase at the terminal, which does not show it. That of another adult is refused. **It is typed there
+   and nowhere else: a page that asks for it is not this instance.** It unlocks nothing.
+4. Type the code that is shown into the page, within two minutes. The page then shows a number.
+5. **Read the number from the screen of the new browser** and type it at the terminal. It shows that the key Vilicus was sent is the one
+   of that browser. If it is refused although you typed what the page shows, type `stop`: somebody sent another key.
+6. The page goes on by itself. The member signs in with their passkey.
+
+The terminal says how many passkeys and paired devices the member has now, and so does an alert to every adult. If that is more than
+they know of, one is of somebody else.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment. The wait doubles with each wrong one up to five minutes, and nothing locks for good |
+| The code is refused | It is over after two minutes, after a few wrong ones, and once it was used. Run the command again |
+| The page was closed or loaded again before the number was typed | Type `stop` and run the command again: the key went with the page |
+| The page says that the browser is paired with a member already | Two members who share a computer each take a browser profile of their own |
+| More than one member has the name | The command does not guess, and pairs nothing |
+| An alert says that a browser was paired, and it was not you | Somebody knows your passphrase and is root on this host. Stop `vilicus.target` and find out who |
+
+A page that is false from the beginning can show a number that fits, which is why the Gateway is started again and the page opened
+after that. Even then nobody signs in with that browser without a passkey of the member.
+
 ## The two keys
 
 `/etc/credstore.encrypted/vilicus.instance-key` opens `core.db`, and `vilicus.audit-key` beside it the audit log.

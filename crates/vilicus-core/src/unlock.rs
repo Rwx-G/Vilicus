@@ -122,6 +122,16 @@ impl FirstFactor {
         }
     }
 
+    /// That of root at the host, who has a member type the passphrase of `member`, for one try. The administration
+    /// socket alone leads here. Every try there has one delay, which is no browser's.
+    pub(crate) fn at_host(member: Id) -> Self {
+        Self {
+            member,
+            kind: FirstFactorKind::HostCli,
+            device: None,
+        }
+    }
+
     /// A first factor of `member` for the tests of the derivations, which have no session.
     #[cfg(any(test, feature = "testing"))]
     pub fn for_tests(member: Id, kind: FirstFactorKind) -> Self {

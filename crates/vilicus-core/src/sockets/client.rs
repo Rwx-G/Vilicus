@@ -312,7 +312,42 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "that is not how an admin recovery code is written: a character is missing, wrong or too many. It counts as \
              no try. Read the paper again, and run the command again."
         }
-        "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
+        "admin.no_secret" => "the command came without the secret it needs. Nothing was changed.",
+        "admin.no_such_member" => {
+            "no member has that name. `sudo vilicus status` shows the names, at a terminal. Nothing was changed."
+        }
+        "admin.several_members" => {
+            "more than one member has that name, and this command does not guess which. Nothing was changed."
+        }
+        "admin.wrong_passphrase" => {
+            "that is not the passphrase of this member. Nothing was changed. Only their own does it, the one they unlock with in \
+             the browser. The next try at this host waits: a second at first, twice as long each time, five minutes at most."
+        }
+        "admin.passphrase_too_soon" => {
+            "this came too soon after a wrong passphrase, and was not looked at: it may be right. Wait, five minutes at most, and \
+             run the command again."
+        }
+        "admin.unlock_in_flight" => {
+            "the passphrase of the same member is looked at now, here or for a browser. Run the command again in a moment."
+        }
+        "admin.unlock_busy" => {
+            "other members unlock now, and this did not get its turn. The passphrase was not looked at. Run the command again."
+        }
+        "admin.keys_refused" => {
+            "the stored keys are not as the Core wrote them, so no passphrase helps. Nothing was changed. Every adult is told. \
+             `sudo vilicus status` and `journalctl -u vilicus-core` say more. Delete nothing."
+        }
+        "admin.no_pairing" => {
+            "no pairing is under way: its time is over, or the member was signed out everywhere, or the Core was started again \
+             meanwhile. No browser was paired. Run the command again."
+        }
+        "admin.no_browser_yet" => "no browser brought the code yet.",
+        "admin.other_pairing_number" => {
+            "that is not the number of the browser that brought the code."
+        }
+        "admin.pairing_numbers_used" => {
+            "that was not the number of the browser that brought the code either, and it was the last try. No browser was paired."
+        }
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \
              administrator came back with the recovery code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \

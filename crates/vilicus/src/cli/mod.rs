@@ -16,6 +16,7 @@ mod audit_sink;
 mod bootstrap;
 mod clock;
 mod date;
+mod device_pair;
 mod enroll_first;
 mod finish;
 pub(crate) mod host;
@@ -107,6 +108,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     finish::FINISH,
     admin_recover::RECOVER,
     enroll_first::ENROLL_FIRST,
+    device_pair::PAIR,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     host_secret::RESTORE,

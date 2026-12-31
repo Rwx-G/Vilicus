@@ -361,6 +361,8 @@ impl Core {
             | GatewayRequest::OpenHostEnrollment(_)
             | GatewayRequest::BeginHostEnrollment(_)
             | GatewayRequest::EnrollFromHost { .. }
+            | GatewayRequest::OpenPairing(_)
+            | GatewayRequest::Pairing(_)
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)

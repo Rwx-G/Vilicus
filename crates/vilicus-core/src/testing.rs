@@ -133,6 +133,20 @@ impl Host {
         self.ask_with(AdminRequest::EnrollFirst(new), code).await
     }
 
+    /// Has the Core look at `passphrase`, which `member` types at `vilicus device pair`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn begin_pairing(
+        &self,
+        member: Id,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::BeginPairing { member }, passphrase)
+            .await
+    }
+
     async fn ask_with(&self, request: AdminRequest, code: &str) -> Result<AdminReply, ErrorCode> {
         let mut incoming = SecretText::incoming(code.len()).expect("room for a secret");
         incoming.space().copy_from_slice(code.as_bytes());

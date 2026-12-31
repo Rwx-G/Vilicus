@@ -797,6 +797,15 @@ impl Service for GatewayService {
                 .await
                 .map(GatewayReply::LoginChallenge)
                 .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::OpenPairing(device) => self
+                .to_its_end(async move { access.open_pairing(&device).await })
+                .await
+                .map(GatewayReply::PairingOpened),
+            GatewayRequest::Pairing(device) => access
+                .pairing(device)
+                .await
+                .map(GatewayReply::Pairing)
+                .map_err(|refused| refused.to_client_error()),
             GatewayRequest::DeviceNonce(device) => access
                 .begin_device_login(device)
                 .map(GatewayReply::DeviceNonce)

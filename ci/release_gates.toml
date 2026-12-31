@@ -189,7 +189,8 @@ command = 'bash ../files/ci/gates/listen.sh'
 # Story 11.4.
 [gate.package-waits-for-unencrypted-swap]
 target = "package"
-checks = "the Core does not start on a host with a swap file that is not encrypted, and that can hibernate or does not hold the units back from it, until root acknowledged it at a terminal, and says why in the journal and in `vilicus status`; it starts without a question where neither is so, where there is no swap, where it is encrypted and where it stays in memory; one area of several is enough, and the check sees all of it from its sandbox"
+checks = "the Core does not start on a host with a swap file that is not encrypted, and that can hibernate or does not hold the units back from it, until root acknowledged it at a terminal, and says why in the journal and in `vilicus status`; it starts without a question where neither is so, where there is no swap, where it is encrypted and where it stays in memory; one area of several is enough; the command and the status go by what the check saw from its sandbox, so that what holds the start back can be acknowledged, a swap file that it cannot look at too; an acknowledgement does not hold for more than was shown; and an installation says that the start is held back and what helps"
+timeout = 420
 command = 'bash ../files/ci/gates/swap.sh'
 
 # Story 8.2.

@@ -9,13 +9,14 @@ file="/var/gate swap.img"
 acknowledge="-- /usr/bin/vilicus host acknowledge-swap"
 crypt=vilicus-gate-swap
 states=$(mktemp)
+closed=/home/gate-swap
 cleanup() {
   sudo swapoff -a
   if mountpoint --quiet /sys/power/state; then sudo umount /sys/power/state; fi
   sudo dmsetup remove $crypt 2>/dev/null || true
   if test -n "${loop:-}"; then sudo losetup --detach "$loop"; fi
   sudo modprobe --remove zram 2>/dev/null || true
-  sudo rm -f "$file" "$states" $kept
+  sudo rm -rf "$file" "$states" "$closed" $kept
   reset_units
 }
 trap cleanup EXIT
@@ -71,12 +72,21 @@ echo "$shown" | grep -qF "Not encrypted: $file" || failed "it does not name the 
 override $check MemorySwapMax=infinity
 sudo systemctl daemon-reload
 is_refused "a limit that is not in force"
-wait_for "the journal says that" said $check 'its memory controller is off'
+wait_for "the journal says that" said $check 'does not hold the memory of Vilicus back'
+# The command sees what the check does, though a shell of root would find nothing wrong.
+status_at_a_terminal "vilicus status, with a limit that is not in force" 5
+echo "$shown" | grep -qF "does not start again" || failed "it does not say that the start is held back"
+# shellcheck disable=SC2086
+at_a_terminal "that can be acknowledged" 0 expect "Have Vilicus start" send 'yes\n' expect "in the audit log" $acknowledge
+is "the Core runs with it" "$(systemctl is-active $core)" active
 sudo rm -r "$overrides/$check.d"
 sudo systemctl daemon-reload
 starts "with the limit in force again"
 sudo umount /sys/power/state
+# What was acknowledged was the other risk.
 is_refused "a host that can hibernate again"
+wait_for "the journal says that it is more than before" said $check 'What root acknowledged before was less than this'
+sudo rm $kept
 
 # --- AC3 and AC4: root acknowledges it
 if sudo /usr/bin/vilicus host acknowledge-swap </dev/null; then failed "it was acknowledged by nobody"; fi
@@ -89,7 +99,24 @@ is "the Core runs" "$(systemctl is-active $core)" active
 is "it is for root alone" "$(sudo stat -c '%U %G %a' $kept)" "root root 400"
 sudo systemctl stop vilicus.target
 starts "the next start too"
-is_pending "Root acknowledged that Vilicus starts with it" || failed "vilicus status does not show it"
+is_pending "Root acknowledged that Vilicus starts with: $file (hibernation)" || failed "vilicus status does not show it"
+running=$(main_pid $core)
+sudo install -d -m 0700 -o nobody "$closed"
+sudo dd if=/dev/zero of="$closed/swap.img" bs=1M count=16 status=none
+sudo chmod 600 "$closed/swap.img"
+sudo mkswap "$closed/swap.img" >/dev/null
+sudo swapon "$closed/swap.img"
+status_at_a_terminal "vilicus status, with one more area, in a directory closed to the check" 5
+echo "$shown" | grep -qF "$closed/swap.img (it is not known" || failed "it does not name it as not known"
+is "vilicus status has the check run, and the Core goes on" "$(main_pid $core)" "$running"
+is_refused "one more area than was acknowledged"
+# shellcheck disable=SC2086
+at_a_terminal "what is not known can be acknowledged" 0 expect "it is not known" expect "Have Vilicus start" send 'yes\n' \
+  expect "in the audit log" $acknowledge
+is "the Core runs with both" "$(systemctl is-active $core)" active
+sudo swapoff "$closed/swap.img"
+sudo systemctl stop vilicus.target
+starts "with less than was acknowledged"
 sudo rm $kept
 is_refused "without the acknowledgement"
 
@@ -118,4 +145,14 @@ is_refused "one area of two that is not encrypted, through the file behind it"
 root_runs() { sudo /usr/bin/vilicus "${@:3}" || test "$?" = "$2" || failed "$1"; echo "ok: $1"; }
 sudo swapoff "$loop"
 starts "once it is off"
+
+# --- An installation says it, where nobody else would
+sudo swapon "$loop"
+said_by_apt=$(apt install --reinstall "$package"/vilicus_*.deb 2>&1) || failed "the installation: $said_by_apt"
+echo "$said_by_apt" | grep -qF "Vilicus does not start on this host yet" || failed "it says nothing: $said_by_apt"
+echo "$said_by_apt" | grep -qF "nohibernate" || failed "it names no way out: $said_by_apt"
+sudo swapoff "$loop"
+said_by_apt=$(apt install --reinstall "$package"/vilicus_*.deb 2>&1) || failed "the installation: $said_by_apt"
+if echo "$said_by_apt" | grep -F "does not start on this host"; then failed "it warns of nothing"; fi
+wait_for "the Core runs after it" systemctl is-active --quiet $core
 root_runs "the audit log is whole" 0 audit verify

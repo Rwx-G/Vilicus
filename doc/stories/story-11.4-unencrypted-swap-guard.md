@@ -53,3 +53,17 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 - `doc/architecture.md` section 4 (memory hygiene)
 - `doc/decisions.md` D131
 - `doc/stories/story-1.10-e16-locked-memory-and-zeroization.md` (settled tasks 5 and 6, Limits)
+
+## What was built
+
+- `vilicus-swap.service` runs before the Core and follows each active swap area down to its disks (`crates/vilicus/src/cli/swap.rs`). `vilicus host acknowledge-swap` shows the areas and the risks, asks, keeps the answer in `/var/lib/vilicus-host/swap-acknowledged`, starts Vilicus and has the Core write the audit entry `host.acknowledge_swap`. `vilicus status` has a section for the swap.
+- The decision task: hibernation is one of the risks that are refused and acknowledged (D202, point 3).
+
+## What was measured
+
+On Debian 13, with a swap file that is not encrypted and too little memory: `MemorySwapMax=0` keeps the memory of a unit and of its tmpfs out of swap and off the disk. It does nothing under `cgroup_disable=memory`, where systemd shows it all the same. A hibernation image has all pages, locked ones included, and they stay in the swap file after the host is back. The reason that AC5 gives does not hold any more: the memory of Argon2id is locked since Story 4.4, and the Core's memory is not swapped while the kernel holds the limit.
+
+## Open
+
+- The owner decides which risks hold the start back (D202, point 5). `Risk::holds_back` is the one place that says so.
+- AC4, the wizard: not built. It follows on the base that has stories 9.2 and 9.3.

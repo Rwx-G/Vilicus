@@ -2,7 +2,7 @@
 title: 'Add an adult from the CLI'
 epic: 9
 story: 5
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-8, FR-3, AD-36, D34, D74, FR-56, UJ-2, D121]
@@ -64,4 +64,51 @@ So that the new adult enrolls with a personal partition of their own from the fi
 - `doc/prd.md` FR-8, FR-3, UJ-2
 - `doc/key-management.md` sections 3 and 5
 - `doc/architecture-spine.md` AD-36
-- `doc/decisions.md` D34, D74, D121, D135
+- `doc/decisions.md` D34, D74, D121, D135, D162, D200, D204
+
+New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc/threat-model.md`).
+
+## Not in this story
+
+- The delay, the veto, the cancellation in the web client and the wrap of the household key: Story 9.6. Here `core.db` has who waits, by whom they were added, since when, and whether they were checked.
+- A way to remove an adult who was added.
+
+## Implementation Notes
+
+- `crates/vilicus-core/src/passkeys/access/adding.rs` has the addition: who may add, the preparation under the household key, what ends it, and the write of the keys. The token, the page and the steps are those of Stories 9.1 and 9.2 (`from_host.rs`, `enrolling.rs`), which ask it whether the member they enroll is one who is added.
+- `Household::is_as_asked` is the one rule for "the adult who added them locked since": it compares how they stood as the command began.
+- `additions` in `core.db` is a table of its own (`crates/vilicus-storage/src/core_db.rs`). A row without `enrolled` that nobody holds is removed by `forget_left` whenever the members are read, with the alert.
+- `write_added` writes `core.db` first, in one transaction with the version of the household key (D121), then `wrappers.db`. `settle_enrollment` decides by `wrappers.db` after a crash, as for the first member.
+- `crates/vilicus/src/cli/member_add.rs` is the command. Its end is that of `enroll_first.rs` (`signs_in`), which takes what differs as `ToCheck`.
+- The page shows the time left with `web/src/time-left.ts`, on the page of the token and at each step after it.
+
+## Deviations
+
+- **"The household key is locked" is read as: the adult who added them is locked, or their window ends** (AC7; D204, point 4).
+- **An addition that ended is told to every adult**, not to the one who began it alone (AC7; D204, point 8). One that is cancelled at the terminal is told there.
+- **The command does not end with the token.** It has the new member sign in once more (D204, point 6), as `vilicus member enroll-first` does.
+- **"Rotated" in AC7 has no test**: there is no rotation of the household key yet. The story that brings it has to end the addition; an enrollment made under another version is refused by Story 4.7 meanwhile.
+
+## Open points
+
+- R232: an adult who is not the person who was named cannot be removed yet, and nobody else is added meanwhile.
+- R234: who acknowledges a clock jump while their own delay runs, for Story 9.6.
+- A member who is unlocked as they are admitted stays without the household until they lock, for Story 9.6.
+- The adult who adds has to be an active one, at the command and as the enrollment is stored. This branch has no suspension yet. The two places to connect with Story 9.10 are `adults_in` (`queue::active_adults`) and `also_intended` (`CoreTables::is_suspended`) in `passkeys/access/adding.rs`; whichever story is merged second does it, with a test for each.
+- `vilicus status` does not say that an added adult was not checked. The command says so when it is run again.
+- The unlock of a member who waits cannot check the set of `wrappers.db`: they have no household key for it.
+
+## Result
+
+`administrator.sh` stands for `package-setup-makes-the-administrator`; `setup.test.mjs` for the test of this story in it.
+
+| Criterion | Result | Test that can fail |
+|---|---|---|
+| AC1 | To come | `nobody_is_added_without_the_passphrase_of_an_adult`, `only_a_member_adds_an_adult`, `no_token_without_a_passphrase_that_is_right`; `administrator.sh`, with another passphrase and without a terminal |
+| AC2 | To come | `an_adult_is_added_whole`, `the_right_passphrase_gives_a_token_for_the_page`; the wrap is of Story 4.7 and its tests in `member_keys/tests.rs` |
+| AC3 | To come | `an_adult_is_added_whole`, `a_crash_before_the_keys_of_an_added_adult_leaves_nothing`, `a_crash_after_the_keys_of_an_added_adult_leaves_them_a_member`; a public key that was replaced: `member_keys/tests.rs`; `administrator.sh` and `setup.test.mjs` for the whole way |
+| AC4 | To come | `an_adult_is_added_whole`, `only_who_was_added_may_be_without_the_household` |
+| AC5 | To come | `only_a_member_adds_an_adult`, `only_the_token_that_was_given_goes_on`, `root_alone_adds_no_adult` |
+| AC6 | To come | `only_the_token_that_was_given_goes_on`, `an_addition_ends_with_its_time`, `the_tries_of_a_token_are_limited`; the time left: `setup.test.mjs` and `web/test/client.test.mjs` |
+| AC7 | To come | `an_addition_ends_with_its_time`, `a_lock_ends_the_addition`, `an_added_adult_is_not_stored_after_a_lock`, `a_restart_ends_the_addition`, `one_adult_is_added_at_a_time` |
+| The member is the person who was named (D204, point 6) | To come | `the_adult_who_was_added_signs_in_once_more`, `a_member_who_cannot_sign_in_may_be_somebody_else`; `administrator.sh` |

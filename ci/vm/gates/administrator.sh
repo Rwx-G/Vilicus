@@ -319,8 +319,8 @@ root_enrolls() {
     expect "to end this command before: " \
     answer "tee $work/screen | python3 $here/administrator_browser.py $work/member $setup $authority enroll-from-host && touch $work/begun" \
     expect "Nobody is a member yet" expect ": " answer "cat $work/go" \
-    expect "restarted and signed them out" expect "yes or no: " send '\n' expect "yes or no: " send 'yes\n' \
-    expect "nobody signed in as the first member since" expect "yes or no: " answer "cat $work/go" \
+    expect "restarted and signed them out" expect "yes or no: " send '\n' expect "yes or no: " answer "cat $work/go" \
+    expect "nobody signed in as the first member since" expect "yes or no: " answer "touch $work/asked && cat $work/go" \
     expect "The first member of this instance is Ella" -- /usr/bin/vilicus member enroll-first >"$work/shown" 2>&1 &
   command_of_root=$!
   wait_for "root has the token brought" test -e "$work/begun"
@@ -336,6 +336,8 @@ is_signed_out() { does signed GET /api/v1/session; echo "$came" | grep -q sessio
 root_checks() {
   types ""
   wait_for "the member is signed out" is_signed_out
+  types yes
+  wait_for "a yes before they signed in is not enough" test -e "$work/asked"
   gets "they sign in with the passkey that is stored" 200 '"name":"Ella"' sign-in
   types yes
   wait "$command_of_root" || failed "enroll-first: $(cat "$work/shown")"

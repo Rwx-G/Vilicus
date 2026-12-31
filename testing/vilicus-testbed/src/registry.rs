@@ -30,8 +30,9 @@ pub(crate) const HANDLERS: Handlers =
 mod tests {
     use std::path::Path;
 
-    use vilicus_core::registry::CapabilityMatrix;
+    use vilicus_core::registry::{CapabilityMatrix, read_arguments};
     use vilicus_module_api::{DataType, FieldKind, Structured, Tier};
+    use vilicus_proto::mcp::{Arguments, Fault, Object};
 
     use super::{HANDLERS, REGISTRY};
 
@@ -94,6 +95,69 @@ mod tests {
                 .any(|table| table.data_types.contains(&DataType::Journal)
                     || table.data_types.contains(&DataType::Health))
         );
+    }
+
+    /// Story 10.2, AC8 (I40): the arguments of every tool of every linked module are of a type that takes the fields the
+    /// tool declares and no other.
+    #[test]
+    fn every_tool_refuses_a_field_it_does_not_declare() {
+        let mut tools = 0;
+        for registered in REGISTRY.tools() {
+            let (tool, name) = (registered.tool, registered.qualified_name());
+            let given: Object = tool
+                .arguments
+                .iter()
+                .map(|field| (field.name.to_owned(), a_value(field.kind)))
+                .collect();
+            let read = |given: &Object| {
+                read_arguments(tool, &Arguments::of(given).expect("JSON")).map(|read| read.len())
+            };
+            assert_eq!(read(&given), Ok(tool.arguments.len()), "{name}");
+            for unknown in ["member", "x", ""] {
+                let mut more = given.clone();
+                more.insert(unknown.to_owned(), 1.into());
+                assert_eq!(
+                    read(&more),
+                    Err(Fault::InvalidParams),
+                    "{name}: {unknown:?}"
+                );
+            }
+            for field in tool.arguments {
+                let mut less = given.clone();
+                less.remove(field.name);
+                assert_eq!(
+                    read(&less).is_ok(),
+                    field.optional,
+                    "{name}: {}",
+                    field.name
+                );
+                let mut null = given.clone();
+                null.insert(field.name.to_owned(), serde_json::Value::Null);
+                assert_eq!(
+                    read(&null),
+                    Err(Fault::InvalidParams),
+                    "{name}: {}",
+                    field.name
+                );
+            }
+            tools += 1;
+        }
+        assert!(tools > 0);
+    }
+
+    /// One that a field of `kind` takes.
+    fn a_value(kind: FieldKind) -> serde_json::Value {
+        match kind {
+            FieldKind::FreeText { .. } => "milk".into(),
+            FieldKind::Structured(structured) => match structured {
+                Structured::Enumeration(values) => values[0].into(),
+                Structured::Integer { min, .. } => min.into(),
+                Structured::Date => "2026-12-31".into(),
+                Structured::Timestamp => 0.into(),
+                Structured::Uuid => "017f22e2-79b0-7cc3-98c4-dc0c0c07398f".into(),
+                Structured::ReviewedVocabulary(_) => "Salon".into(),
+            },
+        }
     }
 
     /// Story 3.10, AC2 (FR-22, AD-9, D145): the testbed's tool table and its matrix fixture under

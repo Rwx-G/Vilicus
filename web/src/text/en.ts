@@ -375,6 +375,7 @@ export const en = {
   "enroll_host.explanation":
     "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
   "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
   "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
   "enroll_host.token": "Enrollment token",
   "enroll_host.token.mistyped":

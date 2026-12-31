@@ -397,6 +397,7 @@ export const fr = {
   "enroll_host.explanation":
     "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
   "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
   "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
   "enroll_host.token": "Jeton d’inscription",
   "enroll_host.token.mistyped":

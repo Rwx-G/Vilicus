@@ -15,6 +15,7 @@ import { type TextKey, text } from "./text.ts";
 class EnrollFromHost extends ByToken {
   protected override readonly words = {
     commandKey: "enroll_host.command",
+    codeKey: "enroll_host.step.code",
     stepKey: "enroll_host.step.token",
     labelKey: "enroll_host.token",
     mistypedKey: "enroll_host.token.mistyped",

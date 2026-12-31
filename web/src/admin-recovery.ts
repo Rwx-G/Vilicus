@@ -15,6 +15,7 @@ import { type TextKey, text } from "./text.ts";
 class AdminRecovery extends ByToken {
   protected override readonly words = {
     commandKey: "recovery.command",
+    codeKey: "recovery.step.code",
     stepKey: "recovery.step.token",
     labelKey: "recovery.token",
     mistypedKey: "recovery.token.mistyped",

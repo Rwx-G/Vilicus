@@ -10,6 +10,8 @@ import { type TextKey, text } from "./text.ts";
 export interface TokenWords {
   /** The command that gives it. */
   readonly commandKey: TextKey;
+  /** Who types the recovery code there. */
+  readonly codeKey: TextKey;
   /** What there is to do with the token. */
   readonly stepKey: TextKey;
   readonly labelKey: TextKey;
@@ -102,7 +104,7 @@ export abstract class ByToken extends Component {
       <p><strong>${text("recovery.code_never_here")}</strong></p>
       <ol>
         <li>${text("setup.step.command")} <code>${text(this.words.commandKey)}</code></li>
-        <li>${text("recovery.step.code")}</li>
+        <li>${text(this.words.codeKey)}</li>
         <li>${text(this.words.stepKey)}</li>
       </ol>
       <form @submit=${this.giveToken}>

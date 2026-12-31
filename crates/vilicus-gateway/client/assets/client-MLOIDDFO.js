@@ -1986,6 +1986,7 @@ var en = {
   "enroll_host.title": "Become the first member",
   "enroll_host.explanation": "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
   "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
   "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
   "enroll_host.token": "Enrollment token",
   "enroll_host.token.mistyped": "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
@@ -2586,6 +2587,7 @@ var fr = {
   "enroll_host.title": "Devenir le premier membre",
   "enroll_host.explanation": "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
   "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
   "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
   "enroll_host.token": "Jeton d’inscription",
   "enroll_host.token.mistyped": "Ce n’est pas un jeton d’inscription : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
@@ -4533,7 +4535,7 @@ var ByToken = class extends Component {
       <p><strong>${text("recovery.code_never_here")}</strong></p>
       <ol>
         <li>${text("setup.step.command")} <code>${text(this.words.commandKey)}</code></li>
-        <li>${text("recovery.step.code")}</li>
+        <li>${text(this.words.codeKey)}</li>
         <li>${text(this.words.stepKey)}</li>
       </ol>
       <form @submit=${this.giveToken}>
@@ -4568,6 +4570,7 @@ var ByToken = class extends Component {
 var EnrollFromHost = class extends ByToken {
   words = {
     commandKey: "enroll_host.command",
+    codeKey: "enroll_host.step.code",
     stepKey: "enroll_host.step.token",
     labelKey: "enroll_host.token",
     mistypedKey: "enroll_host.token.mistyped",
@@ -4716,6 +4719,7 @@ customElements.define("vilicus-enroll-passphrase", EnrollPassphrase);
 var AdminRecovery = class extends ByToken {
   words = {
     commandKey: "recovery.command",
+    codeKey: "recovery.step.code",
     stepKey: "recovery.step.token",
     labelKey: "recovery.token",
     mistypedKey: "recovery.token.mistyped",

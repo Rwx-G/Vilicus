@@ -671,6 +671,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_administrator(&administrator(1))?);
         assert!(tables.insert_member(&member(1))?);
         assert!(tables.insert_enrollment_intent(&enrollment_intent(2))?);
+        assert!(tables.insert_addition(subject(2), subject(1), at(9))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         tables.set_push_destination(&push_destination(2))?;
@@ -702,6 +703,60 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         fs::write(&path, whole).expect("written");
         open_core(&dir, &KEY, seal()).expect("of one moment");
     }
+}
+
+/// Story 9.5: an addition goes from begun to enrolled to checked, each once and in that order, and stays over an opening.
+#[test]
+fn an_addition_is_kept_from_the_command_to_its_check() {
+    let (dir, mut store) = created("core-additions");
+    let row = |member, enrolled, is_checked| AdditionRow {
+        member: subject(member),
+        added_by: subject(1),
+        begun_at: at(5),
+        enrolled,
+        is_checked,
+    };
+    within(&mut store, |tables| {
+        assert_eq!(tables.additions()?, []);
+        for member in [3, 2] {
+            assert!(tables.insert_addition(subject(member), subject(1), at(5))?);
+        }
+        assert!(!tables.insert_addition(subject(3), subject(2), at(6))?);
+        assert_eq!(
+            tables.additions()?,
+            [row(3, None, false), row(2, None, false)]
+        );
+        Ok(())
+    });
+    let refused = |store: &mut CoreStore, change: &dyn Fn(&CoreTables<'_>) -> Result<()>| {
+        assert!(store.transaction(|tables| change(tables)).is_err());
+    };
+    refused(&mut store, &|tables| {
+        tables.set_addition_checked(subject(3))
+    });
+    refused(&mut store, &|tables| {
+        tables.set_addition_enrolled(subject(4), moment(7))
+    });
+    within(&mut store, |tables| {
+        tables.set_addition_enrolled(subject(3), moment(7))
+    });
+    refused(&mut store, &|tables| {
+        tables.set_addition_enrolled(subject(3), moment(8))
+    });
+    within(&mut store, |tables| tables.set_addition_checked(subject(3)));
+    refused(&mut store, &|tables| {
+        tables.set_addition_checked(subject(3))
+    });
+    refused(&mut store, &|tables| tables.remove_addition(subject(4)));
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        let enrolled = row(3, Some(moment(7)), true);
+        assert_eq!(tables.additions()?, [enrolled, row(2, None, false)]);
+        tables.remove_addition(subject(2))?;
+        assert_eq!(tables.additions()?, [enrolled]);
+        Ok(())
+    });
 }
 
 /// An entry stays, in the order it came, until it is removed; the log is remembered, and what it was before.

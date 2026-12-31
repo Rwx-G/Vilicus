@@ -187,19 +187,19 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D181 | The languages of the web client | Accepted |
 | D182 | External content: its reader, its origin and who may see it | Accepted; amended by D184 |
 | D183 | Passkeys, sessions and step-ups: the verification is ours, and one assertion does one thing | Accepted |
-| D184 | Requests signed by the key of a browser, and when its member is asked again | Accepted; D196 proposes an exception for the check of a passkey |
+| D184 | Requests signed by the key of a browser, and when its member is asked again | Accepted; D196 makes an exception for the check of a passkey |
 | D185 | The bootstrap token and the setup of a new instance | Accepted |
 | D186 | The name of the instance and its certificate in the setup | Accepted |
 | D187 | The change stream: one for each session, that says what changed and is no use of it | Accepted |
 | D188 | How an alert leaves the household | Accepted |
 | D189 | A server of the household that the Core may reach | Accepted |
-| D190 | The first administrator, and the end of the setup | Accepted; D196 proposes how point 3 is done |
-| D191 | The way back of the instance admin | Accepted; D196 proposes how points 5 and 6 are done |
+| D190 | The first administrator, and the end of the setup | Accepted; D196 says how point 3 is done |
+| D191 | The way back of the instance admin | Accepted; D196 says how points 5 and 6 are done |
 | D192 | What the remote audit sink is sent, and how its copy is used | Accepted |
-| D193 | The first member: two accounts in one browser, and what is stored when | Accepted; points 8 and 9, and the end of point 1, are proposed |
-| D194 | A clock jump, seen and acknowledged by an adult | Accepted; what the review changed in points 3 and 5 is proposed |
-| D196 | The passkey of the administrator is checked in a clean window, and the destination again | Proposed |
-| D197 | A second copy of the secret of the host, and the way back | Proposed |
+| D193 | The first member: two accounts in one browser, and what is stored when | Accepted |
+| D194 | A clock jump, seen and acknowledged by an adult | Accepted |
+| D196 | The passkey of the administrator is checked in a clean window, and the destination again | Accepted |
+| D197 | A second copy of the secret of the host, and the way back | Accepted |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1461,7 +1461,7 @@ Alternatives. The head and its number in clear, as D106 had it: anybody can comp
 
 ## D193. The first member
 
-Made by Story 9.1. **Accepted** by the owner on 2026-12-26: points 1 and 4 to 6 one by one, the others with their general word. Points 8 and 9, and in point 1 the names of the passkeys and which account is offered first, came with the reviews and are **Proposed**, the choice of the coordinator. Completes D74, D121, D184 and D190. What there is after a crash at each point is a table in the story.
+Made by Story 9.1. **Accepted** by the owner on 2026-12-26: points 1 and 4 to 6 one by one, the others with their general word. Points 8 and 9, and in point 1 the names of the passkeys and which account is offered first, came with the reviews, and the owner accepted them on 2026-12-31. Completes D74, D121, D184 and D190. What there is after a crash at each point is a table in the story.
 
 **1. The administrator and the member are two accounts, with a passkey and a device key each, in one browser.** Context: the person at the wizard is both, and a device belongs to one account (D184). Decision: the enrollment makes a second passkey and a second key. A browser has one for the administration and one for a member, at most, and one session at a time. The passkeys are named "Administration (home.example.org)" and "Member - Ella (home.example.org)": what the account is comes first, since a long name is cut at its end, and no name that somebody takes, with whatever letters, makes one look like the other. The browser keeps the key of a member as one of an unfinished enrollment until the Core says that they are a member. Only such a key is forgotten or replaced, and only on the word of the Core, in the session of the administrator, that there is no member. Until then the page offers the administration first, and says what to do with the paper if the enrollment did not end; after that it signs the member in, with a second button for the administration, and says which passkey was picked when it was the other one; the Core refuses it as that of another account. What it gives up: somebody at home has two passkeys that look alike in a list, and a script in the page can use both keys (R121). Members who share a computer still need a profile of the browser each. Alternatives: the device handed over from one account to the other, after which the administration needs another browser; one key for both, which reopens D184.
 
@@ -1477,13 +1477,13 @@ Made by Story 9.1. **Accepted** by the owner on 2026-12-26: points 1 and 4 to 6 
 
 **7. The administrator is told too.** Decision: besides the alert to the member (FR-56), the administrator gets one that there is a first member. What it gives up: in most households one person gets both. Without it, somebody who used an open session of the administrator would become the first member and nobody would hear of it (T179).
 
-**8. The administrator confirms the first member with their passkey.** Proposed. Context: nothing in this version removes a member, and the first one admits every other adult. Decision: a step-up bound to the name and the language that were typed, before the passkey of the member is made. The page says that once the enrollment is finished there is a household and that it cannot be undone, and which of the two passkeys it asks for. The alert to the administrator says the same, and to make the instance again if it was not them. What it gives up: two passkey prompts one after the other, minutes after the person signed in. Alternative: the session alone, as an earlier version had it; whoever sits at an open session would found the household, and what cannot be taken back would be the one human-only action without a passkey.
+**8. The administrator confirms the first member with their passkey.** Context: nothing in this version removes a member, and the first one admits every other adult. Decision: a step-up bound to the name and the language that were typed, before the passkey of the member is made. The page says that once the enrollment is finished there is a household and that it cannot be undone, and which of the two passkeys it asks for. The alert to the administrator says the same, and to make the instance again if it was not them. What it gives up: two passkey prompts one after the other, minutes after the person signed in. Alternative: the session alone, as an earlier version had it; whoever sits at an open session would found the household, and what cannot be taken back would be the one human-only action without a passkey.
 
-**9. What it waits for, and the clock.** Proposed. Decision: the first member waits for every step of the setup that is open, and for those that open again: the code, the sign-in that `vilicus bootstrap finish` ends with, and the destination that is confirmed again after a recovery (D196). The Core looks when it is asked, when the administrator confirms, and as the account is stored; a recovery ends an enrollment that is under way. The times of an enrollment are of the monotonic clock, so a clock jump neither ends one nor makes it longer. The 12 hours of point 6 are over once either clock says so (AD-30): a clock that is put back adds nothing, and one that jumps ahead, as after a host that slept, locks early. The notice of D194 is not on the pages of an enrollment, whose session asks for nothing else; whoever finished it is an adult, sees it on the next page and may acknowledge. What it gives up: an operator whose push server is away after a recovery adds nobody until it is back, or until they gave another place.
+**9. What it waits for, and the clock.** Decision: the first member waits for every step of the setup that is open, and for those that open again: the code, the sign-in that `vilicus bootstrap finish` ends with, and the destination that is confirmed again after a recovery (D196). The Core looks when it is asked, when the administrator confirms, and as the account is stored; a recovery ends an enrollment that is under way. The times of an enrollment are of the monotonic clock, so a clock jump neither ends one nor makes it longer. The 12 hours of point 6 are over once either clock says so (AD-30): a clock that is put back adds nothing, and one that jumps ahead, as after a host that slept, locks early. The notice of D194 is not on the pages of an enrollment, whose session asks for nothing else; whoever finished it is an adult, sees it on the next page and may acknowledge. What it gives up: an operator whose push server is away after a recovery adds nobody until it is back, or until they gave another place.
 
 ## D194. A clock jump, seen and acknowledged by an adult
 
-Made by Story 11.9. The owner answered on 2026-12-26, before the review changed points 3 and 5. Builds on D165 and D169, and amends point 6 of D188, point 4 of D192 and the reminders of D178 in how a time is counted.
+Made by Story 11.9. The owner answered on 2026-12-26, and on 2026-12-31 for what the review had changed in points 3 and 5. Builds on D165 and D169, and amends point 6 of D188, point 4 of D192 and the reminders of D178 in how a time is counted.
 
 **1. Who may acknowledge.** Context: an adult who waits for a change that a delay holds back gains by the end of a suspension, and whoever can move the clock may be that adult. Decision: any adult with a step-up may, the one who gains included. The alert to every adult and the audit entry name them, and say when one of the delays that were held up is for a change they asked for. An account whose recovery is not settled may not, nor one that is no adult: the instance admin (D189) has the command on the host, and a suspended account (Story 9.10) is to be none here. The Core looks at both when it is asked and again in the transaction that ends the suspension, and refuses when what the adult was shown of their own delays is another by then. Consequences: whoever moves the clock gains no time by acknowledging, since each delay lacks its uptime still. A household of one adult is not stuck. What it gives up: no second person has to look at the clock, and the others learn of it afterwards.
 
@@ -1499,7 +1499,7 @@ Alternatives. Another adult than the one who gains: a household of one or two ad
 
 ## D196. The clean window, and the destination confirmed again
 
-Made after the owner's answers of 2026-12-26 to D190 point 3 and D191 point 6. **Proposed.** Amends D184 (4), D190 (3) and D191 (5, 6). Closes R192. What an operator does, and what they do when something fails, is in `packaging/README.md`, "The administrator".
+Made after the owner's answers of 2026-12-26 to D190 point 3 and D191 point 6. **Accepted** by the owner on 2026-12-31. Amends D184 (4), D190 (3) and D191 (5, 6). Closes R192. What an operator does, and what they do when something fails, is in `packaging/README.md`, "The administrator".
 
 **1. The passkey alone, and no session.** Context: the owner wants the number in a window that the old Gateway never served, for which a session that shows its number and nothing else was thought of. Decision: there is no session at all. The page `/check` has the passkey sign a challenge, and the answer is the number. No cookie, no device, and nothing that could later become a real session, so there is nothing to keep small. The Core gives the number only while the command runs, for 15 minutes from its beginning, for a challenge it made since then, and once for each passkey. Root types it, and it stands for that passkey. Alternative: the small session; each route would have to refuse it, and one that forgets would be a session without a device (D184).
 
@@ -1517,7 +1517,7 @@ Made after the owner's answers of 2026-12-26 to D190 point 3 and D191 point 6. *
 
 ## D197. A second copy of the secret of the host, and the way back
 
-Made by Story 12.7. The owner decided on 2026-12-26 that the copy and the command are built; how, the points below, is proposed.
+Made by Story 12.7. The owner decided on 2026-12-26 that the copy and the command are built; how, the points below, was accepted on 2026-12-31.
 
 Context: without a TPM both keys are sealed under `/var/lib/systemd/credential.secret`. systemd deletes that file as soon as it reads it under another machine id, and the keys are lost, also once the first id is back (R197). A command before the start in the same unit comes too late: systemd reads the credential first.
 

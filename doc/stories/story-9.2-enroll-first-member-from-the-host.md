@@ -2,7 +2,7 @@
 title: 'Enroll the first member from the host'
 epic: 9
 story: 2
-status: review
+status: in-progress
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-7, FR-3, D101, UJ-1]
@@ -80,11 +80,11 @@ New risks: R215 to R218 (`doc/architecture.md`). New threats: T215 to T218 (`doc
 
 | Criterion | Result | Test that can fail |
 |---|---|---|
-| AC1, the token | **Pass** | `the_right_code_gives_a_token_for_the_page`, `an_enrollment_token_is_good_once_and_for_its_time`; `administrator.sh`, with the code typed at a terminal that shows none of it |
-| AC1, the code comes from the prompt alone | **Pass** | `administrator.sh`, where the command without a terminal ends before it reads anything; `whom_the_code_is_for_is_asked_until_it_can_be`; the page keeps a code that is typed there: `setup.test.mjs` |
-| AC2, the enrollment in full | **Pass** | `the_first_member_is_enrolled_from_the_host`, `a_crash_does_not_forget_that_root_began_it`; `administrator.sh`, from the command to the sign-in after a crash; `setup.test.mjs` up to the passphrase, from where the page is that of Story 9.1 and its test |
-| AC2, once and for 15 minutes | **Pass** | `an_enrollment_token_is_good_once_and_for_its_time`, `an_enrollment_is_that_of_the_browser_that_brought_the_token`; `administrator.sh` and `setup.test.mjs` for the second time |
-| AC2, one enrollment at a time, and no key of a browser lost | **Pass** | `one_enrollment_ends_the_other`; `setup.test.mjs`, with another tab that begins while the passkey is made, a request that is cut and an answer that is lost |
-| AC3 | **Pass** | `nothing_is_asked_for_where_nobody_is_to_be_enrolled`, `the_first_member_is_enrolled_from_the_host`, `root_enrolls_nobody_beside_another_household`, `there_is_no_first_member_without_an_administrator`; `administrator.sh`, without a terminal |
+| AC1, the token | Unit tests pass; the runs in a guest and in browsers are to come | `the_right_code_gives_a_token_for_the_page`, `an_enrollment_token_is_good_once_and_for_its_time`; `administrator.sh`, with the code typed at a terminal that shows none of it |
+| AC1, the code comes from the prompt alone | Unit tests pass; the runs in a guest and in browsers are to come | `administrator.sh`, where the command without a terminal ends before it reads anything; `whom_the_code_is_for_is_asked_until_it_can_be`; the page keeps a code that is typed there: `setup.test.mjs` |
+| AC2, the enrollment in full | Unit tests pass; the runs in a guest and in browsers are to come | `the_first_member_is_enrolled_from_the_host`, `a_crash_does_not_forget_that_root_began_it`; `administrator.sh`, from the command to the sign-in after a crash; `setup.test.mjs` up to the passphrase, from where the page is that of Story 9.1 and its test |
+| AC2, once and for 15 minutes | Unit tests pass; the runs in a guest and in browsers are to come | `an_enrollment_token_is_good_once_and_for_its_time`, `an_enrollment_is_that_of_the_browser_that_brought_the_token`; `administrator.sh` and `setup.test.mjs` for the second time |
+| AC2, one enrollment at a time, and no key of a browser lost | Unit tests pass; the runs in a guest and in browsers are to come | `one_enrollment_ends_the_other`; `setup.test.mjs`, with another tab that begins while the passkey is made, a request that is cut and an answer that is lost |
+| AC3 | Unit tests pass; the runs in a guest and in browsers are to come | `nothing_is_asked_for_where_nobody_is_to_be_enrolled`, `the_first_member_is_enrolled_from_the_host`, `root_enrolls_nobody_beside_another_household`, `there_is_no_first_member_without_an_administrator`; `administrator.sh`, without a terminal |
 | AC4, tries and entries | **Pass** | `a_code_that_is_not_right_enrolls_nobody`, `a_code_that_enrolls_nobody_is_recorded_as_refused`, `the_entry_of_an_enrollment_token_names_nobody`, `the_tries_of_a_token_are_limited` |
 | AC4, no access to data | **Pass** | The answers of the command have a token or a refusal and nothing else, by their type (`AdminReply`); `an_enrollment_is_that_of_the_browser_that_brought_the_token` |

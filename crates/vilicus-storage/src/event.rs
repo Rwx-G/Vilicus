@@ -268,10 +268,12 @@ pub struct DeadLetter {
     pub attempts: u32,
     /// When the last attempt failed.
     pub failed_at: UtcMillis,
+    /// When it was replayed; `None` while it waits for that.
+    pub replayed_at: Option<UtcMillis>,
 }
 
-/// What an outbox retention purge did: the rows it deleted from `_outbox` and `_deliveries`,
-/// and the TRUNCATE checkpoint attempts it took until the WAL was empty.
+/// What an outbox retention purge did: the rows it deleted from `_outbox`, `_deliveries` and
+/// `_dead_letter`, and the TRUNCATE checkpoint attempts it took until the WAL was empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxPurge {
     /// The rows deleted.
@@ -445,13 +447,30 @@ fn write_delivery(connection: &Connection, delivery: &DeliveryRow) -> Result<()>
 }
 
 /// The rows the retention purge deletes, older than `?1`: closed events and link requests, and
-/// `done` effect intents, except an event that still has a dead letter, whose payload a replay
-/// needs. A `pending`, `failed` or `unknown` effect intent is kept: the Core still performs,
+/// `done` effect intents, except an event that has a dead letter nobody replayed, whose payload the
+/// replay needs. A `pending`, `failed` or `unknown` effect intent is kept: the Core still performs,
 /// retries or reports it.
 const EXPIRED_OUTBOX_ROWS: &str = "created_at < ?1 \
      AND ((kind IN ('event', 'link') AND state IN ('delivered', 'refused')) \
           OR (kind = 'effect' AND state = 'done')) \
-     AND id NOT IN (SELECT event_id FROM _dead_letter)";
+     AND id NOT IN (SELECT event_id FROM _dead_letter WHERE replayed_at IS NULL)";
+
+const DEAD_LETTER_COLUMNS: &str = "id, event_id, consumer, attempts, failed_at, replayed_at";
+
+fn dead_letter_row(row: &Row<'_>) -> Result<DeadLetter> {
+    let is_replayed = row.get::<_, Option<i64>>(5)?.is_some();
+    Ok(DeadLetter {
+        id: read_id(row, 0, "_dead_letter", "id")?,
+        event: read_id(row, 1, "_dead_letter", "event_id")?,
+        consumer: row.get(2)?,
+        attempts: u32::try_from(row.get::<_, i64>(3)?)
+            .map_err(|_| malformed("_dead_letter", "attempts"))?,
+        failed_at: read_time(row, 4, "_dead_letter", "failed_at")?,
+        replayed_at: is_replayed
+            .then(|| read_time(row, 5, "_dead_letter", "replayed_at"))
+            .transpose()?,
+    })
+}
 
 impl Handle<Write> {
     /// Writes `event` to `_outbox` as `pending`, inside the write transaction the caller holds,
@@ -791,23 +810,90 @@ impl Handle<Write> {
         })
     }
 
-    /// Every dead letter of the file, oldest first.
+    /// Every dead letter of the file, replayed or not, oldest first.
     pub fn dead_letters(&self) -> Result<Vec<DeadLetter>> {
         self.under_core_policy(|connection| {
             query(
                 connection,
-                "SELECT id, event_id, consumer, attempts, failed_at FROM _dead_letter \
-                 ORDER BY failed_at, id",
+                &format!("SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter ORDER BY failed_at, id"),
                 &[],
-                |row| {
-                    Ok(DeadLetter {
-                        id: read_id(row, 0, "_dead_letter", "id")?,
-                        event: read_id(row, 1, "_dead_letter", "event_id")?,
-                        consumer: row.get(2)?,
-                        attempts: u32::try_from(row.get::<_, i64>(3)?)
-                            .map_err(|_| malformed("_dead_letter", "attempts"))?,
-                        failed_at: read_time(row, 4, "_dead_letter", "failed_at")?,
-                    })
+                dead_letter_row,
+            )
+        })
+    }
+
+    /// The dead letters of the file that nobody replayed: the oldest, at most `limit` of them, and how many there are.
+    pub fn waiting_dead_letters(&self, limit: u32) -> Result<(Vec<DeadLetter>, u64)> {
+        self.under_core_policy(|connection| {
+            let count: i64 = connection.query_row(
+                "SELECT count(*) FROM _dead_letter WHERE replayed_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            let oldest = query(
+                connection,
+                &format!(
+                    "SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter WHERE replayed_at IS NULL \
+                     ORDER BY failed_at, id LIMIT ?1"
+                ),
+                &[SqlValue::Integer(i64::from(limit))],
+                dead_letter_row,
+            )?;
+            Ok((oldest, u64::try_from(count).unwrap_or(0)))
+        })
+    }
+
+    /// The dead letter `id`, replayed or not, if the file holds it.
+    pub fn dead_letter(&self, id: Id) -> Result<Option<DeadLetter>> {
+        self.under_core_policy(|connection| {
+            let found = query(
+                connection,
+                &format!("SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter WHERE id = ?1"),
+                &[id_value(id)],
+                dead_letter_row,
+            )?;
+            Ok(found.into_iter().next())
+        })
+    }
+
+    /// The event `id`, whatever its state; a column outside its stored form is [`Error::MalformedCoreRow`], and an id
+    /// of no event [`Error::OutboxRowNotFound`].
+    pub fn outbox_event(&self, id: Id) -> Result<EventRow> {
+        self.under_core_policy(|connection| {
+            let found = events_where(connection, "id = ?1", &[id_value(id)])?;
+            found.into_iter().next().ok_or(Error::OutboxRowNotFound)
+        })
+    }
+
+    /// Records at `at` that the dead letter `id` was replayed, and its delivery made, inside the write transaction the
+    /// caller holds, so that the audit entry of the replay commits with it. It is done after the transaction of the
+    /// consumer, which is in another file (AD-10). One that was replayed already is refused with
+    /// [`Error::OutboxRowNotPending`], and one the file does not hold with [`Error::OutboxRowNotFound`].
+    pub fn record_replayed(&self, id: Id, at: UtcMillis) -> Result<()> {
+        self.under_core_policy(|connection| {
+            require_transaction(connection)?;
+            let found = query(
+                connection,
+                &format!("SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter WHERE id = ?1"),
+                &[id_value(id)],
+                dead_letter_row,
+            )?;
+            let letter = found.into_iter().next().ok_or(Error::OutboxRowNotFound)?;
+            if letter.replayed_at.is_some() {
+                return Err(Error::OutboxRowNotPending);
+            }
+            connection.execute(
+                "UPDATE _dead_letter SET replayed_at = ?2 WHERE id = ?1",
+                rusqlite::params![id.to_bytes(), at.as_millis()],
+            )?;
+            write_delivery(
+                connection,
+                &DeliveryRow {
+                    event: letter.event,
+                    consumer: letter.consumer,
+                    attempts: letter.attempts,
+                    state: DeliveryState::Delivered,
+                    updated_at: at,
                 },
             )
         })
@@ -815,8 +901,8 @@ impl Handle<Write> {
 
     /// The retention purge of the outbox (AD-26): deletes, in a transaction of its own, every
     /// closed event and link request and every `done` effect intent created before `cutoff`,
-    /// with the delivery rows of those events, except an event that still has a dead letter;
-    /// then checkpoints the WAL in TRUNCATE mode until it is empty, as the journal's purge does
+    /// with the delivery rows and the replayed dead letters of those events, except an event that has
+    /// a dead letter nobody replayed; then checkpoints the WAL in TRUNCATE mode until it is empty, as the journal's purge does
     /// ([`purge_journal`](Self::purge_journal)), so payloads leave the file and the WAL (D132).
     /// A `done` intent that is gone no longer blocks a repeat of its key (AD-28). The cutoff is
     /// the Core's, never a module's. Refuses to run inside an open transaction
@@ -835,6 +921,14 @@ impl Handle<Write> {
                     ),
                     at,
                 )?;
+                deleted += connection.execute(
+                    &format!(
+                        "DELETE FROM _dead_letter WHERE event_id IN \
+                         (SELECT id FROM _outbox WHERE {EXPIRED_OUTBOX_ROWS})"
+                    ),
+                    at,
+                )?;
+                // Last: the two before find their events by it.
                 deleted += connection.execute(
                     &format!("DELETE FROM _outbox WHERE {EXPIRED_OUTBOX_ROWS}"),
                     at,

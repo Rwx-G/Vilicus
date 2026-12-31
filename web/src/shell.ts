@@ -21,6 +21,7 @@ import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } fro
 import { type Page, pageAt, type pages } from "./pages.ts";
 import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices, ownSession } from "./device.ts";
 import "./enroll.ts";
+import "./enroll-from-host.ts";
 import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
@@ -150,6 +151,8 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** The accounts this browser has a key for. */
   declare private owners: ReadonlyArray<Owner>;
+  /** This browser does not know that its member was enrolled in the end. */
+  private isUnsettled = false;
   /**
    * When the data of the member locks by itself. `null` when it may be unlocked and the page cannot know, since the
    * session waits for a passkey, and `undefined` when it is locked or nobody is signed in.
@@ -225,7 +228,7 @@ class Shell extends Component {
 
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   private get isOfInstance(): boolean {
-    return this.page !== "admin_recovery" && this.page !== "check" && this.page !== "not_found";
+    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -381,6 +384,7 @@ class Shell extends Component {
     if (view.offer === "sign_in") {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
+      this.isUnsettled = own.kind === "read" && own.devices.member?.isUnsettled === true;
     }
     if (view.offer === "unlock" || view.offer === "unlocked") {
       await memberIsEnrolled();
@@ -464,6 +468,13 @@ class Shell extends Component {
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);
+  };
+
+  /** The passkey of the first member is made, and their session says what comes next. */
+  private readonly memberIsHere = (): void => {
+    history.pushState(null, "", "/");
+    this.page = "home";
+    this.tryAgain();
   };
 
   private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
@@ -554,6 +565,8 @@ class Shell extends Component {
         return this.instance.title;
       case "admin_recovery":
         return "recovery.title";
+      case "enroll_from_host":
+        return "enroll_host.title";
       case "check":
         return "check.title";
       case "not_found":
@@ -620,6 +633,15 @@ class Shell extends Component {
     `;
   }
 
+  /** Nor does this one, for the same reason. */
+  private enrollingFromHost(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("enroll_host.title")}</h1>
+      <p>${text("enroll_host.explanation")}</p>
+      <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
+    `;
+  }
+
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   private checking(): TemplateResult {
     return html`
@@ -635,6 +657,8 @@ class Shell extends Component {
         return this.home();
       case "admin_recovery":
         return this.recovery();
+      case "enroll_from_host":
+        return this.enrollingFromHost();
       case "check":
         return this.checking();
       case "not_found":
@@ -790,7 +814,7 @@ class Shell extends Component {
   private signingIn(): TemplateResult {
     const [first, other] = this.owners;
     if (first === undefined || other === undefined) {
-      return html`<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
+      return html`${this.isUnsettled ? html`<p>${text("sign_in.unsettled_alone")}</p>` : ""}<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
     }
     return html`
       ${first === "administrator"

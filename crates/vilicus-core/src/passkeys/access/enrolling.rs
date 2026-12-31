@@ -7,7 +7,8 @@
 //! destination. The session of the administrator ends with its beginning.
 //!
 //! The first member founds the household, which nothing undoes. So the administrator confirms it with their passkey, bound to
-//! the name that was typed ([`EnrollFirst`]), and only then the browser makes the passkey of the member.
+//! the name that was typed ([`EnrollFirst`]), and only then the browser makes the passkey of the member. Root can begin it
+//! at the host instead ([`super::from_host`]).
 //!
 //! All of it is in memory until the last step. An enrollment that is left, by a page that is closed, a time that is over
 //! or a Core that stops, leaves nothing. The passphrase and the recovery secret are made into wrappers of the member's
@@ -34,6 +35,7 @@
 use std::io;
 
 use vilicus_crypto::{MemberDek, Recovery, SecretText, ShownRecoverySecret, admit_derivation};
+use vilicus_proto::admin::HostEnrollment;
 use vilicus_proto::client::{
     Account, DestinationNext, DestinationStep, EnrollmentStep, MemberAccount, NewMember,
     NewPasskey, NewPassphrase, PushDestination, PushServer, RetypedGroups, SessionState,
@@ -51,6 +53,7 @@ use vilicus_types::Language;
 use super::finishing::{
     confirmed, destination_of, open_step, proof_minutes, told, told_of, told_of_destination,
 };
+use super::from_host::Word;
 use super::*;
 use crate::alert::{InstanceAdminAlert, queue};
 use crate::bootstrap::administrator;
@@ -80,16 +83,17 @@ struct Enrollment {
     member: Id,
     name: String,
     language: Language,
+    /// Whether root had it begun.
+    is_from_host: bool,
     stage: Stage,
 }
 
 enum Stage {
-    /// The administrator confirmed it in the session `by`, at `begun`. No passkey is asked for yet.
-    Confirmed { by: SessionHandle, begun: Duration },
+    /// It was confirmed `by` this, at `begun`. No passkey is asked for yet.
+    Confirmed { by: Word, begun: Duration },
     /// The browser makes the passkey.
     Passkey {
-        /// The session it was confirmed in.
-        by: SessionHandle,
+        by: Word,
         registration: RegistrationId,
         user_handle: UserHandle,
         challenge: Challenge<Registering>,
@@ -140,12 +144,12 @@ impl InSession {
 
 impl Enrolling {
     /// Forgets the enrollment, when `lasts` does not hold for its session or the passkey was not made in time.
-    pub(super) fn keep_of(&mut self, lasts: impl Fn(&SessionHandle) -> bool, now: Duration) {
+    pub(super) fn keep_of(&mut self, mut lasts: impl FnMut(Word) -> bool, now: Duration) {
         self.0 = self.0.take().filter(|one| match &one.stage {
             Stage::Confirmed { by, begun } | Stage::Passkey { by, begun, .. } => {
-                lasts(by) && !is_over(millis(*begun), millis(now))
+                lasts(*by) && !is_over(millis(*begun), millis(now))
             }
-            Stage::Open(open) => lasts(&open.session),
+            Stage::Open(open) => lasts(Word::InSession(open.session)),
         });
     }
 
@@ -195,6 +199,12 @@ impl Enrolling {
         }
     }
 
+    /// Whether somebody goes on who made their passkey with a token of root.
+    pub(super) fn is_open_from_host(&self) -> bool {
+        let one = self.0.as_ref();
+        one.is_some_and(|one| one.is_from_host && matches!(one.stage, Stage::Open(_)))
+    }
+
     /// The enrollment of `session`, when it waits for `due`. There is no such step otherwise.
     fn at(&mut self, session: SessionHandle, due: Due) -> Result<&mut InSession, ApiError> {
         match self.0.as_mut().map(|one| &mut one.stage) {
@@ -204,14 +214,29 @@ impl Enrolling {
     }
 }
 
+/// How many letters and digits a one-time token has at least, which is shorter than what is written on paper.
+const CODE_MIN_CHARS: usize = 28;
+
+/// Whether `name` looks like a token or a code, which somebody typed at the wrong place: it would be shown, and stored.
+fn looks_like_a_code(name: &str) -> bool {
+    let counted = || {
+        name.chars()
+            .filter(|one| !one.is_whitespace() && *one != '-')
+    };
+    counted().count() >= CODE_MIN_CHARS
+        && counted().all(|one| one.is_ascii_alphanumeric())
+        && counted().any(|one| one.is_ascii_digit())
+}
+
 /// The name of a member as it is stored: in one form, without spaces around it. The others see it, so it shows
 /// something, and all of it.
-fn checked_name(given: &str) -> Result<String, ApiError> {
+pub(super) fn checked_name(given: &str) -> Result<String, ApiError> {
     let name = normalized(given.trim());
     let is_shown = !name.is_empty()
         && name.chars().count() <= NAME_MAX_CHARS
         && within_combining_bound(&name)
-        && all_retypable(&name);
+        && all_retypable(&name)
+        && !looks_like_a_code(&name);
     is_shown.then_some(name).ok_or(ApiError::MemberNameRefused)
 }
 
@@ -390,10 +415,17 @@ fn make_account(
         member,
         passkeys: count(passkeys.iter().filter(|row| row.member == member).count()),
         devices: count(devices.iter().filter(|row| row.member == member).count()),
+        from_host: intent.is_from_host(),
     };
     queue::raise(tables, &enrolled.into(), 1, at)?;
-    let told = InstanceAdminAlert::MemberEnrolled { member };
+    let told = InstanceAdminAlert::MemberEnrolled {
+        member,
+        from_host: intent.is_from_host(),
+    };
     queue::raise(tables, &told.into(), 1, at)?;
+    if intent.is_from_host() {
+        tables.set_unchecked_member(Some(member))?;
+    }
     tables.remove_enrollment_intent()
 }
 
@@ -499,42 +531,34 @@ impl Access {
     /// Whether the first member is enrolled now, by the administrator `member`: the setup waits for it. To anybody else,
     /// and once there is a household, there is no such thing.
     async fn is_first_member_due(&self, member: Id) -> Result<(), ApiError> {
-        let known = self.settled_again().await?;
-        if known.is_unsettled {
-            return Err(ApiError::StorageUnavailable);
-        }
-        let own = known.administrator.as_ref();
-        let own = own.filter(|own| own.member == member);
-        let is_due = own.is_some_and(|own| open_step(own).is_none()) && known.members.is_empty();
-        drop(known);
-        if !is_due {
-            return Err(ApiError::NotFound);
-        }
-        // Looked at now, and not as the Core began: what comes next is written on paper.
-        match self.has_other_household().await? {
-            true => Err(ApiError::OtherHousehold),
-            false => Ok(()),
-        }
+        let due = self.first_member_due(Some(member)).await;
+        due.map_err(ApiError::from)
     }
 
-    /// Why there is no member, for whoever asks at the host. It enrolls nobody, and alerts nobody.
+    /// What the first member waits for, for whoever asks at the host. It enrolls nobody, and alerts nobody.
     pub(crate) async fn first_member(&self) -> Result<Option<FirstMember>, ApiError> {
         // An enrollment that is being stored holds this until it is.
         let known = self.known().await?;
+        let own = known.administrator.as_ref();
         if !known.members.is_empty() {
-            return Ok(None);
+            let unchecked = own.and_then(|own| own.unchecked_member);
+            return Ok(unchecked.map(|_| FirstMember::Unchecked));
         }
         if known.is_unsettled {
             return Ok(Some(FirstMember::Unsettled));
         }
-        let own = known.administrator.as_ref();
         let is_due = own.is_some_and(|own| open_step(own).is_none());
         drop(known);
         // Looked at now, as for whoever begins an enrollment.
         if self.has_other_household().await? {
             return Ok(Some(FirstMember::OtherHousehold));
         }
-        Ok(is_due.then_some(FirstMember::Due))
+        Ok(match self.host_enrollment() {
+            HostEnrollment::Nothing => is_due.then_some(FirstMember::Due),
+            HostEnrollment::Waiting => Some(FirstMember::TokenWaits),
+            HostEnrollment::InUse => Some(FirstMember::TokenInUse),
+            HostEnrollment::Enrolling => Some(FirstMember::Enrolling),
+        })
     }
 
     /// Whether the data directory has a household. It is asked while `core.db` has no member.
@@ -583,11 +607,16 @@ impl Access {
         let begun = self.now();
         let mut state = self.state();
         state.sessions.end_all(|session| session.is_enrolling);
+        state.from_host.end();
         state.enrolling = Enrolling(Some(Enrollment {
             member,
             name: new.name,
             language: new.language,
-            stage: Stage::Confirmed { by, begun },
+            is_from_host: false,
+            stage: Stage::Confirmed {
+                by: Word::InSession(by),
+                begun,
+            },
         }));
         state.forget_ended(begun);
         Ok(())
@@ -610,18 +639,18 @@ impl Access {
                     Stage::Open(_) => return None,
                 };
                 let named = (one.member, one.name.clone(), one.language);
-                (confirmed.0 == by.handle).then_some((confirmed, named))
+                (confirmed.0 == Word::InSession(by.handle)).then_some((confirmed, named))
             })
         };
         let (confirmed, named) = confirmed.ok_or(ApiError::RegistrationExpired)?;
         self.begin_with_passkey(confirmed, named).await
     }
 
-    /// Has the browser of the session `by` make the passkey of `member`. Whoever calls it has settled that they may be
-    /// enrolled, at `begun`, which is all that sets the enrollment of the first member apart from another.
-    async fn begin_with_passkey(
+    /// Has the browser that has the word of `by` make the passkey of `member`. Whoever calls it has settled that they may
+    /// be enrolled, at `begun`, which is all that sets the enrollment of the first member apart from another.
+    pub(super) async fn begin_with_passkey(
         &self,
-        (by, begun): (SessionHandle, Duration),
+        (by, begun): (Word, Duration),
         (member, name, language): (Id, String, Language),
     ) -> Result<NewPasskey, ApiError> {
         let party = self.relying_party().await?;
@@ -643,6 +672,7 @@ impl Access {
             member,
             name: name.clone(),
             language,
+            is_from_host: by.is_from_host(),
             stage: Stage::Passkey {
                 by,
                 registration: id,
@@ -665,6 +695,17 @@ impl Access {
         by: &Admitted,
         made: MadePasskey,
     ) -> Result<NewSession, ApiError> {
+        self.open_on(Word::InSession(by.handle), Some(by.member), made)
+            .await
+    }
+
+    /// The same on the word of `by`. The audit log names `failing` if it fails.
+    pub(super) async fn open_on(
+        &self,
+        by: Word,
+        failing: Option<Id>,
+        made: MadePasskey,
+    ) -> Result<NewSession, ApiError> {
         let _alone = self.0.step.lock().await;
         let begun = {
             let mut state = self.state();
@@ -675,7 +716,7 @@ impl Access {
                     registration,
                     begun,
                     ..
-                } if *begun_by == by.handle && registration[..] == made.registration.0[..] => {
+                } if *begun_by == by && registration[..] == made.registration.0[..] => {
                     confirmed_at = Some(*begun);
                     true
                 }
@@ -700,19 +741,20 @@ impl Access {
             Err(failed) => {
                 let (name, language) = confirmed;
                 let stage = Stage::Confirmed {
-                    by: by.handle,
+                    by,
                     begun: confirmed_at,
                 };
                 self.state().enrolling = Enrolling(Some(Enrollment {
                     member,
                     name,
                     language,
+                    is_from_host: by.is_from_host(),
                     stage,
                 }));
                 Err(self.failed(
                     Authentication::PasskeyAdded,
                     Failed {
-                        member: Some(by.member),
+                        member: failing,
                         ..failed
                     },
                 ))
@@ -722,7 +764,7 @@ impl Access {
 
     async fn try_open(
         &self,
-        by: &Admitted,
+        by: Word,
         one: Enrollment,
         made: MadePasskey,
     ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), Failed> {
@@ -779,10 +821,8 @@ impl Access {
             },
         );
         let mut state = self.state();
-        // Whoever ended the session of the administrator meanwhile ended this too.
-        if state.sessions.end(by.handle, now).is_none() {
-            return Err(Failed::new(ApiError::SessionEnded));
-        }
+        // Whoever ended the session of the administrator meanwhile, or took the token back, ended this too.
+        by.ends(&mut state, now).map_err(Failed::new)?;
         let opened = state.sessions.open_enrolling(&bound, &passkey, now);
         let (secret, id) = opened.map_err(|_| Failed::new(ApiError::StorageUnavailable))?;
         let (passkey, device) = rows;
@@ -1031,7 +1071,7 @@ impl Access {
         let keys = &open.keys;
         let changes = [&keys.passphrase, &keys.recovery].map(Clone::clone);
         Ok((
-            EnrollmentIntentRow::new(row, passkey, device, destination),
+            EnrollmentIntentRow::new(row, passkey, device, destination, one.is_from_host),
             keys.dek.clone().ok_or(ApiError::NotFound)?,
             changes.into_iter().flatten().collect(),
         ))
@@ -1116,7 +1156,12 @@ impl Access {
         };
         let mut owed = Vec::new();
         if has_keys {
-            for how in [Authentication::Enrolled, Authentication::DeviceAdded] {
+            let enrolled = if intent.is_from_host() {
+                Authentication::EnrolledFromHost
+            } else {
+                Authentication::Enrolled
+            };
+            for how in [enrolled, Authentication::DeviceAdded] {
                 let done = Event::Authentication {
                     member: Some(member),
                     how,

@@ -426,29 +426,17 @@ export type RecoveryStep =
   /** They have it, and nothing of what they had before is good any more. */
   | { readonly kind: "recovered" };
 
-/** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
-export interface LoginChallenge {
-  /** Comes back with the assertion. */
-  readonly token: Base64Url;
-  /** What the passkey signs. */
-  readonly challenge: Base64Url;
-  /** The relying party: the name of the instance. */
-  readonly rp_id: string;
-  /** How long the browser may ask the member, in seconds. */
-  readonly timeout_seconds: Uint16;
-}
-
-/** What a paired device signs to have a session bound to it. It is good for a minute, once, and for that device. */
-export interface DeviceNonce {
-  /** Comes back with the signature. */
-  readonly token: Base64Url;
-  /** What the device signs, after a domain and its id. */
-  readonly nonce: Base64Url;
-}
-
 export type Language =
   | "fr"
   | "en";
+
+/** Who is to be enrolled as a member. */
+export interface NewMember {
+  /** The name the others are to know them by. It need not be the one they were given at birth. */
+  readonly name: string;
+  /** The language of their pages and of their alerts. */
+  readonly language: Language;
+}
 
 /** A member, to themselves. */
 export interface MemberAccount {
@@ -540,6 +528,26 @@ export interface LoggedIn {
   readonly session: Base64Url;
   /** Who is logged in. */
   readonly state: SessionState;
+}
+
+/** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
+export interface LoginChallenge {
+  /** Comes back with the assertion. */
+  readonly token: Base64Url;
+  /** What the passkey signs. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** How long the browser may ask the member, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** What a paired device signs to have a session bound to it. It is good for a minute, once, and for that device. */
+export interface DeviceNonce {
+  /** Comes back with the signature. */
+  readonly token: Base64Url;
+  /** What the device signs, after a domain and its id. */
+  readonly nonce: Base64Url;
 }
 
 /** What a passkey gave, each part as the browser has it. */
@@ -688,14 +696,6 @@ export interface ShownSecret {
 export interface RetypedGroups {
   /** The groups that were asked for, in that order. */
   readonly groups: ReadonlyArray<string>;
-}
-
-/** Who is to be enrolled as a member. */
-export interface NewMember {
-  /** The name the others are to know them by. It need not be the one they were given at birth. */
-  readonly name: string;
-  /** The language of their pages and of their alerts. */
-  readonly language: Language;
 }
 
 /** The passphrase of a new member. It is in this request alone, and nothing stores it. */
@@ -936,6 +936,18 @@ export const routes = {
    * whose sessions end. All of it is done, or nothing is.
    */
   recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
+  /**
+   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
+   * passkey of the first member. It is told whom root named.
+   */
+  openHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/open", takesId: false, changesState: true, inSession: false },
+  /** Has this browser make that passkey. It can be asked again when none was made. */
+  beginHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Brings that passkey and the key this browser has for the new member. A session of theirs opens, which does nothing
+   * but this enrollment until it is finished. Nothing is stored yet.
+   */
+  enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -1077,6 +1089,16 @@ export interface Calls {
    * whose sessions end. All of it is done, or nothing is.
    */
   readonly recover: Call<MadePasskey>;
+  /**
+   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
+   * passkey of the first member. It is told whom root named.
+   */
+  readonly openHostEnrollment: Call<SetupCode>;
+  /**
+   * Brings that passkey and the key this browser has for the new member. A session of theirs opens, which does nothing
+   * but this enrollment until it is finished. Nothing is stored yet.
+   */
+  readonly enrollFromHost: Call<MadePasskey>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /**
@@ -1178,6 +1200,18 @@ export interface Answers {
    * whose sessions end. All of it is done, or nothing is.
    */
   readonly recover: RecoveryStep;
+  /**
+   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
+   * passkey of the first member. It is told whom root named.
+   */
+  readonly openHostEnrollment: NewMember;
+  /** Has this browser make that passkey. It can be asked again when none was made. */
+  readonly beginHostEnrollment: NewPasskey;
+  /**
+   * Brings that passkey and the key this browser has for the new member. A session of theirs opens, which does nothing
+   * but this enrollment until it is finished. Nothing is stored yet.
+   */
+  readonly enrollFromHost: LoggedIn;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Gives a paired device, by its id, what it signs to log its member in. */

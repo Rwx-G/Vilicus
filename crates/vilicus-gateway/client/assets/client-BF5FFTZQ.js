@@ -620,6 +620,18 @@ var routes = {
    * whose sessions end. All of it is done, or nothing is.
    */
   recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
+  /**
+   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
+   * passkey of the first member. It is told whom root named.
+   */
+  openHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/open", takesId: false, changesState: true, inSession: false },
+  /** Has this browser make that passkey. It can be asked again when none was made. */
+  beginHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/challenge", takesId: false, changesState: false, inSession: false },
+  /**
+   * Brings that passkey and the key this browser has for the new member. A session of theirs opens, which does nothing
+   * but this enrollment until it is finished. Nothing is stored yet.
+   */
+  enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -1261,6 +1273,9 @@ var RECOVERY_KINDS = {
 function isRecoveryStep(value) {
   return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
+function isNewMember(value) {
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string";
+}
 function isNewPasskey(value) {
   return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && ["string", "undefined"].includes(typeof value["name"]) && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
@@ -1817,7 +1832,7 @@ var en = {
   "recovery.step.code": "There, type the admin recovery code from your paper.",
   "recovery.step.token": "The server then shows an admin token. Type that token here.",
   "recovery.token": "Admin token",
-  "recovery.token.hint": "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long.",
+  "recovery.token.hint": "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long. If you already typed it in this browser, type it again.",
   "recovery.token.give": "Go on",
   "recovery.token.trying": "Checking the token.",
   "recovery.token.is_code": "That looks like the admin recovery code. It was not sent. Type it at the server only, which then gives you a token for this page.",
@@ -1969,6 +1984,7 @@ var en = {
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
   "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "sign_in.unsettled_alone": "Vilicus has not told this browser that adding you as a member ended well. Try to sign in. If Vilicus refuses your passkey, nothing of yours was stored. If somebody at the server is checking this with you, tell them that it was refused. Then throw away the paper with the recovery secret, if you wrote one, and delete the passkey that begins with “Member”: both are good for nothing.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
   "enroll.begin": "Add the first member",
@@ -1999,7 +2015,24 @@ var en = {
   "enroll.confirmed.explanation": "You confirmed as the administrator. The passkey your browser makes next is a new one: it begins with “Member” and their name, and signs them in.",
   "enroll.make": "Create this member’s passkey",
   "enroll.leave": "Stop adding this member",
-  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again from the administration, and delete the new passkey from your device.",
+  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again the way you began, from the administration or with a new token from the server, and delete the new passkey from your device.",
+  "enroll_host.title": "Become the first member",
+  "enroll_host.explanation": "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
+  "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
+  "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
+  "enroll_host.token": "Enrollment token",
+  "enroll_host.token.mistyped": "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "enroll_host.token.refused": "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member enroll-first” gives you one.",
+  "enroll_host.token.expired": "This token no longer works. On the server, “sudo vilicus member enroll-first” gives you a new one.",
+  "enroll_host.token.used": "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
+  "enroll_host.ended": "This browser can no longer make the passkey: it waited too long, its last answer was lost, or a new token was made. If you made a passkey that begins with “Member”, delete it. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+  "enroll_host.other_name": "The server has named somebody else since then. The name above is the one that counts now. If it is yours, press the button again. If not, close this page.",
+  "enroll_host.not_due": "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
+  "enroll_host.passkey": "Create your passkey, {name:text}",
+  "enroll_host.passkey.self": "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
+  "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
+  "enroll_host.make": "Create my passkey",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -2251,7 +2284,7 @@ var en = {
   "error.request.refused": "Vilicus did not recognise this browser. Sign in again: that also ends the session it had, if somebody copied it.",
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
-  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters.",
+  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters, and no code.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
   "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
@@ -2432,7 +2465,7 @@ var fr = {
   "recovery.step.code": "Là-bas, tape le code de secours de l’administrateur, celui de ton papier.",
   "recovery.step.token": "Le serveur montre alors un jeton d’administrateur. C’est ce jeton que tu tapes ici.",
   "recovery.token": "Jeton d’administrateur",
-  "recovery.token.hint": "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable.",
+  "recovery.token.hint": "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable. Si tu l’as déjà tapé dans ce navigateur, tape-le encore.",
   "recovery.token.give": "Continuer",
   "recovery.token.trying": "Vérification du jeton.",
   "recovery.token.is_code": "On dirait le code de secours de l’administrateur. Il n’a pas été envoyé. Tape-le uniquement sur le serveur, qui te donne ensuite un jeton pour cette page.",
@@ -2593,6 +2626,7 @@ var fr = {
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
   "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, le membre existe : connecte-toi avec l’autre bouton.",
+  "sign_in.unsettled_alone": "Vilicus n’a pas dit à ce navigateur que ton ajout était allé au bout. Essaie de te connecter. Si Vilicus refuse ta clé d’accès, rien de ce qui est à toi n’a été gardé. Si quelqu’un vérifie cela avec toi au serveur, dis-lui que ta clé d’accès a été refusée. Ensuite, jette le papier avec le secret de récupération, si tu en as écrit un, et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
   "enroll.begin": "Ajoute le premier membre",
@@ -2624,7 +2658,24 @@ var fr = {
   "enroll.confirmed.explanation": "Tu as confirmé pour l’administration. La clé d’accès que ton navigateur crée ensuite est nouvelle : elle commence par « Membre » et son nom, et sert à le connecter.",
   "enroll.make": "Créer la clé d’accès de ce membre",
   "enroll.leave": "Ne plus ajouter ce membre",
-  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence depuis l’administration, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence comme tu as commencé, depuis l’administration ou avec un nouveau jeton du serveur, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll_host.title": "Devenir le premier membre",
+  "enroll_host.explanation": "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
+  "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
+  "enroll_host.token": "Jeton d’inscription",
+  "enroll_host.token.mistyped": "Ce n’est pas un jeton d’inscription : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "enroll_host.token.refused": "Vilicus n’attend pas ce jeton. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un.",
+  "enroll_host.token.expired": "Ce jeton n’est plus valable. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un nouveau.",
+  "enroll_host.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "enroll_host.ended": "Ce navigateur ne peut plus créer la clé d’accès : il a trop attendu, sa dernière réponse s’est perdue, ou un nouveau jeton a été fait. Si tu as créé une clé d’accès qui commence par « Membre », supprime-la. Sur le serveur, « sudo vilicus member enroll-first » te donne un nouveau jeton.",
+  "enroll_host.other_name": "Le serveur a nommé quelqu’un d’autre depuis. Le nom ci-dessus est celui qui compte maintenant. Si c’est le tien, appuie encore sur le bouton. Sinon, ferme cette page.",
+  "enroll_host.not_due": "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, « sudo vilicus status » dit où en est l’installation.",
+  "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
+  "enroll_host.passkey.self": "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
+  "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
+  "enroll_host.make": "Créer ma clé d’accès",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
@@ -2881,7 +2932,7 @@ var fr = {
   "error.request.refused": "Vilicus n’a pas reconnu ce navigateur. Reconnecte-toi : cela met aussi fin à la session qu’il avait, si quelqu’un l’a copiée.",
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
-  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40 caractères.",
+  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40 caractères, et pas un code.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
   "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
@@ -3376,6 +3427,41 @@ async function beginMember() {
   const opened2 = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
   return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
 }
+async function enrollFromHost(shown) {
+  const found = {};
+  const made = await makePasskey(
+    "member",
+    async () => {
+      const begun = await read(routes.beginHostEnrollment, isNewPasskey);
+      if (begun.kind !== "answered" || begun.answer.name === void 0 || begun.answer.name === shown) {
+        return begun;
+      }
+      found.name = begun.answer.name;
+      return { kind: "not_given" };
+    },
+    (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id })
+  );
+  if (found.name !== void 0) {
+    return { kind: "other_name", name: found.name };
+  }
+  if (made.kind !== "made") {
+    return made;
+  }
+  const noStorage = { kind: "unsigned", why: "no_storage" };
+  try {
+    const opened2 = await openSession(
+      async () => {
+        const answer = await change(routes.enrollFromHost, made.passkey, isLoggedIn);
+        return answer.kind !== "answered" || await made.keep() ? answer : noStorage;
+      },
+      (outcome) => outcome.kind === "answered" ? outcome.answer.session : null,
+      "member"
+    );
+    return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
+  } catch {
+    return noStorage;
+  }
+}
 async function proveSession() {
   const begun = await read(routes.proofChallenge, isLoginChallenge);
   if (begun.kind !== "answered") {
@@ -3778,6 +3864,7 @@ function unavailable(outcome) {
 var pages = {
   "/": "home",
   "/admin-recovery": "admin_recovery",
+  "/enroll": "enroll_from_host",
   "/check": "check",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink"
@@ -4426,6 +4513,230 @@ var Enroll = class extends Component {
 };
 customElements.define("vilicus-enroll", Enroll);
 
+// src/recovery.ts
+var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
+var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
+var READ_AS = { I: "1", L: "1", O: "0" };
+var CHECK = 4093n;
+var CHECK_BITS = 12n;
+function isToken(typed) {
+  const digits = counted(typed).toUpperCase();
+  if (digits.length !== oneTimeTokenLength) {
+    return false;
+  }
+  let number = 0n;
+  for (const digit of digits) {
+    const value = DIGITS.get(READ_AS[digit] ?? digit);
+    if (value === void 0) {
+      return false;
+    }
+    number = number * BigInt(DIGITS.size) + value;
+  }
+  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
+}
+var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
+var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
+function recoveryErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "recovery.token.mistyped";
+      case "setup.code_refused":
+        return "recovery.token.refused";
+      case "setup.code_expired":
+        return "recovery.token.expired";
+      case "setup.code_used":
+        return "recovery.token.used";
+      case "setup.session_ended":
+        return "recovery.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
+}
+function keptShut(first, second) {
+  return second.kind === "refused" && second.error.code === "setup.session_ended" ? first : second;
+}
+function hostErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "enroll_host.token.mistyped";
+      case "setup.code_refused":
+        return "enroll_host.token.refused";
+      case "setup.code_expired":
+        return "enroll_host.token.expired";
+      case "setup.code_used":
+        return "enroll_host.token.used";
+      case "setup.session_ended":
+        return "enroll_host.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+      case "gateway.not_found":
+        return "enroll_host.not_due";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
+}
+var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
+
+// src/by-token.ts
+var ByToken = class extends Component {
+  static properties = {
+    error: { state: true },
+    isBusy: { state: true },
+    isOpen: { state: true }
+  };
+  static styles = [controls, steps];
+  constructor() {
+    super();
+    this.error = null;
+    this.isBusy = false;
+    this.isOpen = false;
+  }
+  giveToken = async (submit) => {
+    submit.preventDefault();
+    const field = this.renderRoot.querySelector("input");
+    if (this.isBusy || field === null) {
+      return;
+    }
+    const typed = field.value;
+    if (isRecoveryCode(typed)) {
+      field.value = "";
+      this.error = "recovery.token.is_code";
+    } else if (!isToken(typed)) {
+      if (isTooLong(typed)) {
+        field.value = "";
+      }
+      this.error = this.words.mistypedKey;
+    } else {
+      this.isBusy = true;
+      this.error = await this.whatKeptShut(typed);
+      this.isBusy = false;
+      this.isOpen = this.error === null;
+    }
+    await this.updateComplete;
+    if (this.isOpen) {
+      this.renderRoot.querySelector("h2")?.focus();
+    } else {
+      field.focus();
+    }
+  };
+  render() {
+    return this.isOpen ? this.passkey() : this.token();
+  }
+  makeIt = async () => {
+    await this.make();
+    await this.updateComplete;
+    if (!this.isOpen) {
+      this.renderRoot.querySelector("input")?.focus();
+    }
+  };
+  passkey() {
+    return b2`
+      ${this.beforehand()}
+      <div class="said" role="status">${this.said(null, "passkey.asking")}</div>
+      <button type="button" ?disabled=${this.isBusy} @click=${this.makeIt}>${text(this.words.makeKey)}</button>
+    `;
+  }
+  token() {
+    return b2`
+      <p><strong>${text("recovery.code_never_here")}</strong></p>
+      <ol>
+        <li>${text("setup.step.command")} <code>${text(this.words.commandKey)}</code></li>
+        <li>${text(this.words.codeKey)}</li>
+        <li>${text(this.words.stepKey)}</li>
+      </ol>
+      <form @submit=${this.giveToken}>
+        <label for="token">${text(this.words.labelKey)}</label>
+        <input
+          id="token"
+          type="text"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          aria-describedby="said"
+          aria-invalid=${this.error === null ? "false" : "true"}
+        />
+        <div id="said" class="said" role="status">${this.said("recovery.token.hint", "recovery.token.trying")}</div>
+        <button type="submit" ?disabled=${this.isBusy}>${text("recovery.token.give")}</button>
+      </form>
+    `;
+  }
+  /** What there is to say at a step: what it waits for, what went wrong, or else `hint`. */
+  said(hint, waiting2) {
+    if (this.isBusy) {
+      return b2`<p class="quiet">${text(waiting2)}</p>`;
+    }
+    if (this.error !== null) {
+      return b2`<p class="wrong">${text(this.error)}</p>`;
+    }
+    return hint === null ? b2`` : b2`<p class="quiet">${text(hint)}</p>`;
+  }
+};
+
+// src/enroll-from-host.ts
+var EnrollFromHost = class extends ByToken {
+  words = {
+    commandKey: "enroll_host.command",
+    codeKey: "enroll_host.step.code",
+    stepKey: "enroll_host.step.token",
+    labelKey: "enroll_host.token",
+    mistypedKey: "enroll_host.token.mistyped",
+    makeKey: "enroll_host.make"
+  };
+  /** Whom root named; not known when the answer to the token was lost. */
+  named;
+  async whatKeptShut(code) {
+    const outcome = await change(routes.openHostEnrollment, { code }, isNewMember);
+    if (outcome.kind === "answered") {
+      this.named = outcome.answer.name;
+      return null;
+    }
+    const begun = mayHaveOpened(outcome) ? await read(routes.beginHostEnrollment, isNewPasskey) : outcome;
+    if (begun.kind !== "answered") {
+      return hostErrorKey(keptShut(outcome, begun));
+    }
+    this.named = begun.answer.name;
+    return null;
+  }
+  make = async () => {
+    if (this.isBusy) {
+      return;
+    }
+    this.isBusy = true;
+    this.error = null;
+    const made = await enrollFromHost(this.named);
+    this.isBusy = false;
+    if (made.kind === "answered") {
+      this.dispatchEvent(new Event("made"));
+      return;
+    }
+    if (made.kind === "other_name") {
+      this.named = made.name;
+      this.error = "enroll_host.other_name";
+      return;
+    }
+    this.error = hostErrorKey(made);
+    this.isOpen = !(made.kind === "refused" && made.error.code === "setup.session_ended");
+  };
+  beforehand() {
+    return b2`
+      <h2 tabindex="-1">${text("enroll_host.passkey", { name: this.named ?? "" })}</h2>
+      <ul>
+        <li>${text("enroll_host.passkey.self")}</li>
+        <li>${text("enroll.before.time")}</li>
+        <li>${text("enroll.before.ends", enrollmentMinutes)}</li>
+        <li>${text("enroll_host.passkey.browser")}</li>
+      </ul>
+    `;
+  }
+};
+customElements.define("vilicus-enroll-from-host", EnrollFromHost);
+
 // src/enroll-passphrase.ts
 var EnrollPassphrase = class extends Component {
   static properties = {
@@ -4521,102 +4832,25 @@ var EnrollPassphrase = class extends Component {
 };
 customElements.define("vilicus-enroll-passphrase", EnrollPassphrase);
 
-// src/recovery.ts
-var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
-var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
-var READ_AS = { I: "1", L: "1", O: "0" };
-var CHECK = 4093n;
-var CHECK_BITS = 12n;
-function isToken(typed) {
-  const digits = counted(typed).toUpperCase();
-  if (digits.length !== oneTimeTokenLength) {
-    return false;
-  }
-  let number = 0n;
-  for (const digit of digits) {
-    const value = DIGITS.get(READ_AS[digit] ?? digit);
-    if (value === void 0) {
-      return false;
-    }
-    number = number * BigInt(DIGITS.size) + value;
-  }
-  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
-}
-var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
-var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
-function recoveryErrorKey(failure) {
-  if (failure.kind === "refused") {
-    switch (failure.error.code) {
-      case "setup.code_mistyped":
-        return "recovery.token.mistyped";
-      case "setup.code_refused":
-        return "recovery.token.refused";
-      case "setup.code_expired":
-        return "recovery.token.expired";
-      case "setup.code_used":
-        return "recovery.token.used";
-      case "setup.session_ended":
-        return "recovery.ended";
-      case "setup.too_many_tries":
-        return "recovery.too_many_tries";
-    }
-  }
-  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
-  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
-}
-var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
-
 // src/admin-recovery.ts
-var AdminRecovery = class extends Component {
-  static properties = {
-    error: { state: true },
-    isBusy: { state: true },
-    isOpen: { state: true }
+var AdminRecovery = class extends ByToken {
+  words = {
+    commandKey: "recovery.command",
+    codeKey: "recovery.step.code",
+    stepKey: "recovery.step.token",
+    labelKey: "recovery.token",
+    mistypedKey: "recovery.token.mistyped",
+    makeKey: "setup.admin.make"
   };
-  static styles = [controls, steps];
   /** The passkey that was made and sent, of which it is not known whether it is stored. */
   unsettled = null;
-  constructor() {
-    super();
-    this.error = null;
-    this.isBusy = false;
-    this.isOpen = false;
-  }
-  giveToken = async (submit) => {
-    submit.preventDefault();
-    const field = this.renderRoot.querySelector("input");
-    if (this.isBusy || field === null) {
-      return;
-    }
-    const typed = field.value;
-    if (isRecoveryCode(typed)) {
-      field.value = "";
-      this.error = "recovery.token.is_code";
-    } else if (!isToken(typed)) {
-      if (isTooLong(typed)) {
-        field.value = "";
-      }
-      this.error = "recovery.token.mistyped";
-    } else {
-      this.isBusy = true;
-      this.error = await this.whatKeptShut(typed);
-      this.isBusy = false;
-      this.isOpen = this.error === null;
-    }
-    await this.updateComplete;
-    if (this.isOpen) {
-      this.renderRoot.querySelector("h2")?.focus();
-    } else {
-      field.focus();
-    }
-  };
   async whatKeptShut(code) {
     const outcome = await change(routes.openRecovery, { code }, isRecoveryStep);
     if (outcome.kind === "answered") {
       return null;
     }
-    const isOpened = mayHaveOpened(outcome) && (await read(routes.beginRecovery, isNewPasskey)).kind === "answered";
-    return isOpened ? null : recoveryErrorKey(outcome);
+    const begun = mayHaveOpened(outcome) ? await read(routes.beginRecovery, isNewPasskey) : outcome;
+    return begun.kind === "answered" ? null : recoveryErrorKey(keptShut(outcome, begun));
   }
   make = async () => {
     if (this.isBusy) {
@@ -4640,34 +4874,7 @@ var AdminRecovery = class extends Component {
     this.error = recoveryErrorKey(made);
     this.isOpen = !(made.kind === "refused" && made.error.code === "setup.session_ended");
   };
-  render() {
-    return this.isOpen ? this.passkey() : this.token();
-  }
-  token() {
-    return b2`
-      <p><strong>${text("recovery.code_never_here")}</strong></p>
-      <ol>
-        <li>${text("setup.step.command")} <code>${text("recovery.command")}</code></li>
-        <li>${text("recovery.step.code")}</li>
-        <li>${text("recovery.step.token")}</li>
-      </ol>
-      <form @submit=${this.giveToken}>
-        <label for="token">${text("recovery.token")}</label>
-        <input
-          id="token"
-          type="text"
-          autocomplete="off"
-          autocapitalize="characters"
-          spellcheck="false"
-          aria-describedby="said"
-          aria-invalid=${this.error === null ? "false" : "true"}
-        />
-        <div id="said" class="said" role="status">${this.said("recovery.token.hint", "recovery.token.trying")}</div>
-        <button type="submit" ?disabled=${this.isBusy}>${text("recovery.token.give")}</button>
-      </form>
-    `;
-  }
-  passkey() {
+  beforehand() {
     return b2`
       <h2 tabindex="-1">${text("recovery.passkey")}</h2>
       <ul>
@@ -4675,19 +4882,7 @@ var AdminRecovery = class extends Component {
         <li>${text("recovery.passkey.browser")}</li>
         <li>${text("setup.admin.device")}</li>
       </ul>
-      <div class="said" role="status">${this.said(null, "passkey.asking")}</div>
-      <button type="button" ?disabled=${this.isBusy} @click=${this.make}>${text("setup.admin.make")}</button>
     `;
-  }
-  /** What there is to say at a step: what it waits for, what went wrong, or else `hint`. */
-  said(hint, waiting2) {
-    if (this.isBusy) {
-      return b2`<p class="quiet">${text(waiting2)}</p>`;
-    }
-    if (this.error !== null) {
-      return b2`<p class="wrong">${text(this.error)}</p>`;
-    }
-    return hint === null ? b2`` : b2`<p class="quiet">${text(hint)}</p>`;
   }
 };
 customElements.define("vilicus-admin-recovery", AdminRecovery);
@@ -6586,6 +6781,8 @@ var Shell = class extends Component {
       }
     `
   ];
+  /** This browser does not know that its member was enrolled in the end. */
+  isUnsettled = false;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   signings = 0;
   /** Counts the views that were to be shown: one that comes late is not. */
@@ -6645,7 +6842,7 @@ var Shell = class extends Component {
   };
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   get isOfInstance() {
-    return this.page !== "admin_recovery" && this.page !== "check" && this.page !== "not_found";
+    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   look(isByItself) {
@@ -6784,6 +6981,7 @@ var Shell = class extends Component {
     if (view.offer === "sign_in") {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
+      this.isUnsettled = own.kind === "read" && own.devices.member?.isUnsettled === true;
     }
     if (view.offer === "unlock" || view.offer === "unlocked") {
       await memberIsEnrolled();
@@ -6850,6 +7048,12 @@ var Shell = class extends Component {
     history.pushState(null, "", "/");
     this.page = "home";
     return this.showSetup(async () => administratorBack);
+  };
+  /** The passkey of the first member is made, and their session says what comes next. */
+  memberIsHere = () => {
+    history.pushState(null, "", "/");
+    this.page = "home";
+    this.tryAgain();
   };
   replaceCode = () => this.showSetup(async () => replaceCode);
   changeDestination = () => this.showSetup(async () => otherDestination);
@@ -6921,6 +7125,8 @@ var Shell = class extends Component {
         return this.instance.title;
       case "admin_recovery":
         return "recovery.title";
+      case "enroll_from_host":
+        return "enroll_host.title";
       case "check":
         return "check.title";
       case "not_found":
@@ -6979,6 +7185,14 @@ var Shell = class extends Component {
       <vilicus-admin-recovery @made=${this.administratorIsBack}></vilicus-admin-recovery>
     `;
   }
+  /** Nor does this one, for the same reason. */
+  enrollingFromHost() {
+    return b2`
+      <h1 tabindex="-1">${text("enroll_host.title")}</h1>
+      <p>${text("enroll_host.explanation")}</p>
+      <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
+    `;
+  }
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   checking() {
     return b2`
@@ -6993,6 +7207,8 @@ var Shell = class extends Component {
         return this.home();
       case "admin_recovery":
         return this.recovery();
+      case "enroll_from_host":
+        return this.enrollingFromHost();
       case "check":
         return this.checking();
       case "not_found":
@@ -7136,7 +7352,7 @@ var Shell = class extends Component {
   signingIn() {
     const [first, other] = this.owners;
     if (first === void 0 || other === void 0) {
-      return b2`<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
+      return b2`${this.isUnsettled ? b2`<p>${text("sign_in.unsettled_alone")}</p>` : ""}<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
     }
     return b2`
       ${first === "administrator" ? b2`<p>${text("sign_in.unsettled")}</p>` : b2`<p class="quiet">${text("sign_in.two")}</p>`}

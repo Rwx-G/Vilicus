@@ -133,12 +133,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 type Found = (&'static Route, Option<Id>);
 
 /// The route of `uri` for `method`, or the answer that there is none. The setup is where the entrance `has_setup`
-/// alone, and the recovery of the administrator everywhere else.
+/// alone, and what a token of root opens everywhere else.
 fn route(has_setup: bool, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
     let is_here = |route: &&Route| {
         let is_open = if has_setup {
-            !route.of_recovery
+            !route.by_token
         } else {
             !route.of_setup
         };
@@ -357,15 +357,17 @@ async fn answer_of(
             }
         }
         ask
-    } else if route.of_recovery {
+    } else if route.by_token {
         let ask = route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?;
-        if let GatewayRequest::OpenRecovery(token) = &ask.request {
+        if let GatewayRequest::OpenRecovery(token) | GatewayRequest::OpenHostEnrollment(token) =
+            &ask.request
+        {
             // The admin recovery code is none either: it is typed at the host, and goes no further than this if somebody
             // has it sent here.
             if OneTimeToken::from_text(&token.code).is_none() {
                 return Err(ApiError::SetupCodeMistyped);
             }
-            if !core.recovery_tries.take(entrance.peer, Instant::now()) {
+            if !core.token_tries.take(entrance.peer, Instant::now()) {
                 return Err(ApiError::SetupTooManyTries);
             }
         }

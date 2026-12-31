@@ -1,5 +1,5 @@
 import { oneTimeTokenLength } from "./api/client-api.generated.ts";
-import { type AdministratorFailure, administratorErrorKey, isInDoubt } from "./setup.ts";
+import { type AdministratorFailure, administratorErrorKey, enrollErrorKey, isInDoubt } from "./setup.ts";
 import type { Unsettled } from "./passkey.ts";
 import type { TextKey } from "./text.ts";
 
@@ -61,6 +61,41 @@ export function recoveryErrorKey(failure: AdministratorFailure): TextKey {
   }
   const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
   return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
+}
+
+/**
+ * Why a browser that brought a token may do nothing for it: `first` is what became of the token, `second` of asking
+ * whether this browser has it all the same. Only when it has not, the first one says why.
+ */
+export function keptShut<First extends AdministratorFailure, Second extends AdministratorFailure>(
+  first: First,
+  second: Second,
+): First | Second {
+  return second.kind === "refused" && second.error.code === "setup.session_ended" ? first : second;
+}
+
+/** What the first member is told of a step that failed, whom the token of the server enrolls. */
+export function hostErrorKey(failure: AdministratorFailure): TextKey {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "enroll_host.token.mistyped";
+      case "setup.code_refused":
+        return "enroll_host.token.refused";
+      case "setup.code_expired":
+        return "enroll_host.token.expired";
+      case "setup.code_used":
+        return "enroll_host.token.used";
+      case "setup.session_ended":
+        return "enroll_host.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+      case "gateway.not_found":
+        return "enroll_host.not_due";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
 }
 
 /** What the administrator is told of a passkey of which it is not known whether it is stored. */

@@ -36,6 +36,8 @@ pub(in crate::cli) struct Scripted {
     pub(in crate::cli) is_full: bool,
     /// The Gateway does not start.
     pub(in crate::cli) is_gateway_gone: bool,
+    /// How often it starts yet.
+    pub(in crate::cli) starts_left: usize,
 }
 
 impl Scripted {
@@ -50,6 +52,7 @@ impl Scripted {
             is_held: false,
             is_full: false,
             is_gateway_gone: false,
+            starts_left: usize::MAX,
         }
     }
 
@@ -143,7 +146,8 @@ impl Host for Scripted {
     }
 
     fn restart_gateway(&mut self) -> Result<(), Failure> {
-        if self.is_gateway_gone {
+        self.starts_left = self.starts_left.saturating_sub(1);
+        if self.is_gateway_gone || self.starts_left == 0 {
             self.seen.push(Seen::NotRestarted);
             return Err(Failure::Gateway);
         }

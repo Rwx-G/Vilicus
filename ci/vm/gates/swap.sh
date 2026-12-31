@@ -1,5 +1,5 @@
 # Story 11.4 on an installed instance: swap in a file, on a device that encrypts and in memory, each as the kernel has it.
-# The guest has no swap of its own.
+# The guest has no swap of its own, and its kernel can hibernate.
 . "$(dirname "$0")/common.sh"
 . "$here/instance.sh"
 
@@ -8,12 +8,14 @@ kept=/var/lib/vilicus-host/swap-acknowledged
 file="/var/gate swap.img"
 acknowledge="-- /usr/bin/vilicus host acknowledge-swap"
 crypt=vilicus-gate-swap
+states=$(mktemp)
 cleanup() {
   sudo swapoff -a
+  if mountpoint --quiet /sys/power/state; then sudo umount /sys/power/state; fi
   sudo dmsetup remove $crypt 2>/dev/null || true
   if test -n "${loop:-}"; then sudo losetup --detach "$loop"; fi
   sudo modprobe --remove zram 2>/dev/null || true
-  sudo rm -f "$file" $kept
+  sudo rm -f "$file" "$states" $kept
   reset_units
 }
 trap cleanup EXIT
@@ -51,11 +53,30 @@ wait_for "the journal says why" said $check "^vilicus swap: Vilicus is not start
 wait_for "and what root can do" said $check 'sudo vilicus host acknowledge-swap'
 # This kernel holds the units back, by its own word and in the sandbox of the check.
 if said $check 'memory controller is off'; then failed "the limit of the units is not seen"; fi
-if grep -qw disk /sys/power/state; then
-  wait_for "and that this host can hibernate" said $check 'When this host hibernates'
-fi
+wait_for "and that this host can hibernate" said $check 'When this host hibernates'
 status_at_a_terminal "vilicus status, without the Core" 5
 echo "$shown" | grep -qF "Not encrypted: $file" || failed "it does not name the file"
+
+# --- AC2: where the memory of Vilicus does not reach it. The kernel cannot hibernate, as with nohibernate.
+grep -qw disk /sys/power/state || failed "this guest cannot hibernate, so the gate shows nothing"
+echo "freeze mem" >"$states"
+sudo mount --bind "$states" /sys/power/state
+starts "a swap file on a host that cannot hibernate"
+sudo test ! -e $kept || failed "an acknowledgement that nobody gave"
+wait_for "the journal has it all the same" said $check 'The memory of Vilicus does not reach it'
+status_at_a_terminal "vilicus status, on a host that cannot hibernate" 5
+if echo "$shown" | grep -qF "does not start again"; then failed "it speaks of a refusal"; fi
+echo "$shown" | grep -qF "Not encrypted: $file" || failed "it does not name the file"
+# The unit of the check without its limit is as a kernel that does not enforce it.
+override $check MemorySwapMax=infinity
+sudo systemctl daemon-reload
+is_refused "a limit that is not in force"
+wait_for "the journal says that" said $check 'its memory controller is off'
+sudo rm -r "$overrides/$check.d"
+sudo systemctl daemon-reload
+starts "with the limit in force again"
+sudo umount /sys/power/state
+is_refused "a host that can hibernate again"
 
 # --- AC3 and AC4: root acknowledges it
 if sudo /usr/bin/vilicus host acknowledge-swap </dev/null; then failed "it was acknowledged by nobody"; fi

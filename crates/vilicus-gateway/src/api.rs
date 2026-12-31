@@ -103,7 +103,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::ClockNotSuspended
         | ApiError::ClockMovedAgain
         | ApiError::DestinationsFull
-        | ApiError::OtherHousehold => StatusCode::CONFLICT,
+        | ApiError::OtherHousehold
+        | ApiError::LockedMeanwhile => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries
         | ApiError::PushTooMany
         | ApiError::UnlockTooSoon

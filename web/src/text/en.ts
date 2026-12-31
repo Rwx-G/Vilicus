@@ -746,6 +746,7 @@ export const en = {
   "error.unlock.tries_used": "The passphrase was wrong too often in a row. Show with your passkey that it is you, and you can try again.",
   "error.unlock.too_soon": "The last passphrase was wrong. Wait a moment before you try again.",
   "error.unlock.in_flight": "Your data is being unlocked already, in another tab or browser. Try again in a moment.",
+  "error.unlock.locked_meanwhile": "Your data was locked while you were unlocking it, and stays locked. Unlock it again if you want to.",
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",

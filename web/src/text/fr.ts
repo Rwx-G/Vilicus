@@ -788,6 +788,7 @@ export const fr = {
   "error.unlock.tries_used": "La phrase secrète était fausse trop de fois de suite. Montre avec ta clé d’accès que c’est toi, et tu pourras réessayer.",
   "error.unlock.too_soon": "La dernière phrase secrète était fausse. Attends un moment avant de réessayer.",
   "error.unlock.in_flight": "Tes données sont déjà en train d’être déverrouillées, dans un autre onglet ou navigateur. Réessaie dans un instant.",
+  "error.unlock.locked_meanwhile": "Tes données ont été verrouillées pendant que tu les déverrouillais, et le restent. Déverrouille-les à nouveau si tu veux.",
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",

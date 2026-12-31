@@ -16,7 +16,8 @@
 //! # A lock
 //!
 //! It takes no passphrase, and no passkey either in a session that waits for one: it only takes access away. It is served
-//! in every session of the member, whether or not they unlocked there.
+//! in every session of the member, whether or not they unlocked there. An unlock that was asked for before it opens nothing,
+//! nor does one whose session ended meanwhile.
 //!
 //! # What a page learns
 //!
@@ -36,7 +37,7 @@ use super::enrolling::secret;
 use super::*;
 use crate::audit::outcome;
 use crate::deadlines::UnlockWindowLength;
-use crate::household::StaysLocked;
+use crate::household::{Asked, StaysLocked};
 use crate::keys::{KeyError, OpenedDek, Wrappers};
 use crate::member_keys::{MemberKeyRefused, receive_with_set};
 use crate::passkeys::changes::Readers;
@@ -92,6 +93,7 @@ impl Access {
         asked: UnlockRequest,
     ) -> Result<SessionState, ApiError> {
         let member = by.member;
+        let since = self.household().asked(member);
         // In the memory of a secret before anything else is looked at.
         let passphrase =
             secret(WipedText::new(asked.passphrase)).map_err(|refused| match refused {
@@ -108,7 +110,7 @@ impl Access {
         {
             return Err(ApiError::NotFound);
         }
-        if let Err(failed) = self.try_unlock(by, passphrase, length).await {
+        if let Err(failed) = self.try_unlock(by, passphrase, length, since).await {
             let failed = Failed {
                 member: Some(member),
                 ..failed
@@ -124,8 +126,8 @@ impl Access {
         by: &Admitted,
         passphrase: SecretText,
         length: UnlockWindowLength,
+        since: Asked,
     ) -> Result<(), Failed> {
-        let unavailable = || Failed::new(ApiError::StorageUnavailable);
         let now = self.now();
         let factor = self.state().sessions.take_try(by.handle, now);
         let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
@@ -159,10 +161,19 @@ impl Access {
             }
         })?;
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
+        let now = self.now();
+        if self.state().sessions.look(by.handle, now).is_none() {
+            return Err(Failed::new(ApiError::SessionEnded));
+        }
         let unlocked = self
             .household()
-            .unlock(Arc::new(dek), household_key, length);
-        let openings = unlocked.await.map_err(|StaysLocked| unavailable())?;
+            .unlock(Arc::new(dek), household_key, length, since);
+        let openings = unlocked.await.map_err(|refused| {
+            Failed::new(match refused {
+                StaysLocked::Unavailable => ApiError::StorageUnavailable,
+                StaysLocked::LockedMeanwhile => ApiError::LockedMeanwhile,
+            })
+        })?;
         if let Some(openings) = openings {
             self.open_in_the_background(by.member, openings);
         }

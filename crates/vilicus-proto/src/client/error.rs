@@ -177,6 +177,8 @@ client_errors! {
         UnlockTooSoon: "unlock.too_soon", Retryable;
         /// The member unlocks already, in another tab or browser.
         UnlockInFlight: "unlock.in_flight", Retryable;
+        /// The member was locked while the unlock went on: nothing was unlocked.
+        LockedMeanwhile: "unlock.locked_meanwhile", NotRetryable;
         /// Nobody can choose this window: it is no time, or longer than a day.
         UnlockWindowRefused: "unlock.window", NotRetryable;
         /// The stored keys are not what the Core wrote. Nothing was opened, and every adult is told.

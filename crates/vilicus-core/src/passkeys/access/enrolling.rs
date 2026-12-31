@@ -899,6 +899,7 @@ impl Access {
     ) -> Result<SessionState, ApiError> {
         let _alone = self.0.step.lock().await;
         let member = by.member;
+        let since = self.household().asked(member);
         if self.at_step(by, Due::Destination, |open| open.destination.is_none())? {
             let recipient = AlertRecipient::Member(member);
             let destinations = self.destinations();
@@ -922,7 +923,8 @@ impl Access {
         // A member whose keys are written and who is not unlocked now unlocks with the passphrase (Story 9.3).
         if let Some((dek, household_key)) = dek.zip(founded)
             && let Ok(length) = self.proposed_window().await
-            && let Ok(Some(openings)) = self.household().unlock(dek, household_key, length).await
+            && let unlocked = self.household().unlock(dek, household_key, length, since)
+            && let Ok(Some(openings)) = unlocked.await
         {
             self.open_in_the_background(member, openings);
         }

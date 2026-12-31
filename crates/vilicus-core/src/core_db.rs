@@ -1658,23 +1658,32 @@ impl CoreDb {
         self.run(move |keeper| keeper.start_deadline(start)).await
     }
 
-    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither.
+    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither. The
+    /// one before may be a `former` window whose end was not stored: its entry is kept in the same commit if it is there
+    /// still, and the answer says whether it was.
     pub(crate) async fn start_unlock_window(
         &self,
         member: Id,
         length: UnlockWindowLength,
         owed: OwedEntry,
-    ) -> Result<DeadlineId, CoreDbError> {
+        former: Option<(DeadlineId, OwedEntry)>,
+    ) -> Result<(DeadlineId, bool), CoreDbError> {
         self.run(move |keeper| {
             // A doubt from before it is not the new window's.
             keeper.try_turn(false)?;
             let now = keeper.clocks.read();
             let Keeper { store, time, .. } = keeper;
             store.transaction(|tables| {
+                let kept = tables.deadlines()?;
+                let former = former.filter(|(id, _)| kept.iter().any(|row| row.id == *id));
+                if let Some((_, ended)) = &former {
+                    keep_entry(tables, ended)?;
+                }
                 let window = StartDeadline::UnlockWindow { member, length };
                 let id = time.start(tables, now, window)?;
                 keep_entry(tables, &owed)?;
-                id.ok_or(CoreDbError::DeadlineExists)
+                let id = id.ok_or(CoreDbError::DeadlineExists)?;
+                Ok((id, former.is_some()))
             })
         })
         .await

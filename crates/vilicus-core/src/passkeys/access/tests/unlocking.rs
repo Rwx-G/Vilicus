@@ -1,9 +1,11 @@
 //! Story 9.3: a member unlocks, for as long as they choose, and locks (AC2 to AC9).
 
+use vilicus_crypto::admit_derivation;
 use vilicus_proto::client::{Account, ChangedRecord, LockScope, UnlockRequest};
 use vilicus_storage::Partition;
 use vilicus_types::{
-    CLOCK_JUMP_THRESHOLD, PASSPHRASE_BACKOFF_BASE, PASSPHRASE_BACKOFF_MAX, UNLOCK_WINDOW_DEFAULT,
+    ARGON2ID_CONCURRENCY_LIMIT, CLOCK_JUMP_THRESHOLD, PASSPHRASE_BACKOFF_BASE,
+    PASSPHRASE_BACKOFF_MAX, UNLOCK_WINDOW_DEFAULT,
 };
 
 use super::enrolling::{Newcomer, PASSPHRASE, Wizard, name_and_language};
@@ -11,6 +13,7 @@ use super::finishing::alone;
 use super::streams::{held, is_over};
 use super::*;
 use crate::alert::Alert;
+use crate::execution::tests::begun;
 use crate::household::tests::openings_that_fail;
 use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
@@ -92,6 +95,29 @@ impl Home {
 
     fn unlock(&self, passphrase: &str, minutes: u16) -> Result<Option<u16>, ApiError> {
         self.unlock_in(&self.session, passphrase, minutes)
+    }
+
+    /// The unlock in `session`, during whose derivation `happens` is done.
+    fn unlock_while(
+        &self,
+        session: &SessionSecret,
+        happens: impl FnOnce(),
+    ) -> Result<SessionState, ApiError> {
+        let core = self.core();
+        let by = core.admitted(session)?;
+        let cost = crate::unlock::current_cost().expect("cost");
+        // The derivation waits for a slot of the limiter.
+        let slots = [(); ARGON2ID_CONCURRENCY_LIMIT].map(|()| {
+            let admitted = async { admit_derivation(&cost, tokio::time::sleep).await };
+            core.wait(admitted).expect("a slot")
+        });
+        let access = core.access.clone();
+        let unlocked = begun(&self.wizard.rooms.runtime, async move {
+            access.unlock(&by, asked(PASSPHRASE, HOUR)).await
+        });
+        happens();
+        drop(slots);
+        self.wizard.rooms.runtime.block_on(unlocked)
     }
 
     fn lock_in(&self, session: &SessionSecret) -> Option<u16> {
@@ -379,6 +405,32 @@ fn the_pages_of_the_member_learn_of_every_change() {
     home.wizard.has_partitions(home.ella.member, false);
     learns("ended");
     assert_eq!(home.minutes(), None);
+}
+
+/// Another browser of the member locks, or the session ends, while the passphrase is looked at: nothing is unlocked.
+#[test]
+fn what_ends_while_the_passphrase_is_looked_at_stays_ended() {
+    let _alone = alone();
+    let home = Home::locked("unlock-late");
+    let core = home.core();
+    let device = core.pair(home.ella.member).expect("paired");
+    let other = home.sign_in_on(&device);
+    for is_unlocked in [false, true] {
+        if is_unlocked {
+            assert!(home.unlock(PASSPHRASE, HOUR).is_ok());
+        }
+        let refused = home.unlock_while(&home.session, || assert_eq!(home.lock_in(&other), None));
+        assert_eq!(refused.err(), Some(ApiError::LockedMeanwhile));
+        assert_eq!(home.minutes(), None);
+    }
+    let refused = home.unlock_while(&other, || {
+        let by = core.admitted(&other).expect("let in");
+        let now = core.access.now();
+        assert!(core.access.state().sessions.end(by.handle, now).is_some());
+    });
+    assert_eq!(refused.err(), Some(ApiError::SessionEnded));
+    assert_eq!(home.minutes(), None);
+    assert!(home.unlock(PASSPHRASE, HOUR).is_ok());
 }
 
 /// AC1: files that do not open after the answer lock their member again, and the pages learn of it.

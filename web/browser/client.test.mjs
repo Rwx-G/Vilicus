@@ -91,7 +91,7 @@ let markGiven;
 /** What it answers to each step of the first administrator, by the path. */
 let ofAdministrator = {};
 /** A member who is signed in. */
-const ELLA = { kind: "member", value: { name: "Ella", language: "en" } };
+const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720 } };
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
@@ -363,12 +363,16 @@ for (const browser of BROWSERS) {
           globalThis.isHidden = isHidden;
           document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
         }, isHidden);
-        const before = asked;
+        let before = asked;
         await page.goto(`${ANSWERED}/nothing`);
         await title("page.not_found").waitFor();
-        await show(false);
         await page.waitForTimeout(500);
-        assert.equal(asked, before, "on a page that shows nothing of it");
+        assert.equal(asked, before, "on a page nobody sees");
+        // Story 9.3: what is unlocked is on this one too, for a browser that has the session of a member.
+        await show(false);
+        await page.waitForTimeout(AGAIN_MS + 1000);
+        assert.equal(asked, before + 1, "once, on a page that shows nothing else of it");
+        before = asked;
         await page.goto(`${ANSWERED}/`);
         await page.getByRole("banner").waitFor();
         await page.waitForTimeout(SILENCE_MS + 500);
@@ -413,13 +417,13 @@ for (const browser of BROWSERS) {
         }
         answer = json(200, { bootstrap_complete: true });
         for (const [given, heading, action] of [
-          [json(200, { member: "a", account: { kind: "member", value: { name: "Ella", language: "en" } }, proof_minutes: 240 }), "session.signed_in", "action.sign_out"],
+          [json(200, { member: "a", account: ELLA, proof_minutes: 240 }), "member.locked", "unlock.give"],
           [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
         ]) {
           session = given;
           await page.goto(`${ANSWERED}/`);
           await title(heading).waitFor();
-          assert.equal(await page.getByRole("button").textContent().then((shown) => shown.trim()), text(action));
+          await page.getByRole("button", { name: text(action), exact: true }).waitFor();
         }
         await assertClean();
       });
@@ -1090,7 +1094,7 @@ for (const browser of BROWSERS) {
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
         answer = json(200, { bootstrap_complete: true });
         const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
-        const account = { kind: "member", value: { name: "Ella", language: "fr" } };
+        const account = { kind: "member", value: { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720 } };
         session = json(200, { member: "a", account, proof_minutes: 240 });
         try {
           await page.evaluate(() => {
@@ -1201,7 +1205,7 @@ for (const browser of BROWSERS) {
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
               if (ofMember.has(state)) {
                 const { enrollment, ...unlocked } = ofMember.get(state);
-                const account = { kind: "member", value: { name: "Ella", language, ...unlocked } };
+                const account = { kind: "member", value: { name: "Ella", language, window_minutes: 720, ...unlocked } };
                 session = json(200, { member: "a", account, proof_minutes: 240, enrollment });
               }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
@@ -1222,11 +1226,11 @@ for (const browser of BROWSERS) {
                 }
                 const range = document.createRange();
                 const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
-                const form = [...shadowRoot.querySelectorAll("*")].find((element) => element.shadowRoot)?.shadowRoot;
-                for (const help of form?.querySelectorAll("details") ?? []) {
+                const inside = [...shadowRoot.querySelectorAll("*")].flatMap((element) => element.shadowRoot ?? []);
+                for (const help of inside.flatMap((root) => [...root.querySelectorAll("details")])) {
                   help.open = true;
                 }
-                const all = (names) => [shadowRoot, form].flatMap((root) => [...(root?.querySelectorAll(names) ?? [])]);
+                const all = (names) => [shadowRoot, ...inside].flatMap((root) => [...root.querySelectorAll(names)]);
                 const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input, strong").filter((element) => {
                   range.selectNodeContents(element);
                   const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;

@@ -19,11 +19,11 @@ import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt, type pages } from "./pages.ts";
-import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices } from "./device.ts";
+import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices, ownSession } from "./device.ts";
 import "./enroll.ts";
 import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
-import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView } from "./session.ts";
+import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
@@ -38,9 +38,16 @@ import "./setup-name.ts";
 import "./setup-secret.ts";
 import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
+import "./unlock.ts";
+import "./unlocked.ts";
 
 /** What the button says for each thing a member can do. */
 const OFFERS = { sign_out: "action.sign_out", prove: "action.prove" } as const;
+
+/** What the page shows of somebody who is signed in and has nothing to finish: it follows what changes. */
+const FOLLOWING: ReadonlyArray<InstanceView["offer"]> = [
+  "unlock", "unlocked", "finished", "administers", "destination_again",
+];
 
 /** The accounts a browser may have, the one it signs in with first. */
 const OWNERS = ["member", "administrator"] as const satisfies ReadonlyArray<Owner>;
@@ -67,6 +74,8 @@ class Shell extends Component {
     isSigning: { state: true },
     isSilent: { state: true },
     owners: { state: true },
+    windowEnd: { state: true },
+    isChanging: { state: true },
   };
 
   static override styles = [
@@ -139,6 +148,13 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** The accounts this browser has a key for. */
   declare private owners: ReadonlyArray<Owner>;
+  /**
+   * When the data of the member locks by itself. `null` when it may be unlocked and the page cannot know, since the
+   * session waits for a passkey, and `undefined` when it is locked or nobody is signed in.
+   */
+  declare private windowEnd: number | null | undefined;
+  /** The member sets another end to it. */
+  declare private isChanging: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   /** Counts the views that were to be shown: one that comes late is not. */
@@ -159,6 +175,8 @@ class Shell extends Component {
     this.isTrying = false;
     this.isSigning = false;
     this.owners = [];
+    this.windowEnd = undefined;
+    this.isChanging = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
@@ -209,8 +227,21 @@ class Shell extends Component {
   private look(isByItself: boolean): void {
     const { again } = this.instance;
     const isOpen = this.instance === asking || again === "by_itself" || again === "when_seen";
-    if (isOpen && !this.isSigning && this.isOfInstance && !document.hidden) {
+    if (!isOpen || this.isSigning || document.hidden) {
+      return;
+    }
+    if (this.isOfInstance) {
       void this.ask(isByItself);
+    } else if (this.page === "not_found" && !isByItself) {
+      void this.askWhatIsUnlocked();
+    }
+  }
+
+  /** The page that is not there shows of all this only what is unlocked: a member alone has something that may be. */
+  private async askWhatIsUnlocked(): Promise<void> {
+    const session = await ownSession();
+    if (session?.owner === "member" && this.page === "not_found" && this.isConnected) {
+      await this.ask(false);
     }
   }
 
@@ -231,7 +262,7 @@ class Shell extends Component {
     }
     this.endSilence();
     this.isAsking = false;
-    if (this.instance.again === "by_itself" && this.isConnected) {
+    if (this.instance.again === "by_itself" && this.isConnected && this.isOfInstance) {
       this.next = setTimeout(this.wakeByItself, AGAIN_MS);
     }
     if (this.isTrying) {
@@ -263,11 +294,13 @@ class Shell extends Component {
   }
 
   /**
-   * The session may have ended, in another tab for example. When nothing says so, the page stays as it is: a Gateway
+   * The session may have ended, in another tab for example, and what is unlocked may be locked. When nothing says so, the page stays as it is: a Gateway
    * that is away for a moment takes nothing from the screen.
    */
-  private readonly lookAgain = async ({ everything }: Changed): Promise<void> => {
-    if (!everything || this.isSigning) {
+  private readonly lookAgain = async ({ everything, records }: Changed): Promise<void> => {
+    const { own } = this.instance;
+    const isOwn = own !== undefined && records.some(({ id }) => id === own);
+    if (!(everything || isOwn) || this.isSigning) {
       return;
     }
     const { signings } = this;
@@ -281,6 +314,34 @@ class Shell extends Component {
   private readSessionAgain(): Promise<Outcome<SessionState>> {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
+
+  /** The time of what is unlocked is over, as far as the page knows. */
+  private readonly timeIsOver = (): void => {
+    void this.lookAgain({ everything: true, records: [] });
+  };
+
+  /** It is locked. What the page shows else is read, unless the session waits for a passkey and tells nothing. */
+  private readonly hasLocked = (): void => {
+    this.windowEnd = undefined;
+    this.timeIsOver();
+  };
+
+  private readonly changeEnd = async (): Promise<void> => {
+    this.isChanging = !this.isChanging;
+    await this.updateComplete;
+    this.renderRoot.querySelector("h2")?.focus();
+  };
+
+  /** It is unlocked, or has another end. */
+  private readonly hasUnlocked = (): Promise<void> => {
+    this.isChanging = false;
+    return this.showSetup(async () => sessionView(await read(routes.session, isSessionState)));
+  };
+
+  private readonly passkeyIsDue = (): Promise<void> => {
+    this.isChanging = false;
+    return this.showSetup(async () => triesUsed);
+  };
 
   private readonly tryAgain = (): void => {
     this.isTrying = true;
@@ -312,16 +373,31 @@ class Shell extends Component {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
     }
-    if (view.member !== undefined && view.offer === "sign_out") {
+    if (view.offer === "unlock" || view.offer === "unlocked") {
       await memberIsEnrolled();
     }
     if (view.offer === "finished") {
       // There is no member yet, so a key for one is of somebody who was not enrolled in the end.
       await forgetMember();
     }
+    const isUnproven = view.offer === "prove";
+    const ofMember = isUnproven && this.windowEnd === undefined && (await ownSession())?.owner === "member";
     // The browser took its time, and the member went on to something else.
     if (views !== this.views) {
       return;
+    }
+    // Why the passkey is due was said already.
+    if (view === unproven && this.instance.offer === "prove") {
+      return;
+    }
+    if (!isUnproven) {
+      this.windowEnd = view.unlockedUntil?.getTime();
+    } else if (ofMember && this.instance.offer !== "unlock") {
+      // A session that waits for a passkey does not say whether anything is unlocked.
+      this.windowEnd = null;
+    }
+    if (view.offer !== "unlocked") {
+      this.isChanging = false;
     }
     if (view.language !== undefined) {
       setLanguage(view.language === "of_browser" ? undefined : view.language);
@@ -424,7 +500,8 @@ class Shell extends Component {
     if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    return this.instance.offer === "sign_out" ? "not_found" : "home";
+    const { offer } = this.instance;
+    return offer === "unlock" || offer === "unlocked" ? "not_found" : "home";
   }
 
   /** Whether it is the instance admin who is there, with the setup done. */
@@ -445,7 +522,8 @@ class Shell extends Component {
    * Whoever finished it sees the notice on the next page.
    */
   private get isSignedIn(): boolean {
-    return this.isOfInstance && (this.isAdmin || this.instance.offer === "sign_out");
+    const { offer } = this.instance;
+    return this.isOfInstance && (this.isAdmin || offer === "unlock" || offer === "unlocked");
   }
 
   private get titleKey(): TextKey {
@@ -480,9 +558,7 @@ class Shell extends Component {
 
   protected override updated(): void {
     const { offer } = this.instance;
-    const isToBeTold =
-      offer === "sign_out" || offer === "finished" || offer === "administers" || offer === "destination_again";
-    followChanges(this.isConnected && this.isOfInstance && isToBeTold);
+    followChanges(this.isConnected && this.isOfInstance && FOLLOWING.includes(offer));
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 
@@ -497,6 +573,9 @@ class Shell extends Component {
           ${text("name")}
         </a>
       </header>
+      ${this.windowEnd === undefined
+        ? nothing
+        : html`<vilicus-unlocked .windowEnd=${this.windowEnd} @locked=${this.hasLocked} @over=${this.timeIsOver}></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
         ${this.pageShown()}
@@ -663,6 +742,17 @@ class Shell extends Component {
         `;
       case "administers":
         return this.administering();
+      case "unlock":
+        return html`${this.unlocking(false)}${this.leavingSession()}`;
+      case "unlocked":
+        return html`
+          ${this.isChanging ? html`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : nothing}
+          <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
+            ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
+          </button>
+          <p class="quiet leaving">${text("unlock.sign_out")}</p>
+          ${this.leavingSession()}
+        `;
       default:
         return html`<button type="button" @click=${this.runOffer}>${text(OFFERS[offer])}</button>`;
     }
@@ -680,6 +770,21 @@ class Shell extends Component {
         : html`<p class="quiet">${text("sign_in.two")}</p>`}
       <button type="button" @click=${this.signInFirst}>${text(SIGN_IN[first])}</button>
       <button type="button" class="other" @click=${this.signInOther}>${text(SIGN_IN[other])}</button>
+    `;
+  }
+
+  private unlocking(isUnlocked: boolean): TemplateResult {
+    return html`<vilicus-unlock
+      .proposed=${this.instance.member?.window_minutes}
+      .isUnlocked=${isUnlocked}
+      @kept=${this.hasUnlocked}
+      @unproven=${this.passkeyIsDue}
+    ></vilicus-unlock>`;
+  }
+
+  private leavingSession(): TemplateResult {
+    return html`
+      <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }
 

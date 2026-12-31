@@ -8,7 +8,11 @@ use super::*;
 const CODE: &str = "ACODE-11111-22222-33333-44444-55555-66666";
 
 fn due() -> Result<AdminReply, Failure> {
-    Ok(AdminReply::FirstMemberDue)
+    stands(HostEnrollment::Nothing)
+}
+
+fn stands(stands: HostEnrollment) -> Result<AdminReply, Failure> {
+    Ok(AdminReply::FirstMemberDue(stands))
 }
 
 fn the_token() -> OneTimeToken {
@@ -38,12 +42,24 @@ fn told(host: &mut Scripted) -> String {
 #[test]
 fn the_right_code_gives_a_token_for_the_page() {
     let mut host = Scripted::new(
-        &[Some("Ella"), Some("FR"), Some(CODE), Some("")],
+        &[
+            Some("Ella"),
+            Some("FR"),
+            Some(CODE),
+            Some(""),
+            Some(""),
+            Some(""),
+            Some(""),
+        ],
         [
             status_of(administrator(None)),
             due(),
             given(),
+            due(),
             refused("admin.has_member"),
+            Ok(AdminReply::FirstMemberSignedOut),
+            Ok(AdminReply::SignedIn(false)),
+            Ok(AdminReply::SignedIn(true)),
         ],
     );
     enroll_first(&mut host).expect("enrolled");
@@ -54,8 +70,20 @@ fn the_right_code_gives_a_token_for_the_page() {
     let restarted = place(&|seen| *seen == Seen::Restarted);
     let shown = place(&|seen| matches!(seen, Seen::Question(text) if text.contains(&token)));
     assert!(held < sent && sent < restarted && restarted < shown);
-    let due = &AdminRequest::MayEnrollFirst;
-    assert_eq!(host.asked(), [&AdminRequest::Status, due, &ella(), due]);
+    let may = &AdminRequest::MayEnrollFirst;
+    let (out, signed_in) = (
+        &AdminRequest::FirstMemberSignOut,
+        &AdminRequest::FirstMemberSignedIn,
+    );
+    let status = &AdminRequest::Status;
+    assert_eq!(
+        host.asked(),
+        [status, may, &ella(), may, may, out, signed_in, signed_in]
+    );
+    // It is started again before the sessions end, so that the Gateway of before opens none after.
+    let last_restart = host.seen.iter().rposition(|seen| *seen == Seen::Restarted);
+    let ended = place(&|seen| *seen == Seen::Asked(out.clone()));
+    assert!(restarted < last_restart.expect("again") && last_restart < Some(ended));
     let questions = host.questions();
     assert!(!questions.contains(CODE));
     for words in [
@@ -64,15 +92,30 @@ fn the_right_code_gives_a_token_for_the_page() {
         "never typed into a page",
         "Ella would be the first member, with the pages in French",
         "cannot be undone",
+        "Nobody is a member yet",
+        "started its Gateway again and signed them out",
+        "did not sign in since",
     ] {
         assert!(questions.contains(words), "no {words} in {questions}");
     }
     let said = host.said();
     assert!(!said.contains(CODE) && !said.contains(&token));
-    assert!(said.contains("has its first member"), "{said}");
+    assert!(said.starts_with("Ella is the first member"), "{said}");
     let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
     let readme = std::fs::read_to_string(readme).expect("the README of the package");
     let section = "The first member from the host";
+    let mut host = Scripted::new(
+        &[Some("Ella"), Some("fr"), Some(CODE), Some("")],
+        [
+            status_of(administrator(None)),
+            due(),
+            given(),
+            refused("admin.has_member"),
+        ],
+    );
+    host.starts_left = 2;
+    let said = told(&mut host);
+    assert!(said.contains("nobody checked"), "{said}");
     assert!(said.contains(section) && readme.contains(&format!("\n### {section}\n")));
     assert!(readme.contains(&format!("sudo {ENROLL_FIRST_COMMAND}\n")));
     assert_eq!(ENROLL_FIRST_COMMAND, format!("vilicus {ENROLL_FIRST}"));
@@ -162,7 +205,7 @@ fn whom_the_code_is_for_is_asked_until_it_can_be() {
 /// token.
 #[test]
 fn a_member_who_is_not_stored_is_not_said_to_be() {
-    let typed = [Some("Ella"), Some("fr"), Some(CODE), Some("")];
+    let typed = [Some("Ella"), Some("fr"), Some(CODE), Some("stop")];
     let replies = || [status_of(administrator(None)), due(), given(), due()];
     let mut host = Scripted::new(&typed, replies());
     let said = told(&mut host);
@@ -174,4 +217,91 @@ fn a_member_who_is_not_stored_is_not_said_to_be() {
     host.is_gateway_gone = true;
     assert!(told(&mut host).starts_with("the code is right"));
     assert!(!host.questions().contains(&the_token().to_text()));
+}
+
+/// The page said that all is well, and the person cannot sign in: the member is somebody else's, as far as anybody knows.
+/// So it is when they do not say anything but Enter, however often.
+#[test]
+fn a_member_who_cannot_sign_in_may_be_somebody_else() {
+    let begun = [Some("Ella"), Some("fr"), Some(CODE), Some("")];
+    let not_yet = || Ok(AdminReply::SignedIn(false));
+    let refused_theirs = (vec![Some("no")], vec![]);
+    let waited = (vec![Some(""); 3], vec![not_yet(), not_yet(), not_yet()]);
+    for (typed, replies) in [refused_theirs, waited] {
+        let first = [
+            status_of(administrator(None)),
+            due(),
+            given(),
+            refused("admin.has_member"),
+            Ok(AdminReply::FirstMemberSignedOut),
+        ];
+        let mut host = Scripted::new(&[&begun[..], &typed].concat(), first);
+        // They are taken from the end.
+        host.replies.splice(0..0, replies.into_iter().rev());
+        let said = told(&mut host);
+        for words in [
+            "MAY BE SOMEBODY ELSE THAN Ella",
+            "cannot be undone",
+            "sudo apt purge vilicus",
+        ] {
+            assert!(said.contains(words), "no {words} in {said}");
+        }
+        assert!(!said.contains("no household"), "{said}");
+        assert_eq!(host.said(), "");
+    }
+}
+
+/// Each time the operator presses Enter too early, they are told where the token stands.
+#[test]
+fn the_operator_learns_where_the_token_stands() {
+    let mut host = Scripted::new(
+        &[
+            Some("Ella"),
+            Some("fr"),
+            Some(CODE),
+            Some(""),
+            Some(""),
+            Some(""),
+            Some(""),
+            Some("stop"),
+        ],
+        [
+            status_of(administrator(None)),
+            due(),
+            given(),
+            stands(HostEnrollment::Waiting),
+            stands(HostEnrollment::InUse),
+            stands(HostEnrollment::Enrolling),
+            due(),
+            due(),
+        ],
+    );
+    told(&mut host);
+    let questions = host.questions();
+    let mut last = 0;
+    for words in [
+        "no browser brought it",
+        "made no passkey yet",
+        "the page goes on",
+        "The token is over",
+    ] {
+        let at = questions.find(words);
+        let at = at.unwrap_or_else(|| panic!("no {words} in {questions}"));
+        assert!(at > last);
+        last = at;
+    }
+}
+
+/// A recovery code that is typed for the name, however it is typed, is not taken for one.
+#[test]
+fn a_code_is_no_name() {
+    let without = "A1234567890123456789012345678901234";
+    assert_eq!(member_name(CODE), None);
+    assert_eq!(member_name(without), None);
+    let mut host = Scripted::new(
+        &[Some(without), None],
+        [status_of(administrator(None)), due()],
+    );
+    told(&mut host);
+    assert!(host.questions().contains("looks like a code"));
 }

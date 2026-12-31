@@ -127,17 +127,21 @@ impl Access {
         let waits = |state: &mut State, token, now: ClockReading| {
             state.redemption.wait_for(token, now.monotonic, now.wall);
         };
-        self.token_for(typed, owed, waits).await
+        self.token_for(typed, owed, |_| Ok(()), waits).await
     }
 
-    /// The same for a token that `waits` has wait.
-    pub(super) async fn token_for(
+    /// The same for a token that `waits` has wait, if it is `due` once the code was found right: looking at it takes a
+    /// while, and what is stored may change meanwhile.
+    pub(super) async fn token_for<E: From<CannotRecover>>(
         &self,
         typed: SecretText,
         owed: OwedEntry,
+        due: impl FnOnce(&Known) -> Result<(), E>,
         waits: impl FnOnce(&mut State, OneTimeToken, ClockReading),
-    ) -> Result<Redeemed, CannotRecover> {
-        let stored = Self::stored_code(&*self.known().await?)?;
+    ) -> Result<Redeemed, E> {
+        let known = self.known().await.map_err(CannotRecover::from)?;
+        let stored = Self::stored_code(&known)?;
+        drop(known);
         let hash = AdminCodeHash::from_bytes(&stored).map_err(|_| CannotRecover::Unavailable)?;
         let code = AdminCode::read(typed.as_ref()).map_err(|error| match error {
             CryptoError::WrittenSecret(_) => CannotRecover::Mistyped,
@@ -162,8 +166,8 @@ impl Access {
             .derive(admission, move |permit| hash.is_of(permit, &code));
         let is_it = match checked.await {
             Ok(Ok(is_it)) => is_it,
-            Err(DeriveError::NotAdmitted(_)) => return Err(CannotRecover::Busy),
-            Ok(Err(_)) | Err(_) => return Err(CannotRecover::Unavailable),
+            Err(DeriveError::NotAdmitted(_)) => return Err(CannotRecover::Busy.into()),
+            Ok(Err(_)) | Err(_) => return Err(CannotRecover::Unavailable.into()),
         };
         if !is_it {
             let now = self.now();
@@ -171,14 +175,16 @@ impl Access {
             state.wrong_codes.add(now);
             return Ok(Redeemed::Refused(state.wrong_codes.told(true, now)));
         }
-        // Held to the end: no other code is stored meanwhile.
-        let known = self.known().await?;
+        // Held to the end: no other code is stored meanwhile, and no step of the setup opens.
+        let known = self.known().await.map_err(CannotRecover::from)?;
         if Self::stored_code(&known)? != stored {
-            return Err(CannotRecover::Busy);
+            return Err(CannotRecover::Busy.into());
         }
+        due(&known)?;
         let token = draw().map_err(|_| CannotRecover::NoToken)?;
         // Its entry first: the token is in memory alone, and a crash after it leaves none.
-        let owes = self.core_db()?.owe(owed).await;
+        let core_db = self.core_db().map_err(CannotRecover::from)?;
+        let owes = core_db.owe(owed).await;
         owes.map_err(|_| CannotRecover::Unavailable)?;
         let read = self.0.clocks.read();
         let mut state = self.state();

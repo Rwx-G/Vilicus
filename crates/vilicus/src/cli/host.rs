@@ -335,7 +335,7 @@ fn only_one(path: &Path) -> Result<File, Failure> {
     match opened.try_lock() {
         Ok(()) => Ok(opened),
         Err(TryLockError::WouldBlock) => Err(Failure::Nothing(
-            "the setup is being finished, or the administrator brought back, at another terminal. Go on there, or end the command there with Ctrl-C and run \
+            "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal. Go on there, or end the command there with Ctrl-C and run \
              this one again.",
         )),
         Err(TryLockError::Error(error)) => Err(Failure::Lock(error)),

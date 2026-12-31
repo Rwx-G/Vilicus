@@ -197,12 +197,32 @@ impl Enrolling {
     }
 
     /// The enrollment of `session`, when it waits for `due`. There is no such step otherwise.
+    /// Whether somebody goes on who made their passkey with a token of root.
+    pub(super) fn is_open_from_host(&self) -> bool {
+        let one = self.0.as_ref();
+        one.is_some_and(|one| one.is_from_host && matches!(one.stage, Stage::Open(_)))
+    }
+
     fn at(&mut self, session: SessionHandle, due: Due) -> Result<&mut InSession, ApiError> {
         match self.0.as_mut().map(|one| &mut one.stage) {
             Some(Stage::Open(open)) if open.session == session && open.due() == due => Ok(open),
             _ => Err(ApiError::NotFound),
         }
     }
+}
+
+/// How many letters and digits a one-time token has at least, which is shorter than what is written on paper.
+const CODE_MIN_CHARS: usize = 28;
+
+/// Whether `name` looks like a token or a code, which somebody typed at the wrong place: it would be shown, and stored.
+fn looks_like_a_code(name: &str) -> bool {
+    let counted = || {
+        name.chars()
+            .filter(|one| !one.is_whitespace() && *one != '-')
+    };
+    counted().count() >= CODE_MIN_CHARS
+        && counted().all(|one| one.is_ascii_alphanumeric())
+        && counted().any(|one| one.is_ascii_digit())
 }
 
 /// The name of a member as it is stored: in one form, without spaces around it. The others see it, so it shows
@@ -212,7 +232,8 @@ pub(super) fn checked_name(given: &str) -> Result<String, ApiError> {
     let is_shown = !name.is_empty()
         && name.chars().count() <= NAME_MAX_CHARS
         && within_combining_bound(&name)
-        && all_retypable(&name);
+        && all_retypable(&name)
+        && !looks_like_a_code(&name);
     is_shown.then_some(name).ok_or(ApiError::MemberNameRefused)
 }
 

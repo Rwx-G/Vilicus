@@ -1,5 +1,6 @@
 //! Story 9.2: the first member is enrolled on the word of root, who has the admin recovery code, and of nobody else.
 
+use vilicus_proto::admin::HostEnrollment;
 use vilicus_proto::gateway::NewHostEnrollment;
 use vilicus_proto::session::SESSION_SECRET_LEN;
 use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE};
@@ -143,6 +144,37 @@ fn the_first_member_is_enrolled_from_the_host() {
         let refused = wizard.enroll_first(ella_by_name(), typed);
         assert_eq!(refused, Err(CannotEnroll::NotDue(NotDue::HasMember)));
     }
+}
+
+/// The check at the end of the command: every session of the first member ends, and a new one is there only once somebody
+/// signed in with the passkey and the key that are stored.
+#[test]
+fn the_first_member_signs_in_once_more() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-check");
+    let access = &wizard.core().access;
+    let is_signed_in = || wizard.core().wait(access.is_first_member_signed_in());
+    assert_eq!(
+        wizard.core().wait(access.sign_first_member_out()),
+        Ok(false)
+    );
+    let admin = wizard.made.login();
+    let ella = wizard.newcomer_on(&wizard.brought(), 2);
+    wizard.goes_on(&ella);
+    assert_eq!(is_signed_in(), Ok(false), "nobody is a member yet");
+    wizard.ends(&ella);
+    assert_eq!(is_signed_in(), Ok(true));
+    assert_eq!(wizard.core().wait(access.sign_first_member_out()), Ok(true));
+    assert!(wizard.core().session(&ella.session).is_err());
+    assert!(wizard.core().session(&admin).is_ok(), "the other account");
+    assert_eq!(is_signed_in(), Ok(false));
+    // A false page used their token for another passkey: the one they made is not the one that is stored.
+    let theirs = Newcomer {
+        soft: SoftPasskey::new(INSTANCE, 9),
+        ..ella
+    };
+    assert!(wizard.login(&theirs).is_err());
+    assert_eq!(is_signed_in(), Ok(false));
 }
 
 /// AC1 and AC2: a token is good once and for its time, and so is what its browser holds. The next one ends both.
@@ -341,4 +373,50 @@ fn there_is_no_first_member_without_an_administrator() {
     let access = &wizard.core().access;
     let due = wizard.core().wait(access.first_member_due(Some(noe())));
     assert_eq!(due, Err(NotDue::NoAdministrator));
+}
+
+/// A step of the setup that opens while the code is looked at keeps the token back, and the enrollment under way goes on.
+#[test]
+fn a_step_that_opens_while_the_code_is_looked_at_gives_no_token() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-late-step");
+    let core = wizard.core();
+    let admin = wizard.made.login();
+    let access = core.access.clone();
+    let held = core.wait(async { access.0.redeeming.lock().await });
+    let asked = {
+        let (access, owed) = (access.clone(), wizard.made.entry());
+        let typed = secret_text(&wizard.code);
+        let asks = async move { access.enroll_first(ella_by_name(), typed, owed).await };
+        core.runtime.spawn(asks)
+    };
+    // It found that it is due once it holds the lock of the steps, and waits for the one of the code then.
+    while access.0.step.try_lock().is_ok() {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    crate::passkeys::access::tests::recovery::replace(&wizard.made, &admin).expect("replaced");
+    drop(held);
+    let given = core.wait(asked).expect("ran");
+    assert_eq!(given, Err(CannotEnroll::NotDue(NotDue::OpenStep)));
+    assert_eq!(access.host_enrollment(), HostEnrollment::Nothing);
+}
+
+/// Root learns where the token stands, up to the passkey and beyond it.
+#[test]
+fn root_learns_how_far_the_enrollment_is() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-stands");
+    let stands = || wizard.core().access.host_enrollment();
+    assert_eq!(stands(), HostEnrollment::Nothing);
+    let token = wizard.token();
+    assert_eq!(stands(), HostEnrollment::Waiting);
+    let held = wizard.bring(&token).expect("opened").secret;
+    assert_eq!(stands(), HostEnrollment::InUse);
+    let ella = wizard.newcomer_on(&held, 2);
+    assert_eq!(stands(), HostEnrollment::Enrolling);
+    wizard.goes_on(&ella);
+    assert_eq!(stands(), HostEnrollment::Enrolling);
+    wizard.core().clocks.pass(SESSION_IDLE);
+    assert_eq!(stands(), HostEnrollment::Nothing);
 }

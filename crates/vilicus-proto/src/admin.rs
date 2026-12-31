@@ -55,6 +55,11 @@ pub enum AdminRequest {
     /// Make an enrollment token for the first member, for who has the admin recovery code, which comes with this as its
     /// secret. An enrollment that is under way is over then, and leaves nothing.
     EnrollFirst(NewMember),
+    /// End every session of the first member, once root had the Gateway started again: they sign in once more, and show
+    /// by it that the passkey which is stored is theirs.
+    FirstMemberSignOut,
+    /// Whether the first member has a session.
+    FirstMemberSignedIn,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -117,6 +122,7 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status
             | Self::MayEnrollFirst
+            | Self::FirstMemberSignedIn
             | Self::ClockState
             | Self::AuditLossState
             | Self::OpenSinkRecords { .. } => false,
@@ -131,6 +137,7 @@ impl RequestBody for AdminRequest {
             | Self::BootstrapRestart
             | Self::Recover
             | Self::EnrollFirst(_)
+            | Self::FirstMemberSignOut
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -164,6 +171,8 @@ impl Wire for AdminRequest {
             Self::Recover => Cbor::from("recover"),
             Self::MayEnrollFirst => Cbor::from("may_enroll_first"),
             Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
+            Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
+            Self::FirstMemberSignedIn => Cbor::from("first_member_signed_in"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -232,6 +241,8 @@ impl Wire for AdminRequest {
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
             "may_enroll_first" => read.no_payload(TYPE).map(|()| Self::MayEnrollFirst),
             "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
+            "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
+            "first_member_signed_in" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedIn),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -306,7 +317,7 @@ pub enum AdminReply {
     CheckClosed,
     /// To [`AdminRequest::FinishWithoutSignIn`].
     SignInPassedOver,
-    /// To [`AdminRequest::FinishSignedIn`]: whether they did.
+    /// To [`AdminRequest::FinishSignedIn`] and [`AdminRequest::FirstMemberSignedIn`]: whether they did.
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
@@ -315,7 +326,9 @@ pub enum AdminReply {
     /// To the same two: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
     /// To [`AdminRequest::MayEnrollFirst`]: it can. What keeps it from that is a refusal.
-    FirstMemberDue,
+    FirstMemberDue(HostEnrollment),
+    /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
+    FirstMemberSignedOut,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -432,7 +445,8 @@ impl Wire for AdminReply {
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
-            Self::FirstMemberDue => Cbor::from("first_member_due"),
+            Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
+            Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -494,7 +508,10 @@ impl Wire for AdminReply {
             "admin_code_refused" => {
                 WrongCodes::from_cbor(read.payload(TYPE)?).map(Self::AdminCodeRefused)
             }
-            "first_member_due" => read.no_payload(TYPE).map(|()| Self::FirstMemberDue),
+            "first_member_due" => {
+                HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
+            }
+            "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -661,6 +678,43 @@ impl Wire for AdminTokenState {
             _ => return Err(read.unknown(TYPE)),
         };
         read.no_payload(TYPE).map(|()| state)
+    }
+}
+
+/// How far the enrollment of the first member has come that root began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostEnrollment {
+    /// There is no token, or it is over with what was begun with it.
+    Nothing,
+    /// The token waits: no browser brought it.
+    Waiting,
+    /// A browser brought it, and made no passkey yet.
+    InUse,
+    /// The passkey is made, and the page goes on.
+    Enrolling,
+}
+
+impl Wire for HostEnrollment {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(match self {
+            Self::Nothing => "nothing",
+            Self::Waiting => "waiting",
+            Self::InUse => "in_use",
+            Self::Enrolling => "enrolling",
+        })
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "HostEnrollment";
+        let read = wire::variant(value, TYPE)?;
+        let stands = match read.name {
+            "nothing" => Self::Nothing,
+            "waiting" => Self::Waiting,
+            "in_use" => Self::InUse,
+            "enrolling" => Self::Enrolling,
+            _ => return Err(read.unknown(TYPE)),
+        };
+        read.no_payload(TYPE).map(|()| stands)
     }
 }
 
@@ -1252,6 +1306,8 @@ mod tests {
             (AdminRequest::Recover, true),
             (AdminRequest::MayEnrollFirst, false),
             (AdminRequest::EnrollFirst(sample::new_member()), true),
+            (AdminRequest::FirstMemberSignOut, true),
+            (AdminRequest::FirstMemberSignedIn, false),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1508,7 +1564,11 @@ mod tests {
                 AdminReply::SignInPassedOver,
                 AdminReply::SignedIn(true),
                 AdminReply::SignedIn(false),
-                AdminReply::FirstMemberDue,
+                AdminReply::FirstMemberDue(HostEnrollment::Nothing),
+                AdminReply::FirstMemberDue(HostEnrollment::Waiting),
+                AdminReply::FirstMemberDue(HostEnrollment::InUse),
+                AdminReply::FirstMemberDue(HostEnrollment::Enrolling),
+                AdminReply::FirstMemberSignedOut,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

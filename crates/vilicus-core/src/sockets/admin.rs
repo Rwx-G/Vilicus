@@ -83,6 +83,8 @@ pub(crate) enum AdminRefused {
     OtherHousehold,
     /// No member can have that name.
     NameRefused,
+    /// Nobody is the only member.
+    NoFirstMember,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -191,6 +193,7 @@ impl ClientFacingError for AdminRefused {
             Self::SetupOpen => "admin.setup_open",
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
+            Self::NoFirstMember => "admin.no_first_member",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -223,6 +226,7 @@ impl ClientFacingError for AdminRefused {
             Self::SetupOpen => "error.admin.setup_open",
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
+            Self::NoFirstMember => "error.admin.no_first_member",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -256,6 +260,7 @@ impl ClientFacingError for AdminRefused {
             | Self::SetupOpen
             | Self::OtherHousehold
             | Self::NameRefused
+            | Self::NoFirstMember
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -493,7 +498,20 @@ impl AdminService {
             AdminRequest::MayEnrollFirst => {
                 let due = self.names.access.first_member_due(None).await;
                 due.map_err(CannotEnroll::from)?;
-                Ok((AdminReply::FirstMemberDue, None))
+                let stands = self.names.access.host_enrollment();
+                Ok((AdminReply::FirstMemberDue(stands), None))
+            }
+            AdminRequest::FirstMemberSignOut => {
+                let signed_out = self.names.access.sign_first_member_out().await;
+                match signed_out.map_err(CannotEnroll::from)? {
+                    true => Ok((AdminReply::FirstMemberSignedOut, None)),
+                    false => Err(AdminRefused::NoFirstMember),
+                }
+            }
+            AdminRequest::FirstMemberSignedIn => {
+                let signed_in = self.names.access.is_first_member_signed_in().await;
+                let is_signed_in = signed_in.map_err(CannotEnroll::from)?;
+                Ok((AdminReply::SignedIn(is_signed_in), None))
             }
             AdminRequest::EnrollFirst(new) => {
                 let typed = secret.ok_or(AdminRefused::NoSecret)?;
@@ -715,6 +733,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
         AdminRequest::MayEnrollFirst => ("member.may_enroll_first", Tier::Read, Ordinary),
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
+        AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
+        AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::Read, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -785,7 +805,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 27] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 28] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -810,6 +830,7 @@ pub(super) const ALL_REFUSED: [AdminRefused; 27] = [
     AdminRefused::SetupOpen,
     AdminRefused::OtherHousehold,
     AdminRefused::NameRefused,
+    AdminRefused::NoFirstMember,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

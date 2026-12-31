@@ -1328,6 +1328,10 @@ fn a_name_shows_something_and_all_of_it() {
         &format!("{longest}e"),
         // A stack of marks on one letter would cover what is around the name.
         &format!("e{marks}\u{323}"),
+        // What belongs elsewhere, typed here.
+        &wizard.code.replace('-', ""),
+        &wizard.code.replace('-', " ").to_lowercase()[..NAME_MAX_CHARS],
+        &vilicus_proto::one_time_token::OneTimeToken::from_bytes([7; 16]).to_text(),
     ] {
         // A line break at its end is no part of a name.
         let expected = match refused {
@@ -1340,6 +1344,7 @@ fn a_name_shows_something_and_all_of_it() {
         "Ella",
         "No\u{eb}l",
         "Marie-Ange",
+        "Wolfeschlegelsteinhausenbergerdorff",
         // Its passkey is told apart all the same.
         "Administration",
         "\u{41c}\u{438}\u{440}",

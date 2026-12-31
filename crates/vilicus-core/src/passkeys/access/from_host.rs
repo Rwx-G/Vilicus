@@ -14,6 +14,7 @@
 //! nothing differs but what is told: the audit log and the alerts say that it was begun at the host.
 
 use vilicus_crypto::SecretText;
+use vilicus_proto::admin::{AdminTokenState, HostEnrollment};
 use vilicus_proto::client::{NewMember, NewPasskey, SetupCode};
 use vilicus_proto::gateway::NewHostEnrollment;
 
@@ -147,22 +148,28 @@ pub fn member_name(typed: &str) -> Option<String> {
     checked_name(typed).ok()
 }
 
+/// The same as [`Access::first_member_due`], as far as `known` says.
+fn due_in(known: &Known, by: Option<Id>) -> Result<(), NotDue> {
+    if known.is_unsettled {
+        return Err(NotDue::Unavailable);
+    }
+    let own = known.administrator.as_ref();
+    let own = own.filter(|own| by.is_none_or(|by| by == own.member));
+    let own = own.ok_or(NotDue::NoAdministrator)?;
+    if !known.members.is_empty() {
+        return Err(NotDue::HasMember);
+    }
+    match open_step(own) {
+        Some(_) => Err(NotDue::OpenStep),
+        None => Ok(()),
+    }
+}
+
 impl Access {
     /// Whether the setup waits for its first member: by the word of the administrator `by`, or of root.
     pub(crate) async fn first_member_due(&self, by: Option<Id>) -> Result<(), NotDue> {
         let known = self.settled_again().await?;
-        if known.is_unsettled {
-            return Err(NotDue::Unavailable);
-        }
-        let own = known.administrator.as_ref();
-        let own = own.filter(|own| by.is_none_or(|by| by == own.member));
-        let own = own.ok_or(NotDue::NoAdministrator)?;
-        if !known.members.is_empty() {
-            return Err(NotDue::HasMember);
-        }
-        if open_step(own).is_some() {
-            return Err(NotDue::OpenStep);
-        }
+        due_in(&known, by)?;
         drop(known);
         // Looked at now, and not as the Core began: what comes next is written on paper.
         match self.has_other_household().await? {
@@ -189,7 +196,8 @@ impl Access {
                 ..new
             },
         };
-        let redeemed = self.token_for(typed, owed, |state, token, now| {
+        let due = |known: &Known| due_in(known, None).map_err(CannotEnroll::from);
+        let redeemed = self.token_for(typed, owed, due, |state, token, now| {
             state.sessions.end_all(|session| session.is_enrolling);
             state.enrolling = Enrolling::default();
             state
@@ -199,7 +207,53 @@ impl Access {
             state.from_host.named = Some(named);
             state.forget_ended(now.monotonic);
         });
-        Ok(redeemed.await?)
+        redeemed.await
+    }
+
+    /// How far the enrollment that root began has come.
+    pub(crate) fn host_enrollment(&self) -> HostEnrollment {
+        let now = self.now();
+        let mut state = self.state();
+        state.forget_ended(now);
+        if state.enrolling.is_open_from_host() {
+            return HostEnrollment::Enrolling;
+        }
+        match state
+            .from_host
+            .redemption
+            .status(now)
+            .map(|token| token.state)
+        {
+            Some(AdminTokenState::Waiting) => HostEnrollment::Waiting,
+            Some(AdminTokenState::InUse) => HostEnrollment::InUse,
+            Some(AdminTokenState::Over) | None => HostEnrollment::Nothing,
+        }
+    }
+
+    /// The first member, while they are the only one.
+    async fn first_member(&self) -> Result<Option<Id>, NotDue> {
+        let known = self.settled_again().await?;
+        if known.is_unsettled {
+            return Err(NotDue::Unavailable);
+        }
+        Ok(match &known.members[..] {
+            [only] => Some(only.id),
+            _ => None,
+        })
+    }
+
+    /// Ends every session of the first member: root had the Gateway started again, and they sign in once more. False when
+    /// nobody is the only member.
+    pub(crate) async fn sign_first_member_out(&self) -> Result<bool, NotDue> {
+        let first = self.first_member().await?;
+        Ok(first.map(|member| self.end_sessions_of(member)).is_some())
+    }
+
+    /// Whether the first member has a session.
+    pub(crate) async fn is_first_member_signed_in(&self) -> Result<bool, NotDue> {
+        let first = self.first_member().await?;
+        let now = self.now();
+        Ok(first.is_some_and(|member| self.state().sessions.has_one_of(member, now)))
     }
 
     /// Has the browser that brings `code`, which is spent by it, make the passkey of whoever root named.

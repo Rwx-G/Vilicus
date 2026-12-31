@@ -1168,7 +1168,8 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
 fn a_code_that_enrolls_nobody_is_recorded_as_refused() {
     let core = with_a_code("admin-wrong-code-first", true);
     let due = core.answer(AdminRequest::MayEnrollFirst);
-    assert_eq!(due, Ok(AdminReply::FirstMemberDue));
+    let nothing = vilicus_proto::admin::HostEnrollment::Nothing;
+    assert_eq!(due, Ok(AdminReply::FirstMemberDue(nothing)));
     let new = || AdminRequest::EnrollFirst(sample::new_member());
     core.is_refused_a_code(new(), true);
     core.is_refused_a_code(new(), false);

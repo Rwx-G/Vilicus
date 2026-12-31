@@ -76,6 +76,8 @@ kinds!(
     Recover,
     MayEnrollFirst,
     EnrollFirst,
+    FirstMemberSignOut,
+    FirstMemberSignedIn,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
@@ -115,6 +117,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Recover) => Kind::Recover,
             Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
+            Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
+            Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -377,6 +381,16 @@ impl Core {
                 self.wait(asked).expect_err("no administrator");
                 "member.enroll_first"
             }
+            Kind::FirstMemberSignOut => {
+                let asked = self.admin.answer(AdminRequest::FirstMemberSignOut);
+                self.wait(asked).expect_err("no member");
+                "member.sign_first_out"
+            }
+            Kind::FirstMemberSignedIn => {
+                let asked = self.admin.answer(AdminRequest::FirstMemberSignedIn);
+                assert_eq!(self.wait(asked), Ok(AdminReply::SignedIn(false)));
+                "member.first_signed_in"
+            }
             Kind::EnrollmentOpened => {
                 let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
                 self.wait(trail.authenticated(None, how, done));
@@ -539,6 +553,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Recover
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
+            | Kind::FirstMemberSignOut
+            | Kind::FirstMemberSignedIn
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

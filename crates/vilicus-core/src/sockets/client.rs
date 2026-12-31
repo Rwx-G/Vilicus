@@ -341,8 +341,12 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              the wrappers.db and the files of one backup together, with the Core stopped."
         }
         "admin.name_refused" => {
-            "no member can have that name: it is empty or too long, or has a character that nobody could type back. \
+            "no member can have that name: it is empty or too long, has a character that nobody could type back, or looks like \
+             a code. \
              Nothing was changed."
+        }
+        "admin.no_first_member" => {
+            "nobody is the only member of this instance, so there is no first one to check. Nothing was changed."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

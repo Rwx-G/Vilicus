@@ -48,6 +48,14 @@ const ALERTS_AGAIN: &str = "\nOne step is left, in that browser: your alerts sti
 /// What the operator does when another one is the administrator, or their passkey is lost before there is a code.
 /// `name` is the one the instance had.
 pub(super) fn begin_anew(name: Option<&InstanceName>) -> String {
+    format!(
+        "There is no household in it yet, so nothing of yours is lost. {}",
+        anew_steps(name)
+    )
+}
+
+/// How an instance is set up in the place of one that nothing is lost with.
+pub(super) fn anew_steps(name: Option<&InstanceName>) -> String {
     let https_alone = name.map_or(String::new(), |name| {
         format!(
             "\nA browser that was at https://{name} since the passkey was made goes there over HTTPS alone. If you \
@@ -55,7 +63,7 @@ pub(super) fn begin_anew(name: Option<&InstanceName>) -> String {
         )
     });
     format!(
-        "There is no household in it yet, so nothing of yours is lost. At a terminal:\n  \
+        "At a terminal:\n  \
          sudo apt purge vilicus\n  \
          sudo apt install ./vilicus_<version>.deb\n  \
          sudo vilicus status\n\

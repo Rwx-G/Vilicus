@@ -411,11 +411,39 @@ wait_for "the Core is back" is_pending "last used to sign in"
 gets "the member signs in" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
 gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+
+# --- Story 9.7: root and the member pair a further browser, which has the passkey of the member, as with a security key,
+# and a key of its own
+further=$work/further
+mkdir "$further"
+cp "$work/member/passkey" "$further/passkey"
+root_runs "without a terminal no browser is paired" 1 device pair
+shows "no terminal"
+(umask 077 && printf '%s\n' "$passphrase" >"$work/typed")
+to_the_passphrase=(expect "The name of the member" expect ": " send 'Ella\n' expect "asks for a code. " send '\n' expect "to stop: " echo off)
+at_a_terminal "a wrong passphrase gives no code" 1 "${to_the_passphrase[@]}" send 'quartz umbrella ninety candle\n' \
+  expect "That is not the passphrase of Ella" expect "again: " send '\n' expect "No browser was paired" -- /usr/bin/vilicus device pair
+sleep 1
+at_a_terminal "the number of another key pairs nothing" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
+  answer "python3 $here/administrator_browser.py $further $setup $authority pair >/dev/null && echo 0000 0000 0000" \
+  expect "Another number belongs" expect "or stop: " send 'stop\n' expect "it was stopped" -- /usr/bin/vilicus device pair
+at_a_terminal "a further browser is paired" 0 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
+  answer "tee $work/screen | python3 $here/administrator_browser.py $further $setup $authority pair" \
+  expect "1 passkey(s) and 2 paired device(s)" -- /usr/bin/vilicus device pair
+code=$(sudo grep -aoE '\b[0-9]{3}-[0-9]{4}-[0-9]{4}\b' "$work/screen" | tail -1)
+sudo chown -R "$(id -u)" "$further"
+browser=(python3 "$here/administrator_browser.py" "$further")
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "the browser learns of it after a crash too" 200 '"kind":"paired"' paired
+gets "the member signs in there" 200 '"name":"Ella"' sign-in
+gets "the code is good once" 403 pairing.code_refused ask /api/v1/pairing/open \
+  "{\"code\":\"$code\",\"device_key\":\"BAQE\",\"device_proof\":\"AAAA\"}"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 root_runs "root enrolls no first member beside one" 1 member enroll-first
 shows "has a member"
-for one in "$passphrase" "$recovery" "$token"; do
+for one in "$passphrase" "$recovery" "$token" "$code"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done

@@ -2,79 +2,109 @@
 title: 'Pair further browsers'
 epic: 9
 story: 7
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
-implements: [FR-16, AD-21, D35, D77, E22, FR-56, D122, D123]
+implements: [FR-3, FR-16, AD-21, D35, D77, FR-56, D122, D206]
 ---
 
 # Story 9.7: Pair further browsers
 
 As a member,
-I want to pair another browser with a short-lived code from a paired device or from the host,
-So that I can use Vilicus on a second device without a QR scan and without the code being usable by someone watching the network.
+I want to pair another browser with my own passphrase at the server,
+So that I can use Vilicus on a second device without a QR scan, and nobody who sees the code can put their own browser in its place.
+
+The owner decided on 2026-12-31 that pairing goes through the host only for now, without OPAQUE and without a new dependency. Codes from a paired browser, which were AC1, AC3 and AC6 to AC8 of this story, are [Story 9.15](story-9.15-pair-from-a-paired-browser.md).
 
 **Acceptance Criteria:**
 
-**AC1 (FR-16, D35)**
-**Given** a paired browser older than 24 hours
-**When** the member asks it for a pairing code
-**Then** the Core issues a code that is single use, expires after 2 minutes and allows 3 attempts
-**And** a browser paired less than 24 hours ago is refused when it asks for a code
-
-**AC2 (FR-16, D77, FR-56)**
+**AC1 (FR-3, FR-16, D77)**
 **Given** root at the host
-**When** `vilicus device pair <member>` runs with that member's own passphrase at the prompt
-**Then** it prints a pairing code with the same limits, the passphrase of another adult is refused, and the member is notified on every paired device and on the out-of-browser notification channel
+**When** `vilicus device pair` runs for a member, with that member's own passphrase at the prompt
+**Then** it shows a pairing code that is single use, expires after 2 minutes and allows 3 attempts
+**And** the passphrase of another adult is refused, a wrong one has the next one wait, and nothing is unlocked
 
-**AC3 (FR-16, AD-21)**
+**AC2 (D184, D206)**
 **Given** a valid code typed in the new browser
 **When** pairing runs
-**Then** OPAQUE (`opaque-ke` in the Core, its WASM build in the browser) binds the code to the new browser device key registration, so a party that observes or relays the traffic cannot use it
-**And** the client keeps the new key with `newDevice` of `web/src/device.ts`, and the Core registers it with `register_device` (D184)
-**And** the pairing page is a separate document whose CSP alone adds `'wasm-unsafe-eval'`
+**Then** the page makes the key of this browser, proves that it holds it, and shows a number made from the code and the key
+**And** the Core stores the key it was sent only when that number is typed at the terminal; another key has another number and is not stored
+**And** the key a browser has for a member is overwritten only once the Core said that the new one is paired
 
-**AC4 (FR-56)**
-**Given** a successful pairing from any source
+**AC3 (D183, D184)**
+**Given** a browser that was paired
+**When** the member uses it
+**Then** it opens a session only with a passkey of theirs, and the page said before the code what somebody with a phone, a security key or a passkey that follows their account has to do
+
+**AC4 (FR-56, D172)**
+**Given** a successful pairing
 **When** it completes
-**Then** the member receives an out-of-browser alert stating how many passkeys and paired devices they now have, and the pairing is audited
+**Then** the terminal and an out-of-browser alert to the member and every other adult say how many passkeys and paired devices the member has now
+**And** each step is audited, those that failed too
 
-**AC5 (E22, D123)**
-**Given** the PAKE fallback of D107 is taken, because E22 fails on Android (its desktop part passed, D122) or a check of AC8 fails (D123)
-**When** a paired device asks for a code
-**Then** pairing codes are issued only by `vilicus device pair`, and the member web says so
+**AC5 (D107, D206)**
+**Given** a browser that is not paired
+**When** somebody opens it
+**Then** it says that a pairing code comes from `vilicus device pair` alone
 
 **AC6 (D122, FR-16)**
 **Given** a pairing code
 **When** it is issued and redeemed
-**Then** it is `HHH-SSSS-SSSS`: a 3-digit handle that names the pending pairing and is not secret, and an 8-digit secret drawn by the issuer with rejection sampling (`crypto.getRandomValues` in the issuing browser, the Core's RNG for `vilicus device pair`), which is the OPAQUE password, so an online guess succeeds with probability 3 in 10^8 per code
-**And** every OPAQUE login start gets an answer, OPAQUE's fake one for an unknown, used, expired or exhausted handle, so a client cannot tell it from a wrong secret; a start on a live pairing spends one of its 3 attempts; each run is kept under its own login identifier, so a second start never cancels a run in flight; every start is charged to its source address, at most 10 per 60 seconds; and the code is used up once the Core verifies the third OPAQUE message, whatever the binding outcome
-**And** the lock-out after 3 attempts stays a denial-of-service lever, bounded by the uniform answers and the per-source limit, after which the member issues another code (D122).
+**Then** it is `HHH-SSSS-SSSS`: a 3-digit handle that is not secret and an 8-digit secret, drawn by the Core with rejection sampling
+**And** a wrong, unknown, used, expired or exhausted code is refused in the same words, a wrong secret spends an attempt, a wrong handle spends none, and the tries of an address are limited
 
-**AC7 (D122, AD-21)**
-**Given** a pairing run
-**When** the code is bound to the new browser
-**Then** OPAQUE uses ristretto255, 3DH with SHA-512 and Argon2id at 64 MiB, 3 passes and 4 lanes on the client, with one credential identifier per pairing (`vilicus/v1/pair/` and 16 random bytes)
-**And** the new browser sends its public key with an HMAC-SHA-256 tag under a key derived by HKDF-SHA-256 from the OPAQUE session key (empty salt, info `vilicus/v1/pair/bind`) over the label, the handle, the login identifier and the key, plus a proof of possession; a relay that substitutes its key is refused (`binding_mismatch`) and the code is used up
-**And** the Core signs each registration response (`vilicus/v1/pair/registration`, the handle and the response) with an identity key the issuing device pinned when it was registered, at enrollment by trust on first use, when paired by code under a tag of its binding key (`vilicus/v1/pair/core-key`); the issuing device refuses an unsigned or wrongly signed response, which is the only check that catches a relay replacing the OPRF evaluation while keeping the Core's server public key (Story 1.3, finding 4); a device finishes only an issuance it started
-**And** the relay, replay, expiry, rate-limit and fake-answer cases of `spikes/browser-device-key/tests/core_flows.rs` and of its browser driver pass against the product code.
-
-**AC8 (D123, D28)**
-**Given** the OPAQUE libraries under the exception to D28
-**When** FR-16 code is written
-**Then** before it: `opaque-ke` is pinned `=4.0.1` and the `opaque-ke` version built into the WASM is recorded; the WASM is built from pinned source in CI and matches the npm artifact of `@serenity-kit/opaque` byte for byte, or Vilicus serves its own build; the RFC 9807 Appendix C test vectors run on both sides; a cross-test runs the WASM client against the Core's server, the fake-record path and negative cases included
-**And** `opaque-ke`'s key stretching function (`Ksf`) is implemented over the Core's `argon2` 0.6, so the `argon2` 0.5 that `opaque-ke` 4.0.1 pulls is gone and `deny.toml` needs no duplicate entry for it; no document calls these libraries audited at their pinned versions; an external review comes before V1 (gate E22-2).
+**Decision tasks:**
+- [x] Settled by the owner on 2026-12-31: the host path alone, without OPAQUE; codes from a paired browser are Story 9.15.
+- [ ] D206, how the key of the new browser is made sure of, is proposed.
 
 **Dependencies:**
 - Story 9.1 (a paired browser)
+- Story 9.3 (the check of a passphrase and its delay)
+- Story 9.4 (the same check at the host: `FindMember`, `FirstFactor::at_host` and the refusals of a passphrase)
 - Story 8.1 (out-of-browser alerts)
 - Story 7.7 (device key, proof of possession)
 
 **References:**
-- `doc/prd.md` FR-16, FR-56
-- `doc/architecture-spine.md` AD-19, AD-21, Stack (opaque-ke, @serenity-kit/opaque)
+- `doc/prd.md` FR-3, FR-16, FR-56
+- `doc/architecture-spine.md` AD-19, AD-21
 - `doc/architecture.md` sections 6 and 7.3
-- `doc/research-notes.md` E22
-- `doc/decisions.md` D28, D35, D77, D107, D122, D123
-- `spikes/browser-device-key/` (`src/pairing.rs`, `src/core.rs`, `web/pair.html`, `web/static/pair.js`, `browser/driver.mjs`)
-- `doc/qa/gates/1.3-e22-browser-device-key-pake-and-signed-confirmations.yml` (E22-1, E22-2)
+- `doc/decisions.md` D35, D77, D107, D122, D184, D190, D196, D206
+
+## Not in this story
+
+- A code from a paired browser: Story 9.15.
+- The list of devices and their removal: Story 9.8. Another passkey for a member: Story 9.9.
+- The administrator, who is no member: `vilicus admin recover` gives them another browser.
+
+## Implementation Notes
+
+- `crates/vilicus-proto/src/pairing.rs` has the code and the number. The client makes the number too (`web/src/pair-number.ts`), and both replay the vectors that the tests of `vilicus-proto` print.
+- `crates/vilicus-core/src/passkeys/access/pairing.rs` has the one pairing that is under way, in memory. The passphrase opens the key of the member and that the one of the household, as an unlock does, and both are dropped.
+- `crates/vilicus/src/cli/device_pair.rs` is the command, and `web/src/pair.ts` the page, at `/pair`.
+- What Story 9.4 builds at the same time and this one needs has the names it has there, in the smallest form: `FindMember` and `MemberFound`, `Access::members_named`, `Access::not_opened`, `FirstFactor::at_host`, and the refusals of a passphrase in `AdminRefused`. The merge takes those of Story 9.4.
+- For Story 9.10: `may_be_paired` in `pairing.rs` is the one place where a suspension connects. It is asked when a code is to be given and in the transaction that stores the device, which is not that of `register_device`. `Access::end_sessions_of` ends the pairing of a member too.
+- `Access::members_named` finds the member by the name; `AdminRequest::Members` of Story 9.10 can take its place, together with the same use in Story 9.4.
+
+## Deviations
+
+- **The member is asked for at the prompt**, and not named on the command line as FR-3 has it, until Story 9.4 brings words after a command.
+- **There is no notification on the paired devices themselves**: the client has no list of alerts yet. The alert goes out of the browser, and to every adult.
+
+## Open points
+
+- A false page that is there from the beginning shows the number of its own key (R238).
+- A member whose only passkey is bound to one computer can use no other until Story 9.9 (R240).
+- Two members of one name cannot be told apart, and the command refuses both; names are to be unique (Story 9.5).
+
+## Result
+
+Tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/unlocking/pairing.rs`, those of the command in `crates/vilicus/src/cli/device_pair_tests.rs`, and the one in real browsers is *a member pairs a further browser from the server* in `web/browser/setup.test.mjs`.
+
+| Criterion | Shown by |
+|---|---|
+| AC1 | `a_member_pairs_a_further_browser`, `only_their_own_passphrase_gives_a_code`, `a_wrong_passphrase_has_the_next_one_wait`, `keys_that_were_put_back_give_no_code`, `a_passphrase_from_before_the_end_gives_no_code`; the command: `a_browser_is_paired_by_the_passphrase_the_code_and_the_number`, `without_the_right_passphrase_there_is_no_code`, `a_command_that_ends_early_leaves_no_code`, `nothing_is_asked_for_where_no_browser_can_be_paired` |
+| AC2 | `a_key_with_another_number_is_not_paired`, `a_pairing_ends_with_its_time`, `a_pairing_ends_with_what_it_is_of`, `a_device_is_not_stored_past_the_end_of_its_member`; *the number a browser shows for its key is the one the Core has* (`web/test/signed.test.mjs`); the browser test |
+| AC3 | `a_member_pairs_a_further_browser` signs in with the passkey in the new browser, and not before the number; the browser test. What the page says of each passkey is text, and no test uses a phone or a security key |
+| AC4 | `a_member_pairs_a_further_browser` (counts, alert, entries), `a_device_is_stored_with_its_entries`, `each_kind_of_event_has_one_entry`; the command: `a_late_entry_does_not_hide_that_the_browser_is_paired` |
+| AC5 | The browser test opens the page before there is a code |
+| AC6 | `a_code_is_drawn_again_rather_than_made_likelier`, `a_code_ends_with_its_tries`, `the_tries_of_a_pairing_code_are_limited` (Gateway), the vectors of `vilicus-proto` |

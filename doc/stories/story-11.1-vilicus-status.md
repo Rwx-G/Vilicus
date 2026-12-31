@@ -2,7 +2,7 @@
 title: 'vilicus status'
 epic: 11
 story: 1
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-3, FR-4, AD-17, AD-55]

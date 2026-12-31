@@ -272,17 +272,29 @@ pub enum AdultsAlert {
         /// When it was stored.
         at: UtcMillis,
     },
-    /// Root changed at the host where Vilicus listens (FR-6, Story 11.2).
-    ExposureChanged {
-        /// An address of it is public, or stands for every address of the host.
+    /// Root is about to have Vilicus listen on a public address or on an overlay network (FR-6, Story 11.2). It is told
+    /// before anything changes, so that nothing is opened that nobody was told of, whatever ends the change.
+    ExposureChanging {
+        /// An address of what root asked for is public, or stands for every address of the host.
         is_public: bool,
-        /// It is reached through an overlay network too.
+        /// Root asked for an overlay network.
         has_overlay: bool,
         /// When. Each time is a cause of its own, as for a private destination.
         at: UtcMillis,
     },
-    /// Such a change did not hold, and the setting is the one from before it.
-    ExposurePutBack {
+    /// A change at the host of where Vilicus listens ended, and this is where the kernel has it listen since.
+    ExposureChanged {
+        /// It is what root asked for, and nothing else.
+        is_as_asked: bool,
+        /// An address of it is public, or stands for every address of the host.
+        is_public: bool,
+        /// It is reached through an overlay network too.
+        has_overlay: bool,
+        /// When it ended.
+        at: UtcMillis,
+    },
+    /// Such a change ended, and where Vilicus listens since could not be looked at.
+    ExposureUnknown {
         /// When.
         at: UtcMillis,
     },
@@ -427,15 +439,33 @@ impl fmt::Display for AdultsAlert {
                  the code there is, which ends what they had"
             ),
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
-            Self::ExposureChanged {
+            Self::ExposureChanging {
                 is_public,
                 has_overlay,
                 at,
             } => {
+                let what = match (is_public, has_overlay) {
+                    (true, true) => "on a public address and on an overlay network",
+                    (true, false) => "on a public address",
+                    (false, _) => "on an overlay network",
+                };
                 write!(
                     formatter,
-                    "root on the host changed at {at} where Vilicus listens: "
-                )?;
+                    "root on the host asked at {at} that Vilicus listen {what}. Where it listens since is told next. If it \
+                     is not, or if nobody of you knows of it, ask who has access to the host"
+                )
+            }
+            Self::ExposureChanged {
+                is_as_asked,
+                is_public,
+                has_overlay,
+                at,
+            } => {
+                write!(formatter, "root on the host changed where Vilicus listens. ")?;
+                if !is_as_asked {
+                    formatter.write_str("It is not as they asked. ")?;
+                }
+                write!(formatter, "Since {at} it listens ")?;
                 formatter.write_str(if *is_public {
                     "on a public address, so that the internet may reach its sign-in page"
                 } else {
@@ -446,10 +476,10 @@ impl fmt::Display for AdultsAlert {
                 }
                 formatter.write_str(". If nobody of you knows of it, ask who has access to the host")
             }
-            Self::ExposurePutBack { at } => write!(
+            Self::ExposureUnknown { at } => write!(
                 formatter,
-                "the change of where Vilicus listens, which you were told of, did not hold: since {at} it listens where \
-                 it did before"
+                "root on the host changed where Vilicus listens, and at {at} it was not known where it listens since: the \
+                 internet may reach its sign-in page. `sudo vilicus status` at the host looks again"
             ),
         }
     }

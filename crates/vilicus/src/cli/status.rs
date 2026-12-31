@@ -11,8 +11,9 @@
 //! The setup code and the names of the members are for a terminal alone: what a script reads ends in a file or in a
 //! mail. The Core leaves them out by itself ([`AdminRequest::Health`]).
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, CertificateFinding,
@@ -20,13 +21,14 @@ use vilicus_core::host_cli::{
     EntryState, FINISH_COMMAND, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
     LogEnd, MemberHealth, OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus,
     SinkDifference, SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState,
-    is_private_address, is_shared_address, shown_at_terminal,
+    shown_at_terminal,
 };
-use vilicus_gateway::socket_units::{OVERLAY_SOCKET, SOCKETS};
+use vilicus_gateway::socket_units::{OVERLAY_SOCKET, PORTS, SOCKETS, own_addresses};
 
 use super::host::{Failure, Host};
-use super::systemctl::{SocketState, UnitState};
-use super::{HostCommand, bootstrap, host_secret};
+use super::open_sockets::{self, Open};
+use super::systemctl::{self, SocketState, UnitState};
+use super::{HostCommand, bootstrap, host_secret, listen};
 
 pub(crate) const STATUS: HostCommand = HostCommand {
     noun: "status",
@@ -72,14 +74,42 @@ impl Service {
 pub(crate) struct Observed {
     /// The state of the unit of each of [`Service::ALL`]; `None` when systemd did not say.
     pub(super) units: Option<[UnitState; 4]>,
-    /// The state of each of [`SOCKETS`]; `None` when systemd did not say.
-    pub(super) sockets: Option<[SocketState; SOCKETS.len()]>,
+    /// Where Vilicus listens.
+    pub(super) listening: Listening,
     /// The answer of the Core to [`AdminRequest::Health`].
     pub(super) core: Result<AdminReply, AskError>,
     /// How many entries the audit writer says its log has; `None` when it gave the answer to another question.
     pub(super) audit_writer: Result<Option<u64>, AskError>,
     /// The secret of the host, on which a host without a TPM depends; `None` when it was not looked at in time.
     pub(super) host_secret: Option<host_secret::Told>,
+}
+
+/// Where Vilicus listens, as far as it could be looked at.
+#[derive(Debug)]
+pub(crate) struct Listening {
+    /// The state of each of [`SOCKETS`]; `None` when systemd did not say.
+    pub(super) sockets: Option<[SocketState; SOCKETS.len()]>,
+    /// What the kernel has open; `None` when that is not known.
+    pub(super) open: Option<Open>,
+    /// The addresses of this host, if it told them.
+    pub(super) own: Option<Vec<IpAddr>>,
+    /// A change was begun, and nobody was told how it ended.
+    pub(super) is_cut_short: bool,
+}
+
+impl Listening {
+    pub(super) fn look() -> Self {
+        let sockets = systemctl::sockets(&SOCKETS).ok();
+        Self {
+            open: sockets
+                .as_ref()
+                .and_then(|sockets| open_sockets::look(sockets).ok()),
+            sockets,
+            own: own_addresses().ok(),
+            // What cannot be read is not known to be whole.
+            is_cut_short: listen::is_cut_short().unwrap_or(true),
+        }
+    }
 }
 
 impl Observed {
@@ -266,56 +296,124 @@ const FOR: [&str; SOCKETS.len()] = [
 /// How many addresses of one socket are told: a host with a container engine may have hundreds.
 const ADDRESSES_TOLD: usize = 8;
 
-/// Where Vilicus listens (Story 11.2), by its socket units: the Gateway opens nothing itself, and one that hangs has its
-/// sockets open all the same.
+fn addresses_told(addresses: &[SocketAddr]) -> String {
+    let told = addresses.iter().take(ADDRESSES_TOLD);
+    let told: Vec<String> = told.map(SocketAddr::to_string).collect();
+    let told = told.join(", ");
+    match addresses.len().saturating_sub(ADDRESSES_TOLD) {
+        0 => told,
+        more => format!("{told} and {more} more"),
+    }
+}
+
+/// Where Vilicus listens (Story 11.2), by what the kernel has open and by nothing else: the units say what somebody wants.
 fn listening(observed: &Observed, report: &mut Report) {
-    let Some(sockets) = &observed.sockets else {
+    let Listening {
+        sockets,
+        open,
+        own,
+        is_cut_short,
+    } = &observed.listening;
+    if *is_cut_short {
         report.needs(
-            "systemd did not say where Vilicus listens. `systemctl list-sockets 'vilicus-gateway*'` asks it again.",
+            "A change of where Vilicus listens was cut short, or its end was not recorded: no adult was told where it \
+             listens since. Run `sudo vilicus instance listen` again with what you want.",
+        );
+    }
+    let (Some(sockets), Some(open)) = (sockets, open) else {
+        report.needs(
+            "Where Vilicus listens could not be looked at. IT IS NOT KNOWN WHETHER THE INTERNET REACHES IT. `sudo ss -ltnp` \
+             shows what is open.",
         );
         return;
     };
-    let mut lines = String::new();
-    let mut public = Vec::new();
-    for (socket, (unit, what_for)) in sockets.iter().zip(SOCKETS.iter().zip(FOR)) {
-        let listens = match socket.state {
-            UnitState::Runs => {
-                let addresses = socket.addresses.iter();
-                public.extend(addresses.clone().map(SocketAddr::ip).filter(|address| {
-                    !is_private_address(*address) && !is_shared_address(*address)
-                }));
-                let told: Vec<String> = addresses.map(SocketAddr::to_string).collect();
-                let more = told.len().saturating_sub(ADDRESSES_TOLD);
-                let told = told[..told.len() - more].join(", ");
-                match more {
-                    0 => told,
-                    more => format!("{told} and {more} more"),
-                }
-            }
-            // No overlay network is named, or an earlier version made this host.
-            UnitState::Missing => continue,
-            _ => {
-                if *unit == OVERLAY_SOCKET && !observed.is_down(Service::Gateway) {
-                    report.needs(format!(
-                        "Vilicus does not listen on the overlay network that was named: {unit} does not run. Its \
-                         interface may be gone, or was made again since. Once it is there, `sudo systemctl restart \
-                         vilicus-gateway` has Vilicus listen on it; if its address is another one, name the interface \
-                         again with `sudo vilicus instance listen`."
-                    ));
-                }
-                "not open".to_owned()
-            }
-        };
-        let _ = writeln!(lines, "  {:<21} {listens}", capital(what_for));
+    if !observed.is_down(Service::Gateway) {
+        not_as_written(sockets, open, report);
     }
-    public.sort_unstable();
-    public.dedup();
+    let mut lines = String::new();
+    let mut others = open.to_all.clone();
+    for (place, (socket, what_for)) in sockets.iter().zip(FOR).enumerate() {
+        let ports: Vec<u16> = socket.addresses.iter().map(SocketAddr::port).collect();
+        let is_its = |address: &&SocketAddr| {
+            ports.contains(&address.port()) || PORTS.get(place) == Some(&address.port())
+        };
+        let its = match place < PORTS.len() {
+            true => &open.to_all,
+            false => &open.on_overlay,
+        };
+        let its: Vec<SocketAddr> = its.iter().filter(is_its).copied().collect();
+        others.retain(|address| !its.contains(address));
+        if its.is_empty() && socket.state == UnitState::Missing {
+            // No overlay network is named, or an earlier version made this host.
+            continue;
+        }
+        let told = if its.is_empty() {
+            "not open".to_owned()
+        } else {
+            addresses_told(&its)
+        };
+        let _ = writeln!(lines, "  {:<21} {told}", capital(what_for));
+    }
+    for (what, addresses) in [
+        ("Elsewhere", &others),
+        ("Not known for whom", &open.not_known),
+    ] {
+        if !addresses.is_empty() {
+            let _ = writeln!(lines, "  {what:<21} {}", addresses_told(addresses));
+        }
+    }
+    let public = open.public();
     if !public.is_empty() {
         lines.push_str(
             "  Not all of these addresses are private: the internet may reach Vilicus there, unless a firewall keeps it out.\n",
         );
     }
+    if let Some(own) = own
+        && !open.is_reached_from_outside(own)
+    {
+        if open
+            .to_all
+            .iter()
+            .any(|address| !address.ip().is_loopback())
+        {
+            report.needs(
+                "This host has none of the addresses that Vilicus listens on, but its loopback: no other device reaches it. \
+                 `sudo vilicus instance listen --private-addresses` has it listen on every private address again.",
+            );
+        } else if !open.to_all.is_empty() {
+            lines.push_str("  Only this host reaches these: a reverse proxy or a tunnel on it.\n");
+        }
+    }
     report.section("Listening", &lines);
+}
+
+/// What is written of the sockets and is not what is open.
+fn not_as_written(sockets: &[SocketState; SOCKETS.len()], open: &Open, report: &mut Report) {
+    let overlay = SOCKETS
+        .iter()
+        .zip(sockets)
+        .find(|(unit, _)| **unit == OVERLAY_SOCKET);
+    if let Some((unit, socket)) = overlay
+        && ![UnitState::Runs, UnitState::Missing].contains(&socket.state)
+    {
+        report.needs(format!(
+            "Vilicus does not listen on the overlay network that was named: {unit} does not run. Its interface may be gone, \
+             or was made again since. Once it is there, `sudo systemctl restart vilicus-gateway` has Vilicus listen on it; if \
+             its address is another one, name the interface again with `sudo vilicus instance listen`."
+        ));
+    }
+    let run = sockets
+        .iter()
+        .filter(|socket| socket.state == UnitState::Runs);
+    let written: HashSet<&SocketAddr> = run.flat_map(|socket| &socket.addresses).collect();
+    let is_open: HashSet<&SocketAddr> = open.to_all.iter().chain(&open.on_overlay).collect();
+    if written != is_open || sockets.iter().any(|socket| socket.is_unread) {
+        report.needs(
+            "What is written of where Vilicus listens is not what it does: a change was cut short, or somebody changed a \
+             file. It listens where \"Listening\" says below, until the next start. Run `sudo vilicus instance listen` again \
+             with what you want.",
+        );
+    }
 }
 
 /// What is said when the Core gives no answer: of the audit log all the same what its writer knows.

@@ -14,7 +14,7 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::audit_sink::SinkNote;
 use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
-use vilicus_proto::exposure::{Exposure, NotListening, OverlayAddress};
+use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::ByteString;
@@ -801,7 +801,9 @@ impl Core {
             matches!(
                 alert,
                 Alert::EveryAdult(
-                    AdultsAlert::ExposureChanged { .. } | AdultsAlert::ExposurePutBack { .. }
+                    AdultsAlert::ExposureChanging { .. }
+                        | AdultsAlert::ExposureChanged { .. }
+                        | AdultsAlert::ExposureUnknown { .. }
                 )
             )
         };
@@ -853,7 +855,7 @@ fn a_public_address_is_refused_until_it_is_acknowledged() {
     for alert in told {
         let public = matches!(
             alert,
-            Alert::EveryAdult(AdultsAlert::ExposureChanged {
+            Alert::EveryAdult(AdultsAlert::ExposureChanging {
                 is_public: true,
                 has_overlay: false,
                 ..
@@ -863,11 +865,12 @@ fn a_public_address_is_refused_until_it_is_acknowledged() {
     }
 }
 
-/// Story 11.2, AC1, AC4 and AC5: private addresses need no acknowledgement, nor does an interface, and every adult is told
-/// of each change, that of the interface too. An acknowledgement makes nothing public.
+/// Story 11.2, AC1, AC4 and AC5: private addresses need no acknowledgement, nor does an interface. Every adult is told of
+/// what opens before it does, and never that Vilicus is private from what was asked. An acknowledgement makes nothing
+/// public.
 #[test]
-fn every_adult_is_told_of_each_change_of_where_vilicus_listens() {
-    let core = Core::new("admin-listen-told");
+fn what_opens_is_told_before_it_does() {
+    let core = Core::new("admin-listen-before");
     let private = ["127.0.0.1", "192.168.1.10", "169.254.7.7", "fd00::10"];
     let changes = [
         (&private[..], false, false),
@@ -880,38 +883,68 @@ fn every_adult_is_told_of_each_change_of_where_vilicus_listens() {
         core.clocks.pass(Duration::from_secs(1));
         let done = core.answer(listen(addresses, has_overlay, is_acknowledged));
         assert_eq!(done, Ok(AdminReply::MayListen));
-        expected.push(Alert::from(AdultsAlert::ExposureChanged {
-            is_public: false,
-            has_overlay,
-            at: core.clocks.read().wall,
-        }));
+        let changing = has_overlay.then(|| {
+            Alert::from(AdultsAlert::ExposureChanging {
+                is_public: false,
+                has_overlay,
+                at: core.clocks.read().wall,
+            })
+        });
+        expected.extend(changing);
     }
     assert_eq!(core.told_of_exposure(), expected);
     assert_eq!(core.outcomes_of_listen(), vec![AuditOutcome::Done; 4]);
     assert_eq!(core.owed(), 0);
 }
 
-/// Story 11.2, AC4: what the host did not do has its entry, and every adult who was told of a change that did not hold is
-/// told that.
+/// Story 11.2, AC4: every adult is told where Vilicus listens after each change, whether it held or not, and that nobody
+/// knows it when that is so. What was refused on the host has its entry and tells nobody.
 #[test]
-fn a_change_of_where_vilicus_listens_that_did_not_hold_is_recorded() {
-    let core = Core::new("admin-listen-not");
-    for why in NotListening::ALL {
-        let kept = core.answer(AdminRequest::NotListening(why));
-        assert_eq!(kept, Ok(AdminReply::NotListeningKept));
+fn every_adult_is_told_where_vilicus_listens_after_each_change() {
+    let core = Core::new("admin-listen-after");
+    let of = |is_public, has_overlay| {
+        Some(Listening {
+            is_public,
+            has_overlay,
+        })
+    };
+    let mut expected = Vec::new();
+    for end in ListenEnd::ALL {
+        for listening in [None, of(false, false), of(true, false), of(false, true)] {
+            core.clocks.pass(Duration::from_secs(1));
+            let kept = core.answer(AdminRequest::ListenEnded { end, listening });
+            assert_eq!(kept, Ok(AdminReply::ListenEndKept));
+            let outcome = core.outcomes_of_listen().pop().expect("one");
+            let is_as_asked = end == ListenEnd::Held;
+            assert_eq!(
+                outcome == AuditOutcome::Done,
+                is_as_asked && listening.is_some()
+            );
+            if end == ListenEnd::Refused {
+                assert!(matches!(outcome, AuditOutcome::Refused(_)));
+                continue;
+            }
+            let at = core.clocks.read().wall;
+            let alert = listening.map_or(AdultsAlert::ExposureUnknown { at }, |listening| {
+                AdultsAlert::ExposureChanged {
+                    is_as_asked,
+                    is_public: listening.is_public,
+                    has_overlay: listening.has_overlay,
+                    at,
+                }
+            });
+            // Nobody reads "private" of an instance that is public, or that nobody could look at.
+            let said = alert.to_string();
+            let is_private = listening.is_some_and(|listening| !listening.is_public);
+            assert_eq!(
+                said.contains("private addresses alone"),
+                is_private,
+                "{said}"
+            );
+            expected.push(Alert::from(alert));
+        }
     }
-    let put_back = Alert::from(AdultsAlert::ExposurePutBack { at: noon() });
-    assert_eq!(core.told_of_exposure(), [put_back]);
-    let outcomes = core.outcomes_of_listen();
-    assert!(matches!(
-        outcomes[..],
-        [
-            AuditOutcome::Refused(_),
-            AuditOutcome::Failed(_),
-            AuditOutcome::Failed(_)
-        ]
-    ));
-    assert_ne!(outcomes[1], outcomes[2]);
+    assert_eq!(core.told_of_exposure(), expected);
     assert_eq!(core.owed(), 0);
 }
 

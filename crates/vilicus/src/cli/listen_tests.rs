@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use vilicus_core::host_cli::{
-    AskError, AuditAdminReply, AuditAdminRequest, ClientError, ErrorCode, MessageKey, RetryClass,
+    AuditAdminReply, AuditAdminRequest, ClientError, ErrorCode, Listening, MessageKey, RetryClass,
     SecretText, UtcMillis,
 };
 
@@ -20,11 +20,57 @@ fn read(line: &str) -> Option<Asked> {
     Asked::read(&words)
 }
 
+fn open(to_all: &[&str], on_overlay: &[&str]) -> Open {
+    let of = |addresses: &[&str]| {
+        let addresses = addresses.iter().map(|one| one.parse().expect("an address"));
+        addresses.collect()
+    };
+    Open {
+        to_all: of(to_all),
+        on_overlay: of(on_overlay),
+        not_known: Vec::new(),
+    }
+}
+
+/// What is open when `exposure` holds.
+fn as_asked(exposure: &Exposure) -> Open {
+    let [client, content, setup] = PORTS;
+    let own = ["127.0.0.1", "192.168.1.10"].map(ip);
+    let addresses = match &exposure.addresses[..] {
+        [] => &own[..],
+        named => named,
+    };
+    let at = |addresses: &[IpAddr], port| {
+        let addresses = addresses
+            .iter()
+            .map(move |address| SocketAddr::new(*address, port));
+        addresses.collect::<Vec<_>>()
+    };
+    let overlay: Vec<IpAddr> = exposure
+        .overlay
+        .iter()
+        .map(OverlayAddress::address)
+        .collect();
+    Open {
+        to_all: [
+            at(addresses, client),
+            at(addresses, content),
+            at(&own[..1], setup),
+        ]
+        .concat(),
+        on_overlay: [at(&overlay, client), at(&overlay, content)].concat(),
+        not_known: Vec::new(),
+    }
+}
+
 /// What became of one step after the other, whoever did it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     Asked(AdminRequest),
+    Said(String),
+    Begun,
     Changed(Exposure),
+    Ended,
 }
 
 /// The host of an operator who typed `words`, with a Core that answers as the test says.
@@ -33,6 +79,11 @@ struct Scripted {
     own: Vec<IpAddr>,
     others: Vec<PathBuf>,
     changed: Changed,
+    /// What the kernel has open; `None` when it cannot be looked at.
+    before: Option<Open>,
+    /// The same after the change; as root asked, unless the test says.
+    after: Option<Option<Open>>,
+    was_cut_short: bool,
     is_held: bool,
     /// What the Core answers to [`AdminRequest::Listen`], and then to what follows.
     answers: Vec<Result<AdminReply, AskError>>,
@@ -54,6 +105,9 @@ impl Scripted {
                 .into(),
             others: Vec::new(),
             changed: HOLDS,
+            before: Some(open(&["127.0.0.1:443", "192.168.1.10:443"], &[])),
+            after: None,
+            was_cut_short: false,
             is_held: false,
             answers: vec![Ok(AdminReply::MayListen)],
             steps: Vec::new(),
@@ -73,9 +127,17 @@ impl Scripted {
     fn asked(&self) -> Vec<AdminRequest> {
         let asked = |step: &Step| match step {
             Step::Asked(request) => Some(request.clone()),
-            Step::Changed(_) => None,
+            _ => None,
         };
         self.steps.iter().filter_map(asked).collect()
+    }
+
+    /// How the Core was told that it ended.
+    fn end(&self) -> (ListenEnd, Option<Listening>) {
+        match self.asked().pop() {
+            Some(AdminRequest::ListenEnded { end, listening }) => (end, listening),
+            other => panic!("{other:?}"),
+        }
     }
 
     fn has_changed(&self) -> bool {
@@ -103,9 +165,27 @@ impl Sockets for Scripted {
         Ok(self.others.clone())
     }
 
+    fn open(&mut self) -> io::Result<Open> {
+        let open = match self.has_changed() {
+            true => self.after.clone().expect("the test says it"),
+            false => self.before.clone(),
+        };
+        open.ok_or(io::ErrorKind::PermissionDenied.into())
+    }
+
+    fn begun(&mut self) -> io::Result<bool> {
+        self.steps.push(Step::Begun);
+        Ok(self.was_cut_short)
+    }
+
+    fn ended(&mut self) {
+        self.steps.push(Step::Ended);
+    }
+
     fn change(&mut self, exposure: &Exposure) -> Changed {
         assert!(self.is_held, "another process may change them too");
         self.steps.push(Step::Changed(exposure.clone()));
+        self.after.get_or_insert_with(|| Some(as_asked(exposure)));
         self.changed
     }
 }
@@ -116,6 +196,7 @@ impl Host for Scripted {
             return Err(Failure::Output(io::ErrorKind::StorageFull.into()));
         }
         self.said.push_str(text);
+        self.steps.push(Step::Said(text.to_owned()));
         Ok(())
     }
 
@@ -134,8 +215,8 @@ impl Host for Scripted {
     fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
         self.steps.push(Step::Asked(request.clone()));
         let answer = match request {
-            AdminRequest::NotListening(_) if self.answers.is_empty() => {
-                Ok(AdminReply::NotListeningKept)
+            AdminRequest::ListenEnded { .. } if self.answers.is_empty() => {
+                Ok(AdminReply::ListenEndKept)
             }
             _ => self.answers.remove(0),
         };
@@ -188,9 +269,13 @@ fn the_words_after_the_command_are_read() {
     let once = read("192.168.1.10 ::ffff:192.168.1.10 192.168.1.10").expect("read");
     assert_eq!(once.addresses, [ip("192.168.1.10")]);
     assert!(!once.is_acknowledged && once.interfaces.is_empty());
-    for line in ["tailscale0", "--private-addresses tailscale0"] {
+    for (line, is_private) in [
+        ("tailscale0", false),
+        ("--private-addresses tailscale0", true),
+    ] {
         let asked = read(line).expect("read");
         assert_eq!((asked.addresses.len(), asked.interfaces.len()), (0, 1));
+        assert_eq!(asked.is_private, is_private);
     }
     let default = read("--private-addresses").expect("read");
     assert_eq!((default.addresses.len(), default.interfaces.len()), (0, 0));
@@ -212,7 +297,7 @@ fn the_words_after_the_command_are_read() {
     }
 }
 
-/// AC1, AC4 and AC5: the Core is asked before anything is written, for what is then written.
+/// AC1, AC4 and AC5: the Core is asked before anything is written, for what is then written, and told what is open then.
 #[test]
 fn the_core_is_asked_before_anything_changes() {
     for (line, addresses, has_overlay) in [
@@ -221,9 +306,13 @@ fn the_core_is_asked_before_anything_changes() {
             &["192.168.1.10", "127.0.0.1"][..],
             false,
         ),
-        ("192.168.1.10 tailscale0", &["192.168.1.10"], true),
-        ("tailscale0", &[], true),
-        ("100.64.0.7%tailscale0", &[], true),
+        (
+            "192.168.1.10 127.0.0.1 tailscale0",
+            &["192.168.1.10", "127.0.0.1"],
+            true,
+        ),
+        ("--private-addresses tailscale0", &[], true),
+        ("--private-addresses 100.64.0.7%tailscale0", &[], true),
         ("--private-addresses", &[], false),
     ] {
         let mut host = Scripted::new(line);
@@ -234,20 +323,33 @@ fn the_core_is_asked_before_anything_changes() {
             addresses: addresses.iter().copied().map(ip).collect(),
             overlay: overlay.filter(|_| has_overlay),
         };
-        let asked = Step::Asked(AdminRequest::Listen {
-            exposure: exposure.clone(),
-            is_acknowledged: false,
-        });
-        assert_eq!(host.steps, [asked, Step::Changed(exposure)], "{line}");
+        let steps = [
+            Step::Begun,
+            Step::Asked(AdminRequest::Listen {
+                exposure: exposure.clone(),
+                is_acknowledged: false,
+            }),
+            Step::Changed(exposure),
+            Step::Asked(AdminRequest::ListenEnded {
+                end: ListenEnd::Held,
+                listening: Some(Listening {
+                    is_public: false,
+                    has_overlay,
+                }),
+            }),
+            Step::Ended,
+            Step::Said(host.said.clone()),
+        ];
+        assert_eq!(host.steps, steps, "{line}");
         for address in addresses {
             assert!(host.said.contains(address), "{}", host.said);
         }
-        assert_eq!(
-            host.said.contains("Overlay network: 100.64.0.7"),
-            has_overlay
-        );
-        assert!(!host.said.contains("INTERNET"), "{}", host.said);
-        assert!(!host.said.contains("does not have"), "{}", host.said);
+        assert_eq!(host.said.contains("overlay network, for who"), has_overlay);
+        let is_default = addresses.is_empty() && !has_overlay;
+        assert_eq!(host.said.contains(WAY_BACK), !is_default, "{}", host.said);
+        for words in ["INTERNET", "does not have", "NO OTHER DEVICE", "setup page"] {
+            assert!(!host.said.contains(words), "{}", host.said);
+        }
     }
 }
 
@@ -259,39 +361,185 @@ fn refused_by_the_core(code: &'static str) -> AskError {
     })
 }
 
-/// AC2: the refusal is the Core's, and nothing is written after one, nor after no answer.
+/// AC2: the refusal is the Core's, and nothing is written after one.
 #[test]
 fn nothing_changes_unless_the_core_says_that_it_may() {
-    for (error, words) in [
-        (
-            refused_by_the_core("admin.public_address"),
-            "--acknowledge-public-exposure",
-        ),
-        (AskError::NoAnswer, "is not known"),
-        (refused_by_the_core("admin.done_unrecorded"), "It was done"),
-    ] {
-        let mut host = Scripted::new("198.51.100.7");
-        host.answers = vec![Err(error)];
-        let said = host.run().expect_err("refused");
-        assert!(said.contains(words), "{said}");
-        assert!(!host.has_changed() && host.asked().len() == 1);
-    }
     let mut host = Scripted::new("198.51.100.7");
-    host.answers = vec![Ok(AdminReply::NotListeningKept)];
-    host.run().expect_err("the answer to another question");
-    assert!(!host.has_changed());
+    host.answers = vec![Err(refused_by_the_core("admin.public_address"))];
+    let said = host.run().expect_err("refused");
+    assert!(said.contains("--acknowledge-public-exposure"), "{said}");
+    assert!(!host.has_changed() && host.asked().len() == 1);
+    assert_eq!(host.steps.last(), Some(&Step::Ended));
+    // The adults still wait for a word on an earlier change, which this one does not take away.
+    let mut host = Scripted::new("198.51.100.7");
+    host.was_cut_short = true;
+    host.answers = vec![Err(refused_by_the_core("admin.public_address"))];
+    host.run().expect_err("refused");
+    assert!(!host.has_changed() && host.said.contains("cut short"));
+    assert!(matches!(host.end(), (ListenEnd::PutBack, Some(_))));
     // With the word, the Core is told of it.
     let mut host = Scripted::new("198.51.100.7 --acknowledge-public-exposure");
     assert_eq!(host.run(), Ok(()));
+    let first = host.asked().swap_remove(0);
     assert!(matches!(
-        host.asked()[..],
-        [AdminRequest::Listen {
+        first,
+        AdminRequest::Listen {
             is_acknowledged: true,
             ..
-        }]
+        }
     ));
     assert!(host.has_changed() && host.said.contains("THE INTERNET MAY REACH"));
+    assert!(
+        host.said.contains("is on the loopback of this host alone"),
+        "{}",
+        host.said
+    );
 }
+
+/// AC4: when nobody knows what the Core made of it, nothing is written, and the adults are told where Vilicus listens, by
+/// whoever answers first: this command, or the next one that `vilicus status` asks for.
+#[test]
+fn a_core_that_gives_no_clear_answer_changes_nothing() {
+    let unclear = || {
+        [
+            Err(AskError::NoAnswer),
+            Err(refused_by_the_core("admin.done_unrecorded")),
+            Err(refused_by_the_core("admin.done_conflict")),
+            Ok(AdminReply::ListenEndKept),
+        ]
+    };
+    for answer in unclear() {
+        let mut host = Scripted::new("198.51.100.7 --acknowledge-public-exposure");
+        host.answers = vec![answer];
+        host.run().expect_err("not clear");
+        assert!(!host.has_changed());
+        let listening = Some(Listening {
+            is_public: false,
+            has_overlay: false,
+        });
+        assert_eq!(host.end(), (ListenEnd::PutBack, listening));
+        assert_eq!(host.steps.last(), Some(&Step::Ended));
+    }
+    for answer in unclear() {
+        let mut host = Scripted::new("198.51.100.7 --acknowledge-public-exposure");
+        host.answers = vec![answer, Err(AskError::NoAnswer)];
+        host.run().expect_err("not clear");
+        assert!(!host.has_changed() && !host.steps.contains(&Step::Ended));
+    }
+}
+
+/// AC4: whatever was written, root and the adults are told what is open, and the file that may be why.
+#[test]
+fn it_holds_when_nothing_else_is_open() {
+    let public = |address: &str| open(&["127.0.0.1:443", "192.168.1.10:443", address], &[]);
+    let mut unknown = open(&["127.0.0.1:443", "192.168.1.10:443"], &[]);
+    unknown.not_known = vec!["100.64.0.7:443".parse().expect("one")];
+    for (after, words, is_public) in [
+        (
+            Some(public("198.51.100.7:443")),
+            "there too: 198.51.100.7:443",
+            Some(true),
+        ),
+        (
+            Some(public("192.168.1.11:443")),
+            "there too: 192.168.1.11:443",
+            Some(false),
+        ),
+        (
+            Some(public("192.168.1.10:9000")),
+            "there too: 192.168.1.10:9000",
+            Some(false),
+        ),
+        (
+            Some(open(&["192.168.1.10:443"], &[])),
+            "does not listen on: 127.0.0.1",
+            Some(false),
+        ),
+        (
+            Some(open(
+                &["127.0.0.1:443", "192.168.1.10:443"],
+                &["100.64.0.7:443"],
+            )),
+            "there too: 100.64.0.7:443",
+            Some(false),
+        ),
+        (
+            Some(unknown),
+            "not known who reaches it there: 100.64.0.7:443",
+            None,
+        ),
+        (None, "IS NOT KNOWN", None),
+    ] {
+        let mut host = Scripted::new("127.0.0.1 192.168.1.10");
+        host.after = Some(after);
+        let said = host.run().expect_err("it does not hold");
+        assert!(
+            said.contains(words) && said.contains("DOES NOT LISTEN AS YOU SAID"),
+            "{said}"
+        );
+        assert_eq!(said.contains("INTERNET"), is_public == Some(true), "{said}");
+        let (end, listening) = host.end();
+        assert_eq!(end, ListenEnd::InDoubt);
+        assert_eq!(listening.map(|listening| listening.is_public), is_public);
+        assert!(host.said.is_empty(), "{}", host.said);
+    }
+}
+
+/// What the change ends is told before the Core is asked, and that it is not known when it is so.
+#[test]
+fn what_a_change_ends_is_told_first() {
+    let before = || {
+        open(
+            &["127.0.0.1:443", "198.51.100.7:443", "198.51.100.7:8443"],
+            &["100.64.0.7:443"],
+        )
+    };
+    for (line, ended, kept) in [
+        (
+            "127.0.0.1",
+            &["198.51.100.7", "100.64.0.7"][..],
+            &["127.0.0.1"][..],
+        ),
+        (
+            "--private-addresses",
+            &["198.51.100.7", "100.64.0.7"],
+            &["127.0.0.1"],
+        ),
+        (
+            "--private-addresses tailscale0",
+            &["198.51.100.7"],
+            &["127.0.0.1", "100.64.0.7"],
+        ),
+        ("127.0.0.1 198.51.100.7 tailscale0", &[], &[]),
+        ("0.0.0.0", &["100.64.0.7"], &["198.51.100.7"]),
+    ] {
+        let mut host = Scripted::new(&format!("{line} --acknowledge-public-exposure"));
+        host.before = Some(before());
+        host.run().expect("it holds");
+        let first = match &host.steps[0] {
+            Step::Said(said) => said.as_str(),
+            _ => "",
+        };
+        for address in ended {
+            assert!(first.contains(address), "{line}: {first}");
+        }
+        for address in kept {
+            assert!(!first.contains(address), "{line}: {first}");
+        }
+        assert_eq!(first.is_empty(), ended.is_empty(), "{line}: {first}");
+    }
+    let mut host = Scripted::new("127.0.0.1");
+    host.before = None;
+    host.run().expect("it holds");
+    assert!(
+        matches!(&host.steps[0], Step::Said(said) if said.contains("not known what this ends"))
+    );
+}
+
+const REFUSED: AdminRequest = AdminRequest::ListenEnded {
+    end: ListenEnd::Refused,
+    listening: None,
+};
 
 /// AC4 and AC5: what this host cannot do is refused with its reason, and recorded.
 #[test]
@@ -299,10 +547,11 @@ fn what_the_host_cannot_do_is_recorded_as_refused() {
     let many = (0..=MAX_SETUP_ADDRESSES).map(|i| format!("10.0.{}.{}", i / 256, i % 256));
     let many = many.collect::<Vec<_>>().join(" ");
     for (line, why) in [
-        ("tailscale0 wg0", "one overlay network at most"),
-        ("wg0", "no interface of that name"),
-        ("100.64.0.8%tailscale0", "before the %"),
-        ("192.168.1.10%tailscale0", "before the %"),
+        ("tailscale0", "--private-addresses <interface>"),
+        ("127.0.0.1 tailscale0 wg0", "one overlay network at most"),
+        ("127.0.0.1 wg0", "no interface of that name"),
+        ("127.0.0.1 100.64.0.8%tailscale0", "before the %"),
+        ("127.0.0.1 192.168.1.10%tailscale0", "before the %"),
         ("fe80::1", "link-local"),
         ("224.0.0.1", "no address of one host"),
         ("ff02::1", "no address of one host"),
@@ -322,10 +571,7 @@ fn what_the_host_cannot_do_is_recorded_as_refused() {
                 said.contains(why) && said.contains("Nothing was changed"),
                 "{said}"
             );
-            assert_eq!(
-                host.asked(),
-                [AdminRequest::NotListening(NotListening::Refused)]
-            );
+            assert_eq!(host.asked(), [REFUSED]);
             assert!(!host.has_changed());
         }
     }
@@ -336,12 +582,9 @@ fn what_the_host_cannot_do_is_recorded_as_refused() {
         said.contains("reverse proxy") && said.contains("socket.d/addresses.conf"),
         "{said}"
     );
-    assert_eq!(
-        host.asked(),
-        [AdminRequest::NotListening(NotListening::Refused)]
-    );
+    assert_eq!(host.asked(), [REFUSED]);
     // A refusal that cannot be recorded is one all the same, and says so.
-    let mut host = Scripted::new("wg0");
+    let mut host = Scripted::new("127.0.0.1 wg0");
     host.answers = vec![Err(refused_by_the_core("admin.core_db_failed"))];
     let said = host.run().expect_err("refused");
     assert!(
@@ -353,20 +596,20 @@ fn what_the_host_cannot_do_is_recorded_as_refused() {
 /// AC5: the address is that of the shared space alone, and the operator chooses among several.
 #[test]
 fn the_address_of_an_overlay_is_found_or_asked_for() {
-    let mut host = Scripted::new("tailscale0");
+    let mut host = Scripted::new("--private-addresses tailscale0");
     host.own = vec![ip("192.168.1.10"), ip("fd00::10")];
     let said = host.run().expect_err("refused");
     assert!(said.contains("no address in 100.64.0.0/10"), "{said}");
     let several = ["100.64.0.7", "100.64.9.1"].map(ip);
-    let mut host = Scripted::new("tailscale0");
+    let mut host = Scripted::new("--private-addresses tailscale0");
     host.own = several.into();
     let said = host.run().expect_err("refused");
     for one in several {
         assert!(said.contains(&format!(" {one}%tailscale0")), "{said}");
-        let mut host = Scripted::new(&format!("{one}%tailscale0"));
+        let mut host = Scripted::new(&format!("--private-addresses {one}%tailscale0"));
         host.own = several.into();
         assert_eq!(host.run(), Ok(()));
-        let [AdminRequest::Listen { exposure, .. }] = &host.asked()[..] else {
+        let [AdminRequest::Listen { exposure, .. }, _] = &host.asked()[..] else {
             panic!("{:?}", host.steps)
         };
         let overlay = exposure.overlay.as_ref().expect("one");
@@ -374,30 +617,49 @@ fn the_address_of_an_overlay_is_found_or_asked_for() {
     }
 }
 
-/// AC4: a change that did not hold is recorded, and the operator knows what does.
+/// AC4: a change that did not hold is recorded, and the operator and the adults know what does.
 #[test]
 fn a_change_that_does_not_hold_is_told_to_the_core() {
-    for (changed, how, words) in [
+    for (changed, end, words) in [
         (
             Changed::PutBack { serves: true },
-            NotListening::PutBack,
-            "It listens where it did before",
+            ListenEnd::PutBack,
+            "in its place again.",
         ),
         (
             Changed::PutBack { serves: false },
-            NotListening::PutBack,
-            "does not run with it either",
+            ListenEnd::PutBack,
+            "does not with the setting from before",
         ),
-        (Changed::InDoubt, NotListening::InDoubt, "IS NOT KNOWN"),
+        (
+            Changed::InDoubt,
+            ListenEnd::InDoubt,
+            "could not be put back",
+        ),
     ] {
-        let mut host = Scripted::new("192.168.1.10");
-        host.changed = changed;
-        let said = host.run().expect_err("it does not hold");
-        assert!(said.contains(words), "{said}");
-        assert_eq!(host.asked().last(), Some(&AdminRequest::NotListening(how)));
-        assert!(matches!(host.steps[1], Step::Changed(_)));
-        assert!(host.said.is_empty(), "{}", host.said);
+        for is_public in [Some(true), Some(false), None] {
+            let mut host = Scripted::new("127.0.0.1");
+            host.changed = changed;
+            let address = match is_public {
+                Some(true) => "198.51.100.7:443",
+                _ => "192.168.1.10:443",
+            };
+            host.after = Some(is_public.map(|_| open(&[address], &[])));
+            let said = host.run().expect_err("it does not hold");
+            assert!(said.contains(words), "{said}");
+            assert_eq!(said.contains("IS NOT KNOWN"), is_public.is_none(), "{said}");
+            assert_eq!(said.contains("INTERNET"), is_public == Some(true), "{said}");
+            let (told, listening) = host.end();
+            assert_eq!((told, listening.map(|one| one.is_public)), (end, is_public));
+            assert_eq!(host.steps.last(), Some(&Step::Ended));
+        }
     }
+    // The adults were not told, and `vilicus status` is to say so.
+    let mut host = Scripted::new("127.0.0.1");
+    host.answers.push(Err(AskError::NoAnswer));
+    let said = host.run().expect_err("not recorded");
+    assert!(said.contains("the adults were not told"), "{said}");
+    assert!(!host.steps.contains(&Step::Ended));
 }
 
 #[test]
@@ -407,23 +669,48 @@ fn what_the_operator_may_not_expect_is_said() {
         is_content_closed: true,
     };
     assert_eq!(host.run(), Ok(()));
-    assert!(
-        host.said.contains("does not have 192.168.1.11 now"),
-        "{}",
-        host.said
-    );
-    assert!(host.said.contains(CONTENT_SOCKET), "{}", host.said);
+    for words in [
+        "does not have 192.168.1.11 now",
+        "NO OTHER DEVICE",
+        CONTENT_SOCKET,
+    ] {
+        assert!(host.said.contains(words), "{}", host.said);
+    }
     let mut host = Scripted::new("100.64.0.7 --acknowledge-public-exposure");
     assert_eq!(host.run(), Ok(()));
     assert!(host.said.contains("name its interface"), "{}", host.said);
     // The change holds, and the operator must not take it for one that failed.
-    let mut host = Scripted::new("192.168.1.10");
+    let mut host = Scripted::new("192.168.1.10 127.0.0.1");
     host.is_full = true;
     let said = host.run().expect_err("it is full");
     assert!(
         said.starts_with("Vilicus listens as you said, but"),
         "{said}"
     );
+    assert_eq!(host.end().0, ListenEnd::Held);
+}
+
+/// What `vilicus status` goes by, whatever became of the command.
+#[test]
+fn a_change_that_was_cut_short_is_seen_once_no_command_is_at_it() {
+    let lock = std::env::temp_dir().join(format!("vilicus-listen-lock-{}", std::process::id()));
+    let is_cut_short = || is_cut_short_in(&lock).expect("read");
+    assert!(!is_cut_short());
+    let hold = || HostSockets {
+        lock: Some(only_one(&lock, LOCKED).expect("held")),
+    };
+    let mut sockets = hold();
+    assert!(!is_cut_short());
+    assert!(!sockets.begun().expect("written"));
+    assert!(!is_cut_short(), "the command is at it");
+    drop(sockets);
+    assert!(is_cut_short());
+    let mut sockets = hold();
+    assert!(sockets.begun().expect("written"));
+    sockets.ended();
+    drop(sockets);
+    assert!(!is_cut_short());
+    std::fs::remove_file(lock).expect("removed");
 }
 
 fn at(addresses: &[&str]) -> Exposure {
@@ -463,6 +750,15 @@ fn a_setting_that_does_not_serve_is_put_back() {
         assert_eq!(seen.into_inner(), turns);
         assert_eq!(there(), of(&first));
     }
+    // Where nothing can be written, nothing was, and all is as before.
+    let file = units.join("vilicus-gateway.socket.d/addresses.conf.new");
+    std::fs::create_dir(&file).expect("made");
+    let done = change(&units, &second, &mut |now, _| {
+        assert_eq!(*now, of(&first));
+        Ok(())
+    });
+    assert_eq!(done, Changed::PutBack { serves: true });
+    std::fs::remove_dir(&file).expect("removed");
     // What cannot be put back is said to be so.
     let done = change(&units, &second, &mut |_, _| {
         let socket = units.join("vilicus-gateway.socket.d");

@@ -104,41 +104,72 @@ impl Wire for Exposure {
     }
 }
 
-/// Why the Gateway does not listen as root said, when it is not the Core that refused.
+/// How a change of where the Gateway listens ended, when it is not the Core that refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotListening {
+pub enum ListenEnd {
     /// The host cannot, and nothing was begun.
     Refused,
-    /// The change did not hold, and the setting from before is in its place again. Every adult was told of the change.
+    /// The Gateway listens as root said, and nowhere else.
+    Held,
+    /// It did not hold, and the setting from before is in its place again.
     PutBack,
-    /// The same, and that setting could not be put back whole.
+    /// Neither is so, or it could not be looked at.
     InDoubt,
 }
 
-impl NotListening {
+impl ListenEnd {
     /// All of them.
-    pub const ALL: [Self; 3] = [Self::Refused, Self::PutBack, Self::InDoubt];
+    pub const ALL: [Self; 4] = [Self::Refused, Self::Held, Self::PutBack, Self::InDoubt];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Refused => "refused",
+            Self::Held => "held",
             Self::PutBack => "put_back",
             Self::InDoubt => "in_doubt",
         }
     }
 }
 
-impl Wire for NotListening {
+impl Wire for ListenEnd {
     fn to_cbor(&self) -> Cbor {
         Cbor::from(self.name())
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        const TYPE: &str = "NotListening";
+        const TYPE: &str = "ListenEnd";
         let read = wire::variant(value, TYPE)?;
-        let why = Self::ALL.into_iter().find(|why| why.name() == read.name);
-        let why = why.ok_or_else(|| read.unknown(TYPE))?;
-        read.no_payload(TYPE).map(|()| why)
+        let end = Self::ALL.into_iter().find(|end| end.name() == read.name);
+        let end = end.ok_or_else(|| read.unknown(TYPE))?;
+        read.no_payload(TYPE).map(|()| end)
+    }
+}
+
+/// Where the Gateway listens, by what the kernel has open for it and never by what was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listening {
+    /// An address of it is public ([`Exposure::public`]).
+    pub is_public: bool,
+    /// It is reached through an overlay network too.
+    pub has_overlay: bool,
+}
+
+impl Wire for Listening {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("is_public", self.is_public.to_cbor()),
+            ("has_overlay", self.has_overlay.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "Listening")?;
+        let listening = Self {
+            is_public: fields.required("is_public")?,
+            has_overlay: fields.required("has_overlay")?,
+        };
+        fields.finish()?;
+        Ok(listening)
     }
 }
 
@@ -168,9 +199,17 @@ mod tests {
                 assert_eq!(decode(&bytes), Ok(exposure));
             }
         }
-        for why in NotListening::ALL {
-            let bytes = encode(&why).expect("in the profile");
-            assert_eq!(decode(&bytes), Ok(why));
+        for end in ListenEnd::ALL {
+            let bytes = encode(&end).expect("in the profile");
+            assert_eq!(decode(&bytes), Ok(end));
+        }
+        for (is_public, has_overlay) in [(false, true), (true, false)] {
+            let listening = Listening {
+                is_public,
+                has_overlay,
+            };
+            let bytes = encode(&listening).expect("in the profile");
+            assert_eq!(decode(&bytes), Ok(listening));
         }
     }
 

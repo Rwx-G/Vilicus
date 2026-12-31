@@ -16,7 +16,6 @@ use vilicus_core::host_cli::{
 };
 
 use vilicus_core::instance::{InstanceError, RestoreError};
-use vilicus_gateway::socket_units::SOCKETS;
 
 use super::listen::{HostSockets, Sockets};
 use super::status::{self, Observed, Service};
@@ -526,13 +525,13 @@ impl Host for Session {
         let question = status::question(io::stdout().is_terminal());
         Ok(std::thread::scope(|scope| {
             let units = scope.spawn(|| systemctl::states(&Service::ALL.map(Service::unit)));
-            let sockets = scope.spawn(|| systemctl::sockets(&SOCKETS));
+            let listening = scope.spawn(status::Listening::look);
             let log = scope.spawn(|| audit_writer.ask(AuditAdminRequest::Status));
             let core = core.ask(question);
             let ended = "a panic aborts the process";
             Observed {
                 units: units.join().expect(ended).ok(),
-                sockets: sockets.join().expect(ended).ok(),
+                listening: listening.join().expect(ended),
                 core,
                 audit_writer: log.join().expect(ended).map(|reply| match reply {
                     AuditAdminReply::Status { head, .. } => Some(head.sequence),

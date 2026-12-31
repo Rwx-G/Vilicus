@@ -22,7 +22,7 @@ pub use vilicus_proto::audit_sink::{
     SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
 pub use vilicus_proto::client::{CertificateFinding, ReadyCertificate, RetypedGroups, ShownSecret};
-pub use vilicus_proto::exposure::{Exposure, NotListening, OverlayAddress};
+pub use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 pub use vilicus_proto::gateway::{ListenerAddress, MAX_SETUP_ADDRESSES};
 pub use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,

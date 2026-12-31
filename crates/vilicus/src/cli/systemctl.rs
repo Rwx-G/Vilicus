@@ -5,7 +5,7 @@
 
 use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use vilicus_core::host_cli::{ControlGroup, PeerUnit, UnitCgroups};
@@ -117,16 +117,30 @@ fn show(program: &Path, properties: &str, units: &[&str], bound: Duration) -> io
 pub(crate) struct SocketState {
     /// What it does.
     pub(crate) state: UnitState,
-    /// The addresses in its unit, which it listens on while it runs.
+    /// The addresses in its unit as systemd read it last. What it listens on can still be those of before.
     pub(crate) addresses: Vec<SocketAddr>,
+    /// Its unit names an interface to be bound to.
+    pub(crate) is_bound: bool,
+    /// Its files changed since systemd read them.
+    pub(crate) is_unread: bool,
+    /// The files that say how it is: the unit itself, and its drop-ins.
+    pub(crate) files: Vec<PathBuf>,
+}
+
+impl SocketState {
+    /// One that the host does not have.
+    pub(crate) const MISSING: Self = Self {
+        state: UnitState::Missing,
+        addresses: Vec::new(),
+        is_bound: false,
+        is_unread: false,
+        files: Vec::new(),
+    };
 }
 
 /// What each of `units`, sockets with their kind, does.
 pub(super) fn sockets<const N: usize>(units: &[&str; N]) -> io::Result<[SocketState; N]> {
-    let mut states = units.map(|_| SocketState {
-        state: UnitState::Missing,
-        addresses: Vec::new(),
-    });
+    let mut states = units.map(|_| SocketState::MISSING);
     for (state, unit) in states.iter_mut().zip(units) {
         // One at a time: the addresses of all of them can be more than a pipe holds.
         *state = socket_of(Path::new(PROGRAM), unit, BOUND)?;
@@ -135,14 +149,46 @@ pub(super) fn sockets<const N: usize>(units: &[&str; N]) -> io::Result<[SocketSt
 }
 
 fn socket_of(program: &Path, unit: &str, bound: Duration) -> io::Result<SocketState> {
-    let said = show(program, "Id,LoadState,ActiveState,Listen", &[unit], bound)?;
+    const PROPERTIES: &str =
+        "Id,LoadState,ActiveState,Listen,BindToDevice,NeedDaemonReload,FragmentPath,DropInPaths";
+    let said = show(program, PROPERTIES, &[unit], bound)?;
     let state = state_in(&said, unit).ok_or(io::ErrorKind::InvalidData)?;
     // `Listen=127.0.0.1:443 (Stream)`, a line for each.
     let listens = said.lines().filter_map(|line| line.strip_prefix("Listen="));
     let addresses = listens.map(|one| one.split(' ').next().unwrap_or_default().parse());
     let addresses = addresses.collect::<Result<_, _>>();
     let addresses = addresses.map_err(|_| io::ErrorKind::InvalidData)?;
-    Ok(SocketState { state, addresses })
+    let value = |key: &str| {
+        let value = said.lines().find_map(|line| line.strip_prefix(key));
+        value.unwrap_or_default()
+    };
+    // Its paths have a space between them. One with a space in it is cut, is then not found, and refuses what asks for it.
+    let files = value("FragmentPath=")
+        .split(' ')
+        .chain(value("DropInPaths=").split(' '));
+    Ok(SocketState {
+        state,
+        addresses,
+        is_bound: !value("BindToDevice=").is_empty(),
+        is_unread: value("NeedDaemonReload=") == "yes",
+        files: files
+            .filter(|file| !file.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+    })
+}
+
+/// The process of the Gateway, if it has one.
+pub(super) fn gateway_process() -> io::Result<Option<u32>> {
+    process_of(Path::new(PROGRAM), "vilicus-gateway.service", BOUND)
+}
+
+fn process_of(program: &Path, unit: &str, bound: Duration) -> io::Result<Option<u32>> {
+    let said = show(program, "MainPID", &[unit], bound)?;
+    let number = said.trim_end().strip_prefix("MainPID=");
+    let number: Option<u32> = number.and_then(|number| number.parse().ok());
+    let number = number.ok_or(io::ErrorKind::InvalidData)?;
+    Ok((number != 0).then_some(number))
 }
 
 /// The state of the unit `name` in what systemd said: for each unit its properties, and an empty line between two.
@@ -386,6 +432,20 @@ mod tests {
         std::fs::remove_file(log).expect("removed");
     }
 
+    #[test]
+    fn the_process_of_a_unit_is_told_if_it_has_one() {
+        let long = Duration::from_secs(30);
+        let of = |label, said: &str| {
+            let script = format!("printf '{said}\\n'");
+            with_script(label, &script, |program| {
+                process_of(program, "a.service", long)
+            })
+        };
+        assert_eq!(of("process", "MainPID=42").expect("told"), Some(42));
+        assert_eq!(of("no-process", "MainPID=0").expect("told"), None);
+        assert!(of("no-number", "MainPID=").is_err());
+    }
+
     /// Story 11.2: each address of a socket unit is told, and an answer that has something else is none.
     #[test]
     fn the_addresses_of_a_socket_are_told() {
@@ -404,6 +464,20 @@ mod tests {
         assert_eq!(told.addresses, addresses);
         assert_eq!(of("no-listen", "").expect("told").addresses, []);
         assert!(of("a-path", "Listen=/run/a.sock (Stream)\\n").is_err());
+        assert!(!told.is_bound && !told.is_unread && told.files.is_empty());
+        let told = of(
+            "files",
+            "BindToDevice=tailscale0\\nNeedDaemonReload=yes\\nFragmentPath=/usr/a.socket\\n\
+             DropInPaths=/etc/a.socket.d/a.conf /etc/a.socket.d/b.conf\\n",
+        );
+        let told = told.expect("told");
+        assert!(told.is_bound && told.is_unread);
+        let files = [
+            "/usr/a.socket",
+            "/etc/a.socket.d/a.conf",
+            "/etc/a.socket.d/b.conf",
+        ];
+        assert_eq!(told.files, files.map(PathBuf::from));
         let most = two.repeat(128);
         assert_eq!(of("most", &most).expect("told").addresses.len(), 256);
     }

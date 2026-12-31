@@ -1027,7 +1027,7 @@ pub(super) mod tests {
 
     use crate::admin::AdminRequest;
     use crate::client::sample::Nested;
-    use crate::exposure::{Exposure, NotListening, OverlayAddress};
+    use crate::exposure::{Exposure, ListenEnd, OverlayAddress};
     use crate::message::RequestBody;
     use crate::{Cbor, Wire};
     use vilicus_types::InterfaceName;
@@ -1450,9 +1450,13 @@ pub(super) mod tests {
                 }
             }
         }
-        let refused = [listen]
-            .into_iter()
-            .chain(NotListening::ALL.map(AdminRequest::NotListening));
+        let refused =
+            [listen]
+                .into_iter()
+                .chain(ListenEnd::ALL.map(|end| AdminRequest::ListenEnded {
+                    end,
+                    listening: None,
+                }));
         for request in refused {
             assert!(GatewayRequest::from_cbor(&request.to_cbor()).is_err());
         }

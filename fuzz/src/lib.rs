@@ -49,7 +49,7 @@ use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
     EgressRules, HostBudget, PrivateDestination, TunnelBudget,
 };
-use vilicus_proto::exposure::{Exposure, NotListening, OverlayAddress};
+use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
     CertificateReport, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -1321,7 +1321,8 @@ closed_types!(
     AdminReply,
     Exposure,
     OverlayAddress,
-    NotListening,
+    ListenEnd,
+    Listening,
     AdministratorStatus,
     AdminToken,
     AdminTokenState,

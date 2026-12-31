@@ -3,30 +3,37 @@
 //!
 //! The setting is a few files of root that systemd reads ([`Setting`]). In this order:
 //!
-//! 1. what was asked is made out, and whether the host can do it: nothing is written over that somebody else wrote;
-//! 2. the Core decides whether it may, records it and tells every adult;
+//! 1. what was asked is made out, and whether the host can do it: nothing is done beside files of somebody else that say
+//!    where Vilicus listens. Root is told what the change ends;
+//! 2. the Core decides whether it may and records it. If it opens a public address or an overlay network, every adult is
+//!    told that it is about to;
 //! 3. the files are written, and the Gateway and its sockets are started again. The Core runs on, and the members stay
-//!    unlocked;
-//! 4. if the Gateway does not serve then, the files from before are put back, and the Core records that and tells it.
+//!    unlocked. If the Gateway does not serve then, the files from before are put back;
+//! 4. what the kernel has open for the Gateway is looked at ([`Open`]), whatever became of the change: the Core records it
+//!    and tells every adult that, and root reads the same.
 //!
-//! So a command that is killed on its way leaves a change that was told and did not hold, and never one that nobody was
-//! told of.
+//! A command that is killed on its way so leaves nothing open that the adults were not told of, and tells nobody that
+//! Vilicus is private while it is not. It leaves the adults without the last word, and maybe files that are not in force:
+//! a mark in the lock of the command says so to `vilicus status`, until the next change ends.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io;
-use std::net::IpAddr;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use vilicus_core::host_cli::{
-    AdminReply, AdminRequest, Exposure, InterfaceName, MAX_SETUP_ADDRESSES, NotListening,
-    OverlayAddress, Server, is_shared_address,
+    AdminReply, AdminRequest, AskError, Exposure, InterfaceName, ListenEnd, MAX_SETUP_ADDRESSES,
+    OverlayAddress, Server, is_private_address, is_shared_address,
 };
-use vilicus_gateway::socket_units::{CONTENT_SOCKET, ROOT_UNITS, Setting, Unread, own_addresses};
+use vilicus_gateway::socket_units::{
+    CONTENT_SOCKET, PORTS, ROOT_UNITS, SOCKETS, Setting, Unread, own_addresses,
+};
 
 use super::HostCommand;
 use super::host::{Failure, Host, is_root, only_one};
+use super::open_sockets::{self, Open};
 use super::systemctl::{self, UnitState};
 
 pub(crate) const LISTEN: HostCommand = HostCommand {
@@ -38,8 +45,13 @@ pub(crate) const LISTEN: HostCommand = HostCommand {
 };
 
 /// What stands after its name.
+///
+/// An interface alone is refused with both forms: it does not say whether the addresses are to stay as they are.
 pub(crate) const WORDS: &str =
     "(<address>... | --private-addresses) [<interface>] [--acknowledge-public-exposure]";
+
+/// The way back, which root may look for in a hurry.
+const WAY_BACK: &str = "sudo vilicus instance listen --private-addresses";
 
 const PRIVATE: &str = "--private-addresses";
 const ACKNOWLEDGED: &str = "--acknowledge-public-exposure";
@@ -47,27 +59,29 @@ const ACKNOWLEDGED: &str = "--acknowledge-public-exposure";
 /// What the operator typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Asked {
-    /// Each once, in the order they were typed; none for every private address of the host.
+    /// Each once, in the order they were typed.
     addresses: Vec<IpAddr>,
+    /// Every private address of the host.
+    is_private: bool,
     /// An interface, with its address when that was typed too: `<address>%<interface>`.
     interfaces: Vec<(InterfaceName, Option<IpAddr>)>,
     is_acknowledged: bool,
 }
 
 impl Asked {
-    /// What `words` ask for; `None` when they are not of the form of [`WORDS`]. An interface alone leaves the addresses to
-    /// be every private one of the host.
+    /// What `words` ask for; `None` when they are not of the form of [`WORDS`], or an interface alone, which
+    /// [`exposure`] refuses with words of its own.
     pub(crate) fn read(words: &[OsString]) -> Option<Self> {
         let mut asked = Self {
             addresses: Vec::new(),
+            is_private: false,
             interfaces: Vec::new(),
             is_acknowledged: false,
         };
-        let mut is_private = false;
         for word in words {
             let word = word.to_str()?;
             match word {
-                PRIVATE => is_private = true,
+                PRIVATE => asked.is_private = true,
                 ACKNOWLEDGED => asked.is_acknowledged = true,
                 _ if word.starts_with('-') => return None,
                 _ => {
@@ -86,6 +100,7 @@ impl Asked {
                 }
             }
         }
+        let is_private = asked.is_private;
         let says_where = is_private || !asked.addresses.is_empty() || !asked.interfaces.is_empty();
         let is_one_way = !is_private || asked.addresses.is_empty();
         (says_where && is_one_way).then_some(asked)
@@ -103,8 +118,18 @@ pub(crate) trait Sockets {
     /// Whether the host has this interface now.
     fn has_interface(&mut self, name: &InterfaceName) -> bool;
 
-    /// The files in the place of the setting that this command did not write.
+    /// The files that say where Vilicus listens or whom it lets in, and that neither the package nor this command wrote.
     fn of_others(&mut self) -> io::Result<Vec<PathBuf>>;
+
+    /// What the kernel has open for the Gateway now.
+    fn open(&mut self) -> io::Result<Open>;
+
+    /// Has `vilicus status` know that a change is on its way, until [`Self::ended`], whatever becomes of this process.
+    /// Whether an earlier one was cut short is told.
+    fn begun(&mut self) -> io::Result<bool>;
+
+    /// The change ended, and the Core knows how.
+    fn ended(&mut self);
 
     /// Has the Gateway listen as `exposure` says, or as before when that does not hold.
     fn change(&mut self, exposure: &Exposure) -> Changed;
@@ -135,67 +160,296 @@ fn listen(host: &mut dyn Host) -> Result<(), Failure> {
     sockets.hold()?;
     let exposure = match exposure(sockets, &asked) {
         Ok(exposure) => exposure,
-        Err(why) => return Err(not_listening(host, NotListening::Refused, &why)),
+        Err(why) => {
+            let refused = AdminRequest::ListenEnded {
+                end: ListenEnd::Refused,
+                listening: None,
+            };
+            let unkept = kept(host, refused).err().unwrap_or_default();
+            return Err(Failure::NotListening(why + &unkept));
+        }
     };
-    let missing = missing(sockets, &exposure);
+    let ends = ends(sockets.open().ok().as_ref(), &exposure);
+    if !ends.is_empty() {
+        host.say(&ends)?;
+    }
+    let begun = host.sockets()?.begun();
+    let was_cut_short = begun.map_err(|error| {
+        Failure::NotListening(format!("{LOCK} could not be written: {error}. {NOTHING}"))
+    })?;
+    if was_cut_short {
+        host.say(
+            "An earlier change was cut short: the adults are told now where Vilicus listens.\n",
+        )?;
+    }
     let request = AdminRequest::Listen {
         exposure: exposure.clone(),
         is_acknowledged: asked.is_acknowledged,
     };
-    if host.ask(request)? != AdminReply::MayListen {
-        return Err(Failure::OtherAnswer(Server::Core));
+    match host.ask(request) {
+        Ok(AdminReply::MayListen) => {}
+        Ok(_) => return Err(cut_off(host, Failure::OtherAnswer(Server::Core))),
+        Err(Failure::Asked(Server::Core, AskError::Refused(refused)))
+            if !DONE.contains(&refused.code.as_str()) =>
+        {
+            let refused = Failure::Asked(Server::Core, AskError::Refused(refused));
+            if was_cut_short {
+                return Err(cut_off(host, refused));
+            }
+            host.sockets()?.ended();
+            return Err(refused);
+        }
+        Err(failure) => return Err(cut_off(host, failure)),
     }
-    match host.sockets()?.change(&exposure) {
-        Changed::Holds { is_content_closed } => {
-            let told = told(&exposure, &missing, is_content_closed);
+    let changed = host.sockets()?.change(&exposure);
+    finished(host, &exposure, changed)
+}
+
+/// The refusals with which the Core did it all the same, and could not keep its entry.
+const DONE: [&str; 2] = ["admin.done_unrecorded", "admin.done_conflict"];
+
+const NOTHING: &str = "Nothing was changed.";
+
+/// Ends a change that never began, when the adults may wait for a word on it or on an earlier one: they are told where
+/// Vilicus listens.
+fn cut_off(host: &mut dyn Host, failure: Failure) -> Failure {
+    let looked = host.sockets().map(Sockets::open);
+    let listening = looked
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|open| open.listening());
+    let end = AdminRequest::ListenEnded {
+        end: ListenEnd::PutBack,
+        listening,
+    };
+    if kept(host, end).is_ok()
+        && let Ok(sockets) = host.sockets()
+    {
+        sockets.ended();
+    }
+    failure
+}
+
+/// Tells the Core and root where Vilicus listens now, after what became of the files.
+fn finished(host: &mut dyn Host, exposure: &Exposure, changed: Changed) -> Result<(), Failure> {
+    let sockets = host.sockets()?;
+    let looked = sockets.open();
+    let own = sockets.own_addresses().ok();
+    let others = sockets.of_others().unwrap_or_default();
+    let listening = looked.as_ref().ok().and_then(Open::listening);
+    let differs = looked
+        .as_ref()
+        .ok()
+        .and_then(|open| difference(exposure, open));
+    let end = match changed {
+        Changed::Holds { .. } if listening.is_some() && differs.is_none() => ListenEnd::Held,
+        Changed::Holds { .. } | Changed::InDoubt => ListenEnd::InDoubt,
+        Changed::PutBack { .. } => ListenEnd::PutBack,
+    };
+    let unkept = kept(host, AdminRequest::ListenEnded { end, listening });
+    if unkept.is_ok() {
+        host.sockets()?.ended();
+    }
+    let unkept = unkept.err().unwrap_or_default();
+    let now = match &looked {
+        Ok(open) => now(open, own.as_deref()),
+        Err(error) => format!(
+            "WHERE VILICUS LISTENS NOW IS NOT KNOWN: it could not be looked at: {error}. `sudo ss -ltnp` shows it.\n"
+        ),
+    };
+    let why = match changed {
+        Changed::Holds { is_content_closed } if end == ListenEnd::Held => {
+            let told = told(exposure, &now, own.as_deref(), is_content_closed);
             host.say(&told).map_err(|failure| match failure {
                 Failure::Output(error) => {
                     Failure::OutputAfter("Vilicus listens as you said", error)
                 }
                 other => other,
-            })
-        }
-        Changed::PutBack { serves } => {
-            let now = if serves {
-                "It listens where it did before."
+            })?;
+            return if unkept.is_empty() {
+                Ok(())
             } else {
-                "The setting is the one from before again, but the Gateway does not run with it either: `systemctl status \
-                 vilicus-gateway` says why."
+                Err(Failure::NotListening(format!(
+                    "Vilicus listens as you said, and the adults were not told.{unkept}"
+                )))
             };
-            let why = format!(
-                "Vilicus could not serve there: the lines of systemd above and `journalctl -u vilicus-gateway` say why. \
-                 Another program may have a port at one of these addresses. {now} Every adult is told that the change did \
-                 not hold."
-            );
-            Err(not_listening(host, NotListening::PutBack, &why))
         }
-        Changed::InDoubt => {
-            let why = format!(
-                "Vilicus could not serve there, and the setting from before could not be put back. WHERE IT LISTENS NOW IS \
-                 NOT KNOWN: `sudo vilicus status` shows it. See what is wrong with {ROOT_UNITS}, such as a full disk, and \
-                 run the command again."
-            );
-            Err(not_listening(host, NotListening::InDoubt, &why))
+        Changed::Holds { .. } => {
+            let differs = differs.unwrap_or_default();
+            let others = match listed_files(&others) {
+                others if others.is_empty() => String::new(),
+                others => format!("\nThese files say where too, and may be why:{others}"),
+            };
+            format!(
+                "VILICUS DOES NOT LISTEN AS YOU SAID, although what you said was written.{differs}{others}"
+            )
         }
-    }
-}
-
-/// Has the Core record that the Gateway does not listen as was asked, and gives `why` for the operator.
-fn not_listening(host: &mut dyn Host, how: NotListening, why: &str) -> Failure {
-    let unkept = match host.ask(AdminRequest::NotListening(how)) {
-        Ok(AdminReply::NotListeningKept) => String::new(),
-        Ok(_) => format!("\n{UNKEPT} {}", Failure::OtherAnswer(Server::Core)),
-        Err(failure) => format!("\n{UNKEPT} {failure}"),
+        Changed::PutBack { serves: true } => "Vilicus could not serve there: the lines of systemd above and `journalctl -u \
+             vilicus-gateway` say why. Another program may have a port at one of these addresses. The setting from before is \
+             in its place again."
+            .to_owned(),
+        Changed::PutBack { serves: false } => "Vilicus could not serve there, and does not with the setting from before \
+             either, which is in its place again: `systemctl status vilicus-gateway` says why."
+            .to_owned(),
+        Changed::InDoubt => format!(
+            "Vilicus could not serve there, and the setting from before could not be put back. See what is wrong with \
+             {ROOT_UNITS}, such as a full disk, and run the command again."
+        ),
     };
-    Failure::NotListening(format!("{why}{unkept}"))
+    Err(Failure::NotListening(format!("{why}\n{now}{unkept}")))
 }
 
-const UNKEPT: &str = "The Core did not record that:";
+/// Has the Core record `end`, and tell the adults of it; or gives what root is told when it did not.
+fn kept(host: &mut dyn Host, end: AdminRequest) -> Result<(), String> {
+    let why = match host.ask(end) {
+        Ok(AdminReply::ListenEndKept) => return Ok(()),
+        Ok(_) => Failure::OtherAnswer(Server::Core),
+        Err(failure) => failure,
+    };
+    Err(format!("\nThe Core did not record that: {why}"))
+}
+
+/// What of `open` ends with `exposure`, for root before it does: whoever comes that way does not any more.
+fn ends(open: Option<&Open>, exposure: &Exposure) -> String {
+    let Some(open) = open else {
+        return "Where Vilicus listens until now could not be looked at, so that it is not known what this ends.\n"
+            .to_owned();
+    };
+    let [port, ..] = PORTS;
+    let of_client = |addresses: &[SocketAddr]| {
+        let of_client = addresses.iter().filter(|address| address.port() == port);
+        of_client.map(SocketAddr::ip).collect::<Vec<_>>()
+    };
+    let named = &exposure.addresses;
+    let mut gone = of_client(&open.to_all);
+    gone.retain(|address| match named[..] {
+        [] => !is_private_address(*address),
+        _ => !named.contains(address) && !named.iter().any(IpAddr::is_unspecified),
+    });
+    let mut ends = String::new();
+    if !gone.is_empty() {
+        // Writing to a string cannot fail.
+        let _ = writeln!(ends, "This ends that Vilicus listens on: {}", listed(&gone));
+    }
+    let overlay = exposure.overlay.as_ref().map(OverlayAddress::address);
+    let mut gone = of_client(&open.on_overlay);
+    gone.retain(|address| Some(*address) != overlay);
+    if !gone.is_empty() {
+        let _ = writeln!(
+            ends,
+            "This ends that Vilicus is reached through the overlay network, at {}. To keep it, name its interface too.",
+            listed(&gone)
+        );
+    }
+    ends
+}
+
+/// How `open` is not what `exposure` says, if it is not.
+fn difference(exposure: &Exposure, open: &Open) -> Option<String> {
+    let [client, _, setup] = PORTS;
+    let named = &exposure.addresses;
+    let is_asked = |address: &SocketAddr| {
+        let ip = address.ip();
+        // The setup is on the private ones of them, or on the loopback, and is over some day.
+        let is_of_setup = address.port() == setup && is_private_address(ip);
+        PORTS.contains(&address.port())
+            && match named[..] {
+                [] => is_private_address(ip),
+                _ => named.contains(&ip) || is_of_setup,
+            }
+    };
+    let overlay = exposure.overlay.as_ref().map(OverlayAddress::address);
+    let to_all = open.to_all.iter().filter(|address| !is_asked(address));
+    let on_overlay = open
+        .on_overlay
+        .iter()
+        .filter(|address| Some(address.ip()) != overlay);
+    let too_many: Vec<SocketAddr> = to_all
+        .chain(on_overlay)
+        .chain(&open.not_known)
+        .copied()
+        .collect();
+    let has = |addresses: &[SocketAddr], ip| addresses.contains(&SocketAddr::new(ip, client));
+    let mut missing: Vec<IpAddr> = named.clone();
+    missing.retain(|address| !has(&open.to_all, *address));
+    missing.extend(overlay.filter(|address| !has(&open.on_overlay, *address)));
+    if too_many.is_empty() && missing.is_empty() {
+        return None;
+    }
+    let mut difference = String::new();
+    if !too_many.is_empty() {
+        let _ = write!(
+            difference,
+            "\n  It listens there too: {}",
+            listed(&too_many)
+        );
+    }
+    if !missing.is_empty() {
+        let _ = write!(
+            difference,
+            "\n  It does not listen on: {}",
+            listed(&missing)
+        );
+    }
+    Some(difference)
+}
+
+/// Where Vilicus listens, as the kernel has it.
+fn now(open: &Open, own: Option<&[IpAddr]>) -> String {
+    let mut now = String::new();
+    if !open.to_all.is_empty() {
+        let _ = writeln!(now, "It listens now on: {}", listed(&open.to_all));
+    }
+    if !open.on_overlay.is_empty() {
+        let _ = writeln!(
+            now,
+            "It listens now on an overlay network, for who comes through its interface alone: {}",
+            listed(&open.on_overlay)
+        );
+    }
+    if !open.not_known.is_empty() {
+        let _ = writeln!(
+            now,
+            "It is not known who reaches it there: {}",
+            listed(&open.not_known)
+        );
+    }
+    if now.is_empty() {
+        now.push_str("It listens nowhere now.\n");
+    }
+    let public = open.public();
+    if !public.is_empty() {
+        now.push_str(
+            "THE INTERNET MAY REACH VILICUS NOW: a firewall and a router may still keep it out. Until the instance has its \
+             administrator, a client with a public address is refused.\n",
+        );
+    }
+    if public.iter().any(|address| is_shared_address(*address)) {
+        now.push_str(
+            "A client whose own address is in 100.64.0.0/10 is served on an overlay network alone: name its interface for \
+             that.\n",
+        );
+    }
+    if own.is_some_and(|own| !open.is_reached_from_outside(own)) {
+        now.push_str(
+            "NO OTHER DEVICE REACHES VILICUS NOW: this host has none of these addresses, or they are its loopback, which a \
+             reverse proxy or a tunnel on this host uses.\n",
+        );
+    }
+    now
+}
 
 /// What the Gateway is to listen on, or why this host cannot have it so. Whether it may is the Core's to say.
 fn exposure(sockets: &mut dyn Sockets, asked: &Asked) -> Result<Exposure, String> {
-    let nothing = "Nothing was changed.";
+    let nothing = NOTHING;
     let addresses = &asked.addresses;
+    if addresses.is_empty() && !asked.is_private {
+        return Err(format!(
+            "an interface alone does not say on which other addresses Vilicus is to listen. Name them before it, or have \
+             every private address of this host: `vilicus instance listen {PRIVATE} <interface>`. A word that is no address \
+             is read as an interface. {nothing}"
+        ));
+    }
     if addresses.len() > MAX_SETUP_ADDRESSES {
         return Err(format!(
             "that is more than the {MAX_SETUP_ADDRESSES} addresses that Vilicus listens on. {nothing}"
@@ -237,14 +491,15 @@ fn exposure(sockets: &mut dyn Sockets, asked: &Asked) -> Result<Exposure, String
         overlay,
     };
     let others = sockets.of_others();
-    let others =
-        others.map_err(|error| format!("{ROOT_UNITS} could not be read: {error}. {nothing}"))?;
+    let others = others.map_err(|error| {
+        format!("what says where Vilicus listens could not be read: {error}. {nothing}")
+    })?;
     if !others.is_empty() {
-        let others = others.iter().map(|file| format!("\n  {}", file.display()));
         return Err(format!(
-            "somebody else wrote where Vilicus listens, for a reverse proxy it may be:{}\nThis command does not write over \
-             it. Move that away first if Vilicus is to listen as you say here. {nothing}",
-            others.collect::<String>()
+            "somebody else wrote where Vilicus listens or whom it lets in, for a reverse proxy it may be:{}\nThis command \
+             does not write over it, and could not say what is open beside it. Move that away first if Vilicus is to listen \
+             as you say here. {nothing}",
+            listed_files(&others)
         ));
     }
     Ok(exposure)
@@ -258,7 +513,7 @@ fn overlay(
     name: &InterfaceName,
     address: Option<IpAddr>,
 ) -> Result<OverlayAddress, String> {
-    let nothing = "Nothing was changed.";
+    let nothing = NOTHING;
     if !sockets.has_interface(name) {
         return Err(format!(
             "one of the words is no address, and this host has no interface of that name: `ip address` shows them. Is the \
@@ -297,68 +552,67 @@ fn overlay(
     }
 }
 
-/// The addresses of `exposure` that the host has not now.
-fn missing(sockets: &mut dyn Sockets, exposure: &Exposure) -> Vec<IpAddr> {
-    let Ok(own) = sockets.own_addresses() else {
-        return Vec::new();
-    };
-    let named = exposure.addresses.iter().copied();
+/// The most of a list that is told: a host with a container engine may have hundreds.
+const TOLD: usize = 16;
+
+fn listed<T: ToString>(of: &[T]) -> String {
+    let told: Vec<String> = of.iter().take(TOLD).map(T::to_string).collect();
+    let told = told.join(", ");
+    match of.len().saturating_sub(TOLD) {
+        0 => told,
+        more => format!("{told} and {more} more"),
+    }
+}
+
+fn listed_files(files: &[PathBuf]) -> String {
+    let files = files.iter().map(|file| format!("\n  {}", file.display()));
+    files.collect()
+}
+
+/// What the operator is told of a change that holds, with where Vilicus listens `now`.
+fn told(exposure: &Exposure, now: &str, own: Option<&[IpAddr]>, is_content_closed: bool) -> String {
+    let mut told = format!(
+        "Vilicus listens where you said. The adults there are, are told. The members stay unlocked.\n{now}"
+    );
+    let named = &exposure.addresses;
+    // Whatever this host has not now: the whole of 127.0.0.0/8 is its own.
     let is_missing = |address: &IpAddr| {
-        // The whole of 127.0.0.0/8 is the host's.
-        !address.is_unspecified() && !address.is_loopback() && !own.contains(address)
+        let is_own = own.is_none_or(|own| own.contains(address));
+        !address.is_unspecified() && !address.is_loopback() && !is_own
     };
-    named.filter(is_missing).collect()
-}
-
-fn listed(addresses: impl IntoIterator<Item = IpAddr>) -> String {
-    let addresses: Vec<String> = addresses.into_iter().map(|one| one.to_string()).collect();
-    addresses.join(", ")
-}
-
-/// What the operator is told of a change that holds.
-fn told(exposure: &Exposure, missing: &[IpAddr], is_content_closed: bool) -> String {
-    let mut told =
-        "Vilicus listens where you said, and every adult is told. The members stay unlocked.\n"
-            .to_owned();
-    let addresses = match &exposure.addresses[..] {
-        [] => "every private address that this host has each time Vilicus starts".to_owned(),
-        [all] if all.is_unspecified() => "every address of this host".to_owned(),
-        named => listed(named.iter().copied()),
-    };
+    let missing: Vec<IpAddr> = named.iter().copied().filter(is_missing).collect();
     // Writing to a string cannot fail.
-    let _ = writeln!(told, "  Addresses: {addresses}");
-    if let Some(overlay) = &exposure.overlay {
-        let _ = writeln!(
-            told,
-            "  Overlay network: {}, for who comes through {} alone",
-            overlay.address(),
-            overlay.interface()
-        );
-    }
-    let public: Vec<IpAddr> = exposure.public().collect();
-    if !public.is_empty() {
-        told.push_str(
-            "  THE INTERNET MAY REACH VILICUS NOW: a firewall and a router may still keep it out. Until the instance has its \
-             administrator, a client with a public address is refused.\n",
-        );
-    }
-    if public.iter().any(|address| is_shared_address(*address)) {
-        told.push_str(
-            "  A client whose own address is in 100.64.0.0/10 is served on an overlay network alone: name its interface for \
-             that.\n",
-        );
-    }
     if !missing.is_empty() {
         let _ = writeln!(
             told,
-            "  This host does not have {} now: Vilicus is reached there once it does.",
-            listed(missing.iter().copied())
+            "This host does not have {} now: Vilicus is reached there once it does.",
+            listed(&missing)
+        );
+    }
+    if exposure.overlay.is_some() {
+        told.push_str(
+            "Open Vilicus once from a device of the overlay network: whether the interface you named is the one that has \
+             this address, this command cannot tell.\n",
+        );
+    }
+    let has_private = named
+        .iter()
+        .any(|one| is_private_address(*one) || one.is_unspecified());
+    if !named.is_empty() && !has_private {
+        told.push_str(
+            "The setup page of a new instance, on port 8444, is on the loopback of this host alone.\n",
         );
     }
     if is_content_closed {
         let _ = writeln!(
             told,
-            "  The port for external content is not open: `systemctl status {CONTENT_SOCKET}` says why. The rest is served."
+            "The port for external content is not open: `systemctl status {CONTENT_SOCKET}` says why. The rest is served."
+        );
+    }
+    if !named.is_empty() || exposure.overlay.is_some() {
+        let _ = writeln!(
+            told,
+            "The way back to every private address of this host alone: {WAY_BACK}"
         );
     }
     told
@@ -366,6 +620,30 @@ fn told(exposure: &Exposure, missing: &[IpAddr], is_content_closed: bool) -> Str
 
 /// Where nobody but root makes a file, and none outlives the run of the host.
 const LOCK: &str = "/run/vilicus-listen.lock";
+
+/// What the lock has in it from before the Core is asked until it knows how the change ended.
+const BEGUN: &str = "begun\n";
+
+/// Whether a change was begun and its end is not known to the Core, while no command is at it.
+pub(super) fn is_cut_short() -> io::Result<bool> {
+    is_cut_short_in(Path::new(LOCK))
+}
+
+fn is_cut_short_in(lock: &Path) -> io::Result<bool> {
+    let lock = match File::open(lock) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        lock => lock?,
+    };
+    // Before the lock is tried: the command that has it may be about to end.
+    if lock.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(lock.metadata()?.len() > 0),
+        Err(fs::TryLockError::WouldBlock) => Ok(false),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
 
 const LOCKED: &str = "where Vilicus listens is being changed at another terminal. Run the command again once that ended.";
 
@@ -394,11 +672,33 @@ impl Sockets for HostSockets {
     }
 
     fn of_others(&mut self) -> io::Result<Vec<PathBuf>> {
-        match Setting::read(Path::new(ROOT_UNITS)) {
-            Ok(_) => Ok(Vec::new()),
-            Err(Unread::Others(others)) => Ok(others),
-            Err(Unread::Io(error)) => Err(error),
+        let mut others = match Setting::read(Path::new(ROOT_UNITS)) {
+            Ok(_) => Vec::new(),
+            Err(Unread::Others(others)) => others,
+            Err(Unread::Io(error)) => return Err(error),
+        };
+        others.extend(open_sockets::files_of_others(&systemctl::sockets(
+            &SOCKETS,
+        )?)?);
+        Ok(others)
+    }
+
+    fn open(&mut self) -> io::Result<Open> {
+        open_sockets::look(&systemctl::sockets(&SOCKETS)?)
+    }
+
+    fn begun(&mut self) -> io::Result<bool> {
+        let lock = self.lock.as_mut().ok_or(io::ErrorKind::NotFound)?;
+        let was_cut_short = lock.metadata()?.len() > 0;
+        if !was_cut_short {
+            lock.write_all(BEGUN.as_bytes())?;
         }
+        Ok(was_cut_short)
+    }
+
+    fn ended(&mut self) {
+        // One that stays has root run the command again for nothing, and no more.
+        let _ = self.lock.as_mut().map(|lock| lock.set_len(0));
     }
 
     fn change(&mut self, exposure: &Exposure) -> Changed {

@@ -17,7 +17,7 @@ use vilicus_proto::admin::{
     SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
-use vilicus_proto::exposure::NotListening;
+use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
@@ -364,14 +364,14 @@ impl AdminService {
         // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
-        // matters. So is that a change which was told did not hold. Its entry stays in `core.db` when the spool has no
+        // matters. So is how a change of where Vilicus listens ended. Its entry stays in `core.db` when the spool has no
         // room for it.
         let is_result = matches!(
             request,
             AdminRequest::AuditChecked { .. }
                 | AdminRequest::AuditSinkDiffers { .. }
                 | AdminRequest::AuditSinkHolds { .. }
-                | AdminRequest::NotListening(_)
+                | AdminRequest::ListenEnded { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -606,31 +606,43 @@ impl AdminService {
                     outcome: AuditOutcome::Done,
                 })?;
                 let has_overlay = exposure.overlay.is_some();
-                let changed = move |at| AdultsAlert::ExposureChanged {
-                    is_public,
-                    has_overlay,
-                    at,
-                };
-                core_db.tell_adults(changed, owed.clone()).await?;
+                if is_public || has_overlay {
+                    let changing = move |at| AdultsAlert::ExposureChanging {
+                        is_public,
+                        has_overlay,
+                        at,
+                    };
+                    core_db.tell_adults(changing, owed.clone()).await?;
+                } else {
+                    // Of this one the adults are told once it holds, and never that it is private before it is.
+                    core_db.owe(owed.clone()).await?;
+                }
                 Ok((AdminReply::MayListen, Some(owed)))
             }
-            AdminRequest::NotListening(why) => {
+            AdminRequest::ListenEnded { end, listening } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
                     standing,
-                    outcome: outcome::of_exposure(why),
+                    outcome: outcome::of_exposure(end, listening),
                 })?;
-                match why {
-                    NotListening::PutBack => {
-                        let put_back = |at| AdultsAlert::ExposurePutBack { at };
-                        core_db.tell_adults(put_back, owed.clone()).await?;
-                    }
-                    // Nothing was told, or what was told may hold.
-                    NotListening::Refused | NotListening::InDoubt => {
-                        core_db.owe(owed.clone()).await?;
-                    }
+                if end == ListenEnd::Refused {
+                    core_db.owe(owed.clone()).await?;
+                } else {
+                    let changed = move |at| match listening {
+                        Some(Listening {
+                            is_public,
+                            has_overlay,
+                        }) => AdultsAlert::ExposureChanged {
+                            is_as_asked: end == ListenEnd::Held,
+                            is_public,
+                            has_overlay,
+                            at,
+                        },
+                        None => AdultsAlert::ExposureUnknown { at },
+                    };
+                    core_db.tell_adults(changed, owed.clone()).await?;
                 }
-                Ok((AdminReply::NotListeningKept, Some(owed)))
+                Ok((AdminReply::ListenEndKept, Some(owed)))
             }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
@@ -699,7 +711,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::AuditLossAcknowledge { .. } | AdminRequest::AuditSinkAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
-        AdminRequest::Listen { .. } | AdminRequest::NotListening(_) => {
+        AdminRequest::Listen { .. } | AdminRequest::ListenEnded { .. } => {
             ("instance.listen", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),

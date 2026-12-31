@@ -335,8 +335,8 @@ fn the_cli_takes_nothing_of_the_core_but_what_asks_it() {
         let file = entry.file_name();
         let makes_an_instance = ["instance.rs", "host_secret.rs", "sealer.rs", "host.rs"]
             .contains(&file.to_str().expect("a name"));
-        let knows_the_sockets =
-            ["listen.rs", "status.rs", "host.rs"].contains(&file.to_str().expect("a name"));
+        let knows_the_sockets = ["listen.rs", "open_sockets.rs", "status.rs", "host.rs"]
+            .contains(&file.to_str().expect("a name"));
         for (place, _) in source.match_indices("vilicus_") {
             let name = &source[place..];
             assert!(

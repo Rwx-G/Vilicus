@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::egress::EgressRefusalReason;
-use vilicus_proto::exposure::{Exposure, NotListening};
+use vilicus_proto::exposure::{Exposure, ListenEnd};
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
@@ -66,7 +66,7 @@ kinds!(
     Status,
     Health,
     Listen,
-    NotListening,
+    ListenEnded,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -105,7 +105,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
             Some(AdminRequest::Listen { .. }) => Kind::Listen,
-            Some(AdminRequest::NotListening(_)) => Kind::NotListening,
+            Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -388,9 +388,11 @@ impl Core {
                 self.wait(asked).expect("it may");
                 "instance.listen"
             }
-            Kind::NotListening => {
-                let why = NotListening::Refused;
-                let asked = self.admin.answer(AdminRequest::NotListening(why));
+            Kind::ListenEnded => {
+                let asked = self.admin.answer(AdminRequest::ListenEnded {
+                    end: ListenEnd::Refused,
+                    listening: None,
+                });
                 self.wait(asked).expect("kept");
                 "instance.listen"
             }
@@ -540,7 +542,7 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Status
             | Kind::Health
             | Kind::Listen
-            | Kind::NotListening
+            | Kind::ListenEnded
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin

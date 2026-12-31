@@ -22,6 +22,7 @@ pub(crate) mod host;
 pub(crate) mod host_secret;
 mod instance;
 mod listen;
+mod open_sockets;
 mod program;
 mod sealer;
 mod status;

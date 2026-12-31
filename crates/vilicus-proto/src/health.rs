@@ -70,7 +70,8 @@ pub struct InstanceHealth {
     pub gateway: GatewayHealth,
     /// Where the setup stands.
     pub setup: Option<SetupStatus>,
-    /// Why there is no member; `None` when there is one, when the setup did not come so far, or when it is not known.
+    /// What is awaited of the first member; `None` when nothing is, when the setup did not come so far, or when
+    /// `core.db` does not answer.
     pub first_member: Option<FirstMember>,
     /// What `core.db` has.
     pub kept: Option<KeptHealth>,
@@ -189,6 +190,8 @@ words! {
         Enrolling => "enrolling",
         /// They are a member, whom root had enrolled, and nobody said yet that it is the person who was named (D200).
         Unchecked => "unchecked",
+        /// Whether anything is could not be said now, although `core.db` answers.
+        NotKnown => "not_known",
         /// Their enrollment was cut as their keys were written, and `wrappers.db` cannot be read to say whether it has
         /// them.
         Unsettled => "unsettled",

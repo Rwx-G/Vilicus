@@ -2,6 +2,7 @@
 
 use vilicus_proto::admin::HostEnrollment;
 use vilicus_proto::gateway::NewHostEnrollment;
+use vilicus_proto::health::CoreDbState;
 use vilicus_proto::session::SESSION_SECRET_LEN;
 use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE};
 
@@ -448,4 +449,29 @@ fn root_learns_how_far_the_enrollment_is() {
     );
     wizard.core().clocks.pass(SESSION_IDLE);
     assert_eq!(stands(), HostEnrollment::Nothing);
+}
+
+/// What cannot be said now is not told as nothing to see to.
+#[test]
+fn status_says_when_it_does_not_know_of_the_first_member() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-not-known");
+    let path = wizard.core().data.join("wrappers.db");
+    std::fs::write(&path, [0x5a; 4096]).expect("written");
+    let status = wizard.status(false);
+    assert_eq!(status.core_db, CoreDbState::Answers);
+    assert_eq!(status.first_member, Some(FirstMember::NotKnown));
+    std::fs::remove_file(&path).expect("removed");
+    assert_eq!(wizard.status(false).first_member, Some(FirstMember::Due));
+
+    let ella = wizard.newcomer_on(&wizard.brought(), 2);
+    wizard.goes_on(&ella);
+    wizard.ends(&ella);
+    let access = wizard.core().access.clone();
+    let held = wizard.core().wait(async { access.0.known.lock().await });
+    // The setup is not known in time either, and all of that is told together.
+    assert_eq!(wizard.status(false).core_db, CoreDbState::Late);
+    drop(held);
+    let unchecked = Some(FirstMember::Unchecked);
+    assert_eq!(wizard.status(false).first_member, unchecked);
 }

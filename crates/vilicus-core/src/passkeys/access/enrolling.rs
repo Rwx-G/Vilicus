@@ -553,12 +553,12 @@ impl Access {
         if self.has_other_household().await? {
             return Ok(Some(FirstMember::OtherHousehold));
         }
-        Ok(is_due.then(|| match self.host_enrollment() {
-            HostEnrollment::Nothing => FirstMember::Due,
-            HostEnrollment::Waiting => FirstMember::TokenWaits,
-            HostEnrollment::InUse => FirstMember::TokenInUse,
-            HostEnrollment::Enrolling => FirstMember::Enrolling,
-        }))
+        Ok(match self.host_enrollment() {
+            HostEnrollment::Nothing => is_due.then_some(FirstMember::Due),
+            HostEnrollment::Waiting => Some(FirstMember::TokenWaits),
+            HostEnrollment::InUse => Some(FirstMember::TokenInUse),
+            HostEnrollment::Enrolling => Some(FirstMember::Enrolling),
+        })
     }
 
     /// Whether the data directory has a household. It is asked while `core.db` has no member.

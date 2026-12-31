@@ -410,6 +410,10 @@ fn what_needs_somebody_comes_first_with_what_helps() {
             "which goes straight to that check",
         ),
         (
+            but(|on| on.first_member = Some(FirstMember::NotKnown)),
+            "could not be said now",
+        ),
+        (
             but(|on| on.first_member = Some(FirstMember::Unsettled)),
             "`sudo systemctl restart vilicus.target` settles it",
         ),

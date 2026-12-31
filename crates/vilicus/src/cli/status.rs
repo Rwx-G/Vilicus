@@ -822,6 +822,13 @@ fn no_member(why: FirstMember, report: &mut Report) {
             );
             return;
         }
+        FirstMember::NotKnown => {
+            report.needs(
+                "Whether the first member still has to be enrolled, or to be checked, could not be said now. Run `sudo \
+                 vilicus status` again. If it stays so, `journalctl -u vilicus-core` says why.",
+            );
+            return;
+        }
         FirstMember::Unsettled => report.needs_first(
             "THE FIRST MEMBER MAY NOT BE ENROLLED: the Core was cut short as it stored them, and wrappers.db cannot be \
              read to say whether it has their keys. Once it can, `sudo systemctl restart vilicus.target` settles it: they \

@@ -325,6 +325,15 @@ pub(crate) enum Event<'a> {
         standing: Standing,
         outcome: AuditOutcome,
     },
+    /// A command of root on the host about the member `about`, for which the passphrase of the member `by` was typed.
+    CommandAbout {
+        about: Id,
+        /// `None` when nothing shows that it was theirs.
+        by: Option<Id>,
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
     /// An action `member` confirmed with a step-up, which was then done or not.
     Confirmed {
         member: Id,
@@ -378,6 +387,9 @@ impl Event<'_> {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
                 standing, outcome, ..
+            }
+            | Self::CommandAbout {
+                standing, outcome, ..
             } => (*standing, outcome),
             Self::Confirmed { outcome, .. }
             | Self::SetupStep { outcome, .. }
@@ -424,6 +436,17 @@ impl Event<'_> {
             Self::Command {
                 audited, outcome, ..
             } => plain(id, at, audited, outcome, hashes)?,
+            Self::CommandAbout {
+                about,
+                by,
+                audited,
+                outcome,
+                ..
+            } => AuditEntry {
+                member: by,
+                identifiers: AuditIdentifiers::new(vec![about]).unwrap_or_default(),
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::Confirmed {
                 member,
                 audited,

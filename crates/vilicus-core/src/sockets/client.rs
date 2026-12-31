@@ -351,6 +351,31 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.no_first_member" => {
             "nobody waits for the check of the first member. Nothing was changed."
         }
+        "admin.no_such_member" => {
+            "there is no such member any more, or the one whose passphrase was asked for is no adult who may do this. Nothing \
+             was changed."
+        }
+        "admin.member_suspended" => {
+            "that member is suspended already, or the one whose passphrase was asked for is. Nothing was changed: \
+             `sudo vilicus status` says who is suspended."
+        }
+        "admin.last_adult" => {
+            "no adult would be left who could lift it, which was not so a moment ago. Nothing was changed. Run the command \
+             again: it says what that means."
+        }
+        "admin.wrong_passphrase" => {
+            "that is not the passphrase of the member who was asked for it. Nothing was changed, and the audit log has the \
+             attempt."
+        }
+        "admin.passphrase_too_soon" => {
+            "a wrong passphrase was typed for that member just before, so this one was not looked at. Nothing was changed. \
+             Wait a moment, and run the command again."
+        }
+        "admin.keys_refused" => {
+            "the keys of that member in wrappers.db are not what the Core wrote, so nothing shows whose passphrase it is. \
+             Nothing was changed, and the adults are told. The passphrase of another adult may do. If somebody has to be kept \
+             out now, stop vilicus.target."
+        }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {
             "the host could not make the code now. A code that was shown is good for nothing. Run the command again."

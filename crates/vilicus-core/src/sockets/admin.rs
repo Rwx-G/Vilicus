@@ -34,6 +34,7 @@ use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
+use crate::passkeys::access::suspending::CannotSuspend;
 
 pub(crate) mod health;
 
@@ -92,6 +93,18 @@ pub(crate) enum AdminRefused {
     NameRefused,
     /// Nobody is the only member.
     NoFirstMember,
+    /// Nobody has that id among the members, or the one whose passphrase was typed is no adult who may do this.
+    NoSuchMember,
+    /// The member is suspended, or the one whose passphrase was typed is.
+    MemberSuspended,
+    /// No adult would be left who could lift it, and the operator was not told so.
+    LastAdult,
+    /// The passphrase does not open the keys of the member it is to be of.
+    WrongPassphrase,
+    /// A wrong one was typed just before, and this one was not looked at.
+    PassphraseTooSoon,
+    /// The keys of that member in `wrappers.db` are not what the Core wrote.
+    KeysRefused,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -160,6 +173,21 @@ impl From<CannotEnroll> for AdminRefused {
     }
 }
 
+impl From<CannotSuspend> for AdminRefused {
+    fn from(why: CannotSuspend) -> Self {
+        match why {
+            CannotSuspend::Unavailable => Self::CoreDbFailed,
+            CannotSuspend::NoSuchMember => Self::NoSuchMember,
+            CannotSuspend::Suspended => Self::MemberSuspended,
+            CannotSuspend::LastAdult => Self::LastAdult,
+            CannotSuspend::Passphrase => Self::WrongPassphrase,
+            CannotSuspend::TooSoon => Self::PassphraseTooSoon,
+            CannotSuspend::Busy => Self::Busy,
+            CannotSuspend::Keys => Self::KeysRefused,
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -203,6 +231,12 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
             Self::NoFirstMember => "admin.no_first_member",
+            Self::NoSuchMember => "admin.no_such_member",
+            Self::MemberSuspended => "admin.member_suspended",
+            Self::LastAdult => "admin.last_adult",
+            Self::WrongPassphrase => "admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "admin.passphrase_too_soon",
+            Self::KeysRefused => "admin.keys_refused",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -237,6 +271,12 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
             Self::NoFirstMember => "error.admin.no_first_member",
+            Self::NoSuchMember => "error.admin.no_such_member",
+            Self::MemberSuspended => "error.admin.member_suspended",
+            Self::LastAdult => "error.admin.last_adult",
+            Self::WrongPassphrase => "error.admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "error.admin.passphrase_too_soon",
+            Self::KeysRefused => "error.admin.keys_refused",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -250,6 +290,7 @@ impl ClientFacingError for AdminRefused {
             | Self::CoreDbFailed
             | Self::NoToken
             | Self::NoAdminCode
+            | Self::PassphraseTooSoon
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
@@ -272,6 +313,11 @@ impl ClientFacingError for AdminRefused {
             | Self::OtherHousehold
             | Self::NameRefused
             | Self::NoFirstMember
+            | Self::NoSuchMember
+            | Self::MemberSuspended
+            | Self::LastAdult
+            | Self::WrongPassphrase
+            | Self::KeysRefused
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -342,6 +388,10 @@ impl AdminService {
             let health = self.health(is_at_terminal, &audited, standing).await;
             return Ok(AdminReply::Health(Box::new(health)));
         }
+        let about = match &request {
+            AdminRequest::SuspendMember(asked) => Some(asked.member),
+            _ => None,
+        };
         let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
         let answered = self.run(request, secret, &audited, standing).await;
         let outcome = match answered {
@@ -381,10 +431,20 @@ impl AdminService {
             Err(refused) => outcome::of_command(refused),
         };
         let audited = &audited;
-        let event = Event::Command {
-            audited,
-            standing,
-            outcome,
+        let event = match about {
+            // It did not come to its end, so nothing shows whose passphrase it was.
+            Some(about) => Event::CommandAbout {
+                about,
+                by: None,
+                audited,
+                standing,
+                outcome,
+            },
+            None => Event::Command {
+                audited,
+                standing,
+                outcome,
+            },
         };
         let recorded = self.trail.record(event).await;
         // A refusal is one whether or not its entry is recorded, which the log says.
@@ -550,6 +610,24 @@ impl AdminService {
                 let access = &self.names.access;
                 let redeemed = access.enroll_first(new, typed, owed.clone()).await?;
                 Ok(answered(redeemed, owed))
+            }
+            AdminRequest::Members => {
+                let members = self.names.access.members_at_host().await?;
+                Ok((AdminReply::Members(members), None))
+            }
+            AdminRequest::SuspendMember(asked) => {
+                let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::CommandAbout {
+                    about: asked.member,
+                    by: Some(asked.by),
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let suspended = access.suspend_member(asked, passphrase, owed.clone());
+                suspended.await?;
+                Ok((AdminReply::MemberSuspended, Some(owed)))
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -739,6 +817,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::Members => ("member.list", Tier::Read, Ordinary),
+        // The set of section 17 is closed, and does not name it (D208).
+        AdminRequest::SuspendMember(_) => ("member.suspend", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -809,7 +890,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 35] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -836,6 +917,12 @@ pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
     AdminRefused::OtherHousehold,
     AdminRefused::NameRefused,
     AdminRefused::NoFirstMember,
+    AdminRefused::NoSuchMember,
+    AdminRefused::MemberSuspended,
+    AdminRefused::LastAdult,
+    AdminRefused::WrongPassphrase,
+    AdminRefused::PassphraseTooSoon,
+    AdminRefused::KeysRefused,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

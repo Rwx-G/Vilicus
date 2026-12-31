@@ -67,6 +67,10 @@ pub enum AdminRequest {
     /// Root saw the person they named signed in as the first member: whether that member has a session, which ends the wait
     /// for this check. The Core does not know who opened it.
     FirstMemberSignedIn,
+    /// Who is a member, for a command that is about one of them. Root is at a terminal: the names are for nobody else.
+    Members,
+    /// Suspend a member (Story 9.10). The passphrase of the member `by` comes with this as its secret.
+    SuspendMember(MemberToSuspend),
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -129,6 +133,7 @@ impl RequestBody for AdminRequest {
         match self {
             Self::Status
             | Self::MayEnrollFirst
+            | Self::Members
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
@@ -144,6 +149,7 @@ impl RequestBody for AdminRequest {
             | Self::BootstrapRestart
             | Self::Recover
             | Self::EnrollFirst(_)
+            | Self::SuspendMember(_)
             | Self::FirstMemberSignOut
             | Self::FirstMemberSignedIn
             | Self::ClockAcknowledge { .. }
@@ -156,7 +162,10 @@ impl RequestBody for AdminRequest {
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover | Self::EnrollFirst(_))
+        matches!(
+            self,
+            Self::Recover | Self::EnrollFirst(_) | Self::SuspendMember(_)
+        )
     }
 }
 
@@ -185,6 +194,8 @@ impl Wire for AdminRequest {
             Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
             Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
             Self::FirstMemberSignedIn => Cbor::from("first_member_signed_in"),
+            Self::Members => Cbor::from("members"),
+            Self::SuspendMember(asked) => wire::tagged("suspend_member", asked.to_cbor()),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -261,6 +272,10 @@ impl Wire for AdminRequest {
             "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
             "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
             "first_member_signed_in" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedIn),
+            "members" => read.no_payload(TYPE).map(|()| Self::Members),
+            "suspend_member" => {
+                MemberToSuspend::from_cbor(read.payload(TYPE)?).map(Self::SuspendMember)
+            }
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -349,6 +364,10 @@ pub enum AdminReply {
     FirstMemberDue(HostEnrollment),
     /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
     FirstMemberSignedOut,
+    /// To [`AdminRequest::Members`], in the order they were enrolled.
+    Members(Vec<HostMember>),
+    /// To [`AdminRequest::SuspendMember`]: they are, and nothing of theirs is unlocked.
+    MemberSuspended,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -468,6 +487,8 @@ impl Wire for AdminReply {
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
             Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
             Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
+            Self::Members(members) => wire::tagged("members", members.to_cbor()),
+            Self::MemberSuspended => Cbor::from("member_suspended"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -535,6 +556,8 @@ impl Wire for AdminReply {
                 HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
             }
             "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
+            "members" => Vec::from_cbor(read.payload(TYPE)?).map(Self::Members),
+            "member_suspended" => read.no_payload(TYPE).map(|()| Self::MemberSuspended),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -608,6 +631,76 @@ impl Wire for AdminToken {
         };
         fields.finish()?;
         Ok(token)
+    }
+}
+
+/// A member, as root is told of them at a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostMember {
+    /// Who.
+    pub id: Id,
+    /// The name they chose.
+    pub name: String,
+    /// Whether they are suspended.
+    pub is_suspended: bool,
+    /// Whether they are one of the adults whose passphrase counts for another member: they have a passkey, and are not
+    /// suspended.
+    pub is_adult: bool,
+}
+
+impl Wire for HostMember {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("id", self.id.to_cbor()),
+            ("name", self.name.to_cbor()),
+            ("is_suspended", self.is_suspended.to_cbor()),
+            ("is_adult", self.is_adult.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "HostMember")?;
+        let member = Self {
+            id: fields.required("id")?,
+            name: fields.required("name")?,
+            is_suspended: fields.required("is_suspended")?,
+            is_adult: fields.required("is_adult")?,
+        };
+        fields.finish()?;
+        Ok(member)
+    }
+}
+
+/// Who is to be suspended, and by whose word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberToSuspend {
+    /// Who.
+    pub member: Id,
+    /// Whose passphrase comes with it: another adult's, or their own.
+    pub by: Id,
+    /// The operator was told that no adult is left who could lift it, and goes on. Without that word such a suspension
+    /// is refused.
+    pub leaves_nobody: bool,
+}
+
+impl Wire for MemberToSuspend {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("member", self.member.to_cbor()),
+            ("by", self.by.to_cbor()),
+            ("leaves_nobody", self.leaves_nobody.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "MemberToSuspend")?;
+        let asked = Self {
+            member: fields.required("member")?,
+            by: fields.required("by")?,
+            leaves_nobody: fields.required("leaves_nobody")?,
+        };
+        fields.finish()?;
+        Ok(asked)
     }
 }
 
@@ -1357,6 +1450,15 @@ mod tests {
             (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::FirstMemberSignOut, true),
             (AdminRequest::FirstMemberSignedIn, true),
+            (AdminRequest::Members, false),
+            (
+                AdminRequest::SuspendMember(MemberToSuspend {
+                    member: difference().log,
+                    by: difference().log,
+                    leaves_nobody: true,
+                }),
+                true,
+            ),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1405,11 +1507,13 @@ mod tests {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            let takes_code = matches!(
+            let takes_secret = matches!(
                 request,
-                AdminRequest::Recover | AdminRequest::EnrollFirst(_)
+                AdminRequest::Recover
+                    | AdminRequest::EnrollFirst(_)
+                    | AdminRequest::SuspendMember(_)
             );
-            assert_eq!(request.carries_secret(), takes_code);
+            assert_eq!(request.carries_secret(), takes_secret);
         }
     }
 
@@ -1620,6 +1724,13 @@ mod tests {
                 AdminReply::FirstMemberDue(HostEnrollment::InUse),
                 AdminReply::FirstMemberDue(HostEnrollment::Enrolling),
                 AdminReply::FirstMemberSignedOut,
+                AdminReply::Members(vec![HostMember {
+                    id: difference().log,
+                    name: "Ella".to_owned(),
+                    is_suspended: false,
+                    is_adult: true,
+                }]),
+                AdminReply::MemberSuspended,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

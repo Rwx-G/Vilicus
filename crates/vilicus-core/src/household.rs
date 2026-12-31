@@ -52,7 +52,7 @@ use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
 use crate::audit::{Authentication, Event, OwedEntry, Trail};
 use crate::bus::{Link, LinkTable};
 use crate::clock::{ClockReading, Clocks};
-use crate::core_db::{CoreDb, Opening, record_owed};
+use crate::core_db::{CoreDb, CoreDbError, Opening, record_owed};
 use crate::deadlines::UnlockWindowLength;
 use crate::execution::{
     Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening, ScopeFile,
@@ -73,6 +73,8 @@ pub(crate) enum StaysLocked {
     Unavailable,
     /// The member was locked since they asked for it.
     LockedMeanwhile,
+    /// The member is suspended (D208).
+    Suspended,
 }
 
 /// Where the partitions are, and what opens them.
@@ -446,7 +448,10 @@ impl Household {
                 if let Some(former) = former {
                     self.windows().not_stored.entry(member).or_insert(former);
                 }
-                Err(not_stored(&error))
+                Err(match error {
+                    CoreDbError::MemberSuspended => StaysLocked::Suspended,
+                    error => not_stored(&error),
+                })
             }
         }
     }

@@ -168,11 +168,11 @@ impl Access {
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| {
-            Failed::new(match refused {
-                StaysLocked::Unavailable => ApiError::StorageUnavailable,
-                StaysLocked::LockedMeanwhile => ApiError::LockedMeanwhile,
-            })
+        let openings = unlocked.await.map_err(|refused| match refused {
+            StaysLocked::Unavailable => Failed::new(ApiError::StorageUnavailable),
+            StaysLocked::LockedMeanwhile => Failed::new(ApiError::LockedMeanwhile),
+            // Their sessions are over.
+            StaysLocked::Suspended => Failed::suspended(ApiError::SessionEnded),
         })?;
         if let Some(openings) = openings {
             self.open_in_the_background(by.member, openings);
@@ -181,7 +181,7 @@ impl Access {
     }
 
     /// Steps 2 and 3: the key of the member, and the file it was in. The request is in flight while the ticket lives.
-    async fn open_dek(
+    pub(super) async fn open_dek(
         &self,
         member: Id,
         factor: crate::unlock::FirstFactor,
@@ -212,7 +212,7 @@ impl Access {
     }
 
     /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it.
-    async fn receive_household_key(
+    pub(super) async fn receive_household_key(
         &self,
         wrappers: Wrappers,
         opened: OpenedDek,

@@ -75,7 +75,7 @@ impl Wizard {
     }
 
     /// Does what the start of the Core does: its service knows where the partitions are, and what sends.
-    fn is_wired(&self) {
+    pub(super) fn is_wired(&self) {
         let core = self.core();
         let household = core.access.household();
         household.is_of(&self.rooms.execution, &core.data);

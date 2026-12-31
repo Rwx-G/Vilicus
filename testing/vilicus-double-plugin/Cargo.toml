@@ -14,3 +14,5 @@ workspace = true
 [dependencies]
 # The protocol of the Core's peer sockets (Story 5.3), as every peer speaks it.
 vilicus-proto.workspace = true
+# The ids of its requests (Story 10.2).
+vilicus-types.workspace = true

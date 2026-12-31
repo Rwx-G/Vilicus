@@ -555,6 +555,7 @@ test(`Story 8.5: an administrator who lost their passkey comes back, in ${browse
     assert.ok(!log.includes(secret));
     assert.ok(!answers.join().includes(secret));
   }
+  recoveryCode = next;
   assert.deepEqual(faults, []);
 });
 
@@ -643,7 +644,7 @@ async function enrollFromHost(where, own) {
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
   await give(first);
-  await told("enroll_host.token.refused");
+  await told("enroll_host.token.used");
   await shootThere("ended");
 
   await give(next);

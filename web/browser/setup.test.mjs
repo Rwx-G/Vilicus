@@ -648,7 +648,7 @@ async function enrollFromHost(where, own) {
   const next = await token();
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
-  await until(() => field.evaluate((typed) => typed.matches(":focus")));
+  await where.locator("input:focus").waitFor();
   await give(first);
   await told("enroll_host.token.used");
   await shootThere("ended");

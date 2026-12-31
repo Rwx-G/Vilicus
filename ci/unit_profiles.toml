@@ -645,21 +645,22 @@ MemoryMax=64M
 TasksMax=8
 '''
 
-[unit."vilicus-swap.service"]
+[unit."vilicus-swap-look.service"]
 profile = "service"
 lines = '''
 [Unit]
 After=swap.target
-PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/vilicus swap-check
+ExecStart=/usr/bin/vilicus swap-look
 TimeoutStartSec=30
+SyslogLevel=warning
+LogLevelMax=notice
 RuntimeDirectory=vilicus/swap
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-InaccessiblePaths=-/var/lib/vilicus
+InaccessiblePaths=-/var/lib/vilicus -/var/lib/vilicus-host
 BindPaths=/run/vilicus/swap
 PrivateUsers=yes
 ProtectHome=read-only
@@ -669,9 +670,29 @@ MemoryMax=64M
 TasksMax=8
 '''
 
-[unit."vilicus-swap.service".replaces]
+[unit."vilicus-swap-look.service".replaces]
 ProtectHome = "a swap file may be there, and it asks which file system that is on"
 ProcSubset = "/proc/swaps is what it is for, and no process has it"
+
+[unit."vilicus-swap.service"]
+profile = "service"
+lines = '''
+[Unit]
+Requires=vilicus-swap-look.service
+After=vilicus-swap-look.service
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus swap-check
+TimeoutStartSec=30
+InaccessiblePaths=-/var/lib/vilicus
+BindReadOnlyPaths=/run/vilicus/swap
+PrivateUsers=yes
+ExecPaths=/usr/bin/vilicus /usr/lib
+MemoryMax=64M
+TasksMax=8
+'''
 
 [unit."vilicus-clock-wait.service"]
 profile = "service"

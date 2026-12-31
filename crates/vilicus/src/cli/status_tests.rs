@@ -1199,7 +1199,7 @@ fn unencrypted_swap_is_told_with_its_acknowledgement() {
         "{said}"
     );
     let (said, status) = of(Some(swap::tests::told_without_an_answer()));
-    assert!(status == 5 && said.contains("did not run"), "{said}");
+    assert!(status == 5 && said.contains("could not be read"), "{said}");
     let (said, status) = of(None);
     assert!(
         status == 5 && said.contains("was not looked at in time"),

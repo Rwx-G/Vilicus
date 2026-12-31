@@ -6,8 +6,8 @@
 //! all the same, and it does nothing. Hibernation writes all of the memory of the host to the swap, locked or not, and it
 //! stays there after the host is back. So the Core is held back for these two alone, and not for each swap.
 //!
-//! There is one view of it, that of the check in its unit: the command and the status have systemd run the unit, and take
-//! what it found. A shell of root sees more than the unit does, so its own look could say that all is well where the Core does
+//! There is one view of it, that of `vilicus-swap-look.service`: it leaves what it finds, and refuses nothing. Before the Core
+//! `vilicus-swap.service` judges that; the command and the status have systemd run the look, and take what it left. A shell of root sees more than the unit does, so its own look could say that all is well where the Core does
 //! not start.
 //!
 //! It goes by what the kernel says, and never by a configuration. What it cannot make out counts as not encrypted.
@@ -77,7 +77,10 @@ impl Risk {
 /// An active swap area that is not known to be encrypted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Clear {
+    /// As the kernel's list has it. The name of a device there can be of another one after a restart.
     area: String,
+    /// What it is told by after a restart ([`Kernel::name`]).
+    name: String,
     /// Why it is not known, when it is that.
     unknown: Option<String>,
 }
@@ -86,12 +89,12 @@ impl Clear {
     /// Whether root who acknowledged `self` saw `other` too, or worse: one that was not known may have turned out to be
     /// not encrypted, which they were not told.
     fn covers(&self, other: &Self) -> bool {
-        self.area == other.area && (self.unknown.is_none() || other.unknown.is_some())
+        self.name == other.name && (self.unknown.is_none() || other.unknown.is_some())
     }
 
     /// Its line in a file.
     fn line(&self) -> String {
-        let area = escaped(&self.area);
+        let area = format!("{} {}", escaped(&self.area), escaped(&self.name));
         match &self.unknown {
             None => format!("clear {area}"),
             Some(why) => format!("unknown {area} {}", escaped(why)),
@@ -100,16 +103,43 @@ impl Clear {
 
     fn from_line(line: &str) -> Option<Self> {
         let words: Vec<_> = line.split(' ').collect();
-        let (area, unknown) = match words[..] {
-            ["clear", area] => (area, None),
-            ["unknown", area, why] => (area, Some(unescaped(why))),
+        let (area, name, unknown) = match words[..] {
+            ["clear", area, name] => (area, name, None),
+            ["unknown", area, name, why] => (area, name, Some(unescaped(why))),
             _ => return None,
         };
         Some(Self {
             area: unescaped(area),
+            name: unescaped(name),
             unknown,
         })
     }
+
+    /// What an acknowledgement of it is for beyond this very area, when nothing tells it from another.
+    fn beyond(&self) -> Option<String> {
+        let area = shown(&self.area);
+        if self.name == ANY_DEVICE {
+            Some(format!(
+                "The acknowledgement of {area} is for every swap device of this host that has no lasting name, as this one."
+            ))
+        } else if self.name.starts_with(FILE) {
+            Some(format!(
+                "The acknowledgement of {area} is for this path, whichever disk is behind it: that has no lasting name here."
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// The name of a device that has none of its own that stays.
+const ANY_DEVICE: &str = "device";
+/// What the name of a file begins with, when what it is on has no such name.
+const FILE: &str = "file ";
+
+fn beyond_of(clear: &[Clear]) -> String {
+    let lines = clear.iter().filter_map(Clear::beyond);
+    lines.map(|line| format!("  - {line}\n")).collect()
 }
 
 /// The swap of this host, as the kernel has it now.
@@ -242,6 +272,7 @@ impl Kernel {
             Err(error) => {
                 return vec![Clear {
                     area: "the swap of this host".to_owned(),
+                    name: ANY_DEVICE.to_owned(),
                     unknown: Some(error.to_string()),
                 }];
             }
@@ -254,31 +285,105 @@ impl Kernel {
                 Ok(Ends::OnDisk) => None,
                 Err(why) => Some(why),
             };
-            Some(Clear { area, unknown })
+            let name = self.name(&area);
+            Some(Clear {
+                area,
+                name,
+                unknown,
+            })
         });
         clear.collect()
     }
 
+    /// What the area `path` is told by after a restart: a device by what is on it or by its disk, and a file by its path and
+    /// what that is on.
+    fn name(&self, path: &str) -> String {
+        if let Some(device) = self.named(path) {
+            let name = device.ok().and_then(|device| self.device_name(&device, 0));
+            return name.unwrap_or_else(|| ANY_DEVICE.to_owned());
+        }
+        match self.file_system_name(path) {
+            Some(on) => format!("on {} {path}", escaped(&on)),
+            None => format!("{FILE}{path}"),
+        }
+    }
+
+    /// The block device that `path` names; `None` for a file.
+    fn named(&self, path: &str) -> Option<Result<String, String>> {
+        if let Some(name) = path.strip_prefix("/dev/mapper/") {
+            return Some(self.mapped(name));
+        }
+        let name = path.strip_prefix("/dev/")?;
+        Some(Ok(name.replace('/', "!")))
+    }
+
+    fn file_system_name(&self, path: &str) -> Option<String> {
+        let number = (self.device_of)(&self.root.join(path.strip_prefix('/')?)).ok()?;
+        if numbers(number).0 == 0 {
+            return self
+                .btrfs(path)
+                .ok()
+                .map(|(uuid, _)| format!("btrfs {uuid}"));
+        }
+        self.device_name(&self.numbered(number).ok()?, 0)
+    }
+
+    /// What stays of the device `name`, whatever the kernel calls it the next time.
+    fn device_name(&self, name: &str, depth: usize) -> Option<String> {
+        if depth > DEEPEST {
+            return None;
+        }
+        let device = fs::canonicalize(self.root.join("sys/class/block").join(name)).ok()?;
+        let read = |file: &str| {
+            let text = fs::read_to_string(device.join(file)).ok()?;
+            Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+        };
+        if let Some(number) = read("partition") {
+            let disk = self.device_name(&name_of(device.parent()?).ok()?, depth + 1)?;
+            return Some(format!("{disk} partition {number}"));
+        }
+        if let Some(behind) = read("loop/backing_file").or_else(|| read("backing_dev")) {
+            let name = self.name(&behind);
+            return (name != ANY_DEVICE).then_some(name);
+        }
+        let kinds = [
+            ("mapped", "dm/uuid"),
+            ("mapped-name", "dm/name"),
+            ("array", "md/uuid"),
+            ("disk", "wwid"),
+            ("disk", "device/wwid"),
+            ("disk-serial", "serial"),
+            ("disk-serial", "device/serial"),
+        ];
+        kinds
+            .into_iter()
+            .find_map(|(kind, file)| read(file).map(|name| format!("{kind} {name}")))
+    }
+
+    /// The block device with this number.
+    fn numbered(&self, number: u64) -> Result<String, String> {
+        let (major, minor) = numbers(number);
+        let device = self.root.join(format!("sys/dev/block/{major}:{minor}"));
+        let device = fs::canonicalize(device).map_err(|error| error.to_string())?;
+        name_of(&device)
+    }
+
     /// Where the file or device `path` ends up, which is `depth` below a swap area.
     fn end_of(&self, path: &str, depth: usize) -> Result<Ends, String> {
-        if let Some(name) = path.strip_prefix("/dev/mapper/") {
-            return self.device(&self.mapped(name)?, depth);
-        }
-        if let Some(name) = path.strip_prefix("/dev/") {
-            return self.device(&name.replace('/', "!"), depth);
+        if let Some(device) = self.named(path) {
+            return self.device(&device?, depth);
         }
         let of_it = |error: io::Error| format!("{path}: {error}");
         let below = path
             .strip_prefix('/')
             .ok_or_else(|| format!("{path} is no path"))?;
         let number = (self.device_of)(&self.root.join(below)).map_err(of_it)?;
-        let (major, minor) = numbers(number);
-        if major == 0 {
-            return self.on_btrfs(path, depth);
+        if numbers(number).0 == 0 {
+            // It is on one of the devices of its file system, and nothing says on which.
+            let (_, devices) = self.btrfs(path)?;
+            return self.all(&devices, depth);
         }
-        let device = self.root.join(format!("sys/dev/block/{major}:{minor}"));
-        let device = fs::canonicalize(device).map_err(of_it)?;
-        self.device(&name_of(&device)?, depth)
+        self.device(&self.numbered(number)?, depth)
     }
 
     /// The device that the device mapper calls `name`.
@@ -358,8 +463,8 @@ impl Kernel {
         Ok(ends)
     }
 
-    /// A file on btrfs, whose number is of no device: it is on one of those of its file system, and nothing says on which.
-    fn on_btrfs(&self, path: &str, depth: usize) -> Result<Ends, String> {
+    /// The identity and the devices of the btrfs that the file `path` is on. Its number is of no device.
+    fn btrfs(&self, path: &str) -> Result<(String, Vec<String>), String> {
         let mounts = self
             .read("proc/self/mountinfo")
             .map_err(|error| error.to_string())?;
@@ -395,7 +500,7 @@ impl Kernel {
                 .and_then(|names: Vec<_>| names.into_iter().collect());
             let devices = devices?;
             if devices.contains(&source) {
-                return self.all(&devices, depth);
+                return Ok((name_of(&system.path())?, devices));
             }
         }
         Err(format!("{path} is on a btrfs whose devices are not known"))
@@ -548,28 +653,42 @@ impl Acknowledged {
     }
 }
 
-// The check before each start of the Core
+// The look, and the check before each start of the Core
 
-/// The unit that runs it, without its kind.
-const UNIT: &str = "vilicus-swap";
+/// The unit of the look, without its kind.
+const UNIT: &str = "vilicus-swap-look";
 
-/// What it found, for the command and the status, in the directory of its unit.
+/// What it found, in the directory of its unit.
 const ANSWER: &str = "/run/vilicus/swap/found";
 
-const ANSWER_LINE: &str = "Written by vilicus swap-check, 1";
+const ANSWER_LINE: &str = "Written by vilicus swap-look, 1";
 const CAN_HIBERNATE: &str = "can-hibernate";
 const IS_BOUNDED: &str = "bounded";
 
-/// The Core starts once this ended well.
+/// Leaves what this host is like, and ends well whatever that is: `vilicus status` has it run as often as it is asked.
+pub(crate) fn leave() -> ExitCode {
+    match Kernel::installed().facts().leave(Path::new(ANSWER)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // Nobody left to tell when standard error is closed.
+            let _ = writeln!(
+                io::stderr(),
+                "vilicus swap: {ANSWER} could not be written: {error}"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The Core starts once this ended well. The look ended just before it, or this does not run.
 pub(crate) fn check() -> ExitCode {
-    let facts = Kernel::installed().facts();
-    if let Err(error) = facts.leave(Path::new(ANSWER)) {
-        // Nobody left to tell when standard error is closed.
+    let Some(facts) = Facts::left(Path::new(ANSWER)) else {
         let _ = writeln!(
             io::stderr(),
-            "vilicus swap: {ANSWER} could not be written, so `vilicus status` does not know what was found: {error}"
+            "vilicus swap: Vilicus does not start: {ANSWER} could not be read"
         );
-    }
+        return ExitCode::FAILURE;
+    };
     let (said, may_start) = found(&facts, Acknowledged::read(Path::new(KEPT)).as_ref());
     if !said.is_empty() {
         let _ = writeln!(io::stderr(), "vilicus swap: {said}");
@@ -613,28 +732,33 @@ impl Facts {
     }
 }
 
-/// Has systemd run the check, and takes what it found; `None` when it does not run or left nothing. A Core that runs goes
-/// on, whatever the check says.
+/// Has systemd run the look, and takes what it left; `None` when it does not run or left nothing.
 fn look() -> Option<Facts> {
     look_by(Path::new(ANSWER), || systemctl::run_once(UNIT))
 }
 
-/// The same, with the file and the run of the check.
+/// The same, with the file and the run of the look.
 fn look_by(file: &Path, mut run: impl FnMut() -> io::Result<()>) -> Option<Facts> {
-    // Another command may have its look at the same time, and take the answer away from this one.
+    // Each run puts a new file there.
+    let version = || {
+        let found = fs::metadata(file).ok()?;
+        Some((found.ino(), found.mtime(), found.mtime_nsec()))
+    };
+    // A run that was about to end as this one was asked for may have left its file before.
     (0..3).find_map(|_| {
-        // What an earlier run left is no answer: this one may not begin, as while the unit is masked.
-        match fs::remove_file(file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
-            _ => {}
-        }
+        let before = version();
         run().ok()?;
-        Facts::left(file)
+        // What an earlier run left is no answer: this one may not have begun, as while the unit is masked.
+        if version() == before {
+            None
+        } else {
+            Facts::left(file)
+        }
     })
 }
 
-const NO_ANSWER: &str = "the check of the swap did not run, and the Core does not start without it. `systemctl status \
-                         vilicus-swap` and `journalctl -u vilicus-swap` say more.";
+const NO_ANSWER: &str = "what the look at the swap found could not be read. `systemctl status vilicus-swap-look` and \
+                         `journalctl -u vilicus-swap-look` say more.";
 
 /// What the journal says of the check, and whether the start goes on.
 fn found(facts: &Facts, acknowledged: Option<&Acknowledged>) -> (String, bool) {
@@ -653,7 +777,6 @@ fn found(facts: &Facts, acknowledged: Option<&Acknowledged>) -> (String, bool) {
         );
         return (said, true);
     }
-    // `vilicus status` has the check run as well, while the Core does.
     let said = format!(
         "Vilicus does not start while {}",
         refused(facts, acknowledged)
@@ -679,7 +802,7 @@ fn refused(facts: &Facts, acknowledged: Option<&Acknowledged>) -> String {
 
 /// This host, as the command looks at it and changes it.
 pub(crate) trait Swap {
-    /// The swap of this host now, as the check before the Core sees it; `None` when that did not run.
+    /// The swap of this host now, as the check before the Core has it; `None` when that could not be read.
     fn facts(&mut self) -> Option<Facts>;
 
     /// What root acknowledged before.
@@ -794,7 +917,7 @@ fn question(facts: &Facts, risks: &[Risk]) -> String {
         "This host has swap that is not encrypted: {}.\n{}Whoever gets the disk, or a copy of it, can read that. To encrypt \
          the swap or to turn it off takes the risk away, but for what was written there before. {SECTION}\nHave Vilicus start on this host all the same?",
         facts.areas(),
-        told_of(risks)
+        told_of(risks) + &beyond_of(&facts.clear)
     )
 }
 
@@ -803,7 +926,7 @@ fn question(facts: &Facts, risks: &[Risk]) -> String {
 /// The swap of this host, and what root acknowledged of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Told {
-    /// `None` when the check did not run.
+    /// `None` when it could not be read.
     facts: Option<Facts>,
     acknowledged: Option<Acknowledged>,
 }
@@ -864,6 +987,7 @@ impl Told {
                 areas(&known.clear),
                 risks.join(", ")
             );
+            lines.push_str(&beyond_of(&known.clear));
         }
         lines
     }

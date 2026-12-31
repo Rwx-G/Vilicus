@@ -185,7 +185,7 @@ class RulesTest(unittest.TestCase):
     def test_only_these_are_unlike_the_document(self) -> None:
         """One is not filtered at all, one less, and one sees the names in the home directories: no other service or line."""
         self.assertEqual(cu.WITHOUT, {(cu.WITNESS, "IPAddressDeny")})
-        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny"), (cu.SWAP, "ProtectHome")})
+        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny"), (cu.SWAP_LOOK, "ProtectHome")})
         for name in SERVICES:
             asked = {cu.WITNESS: None, cu.EGRESS: ["localhost link-local multicast"]}.get(name, ["any"])
             with self.subTest(unit=name):

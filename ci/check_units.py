@@ -73,7 +73,7 @@ AUDIT_HELPER_SOCKET = "vilicus-units-audit.socket"
 WITNESS = "vilicus-filter-witness.service"
 PROBE = "vilicus-filter-probe.service"
 HOST_SECRET = "vilicus-host-secret.service"
-SWAP = "vilicus-swap.service"
+SWAP_LOOK = "vilicus-swap-look.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 GATEWAY_SOCKET = "vilicus-gateway.socket"
@@ -562,22 +562,37 @@ PrivateUsers=yes
 ExecPaths=/usr/bin/vilicus /usr/bin/systemd-creds /usr/bin/systemd-id128 /usr/lib
 """),
     # Before the Core (D202).
-    SWAP: (SERVICE, """
+    SWAP_LOOK: (SERVICE, """
 [Unit]
 After=swap.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus swap-look
+TimeoutStartSec=*
+SyslogLevel=warning
+LogLevelMax=notice
+RuntimeDirectory=vilicus/swap
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+InaccessiblePaths=-/var/lib/vilicus -/var/lib/vilicus-host
+BindPaths=/run/vilicus/swap
+PrivateUsers=yes
+ProtectHome=read-only
+ProcSubset=all
+ExecPaths=/usr/bin/vilicus /usr/lib
+"""),
+    "vilicus-swap.service": (SERVICE, """
+[Unit]
+Requires=vilicus-swap-look.service
+After=vilicus-swap-look.service
 PartOf=vilicus.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/vilicus swap-check
 TimeoutStartSec=*
-RuntimeDirectory=vilicus/swap
-RuntimeDirectoryMode=0700
-RuntimeDirectoryPreserve=yes
 InaccessiblePaths=-/var/lib/vilicus
-BindPaths=/run/vilicus/swap
+BindReadOnlyPaths=/run/vilicus/swap
 PrivateUsers=yes
-ProtectHome=read-only
-ProcSubset=all
 ExecPaths=/usr/bin/vilicus /usr/lib
 """),
     "vilicus-clock-wait.service": (SERVICE, """
@@ -601,7 +616,7 @@ ExecPaths=/usr/bin/timeout /usr/bin/chronyc /usr/lib
 
 # What the architecture document asks of every service and one has not: at all, or with that value (D168).
 WITHOUT = {(WITNESS, "IPAddressDeny")}
-OTHERWISE = {(EGRESS, "IPAddressDeny"), (SWAP, "ProtectHome")}
+OTHERWISE = {(EGRESS, "IPAddressDeny"), (SWAP_LOOK, "ProtectHome")}
 
 
 # By default systemd leaves such a unit failed after five starts in ten seconds, whoever asked for them. No start

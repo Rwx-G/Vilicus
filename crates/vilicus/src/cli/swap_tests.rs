@@ -185,6 +185,7 @@ fn a_file_on_btrfs_is_as_all_of_its_devices() {
     assert_eq!(tree.clear(), []);
     tree.has("sys/fs/btrfs/0a1b/devices/sda5", "");
     assert_eq!(tree.clear(), clear(&["/swap/btrfs.img"]));
+    assert_eq!(tree.0.clear()[0].name, r"on btrfs\0400a1b /swap/btrfs.img");
     tree.has("proc/self/mountinfo", "1 0 0:42 / / rw - zfs pool rw");
     assert_eq!(tree.clear(), unknown("/swap/btrfs.img"));
 }
@@ -247,6 +248,7 @@ fn facts(can_hibernate: bool, is_bounded: bool) -> Facts {
     Facts {
         clear: vec![Clear {
             area: "/dev/sda5".to_owned(),
+            name: "disk a partition 5".to_owned(),
             unknown: None,
         }],
         can_hibernate,
@@ -327,6 +329,68 @@ fn the_core_waits_for_the_acknowledgement() {
     assert!(said.contains("was less than this"), "{said}");
 }
 
+/// After a restart the kernel may call a device otherwise, or another one so. An acknowledgement goes by what stays.
+#[test]
+fn an_area_is_told_by_what_stays() {
+    let names = |tree: &Tree| {
+        tree.0
+            .clear()
+            .into_iter()
+            .map(|clear| clear.name)
+            .collect::<Vec<_>>()
+    };
+    let areas = [
+        "/dev/dm-1",
+        "/dev/mapper/plain",
+        "/dev/sda5",
+        "/dev/nvme0n1",
+        "/dev/vda",
+        "/dev/loop0",
+        "/var/swap one",
+    ];
+    let areas = areas.map(|area| area.replace(' ', "\\040"));
+    let tree = Tree::new("names", &areas.each_ref().map(String::as_str));
+    tree.disk();
+    tree.device(
+        "dm-1",
+        &["sda5"],
+        &[("dm/uuid", "LVM-abc"), ("dm/name", "vg-swap")],
+    );
+    tree.device("dm-2", &["sda5"], &[("dm/uuid", ""), ("dm/name", "plain")]);
+    tree.device(
+        "nvme0n1",
+        &[],
+        &[("wwid", "eui.1"), ("device/serial", "S1")],
+    );
+    tree.device("vda", &[], &[]);
+    tree.device("loop0", &[], &[("loop/backing_file", "/var/file.img")]);
+    let mut expected = [
+        "mapped LVM-abc",
+        "mapped-name plain",
+        ANY_DEVICE,
+        "disk eui.1",
+        ANY_DEVICE,
+        "file /var/file.img",
+        "file /var/swap one",
+    ];
+    assert_eq!(names(&tree), expected);
+    let beyond = beyond_of(&tree.0.clear());
+    for area in ["/dev/sda5", "/dev/vda", "/dev/loop0", "/var/swap one"] {
+        assert!(
+            beyond.contains(&format!("acknowledgement of {area} is for")),
+            "{beyond}"
+        );
+    }
+    assert_eq!(beyond.lines().count(), 4, "{beyond}");
+    // Its disk has a name, and so has what is on it.
+    tree.has("sys/devices/sda/device/serial", " A 1 ");
+    expected[2] = "disk-serial A 1 partition 5";
+    expected[5] = r"on disk-serial\040A\0401\040partition\0405 /var/file.img";
+    expected[6] = r"on disk-serial\040A\0401\040partition\0405 /var/swap one";
+    assert_eq!(names(&tree), expected);
+    assert_eq!(beyond_of(&tree.0.clear()).lines().count(), 1);
+}
+
 /// F3: what was acknowledged is what root saw, and holds for nothing that is worse.
 #[test]
 fn an_acknowledgement_is_of_what_was_shown() {
@@ -334,7 +398,8 @@ fn an_acknowledgement_is_of_what_was_shown() {
         clear: areas
             .iter()
             .map(|(area, why)| Clear {
-                area: (*area).to_owned(),
+                area: "/dev/sdx".to_owned(),
+                name: (*area).to_owned(),
                 unknown: why.map(str::to_owned),
             })
             .collect(),
@@ -362,6 +427,8 @@ fn an_acknowledgement_is_of_what_was_shown() {
     };
     assert!(!of(&[known]).may_start(Some(&no_risk)));
     // The audit log has no path, which can name a person.
+    let mut seen = seen;
+    seen.clear[1].area = "/home/x".to_owned();
     let accepted = AcceptedSwap {
         hibernation: true,
         unbounded: false,
@@ -381,6 +448,7 @@ fn the_answer_of_the_check_is_of_now() {
         let mut found = facts(can_hibernate, is_bounded);
         found.clear.push(Clear {
             area: "/home/a b\\c\nclear /dev/x".to_owned(),
+            name: "file /home/a b\\c\nclear /dev/x".to_owned(),
             unknown: Some("not \u{e9} known: \t(13)".to_owned()),
         });
         assert_eq!(look_by(&file, || found.leave(&file)), Some(found));
@@ -400,12 +468,14 @@ fn the_answer_of_the_check_is_of_now() {
     assert_eq!(second, Some(encrypted()));
     for text in [
         "",
-        "clear /dev/sda5\n",
+        "clear /dev/sda5 device\n",
         &format!("{ANSWER_LINE}\nanything\n"),
     ] {
-        let write = || fs::write(&file, text);
+        let write = || {
+            fs::remove_file(&file)?;
+            fs::write(&file, text)
+        };
         assert_eq!(look_by(&file, write), None, "{text}");
-        fs::remove_file(&file).expect("removed");
     }
     fs::remove_dir_all(directory).expect("removed");
 }
@@ -422,6 +492,7 @@ fn the_acknowledgement_is_read_as_it_was_kept() {
             kept.risks = risks.to_vec();
             kept.clear.push(Clear {
                 area: "/var/a b".to_owned(),
+                name: "on disk\\040a /var/a b".to_owned(),
                 unknown: Some("a reason".to_owned()),
             });
             // A command that was cut off left this.
@@ -602,7 +673,7 @@ fn nothing_is_acknowledged_without_root_or_without_a_risk() {
     host.facts = None;
     let said = host.run().expect_err("not known");
     assert!(
-        said.contains("did not run") && host.steps.is_empty(),
+        said.contains("could not be read") && host.steps.is_empty(),
         "{said}"
     );
     let mut host = Scripted::new(facts(true, true));

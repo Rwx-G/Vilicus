@@ -8,6 +8,7 @@ use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause,
 use crate::audit::{AuditFinding, AuditReceipt, sequence};
 use crate::audit_sink::{SinkNote, batch};
 use crate::client::{RetypedGroups, ShownSecret};
+use crate::exposure::{Exposure, NotListening};
 use crate::gateway::ListenerAddress;
 use crate::health::InstanceHealth;
 use crate::message::RequestBody;
@@ -111,6 +112,16 @@ pub enum AdminRequest {
         /// As they were shown it. One that was found since is not acknowledged by it.
         difference: SinkDifference,
     },
+    /// Root has the Gateway listen there (Story 11.2). The CLI writes that once the Core said that it may, which records
+    /// it and tells every adult.
+    Listen {
+        /// Where.
+        exposure: Exposure,
+        /// Root acknowledged that an address of it is public.
+        is_acknowledged: bool,
+    },
+    /// The Gateway does not listen as root said.
+    NotListening(NotListening),
 }
 
 impl RequestBody for AdminRequest {
@@ -136,7 +147,9 @@ impl RequestBody for AdminRequest {
             | Self::AuditLossAcknowledge { .. }
             | Self::AuditSinkDiffers { .. }
             | Self::AuditSinkHolds { .. }
-            | Self::AuditSinkAcknowledge { .. } => true,
+            | Self::AuditSinkAcknowledge { .. }
+            | Self::Listen { .. }
+            | Self::NotListening(_) => true,
         }
     }
 
@@ -208,6 +221,17 @@ impl Wire for AdminRequest {
             Self::AuditSinkAcknowledge { difference } => {
                 wire::tagged("audit_sink_acknowledge", difference.to_cbor())
             }
+            Self::Listen {
+                exposure,
+                is_acknowledged,
+            } => wire::tagged(
+                "listen",
+                wire::record([
+                    ("exposure", exposure.to_cbor()),
+                    ("is_acknowledged", is_acknowledged.to_cbor()),
+                ]),
+            ),
+            Self::NotListening(why) => wire::tagged("not_listening", why.to_cbor()),
         }
     }
 
@@ -287,6 +311,16 @@ impl Wire for AdminRequest {
             }
             "audit_sink_acknowledge" => SinkDifference::from_cbor(read.payload(TYPE)?)
                 .map(|difference| Self::AuditSinkAcknowledge { difference }),
+            "listen" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::Listen {
+                    exposure: fields.required("exposure")?,
+                    is_acknowledged: fields.required("is_acknowledged")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
+            "not_listening" => NotListening::from_cbor(read.payload(TYPE)?).map(Self::NotListening),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -351,6 +385,10 @@ pub enum AdminReply {
     },
     /// To [`AdminRequest::AuditSinkAcknowledge`]: it is done.
     AuditSinkAcknowledged,
+    /// To [`AdminRequest::Listen`]: it may, and every adult is told.
+    MayListen,
+    /// To [`AdminRequest::NotListening`]: it is kept.
+    NotListeningKept,
     /// To [`AdminRequest::OpenSinkRecords`].
     SinkRecordsOpened {
         /// What the records say that this instance made, each with the number it had in the request, from 0.
@@ -461,6 +499,8 @@ impl Wire for AdminReply {
                 wire::tagged("audit_sink_held", wire::record(waits))
             }
             Self::AuditSinkAcknowledged => Cbor::from("audit_sink_acknowledged"),
+            Self::MayListen => Cbor::from("may_listen"),
+            Self::NotListeningKept => Cbor::from("not_listening_kept"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
@@ -522,6 +562,8 @@ impl Wire for AdminReply {
             "audit_sink_acknowledged" => {
                 read.no_payload(TYPE).map(|()| Self::AuditSinkAcknowledged)
             }
+            "may_listen" => read.no_payload(TYPE).map(|()| Self::MayListen),
+            "not_listening_kept" => read.no_payload(TYPE).map(|()| Self::NotListeningKept),
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let is_lost_again = fields.required("is_lost_again")?;
@@ -1323,8 +1365,19 @@ mod tests {
                 },
                 true,
             ),
+            (
+                AdminRequest::Listen {
+                    exposure: Exposure {
+                        addresses: vec![[10, 0, 0, 1].into()],
+                        overlay: None,
+                    },
+                    is_acknowledged: true,
+                },
+                true,
+            ),
         ]
         .into_iter()
+        .chain(NotListening::ALL.map(|why| (AdminRequest::NotListening(why), true)))
         .chain(checked)
         {
             let bytes = encode(&request).expect("in the profile");
@@ -1414,6 +1467,8 @@ mod tests {
                 waits: Some(difference()),
             },
             AdminReply::AuditSinkAcknowledged,
+            AdminReply::MayListen,
+            AdminReply::NotListeningKept,
             AdminReply::AuditLossState {
                 losses: vec![
                     loss,

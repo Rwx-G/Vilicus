@@ -22,7 +22,8 @@ pub use vilicus_proto::audit_sink::{
     SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
 pub use vilicus_proto::client::{CertificateFinding, ReadyCertificate, RetypedGroups, ShownSecret};
-pub use vilicus_proto::gateway::ListenerAddress;
+pub use vilicus_proto::exposure::{Exposure, NotListening, OverlayAddress};
+pub use vilicus_proto::gateway::{ListenerAddress, MAX_SETUP_ADDRESSES};
 pub use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
     EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
@@ -34,7 +35,8 @@ pub use vilicus_proto::wire::ByteString;
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
     AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
-    MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
+    InterfaceName, MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
+    is_private_address, is_shared_address,
 };
 
 pub use crate::audit::watch::UNCHECKED;

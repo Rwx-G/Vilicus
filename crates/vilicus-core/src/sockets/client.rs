@@ -260,6 +260,11 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "core.db is not open, and the Core cannot do this without it. Its journal says why: \
              `journalctl -u vilicus-core`."
         }
+        "admin.public_address" => {
+            "one of these addresses is not private, so that the internet may reach Vilicus there. Nothing was changed. If you \
+             mean it, run the command again with --acknowledge-public-exposure. If it is the address of this host on an overlay \
+             network, such as Tailscale, name its interface in the place of the address."
+        }
         "admin.not_recorded" => {
             "The audit writer records nothing now, and the Core does nothing without a record. Nothing \
              changed. See the log of vilicus-audit.service, then try again."

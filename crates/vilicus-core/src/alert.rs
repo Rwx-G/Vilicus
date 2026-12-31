@@ -272,6 +272,20 @@ pub enum AdultsAlert {
         /// When it was stored.
         at: UtcMillis,
     },
+    /// Root changed at the host where Vilicus listens (FR-6, Story 11.2).
+    ExposureChanged {
+        /// An address of it is public, or stands for every address of the host.
+        is_public: bool,
+        /// It is reached through an overlay network too.
+        has_overlay: bool,
+        /// When. Each time is a cause of its own, as for a private destination.
+        at: UtcMillis,
+    },
+    /// Such a change did not hold, and the setting is the one from before it.
+    ExposurePutBack {
+        /// When.
+        at: UtcMillis,
+    },
     /// The instance admin asked for another recovery code in the place of the one there is (Story 8.5).
     AdminCodeReplacing {
         /// When they confirmed it.
@@ -413,6 +427,30 @@ impl fmt::Display for AdultsAlert {
                  the code there is, which ends what they had"
             ),
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::ExposureChanged {
+                is_public,
+                has_overlay,
+                at,
+            } => {
+                write!(
+                    formatter,
+                    "root on the host changed at {at} where Vilicus listens: "
+                )?;
+                formatter.write_str(if *is_public {
+                    "on a public address, so that the internet may reach its sign-in page"
+                } else {
+                    "on private addresses alone, which the internet does not reach"
+                })?;
+                if *has_overlay {
+                    formatter.write_str(", and on an overlay network, for whoever is on it")?;
+                }
+                formatter.write_str(". If nobody of you knows of it, ask who has access to the host")
+            }
+            Self::ExposurePutBack { at } => write!(
+                formatter,
+                "the change of where Vilicus listens, which you were told of, did not hold: since {at} it listens where \
+                 it did before"
+            ),
         }
     }
 }

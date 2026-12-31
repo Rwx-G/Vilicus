@@ -3,6 +3,7 @@
 
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::exposure::NotListening;
 use vilicus_types::{ClientFacingError, ErrorCode};
 
 use crate::alert::Intruder;
@@ -62,7 +63,17 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::CheckRefused
         | AdminRefused::SomebodySignedIn
         | AdminRefused::CodeNotCopied
+        | AdminRefused::PublicAddress
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
+    }
+}
+
+/// Of a change of where the Gateway listens that the CLI did not make.
+pub(crate) const fn of_exposure(why: NotListening) -> AuditOutcome {
+    match why {
+        NotListening::Refused => refused("exposure.refused_on_host"),
+        NotListening::PutBack => failed("exposure.put_back"),
+        NotListening::InDoubt => failed("exposure.in_doubt"),
     }
 }
 

@@ -1,0 +1,61 @@
+# The Core starts only once this unit ended well: on a host whose swap is not encrypted, what the members have open can
+# reach the disk, and all of the memory does when the host hibernates (D202). Root can acknowledge that. It runs again
+# at each start of the Core.
+[Unit]
+Description=Vilicus check of the swap of the host
+# Once every swap area of the start of the host is there, or the check would pass before one.
+After=swap.target
+# Stopped with the target, as the other checks.
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# It is not made again by itself: the swap does not go without the operator, whose command starts the Core.
+ExecStart=/usr/bin/vilicus swap-check
+TimeoutStartSec=30
+# It reads what root acknowledged, and the lists of the kernel: the swap areas, the devices and the mounts. Of a swap
+# file, wherever it is, it asks the kernel alone which file system it is on.
+InaccessiblePaths=-/var/lib/vilicus
+TemporaryFileSystem=/run:ro
+PrivateUsers=yes
+ExecPaths=/usr/bin/vilicus /usr/lib
+# The profile of every Vilicus service (ci/unit_profiles.toml, checked by ci/check_units.py).
+UMask=0077
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=all
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+NoExecPaths=/
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=8
+LimitCORE=0

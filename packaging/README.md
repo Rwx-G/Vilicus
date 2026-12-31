@@ -412,6 +412,35 @@ open, and it often cannot be undone: `dbx` is made to grow only. A later version
 Until then, and without a backup, such an update can cost `core.db` for good. `fwupdmgr get-updates` lists what would
 come; update the firmware and these lists by hand, never automatically.
 
+## Swap
+
+Vilicus does not start by itself on a host with swap that is not encrypted: `vilicus-swap.service` runs before the Core,
+and `journalctl -u vilicus-swap` and `vilicus status` say what it found. This is what it is about, as it was measured on Debian 13:
+
+- **When the host hibernates**, all of its memory is written to the swap, the keys and what the members have open included,
+  and it stays there after the host is back. Nothing that Vilicus does keeps its memory out of that. `nohibernate` among the
+  parameters of the kernel rules it out.
+- **While the host runs**, the kernel keeps the memory of the processes of Vilicus out of swap (`MemorySwapMax=0`). A kernel
+  whose memory controller is off, by `cgroup_disable=memory` for one, does not, and then what the members have open
+  can be written there at any time. systemd shows the line all the same, so the check asks the kernel.
+- **A command of root at a terminal** is none of these processes: what it has in memory can be written there, but for
+  the keys, which are locked.
+
+You can do one of these:
+
+- **Encrypt the swap.** A swap in an encrypted volume is encrypted. So is one with a new key at each start, by a line in
+  `/etc/crypttab` with `/dev/urandom` and the option `swap`; the host cannot come back from hibernation with that.
+- **Turn it off for good:** `sudo swapoff -a`, and take its line out of `/etc/fstab`. Then `sudo systemctl start vilicus.target`.
+- **Take the risk:** `sudo vilicus host acknowledge-swap` shows what it is for this host, asks, starts Vilicus and has it
+  in the audit log. `vilicus status` shows it from then on. It holds for these risks on this host, whichever area it is; one that comes
+  later, such as a kernel that can hibernate and could not before, is asked about again.
+
+Each active area counts, a file as well as a partition. It is encrypted if every device it is on is, below a volume, a RAID or a loop
+device too. Compressed memory (zram) is no disk, unless it has a device behind it (`backing_dev`), which then counts. What the check
+cannot make out counts as not encrypted, and it says why. A disk that encrypts by itself does not say so, and counts as not
+encrypted; a device mapper that encrypts with no key (`cipher_null`) is not noticed. The check runs at each start of the Core. Swap
+that you add later holds back the next start, also after a crash: `vilicus status` tells you before.
+
 ## When a key does not open
 
 The Core, or the audit writer, then does not start, since systemd gives it no key, and systemd tries again after 1
@@ -757,7 +786,7 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 ## The host's CLI
 
 `vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
-first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped. A command needs a terminal when it
+first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped, and `vilicus host acknowledge-swap` starts it. A command needs a terminal when it
 has a question, and takes no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.

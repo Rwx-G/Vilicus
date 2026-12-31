@@ -182,10 +182,10 @@ class RulesTest(unittest.TestCase):
                 with self.subTest(unit=name, key=key):
                     self.assertEqual(bool(self.broken(name, key, [])), (name, key) not in cu.WITHOUT)
 
-    def test_only_the_witness_and_the_proxy_are_unlike_the_document(self) -> None:
-        """One is not filtered at all, and the other less: no other service, and no other line."""
+    def test_only_these_are_unlike_the_document(self) -> None:
+        """One is not filtered at all, one less, and one sees the names in the home directories: no other service or line."""
         self.assertEqual(cu.WITHOUT, {(cu.WITNESS, "IPAddressDeny")})
-        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny")})
+        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny"), (cu.SWAP, "ProtectHome")})
         for name in SERVICES:
             asked = {cu.WITNESS: None, cu.EGRESS: ["localhost link-local multicast"]}.get(name, ["any"])
             with self.subTest(unit=name):

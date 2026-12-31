@@ -1,0 +1,546 @@
+//! Story 11.4: where each swap area ends up, by a tree of files as the kernel has them, and what follows for the Core.
+
+use std::collections::VecDeque;
+use std::os::unix::fs::symlink;
+
+use vilicus_core::host_cli::{AskError, AuditAdminReply, AuditAdminRequest, SecretText, UtcMillis};
+
+use super::super::status::Observed;
+use super::*;
+
+/// The device number 8:5, and that of a btrfs.
+const ON_SDA5: u64 = 0x805;
+
+/// A host whose kernel tells what the test wrote.
+struct Tree(Kernel);
+
+impl Tree {
+    fn new(label: &str, swaps: &[&str]) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("vilicus-swap-{label}-{}", std::process::id()));
+        fs::create_dir_all(root.join("sys/class/block")).expect("made");
+        let tree = Self(Kernel {
+            root,
+            device_of: |file| {
+                let name = file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                match name {
+                    "gone.img" => Err(io::ErrorKind::NotFound.into()),
+                    name if name.starts_with("btrfs") => Ok(0x2a),
+                    _ => Ok(ON_SDA5),
+                }
+            },
+        });
+        let lines = swaps
+            .iter()
+            .map(|area| format!("{area}  partition\t2097148\t\t0\t\t-2\n"));
+        let lines: String = lines.collect();
+        tree.has(
+            "proc/swaps",
+            &format!("Filename\tType\tSize\tUsed\tPriority\n{lines}"),
+        );
+        tree.has("sys/power/state", "freeze mem disk");
+        tree.has("sys/fs/cgroup/system.slice/memory.swap.max", "max");
+        tree
+    }
+
+    fn has(&self, file: &str, text: &str) {
+        let file = self.0.root.join(file);
+        fs::create_dir_all(file.parent().expect("one")).expect("made");
+        fs::write(file, format!("{text}\n")).expect("written");
+    }
+
+    /// The device `path` below `sys/devices`, on those of `slaves`, with these files.
+    fn device(&self, path: &str, slaves: &[&str], files: &[(&str, &str)]) {
+        let device = self.0.root.join("sys/devices").join(path);
+        fs::create_dir_all(device.join("slaves")).expect("made");
+        for slave in slaves {
+            fs::write(device.join("slaves").join(slave), "").expect("made");
+        }
+        for (file, text) in files {
+            self.has(&format!("sys/devices/{path}/{file}"), text);
+        }
+        let name = Path::new(path).file_name().expect("a name");
+        symlink(&device, self.0.root.join("sys/class/block").join(name)).expect("made");
+    }
+
+    /// A disk with a partition, which has the number 8:5.
+    fn disk(&self) {
+        self.device("sda", &[], &[]);
+        self.device("sda/sda5", &[], &[("partition", "5")]);
+        fs::create_dir_all(self.0.root.join("sys/dev/block")).expect("made");
+        let number = self.0.root.join("sys/dev/block/8:5");
+        symlink(self.0.root.join("sys/devices/sda/sda5"), number).expect("made");
+    }
+
+    /// The areas that are not known to be encrypted, each with whether that is known.
+    fn clear(&self) -> Vec<(String, bool)> {
+        let clear = self.0.clear().into_iter();
+        clear
+            .map(|clear| (clear.area, clear.unknown.is_none()))
+            .collect()
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0.root).expect("removed");
+    }
+}
+
+fn clear(areas: &[&str]) -> Vec<(String, bool)> {
+    areas
+        .iter()
+        .map(|area| ((*area).to_owned(), true))
+        .collect()
+}
+
+fn unknown(area: &str) -> Vec<(String, bool)> {
+    vec![(area.to_owned(), false)]
+}
+
+/// AC1 and AC5: a partition and a file, each on a disk of its own.
+#[test]
+fn every_area_on_a_disk_is_found() {
+    let tree = Tree::new("disk", &["/dev/sda5", "/var/swap\\040one.img"]);
+    tree.disk();
+    assert_eq!(tree.clear(), clear(&["/dev/sda5", "/var/swap one.img"]));
+}
+
+/// AC2 and AC5: a file, a volume and a partition above one that is encrypted, whatever they are named by.
+#[test]
+fn what_is_above_encryption_is_encrypted() {
+    let areas = [
+        "/dev/dm-0",
+        "/dev/mapper/vg-swap",
+        "/dev/loop0",
+        "/dev/md0p1",
+    ];
+    let tree = Tree::new("encrypted", &areas);
+    tree.disk();
+    tree.device(
+        "dm-0",
+        &["sda5"],
+        &[("dm/uuid", "CRYPT-LUKS2-0a1b-root"), ("dm/name", "root")],
+    );
+    tree.device(
+        "dm-1",
+        &["dm-0"],
+        &[("dm/uuid", "LVM-abc"), ("dm/name", "vg-swap")],
+    );
+    tree.device("loop0", &[], &[("loop/backing_file", "/dev/dm-1")]);
+    tree.device("md0", &["dm-0", "dm-1"], &[]);
+    tree.device("md0/md0p1", &[], &[("partition", "1")]);
+    assert_eq!(tree.clear(), []);
+}
+
+/// One disk in the clear is enough, and a device that only checks what it reads encrypts nothing.
+#[test]
+fn what_is_partly_or_not_encrypted_is_clear() {
+    let areas = ["/dev/dm-1", "/dev/dm-2", "/dev/dm-3", "/dev/loop0"];
+    let tree = Tree::new("partly", &areas);
+    tree.disk();
+    tree.device("dm-0", &["sda5"], &[("dm/uuid", "CRYPT-PLAIN-swap")]);
+    tree.device("dm-1", &["dm-0", "sda5"], &[("dm/uuid", "LVM-abc")]);
+    tree.device("dm-2", &["sda5"], &[("dm/uuid", "CRYPT-INTEGRITY-x")]);
+    tree.device("dm-3", &["sda5"], &[("dm/uuid", "CRYPT-VERITY-x")]);
+    tree.device("loop0", &[], &[("loop/backing_file", "/var/file.img")]);
+    assert_eq!(tree.clear(), clear(&areas));
+}
+
+/// Memory that is compressed is no disk, and what it writes back goes to one.
+#[test]
+fn compressed_memory_is_as_what_is_behind_it() {
+    let areas = ["/dev/zram0", "/dev/zram1", "/dev/zram2"];
+    let tree = Tree::new("zram", &areas);
+    tree.disk();
+    tree.device("dm-0", &["sda5"], &[("dm/uuid", "CRYPT-PLAIN-swap")]);
+    tree.device("zram0", &[], &[("backing_dev", "none")]);
+    tree.device("zram1", &[], &[("backing_dev", "/dev/sda5")]);
+    tree.device("zram2", &[], &[("backing_dev", "/dev/dm-0")]);
+    assert_eq!(tree.clear(), clear(&["/dev/zram1"]));
+}
+
+/// The number of a file on btrfs is of no device: all of its file system have to be encrypted.
+#[test]
+fn a_file_on_btrfs_is_as_all_of_its_devices() {
+    let tree = Tree::new("btrfs", &["/swap/btrfs.img"]);
+    tree.disk();
+    tree.device(
+        "dm-0",
+        &["sda5"],
+        &[("dm/uuid", "CRYPT-LUKS2-x"), ("dm/name", "root")],
+    );
+    let mounts = |source: &str| {
+        format!(
+            "1 0 8:5 / / rw - ext4 /dev/sda5 rw\n2 1 0:42 /@swap /swap rw shared:1 - btrfs {source} rw"
+        )
+    };
+    tree.has("proc/self/mountinfo", &mounts("/dev/mapper/root"));
+    assert_eq!(tree.clear(), unknown("/swap/btrfs.img"));
+    tree.has("sys/fs/btrfs/features/one", "1");
+    tree.has("sys/fs/btrfs/0a1b/devices/dm-0", "");
+    assert_eq!(tree.clear(), []);
+    tree.has("sys/fs/btrfs/0a1b/devices/sda5", "");
+    assert_eq!(tree.clear(), clear(&["/swap/btrfs.img"]));
+    tree.has("proc/self/mountinfo", "1 0 0:42 / / rw - zfs pool rw");
+    assert_eq!(tree.clear(), unknown("/swap/btrfs.img"));
+}
+
+/// What cannot be made out is told as that, and counts as not encrypted.
+#[test]
+fn what_is_not_known_counts_as_clear() {
+    for area in [
+        "/dev/sdz1",
+        "/dev/mapper/none",
+        "/var/gone.img",
+        "relative",
+        "/dev/dm-7",
+        "/dev/dm-8",
+    ] {
+        let tree = Tree::new("unknown", &[area]);
+        tree.device("dm-7", &[], &[("dm/uuid", "")]);
+        // One that is below itself.
+        tree.device("dm-8", &["dm-8"], &[]);
+        assert_eq!(tree.clear(), unknown(area));
+    }
+    let tree = Tree::new("no-swaps", &[]);
+    assert_eq!(tree.clear(), []);
+    let swaps = tree.0.root.join("proc/swaps");
+    fs::remove_file(&swaps).expect("removed");
+    assert_eq!(tree.clear(), [], "a kernel without swap");
+    fs::create_dir(&swaps).expect("made");
+    assert_eq!(tree.clear(), unknown("the swap of this host"));
+}
+
+/// The kernel says whether it can hibernate and whether it holds a unit back, and systemd is not asked.
+#[test]
+fn the_kernel_says_what_can_reach_the_swap() {
+    let tree = Tree::new("kernel", &["/dev/sda5"]);
+    tree.disk();
+    let risks = |cgroup| tree.0.facts(cgroup).risks();
+    let unit = Some("/system.slice/a.service");
+    tree.has("sys/fs/cgroup/system.slice/a.service/memory.swap.max", "0");
+    assert_eq!(risks(unit), [Risk::Hibernation, Risk::Commands]);
+    assert_eq!(risks(None), [Risk::Hibernation, Risk::Commands]);
+    tree.has("sys/power/state", "freeze mem");
+    assert_eq!(risks(unit), [Risk::Commands]);
+    fs::remove_file(tree.0.root.join("sys/power/state")).expect("removed");
+    assert_eq!(risks(unit), [Risk::Commands]);
+    tree.has(
+        "sys/fs/cgroup/system.slice/a.service/memory.swap.max",
+        "max",
+    );
+    assert_eq!(risks(unit), [Risk::Unbounded, Risk::Commands]);
+    // Without the memory controller nobody has the file.
+    fs::remove_dir_all(tree.0.root.join("sys/fs/cgroup")).expect("removed");
+    for cgroup in [unit, None, Some("")] {
+        assert_eq!(risks(cgroup), [Risk::Unbounded, Risk::Commands]);
+    }
+    tree.has("proc/self/cgroup", "0::/system.slice/a.service");
+    assert_eq!(tree.0.own_cgroup().expect("one"), "/system.slice/a.service");
+}
+
+fn facts(can_hibernate: bool, is_bounded: bool) -> Facts {
+    Facts {
+        clear: vec![Clear {
+            area: "/dev/sda5".to_owned(),
+            unknown: None,
+        }],
+        can_hibernate,
+        is_bounded,
+    }
+}
+
+fn encrypted() -> Facts {
+    Facts {
+        clear: Vec::new(),
+        ..facts(true, false)
+    }
+}
+
+pub(in crate::cli) fn told(is_clear: bool, is_acknowledged: bool, is_recorded: bool) -> Told {
+    let risks = Risk::ALL.to_vec();
+    Told {
+        facts: if is_clear {
+            facts(true, true)
+        } else {
+            encrypted()
+        },
+        acknowledged: is_acknowledged.then_some(Acknowledged { risks, is_recorded }),
+    }
+}
+
+/// AC1, AC2 and AC3: which start goes on, and what the journal has of one that does not.
+#[test]
+fn the_core_waits_for_the_acknowledgement() {
+    assert_eq!(found(&encrypted(), None), (String::new(), true));
+    let host = facts(true, true);
+    let (said, may_start) = found(&host, None);
+    assert!(!may_start);
+    for words in [
+        "Vilicus is not started",
+        "/dev/sda5",
+        "hibernates",
+        COMMAND,
+        "\"Swap\"",
+    ] {
+        assert!(said.contains(words), "{said}");
+    }
+    let known = |risks: &[Risk]| Acknowledged {
+        risks: risks.to_vec(),
+        is_recorded: false,
+    };
+    let of_host = known(&host.risks());
+    let (said, may_start) = found(&host, Some(&of_host));
+    assert!(may_start && said.contains("/dev/sda5"), "{said}");
+    // A risk that came since is another one.
+    let (said, may_start) = found(&facts(true, false), Some(&of_host));
+    assert!(
+        !may_start && said.contains("memory controller is off"),
+        "{said}"
+    );
+    assert!(!said.contains("hibernates"), "{said}");
+    assert!(!found(&host, Some(&known(&[]))).1);
+}
+
+#[test]
+fn the_acknowledgement_is_read_as_it_was_kept() {
+    let directory = std::env::temp_dir().join(format!("vilicus-swap-kept-{}", std::process::id()));
+    fs::create_dir(&directory).expect("made");
+    let file = directory.join("swap-acknowledged");
+    assert_eq!(Acknowledged::read(&file), None);
+    for is_recorded in [false, true] {
+        for risks in [&Risk::ALL[..], &[Risk::Unbounded], &[]] {
+            let kept = Acknowledged {
+                risks: risks.to_vec(),
+                is_recorded,
+            };
+            // A command that was cut off left this.
+            fs::write(file.with_extension("new"), "half").expect("written");
+            kept.keep(&file).expect("kept");
+            assert_eq!(Acknowledged::read(&file), Some(kept));
+        }
+    }
+    let mode = fs::metadata(&file).expect("there").mode();
+    assert_eq!(mode & 0o777, 0o400);
+    fs::remove_file(&file).expect("removed");
+    for text in ["", "commands\n", &format!("{FIRST_LINE}\nanything\n")] {
+        fs::write(&file, text).expect("written");
+        assert_eq!(Acknowledged::read(&file), None, "{text}");
+        fs::remove_file(&file).expect("removed");
+    }
+    fs::remove_dir_all(directory).expect("removed");
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Confirmed(String),
+    Kept(Acknowledged),
+    Started,
+    Asked(AdminRequest),
+}
+
+struct Scripted {
+    facts: Facts,
+    before: Option<Acknowledged>,
+    confirms: bool,
+    cannot_keep: bool,
+    cannot_start: bool,
+    answers: VecDeque<Result<AdminReply, AskError>>,
+    steps: Vec<Step>,
+    said: String,
+}
+
+impl Scripted {
+    fn new(facts: Facts) -> Self {
+        Self {
+            facts,
+            before: None,
+            confirms: true,
+            cannot_keep: false,
+            cannot_start: false,
+            answers: [Ok(AdminReply::SwapAcknowledgementKept)].into(),
+            steps: Vec::new(),
+            said: String::new(),
+        }
+    }
+
+    fn run(&mut self) -> Result<(), String> {
+        acknowledge(self).map_err(|failure| failure.to_string())
+    }
+}
+
+impl Swap for Scripted {
+    fn facts(&mut self) -> Facts {
+        self.facts.clone()
+    }
+
+    fn acknowledged(&mut self) -> Option<Acknowledged> {
+        self.before.clone()
+    }
+
+    fn keep(&mut self, acknowledged: &Acknowledged) -> io::Result<()> {
+        if self.cannot_keep {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.steps.push(Step::Kept(acknowledged.clone()));
+        Ok(())
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        self.steps.push(Step::Started);
+        if self.cannot_start {
+            return Err(io::ErrorKind::Other.into());
+        }
+        Ok(())
+    }
+}
+
+impl Host for Scripted {
+    fn say(&mut self, text: &str) -> Result<(), Failure> {
+        self.said.push_str(text);
+        Ok(())
+    }
+
+    fn confirm(&mut self, question: &str) -> Result<(), Failure> {
+        self.steps.push(Step::Confirmed(question.to_owned()));
+        self.confirms.then_some(()).ok_or(Failure::Declined)
+    }
+
+    fn answer(&mut self, _: &str) -> Result<String, Failure> {
+        panic!("this command confirms and asks nothing else")
+    }
+
+    fn secret(&mut self, _: &str) -> Result<SecretText, Failure> {
+        panic!("this command has no use for a secret")
+    }
+
+    fn ask(&mut self, request: AdminRequest) -> Result<AdminReply, Failure> {
+        self.steps.push(Step::Asked(request));
+        let answer = self.answers.pop_front().expect("a question of the script");
+        answer.map_err(|error| Failure::Asked(Server::Core, error))
+    }
+
+    fn ask_audit_writer(&mut self, _: AuditAdminRequest) -> Result<AuditAdminReply, Failure> {
+        panic!("this command does without the audit writer")
+    }
+
+    fn ask_with_secret(&mut self, _: AdminRequest, _: &SecretText) -> Result<AdminReply, Failure> {
+        panic!("this command has no secret to send")
+    }
+
+    fn hold_finish(&mut self) -> Result<(), Failure> {
+        panic!("this command finishes nothing")
+    }
+
+    fn restart_gateway(&mut self) -> Result<(), Failure> {
+        panic!("this command starts nothing again")
+    }
+
+    fn swap(&mut self) -> Result<&mut dyn Swap, Failure> {
+        Ok(self)
+    }
+
+    fn local_time(&mut self, _: UtcMillis) -> String {
+        panic!("this command tells no local time")
+    }
+
+    fn observe(&mut self) -> Result<Observed, Failure> {
+        panic!("this command does not look at the whole instance")
+    }
+}
+
+/// AC3: root sees what they acknowledge, it is kept before the Core starts, and the Core has it in the audit log.
+#[test]
+fn what_was_shown_is_acknowledged_and_recorded() {
+    let mut host = Scripted::new(facts(true, true));
+    host.run().expect("done");
+    let kept = |is_recorded| {
+        Step::Kept(Acknowledged {
+            risks: vec![Risk::Hibernation, Risk::Commands],
+            is_recorded,
+        })
+    };
+    let Step::Confirmed(question) = host.steps.remove(0) else {
+        panic!("it did not ask");
+    };
+    for words in ["/dev/sda5", "hibernates", "at a terminal", "\"Swap\""] {
+        assert!(question.contains(words), "{question}");
+    }
+    let steps = [
+        kept(false),
+        Step::Started,
+        Step::Asked(AdminRequest::SwapAcknowledged),
+        kept(true),
+    ];
+    assert_eq!(host.steps, steps);
+    assert!(host.said.contains("in the audit log"), "{}", host.said);
+}
+
+#[test]
+fn nothing_is_acknowledged_without_root_or_without_a_risk() {
+    let mut host = Scripted::new(facts(true, true));
+    host.confirms = false;
+    host.run().expect_err("declined");
+    assert_eq!(host.steps.len(), 1);
+    let mut host = Scripted::new(encrypted());
+    let said = host.run().expect_err("nothing to do");
+    assert!(
+        said.contains("nothing to acknowledge") && host.steps.is_empty(),
+        "{said}"
+    );
+    let mut host = Scripted::new(facts(true, true));
+    host.cannot_keep = true;
+    let said = host.run().expect_err("the disk is full");
+    assert!(
+        said.contains("Nothing was changed") && host.steps.len() == 1,
+        "{said}"
+    );
+}
+
+/// One that is not in the audit log yet is said to be so, and the next run brings it there without a question.
+#[test]
+fn the_command_run_again_records_it() {
+    let no_answer = || [Err(AskError::NoAnswer)].into();
+    let other = || [Ok(AdminReply::ListenEndKept)].into();
+    for (cannot_start, answers) in [
+        (true, VecDeque::new()),
+        (false, no_answer()),
+        (false, other()),
+    ] {
+        let mut host = Scripted::new(facts(true, true));
+        host.cannot_start = cannot_start;
+        host.answers = answers;
+        let said = host.run().expect_err("not recorded");
+        assert!(
+            said.contains("is acknowledged") && said.contains("audit log"),
+            "{said}"
+        );
+        let kept: Vec<_> = host
+            .steps
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Kept(kept) => Some(kept),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(!kept[0].is_recorded);
+        let mut again = Scripted::new(facts(true, true));
+        again.before = kept.into_iter().next();
+        again.run().expect("done");
+        assert!(matches!(again.steps[0], Step::Kept(_)), "it asked again");
+        assert!(matches!(again.steps.last(), Some(Step::Kept(kept)) if kept.is_recorded));
+    }
+    // What is no risk at the moment stays acknowledged.
+    let mut host = Scripted::new(facts(false, false));
+    host.before = Some(Acknowledged {
+        risks: vec![Risk::Hibernation],
+        is_recorded: true,
+    });
+    host.run().expect("done");
+    assert!(matches!(host.steps.last(), Some(Step::Kept(kept)) if kept.risks == Risk::ALL));
+}

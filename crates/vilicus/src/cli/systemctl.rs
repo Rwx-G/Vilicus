@@ -249,6 +249,17 @@ pub(super) fn restart_gateway() -> io::Result<()> {
     order(Path::new(PROGRAM), &arguments, RESTART_BOUND)
 }
 
+/// The cgroup of the Core below that of the host; empty while it does not run.
+pub(super) fn cgroup_of_the_core() -> io::Result<String> {
+    control_group(Path::new(PROGRAM), "vilicus-core.service", BOUND)
+}
+
+/// Has systemd start what of Vilicus does not run, and waits for the Core, whose start is none of the target's.
+pub(super) fn start_vilicus() -> io::Result<()> {
+    let arguments = ["start", "--", "vilicus.target", "vilicus-core.service"];
+    order(Path::new(PROGRAM), &arguments, RESTART_BOUND)
+}
+
 /// Has systemd read its units again, stop `stopped`, start `again` anew in one job, and waits until all of `needed` run
 /// and none of `stopped` does. One of `again` that is not needed may fail.
 pub(super) fn serve_anew(stopped: &[&str], again: &[&str], needed: &[&str]) -> io::Result<()> {

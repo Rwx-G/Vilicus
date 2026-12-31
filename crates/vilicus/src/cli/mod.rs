@@ -26,6 +26,7 @@ mod open_sockets;
 mod program;
 mod sealer;
 mod status;
+pub(crate) mod swap;
 mod systemctl;
 
 use std::ffi::{OsStr, OsString};
@@ -47,6 +48,8 @@ pub(crate) enum Command<'a> {
     Egress,
     /// What a unit runs before those that take a key: the check of the secret of the host.
     HostSecretCheck,
+    /// What a unit runs before the Core: the check of the swap of the host.
+    SwapCheck,
     /// What a unit that takes a key runs once its process ended.
     Ended(KeyHolder, End),
     Help,
@@ -112,6 +115,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     instance::CREATE,
     listen::LISTEN,
     host_secret::RESTORE,
+    swap::ACKNOWLEDGE,
     audit::VERIFY,
     audit::COMPARE,
     audit_sink::COMPARE,
@@ -216,6 +220,7 @@ pub(crate) fn parse(
         // For the unit files alone, so the usage does not name them.
         "gateway-addresses" => Command::GatewayAddresses,
         "host-secret-check" => Command::HostSecretCheck,
+        "swap-check" => Command::SwapCheck,
         "core-ended" => Command::Ended(KeyHolder::Core, end(&arguments.next()?)),
         "audit-ended" => Command::Ended(KeyHolder::Audit, end(&arguments.next()?)),
         "--help" => Command::Help,
@@ -332,6 +337,7 @@ mod tests {
         for (word, command) in [
             ("gateway-addresses", Command::GatewayAddresses),
             ("host-secret-check", Command::HostSecretCheck),
+            ("swap-check", Command::SwapCheck),
         ] {
             assert_eq!(parsed(&[word]), Some(command));
             assert_eq!(parsed(&[word, "more"]), None);

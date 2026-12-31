@@ -271,6 +271,23 @@ fn a_setting_is_read_as_it_was_put() {
     assert_eq!(fs::read_dir(&units).expect("read").count(), 0);
 }
 
+/// Story 11.2: a setting is put back where nothing can be written any more, as long as nothing of it went.
+#[test]
+fn a_file_that_has_its_text_is_not_written() {
+    use std::os::unix::fs::MetadataExt;
+    let units = scratch();
+    let setting = Setting::of(&exposure(&["10.0.0.10"], Some("100.64.0.7")));
+    let numbers = || {
+        let files = files_of(&units).into_iter();
+        let number = |(path, _)| fs::metadata(units.join(path)).expect("there").ino();
+        files.map(number).collect::<Vec<_>>()
+    };
+    setting.put(&units).expect("put");
+    let before = numbers();
+    setting.put(&units).expect("put");
+    assert_eq!(numbers(), before);
+}
+
 /// Story 11.2: systemd reads them whatever the mask of root is.
 #[test]
 fn everybody_may_read_a_setting() {

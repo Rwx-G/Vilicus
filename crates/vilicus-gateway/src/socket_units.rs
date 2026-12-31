@@ -130,7 +130,14 @@ fn write_unit(file: &Path, text: &str) -> io::Result<()> {
     written.write_all(text.as_bytes())?;
     written.set_permissions(Permissions::from_mode(0o644))?;
     written.sync_all()?;
-    fs::rename(&new, file)
+    fs::rename(&new, file)?;
+    let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    keep_names(directory)
+}
+
+/// Has the names of the files in `directory` outlive a power cut, as `fsync` of a file does not (fsync(2)).
+fn keep_names(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
 }
 
 /// What the generated drop-ins begin with.
@@ -268,6 +275,15 @@ impl Setting {
         }
     }
 
+    /// Whether `file` is one that Vilicus writes for a socket: of any setting, or generated.
+    pub fn has_place_for(file: &Path) -> bool {
+        let is_generated = |socket: &PrivateSocket| {
+            file == Path::new(RUNTIME_UNITS).join(format!("{}.d/{DROP_IN}", socket.unit))
+        };
+        Self::paths().any(|path| file == Path::new(ROOT_UNITS).join(path))
+            || PRIVATE_SOCKETS.iter().any(is_generated)
+    }
+
     /// The files of any setting, below the directory of the units.
     fn paths() -> impl Iterator<Item = String> {
         let nothing = Exposure {
@@ -287,14 +303,21 @@ impl Setting {
                 Some(text) => {
                     if let Some(directory) = directory {
                         make_directory(directory)?;
+                        keep_names(units)?;
                     }
-                    write_unit(&file, text)?;
+                    // One that has it already stays: a setting is put back where nothing can be written too, as long as
+                    // nothing of it went.
+                    if !matches!(fs::read(&file), Ok(there) if there == text.as_bytes()) {
+                        write_unit(&file, text)?;
+                    }
                 }
                 None => match fs::remove_file(&file) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                    _ => {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                    Ok(()) => {
                         // It stays while it has a file of somebody.
-                        let _ = directory.map(fs::remove_dir);
+                        let is_gone = directory.is_some_and(|one| fs::remove_dir(one).is_ok());
+                        keep_names(directory.filter(|_| !is_gone).unwrap_or(units))?;
                     }
                 },
             }
@@ -332,6 +355,13 @@ impl Setting {
         }
     }
 }
+
+/// The ports of the sockets of the package: the client, external content and the setup.
+pub const PORTS: [u16; 3] = [
+    PRIVATE_SOCKETS[0].port,
+    PRIVATE_SOCKETS[1].port,
+    PRIVATE_SOCKETS[2].port,
+];
 
 /// Every socket unit of the Gateway: that of the client, of external content and of the setup, and the first two again on
 /// an overlay network.

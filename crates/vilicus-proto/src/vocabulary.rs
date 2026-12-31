@@ -8,8 +8,9 @@
 
 use vilicus_types::{
     ActionName, AuditFlaw, AvailabilityState, CallId, CertificateSource, ClientError, DataType,
-    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName,
-    OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
+    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, InterfaceName, Language, MessageKey,
+    ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier,
+    UtcMillis,
 };
 
 use crate::value::Cbor;
@@ -77,6 +78,19 @@ impl Wire for InstanceName {
         Self::new(&String::from_cbor(value)?).ok_or(DecodeError::Invalid {
             type_name: "InstanceName",
             reason: "it is no name of an instance",
+        })
+    }
+}
+
+impl Wire for InterfaceName {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(self.as_str())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        Self::new(&String::from_cbor(value)?).ok_or(DecodeError::Invalid {
+            type_name: "InterfaceName",
+            reason: "it is no name of an interface",
         })
     }
 }

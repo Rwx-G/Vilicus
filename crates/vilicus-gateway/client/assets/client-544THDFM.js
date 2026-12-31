@@ -1963,6 +1963,7 @@ var en = {
   "window.left.minutes": "Your data is unlocked for {minutes:number} min.",
   "window.over": "The time is over: your data is being locked.",
   "window.unknown": "Your data may be unlocked. You can lock it without your passkey.",
+  "window.locked_here": "You locked your data. Whether you unlocked it in another browser since, this page learns once you show your passkey.",
   "window.lock": "Lock now",
   "window.in_doubt": "Vilicus did not answer. Your data may still be unlocked: try again.",
   "setup.other_household": "The files on the server do not belong together",
@@ -2276,10 +2277,11 @@ var en = {
   "error.private_destination.range": "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
-  "error.unlock.passphrase": "This passphrase does not unlock your data. Look at what you typed. The next try has to wait a moment, longer each time.",
+  "error.unlock.passphrase": "This passphrase does not unlock your data. Look at what you typed. The next try has to wait: a second at first, longer each time, and up to five minutes.",
   "error.unlock.tries_used": "The passphrase was wrong too often in a row. Show with your passkey that it is you, and you can try again.",
-  "error.unlock.too_soon": "The last passphrase was wrong. Wait a moment before you try again.",
+  "error.unlock.too_soon": "The last passphrase was wrong, so the next try has to wait, for up to five minutes. Try again later.",
   "error.unlock.in_flight": "Your data is being unlocked already, in another tab or browser. Try again in a moment.",
+  "error.unlock.locked_meanwhile": "Your data was locked while you were unlocking it, and stays locked. Unlock it again if you want to.",
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
@@ -2573,18 +2575,19 @@ var fr = {
       other: "{minutes:number} minutes"
     }
   },
-  "unlock.proposed": "(proposé)",
+  "unlock.proposed": "(durée proposée)",
   "unlock.give": "Déverrouiller",
-  "unlock.change": "Choisir cette durée à partir de maintenant",
+  "unlock.change": "Appliquer cette durée",
   "unlock.trying": "Un instant : Vilicus vérifie ta phrase secrète.",
   "unlock.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être déverrouillées quand même : recharge cette page pour le voir.",
   "unlock.another": "Choisir une autre durée",
   "unlock.keep": "Ne rien changer",
   "unlock.sign_out": "Quand tu te déconnectes, tes données restent déverrouillées jusqu’à la fin de leur durée, pour que Vilicus continue à travailler pour toi. « Verrouiller maintenant » y met fin aussitôt, dans tous tes navigateurs.",
-  "window.left.hours": "Tes données sont déverrouillées pour {hours:number} h {minutes:number} min.",
-  "window.left.minutes": "Tes données sont déverrouillées pour {minutes:number} min.",
+  "window.left.hours": "Tes données sont déverrouillées encore {hours:number} h {minutes:number} min.",
+  "window.left.minutes": "Tes données sont déverrouillées encore {minutes:number} min.",
   "window.over": "La durée est passée : tes données se verrouillent.",
   "window.unknown": "Tes données sont peut-être déverrouillées. Tu peux les verrouiller sans ta clé d’accès.",
+  "window.locked_here": "Tu as verrouillé tes données. Si tu les as déverrouillées depuis dans un autre navigateur, cette page ne l’apprendra qu’avec ta clé d’accès.",
   "window.lock": "Verrouiller maintenant",
   "window.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être encore déverrouillées : réessaie.",
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
@@ -2904,10 +2907,11 @@ var fr = {
   "error.private_destination.range": "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
-  "error.unlock.passphrase": "Cette phrase secrète ne déverrouille pas tes données. Relis ce que tu as tapé. Le prochain essai doit attendre un moment, plus long à chaque fois.",
+  "error.unlock.passphrase": "Cette phrase secrète ne déverrouille pas tes données. Relis ce que tu as tapé. Le prochain essai doit attendre : une seconde d’abord, plus longtemps à chaque fois, et jusqu’à cinq minutes.",
   "error.unlock.tries_used": "La phrase secrète était fausse trop de fois de suite. Montre avec ta clé d’accès que c’est toi, et tu pourras réessayer.",
-  "error.unlock.too_soon": "La dernière phrase secrète était fausse. Attends un moment avant de réessayer.",
+  "error.unlock.too_soon": "La dernière phrase secrète était fausse, donc le prochain essai doit attendre, jusqu’à cinq minutes. Réessaie plus tard.",
   "error.unlock.in_flight": "Tes données sont déjà en train d’être déverrouillées, dans un autre onglet ou navigateur. Réessaie dans un instant.",
+  "error.unlock.locked_meanwhile": "Tes données ont été verrouillées pendant que tu les déverrouillais, et le restent. Déverrouille-les à nouveau si tu veux.",
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
@@ -6262,11 +6266,15 @@ function nextChange(until, now) {
 }
 
 // src/unlock.ts
-var PASSKEY_DUE = ["unlock.tries_used", "session.unproven"];
+var PASSKEY_DUE = /* @__PURE__ */ new Map([
+  ["unlock.tries_used", "exhausted"],
+  ["session.unproven", "unproven"]
+]);
 var Unlock = class extends Component {
   static properties = {
     proposed: { attribute: false },
     isUnlocked: { attribute: false },
+    whenUnlocked: { attribute: false },
     minutes: { state: true },
     isSeen: { state: true },
     error: { state: true },
@@ -6294,6 +6302,7 @@ var Unlock = class extends Component {
     super();
     this.proposed = 0;
     this.isUnlocked = false;
+    this.whenUnlocked = () => void 0;
     this.minutes = null;
     this.isSeen = false;
     this.error = null;
@@ -6309,18 +6318,20 @@ var Unlock = class extends Component {
       return;
     }
     this.isTrying = true;
+    this.isSeen = false;
     this.error = null;
     const asked = { passphrase: field.value, minutes: this.minutes ?? this.proposed };
     const outcome = await change(routes.unlock, asked, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       field.value = "";
-      this.dispatchEvent(new Event("kept"));
+      this.whenUnlocked(outcome.answer);
       return;
     }
-    if (outcome.kind === "refused" && PASSKEY_DUE.includes(outcome.error.code)) {
+    const due = outcome.kind === "refused" ? PASSKEY_DUE.get(outcome.error.code) : void 0;
+    if (due !== void 0) {
       field.value = "";
-      this.dispatchEvent(new Event("unproven"));
+      this.dispatchEvent(new Event(due));
       return;
     }
     this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
@@ -6336,7 +6347,7 @@ var Unlock = class extends Component {
             id="passphrase"
             type=${this.isSeen ? "text" : "password"}
             required
-            autocomplete="current-password"
+            autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
           />
@@ -6382,6 +6393,7 @@ var OVER_AGAIN_MS = 1e4;
 var Unlocked = class extends Component {
   static properties = {
     windowEnd: { attribute: false },
+    isLockedHere: { attribute: false },
     now: { state: true },
     error: { state: true },
     isTrying: { state: true }
@@ -6417,6 +6429,7 @@ var Unlocked = class extends Component {
   constructor() {
     super();
     this.windowEnd = null;
+    this.isLockedHere = false;
     this.now = Date.now();
     this.error = null;
     this.isTrying = false;
@@ -6472,7 +6485,7 @@ var Unlocked = class extends Component {
   }
   whatIsLeft() {
     if (this.windowEnd === null) {
-      return b2`${text("window.unknown")}`;
+      return this.isLockedHere ? b2`${text("window.locked_here")}` : b2`${text("window.unknown")}`;
     }
     const left = leftUntil(this.windowEnd, this.now);
     if (left === null) {
@@ -6511,6 +6524,7 @@ var Shell = class extends Component {
     isSilent: { state: true },
     owners: { state: true },
     windowEnd: { state: true },
+    isLockedHere: { state: true },
     isChanging: { state: true }
   };
   static styles = [
@@ -6588,6 +6602,7 @@ var Shell = class extends Component {
     this.isSigning = false;
     this.owners = [];
     this.windowEnd = void 0;
+    this.isLockedHere = false;
     this.isChanging = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS2;
   }
@@ -6693,8 +6708,8 @@ var Shell = class extends Component {
     return view ?? sessionView(await (isByItself ? this.readSessionAgain() : read(routes.session, isSessionState)));
   }
   /**
-   * The session may have ended, in another tab for example, and what is unlocked may be locked. When nothing says so, the page stays as it is: a Gateway
-   * that is away for a moment takes nothing from the screen.
+   * The session may have ended, in another tab for example, and what is unlocked may be locked. When nothing says so,
+   * the page stays as it is: a Gateway that is away for a moment takes nothing from the screen.
    */
   lookAgain = async ({ everything, records }) => {
     const { own } = this.instance;
@@ -6718,7 +6733,8 @@ var Shell = class extends Component {
   };
   /** It is locked. What the page shows else is read, unless the session waits for a passkey and tells nothing. */
   hasLocked = () => {
-    this.windowEnd = void 0;
+    this.isLockedHere = true;
+    this.windowEnd = this.instance.offer === "prove" ? null : void 0;
     this.timeIsOver();
   };
   changeEnd = async () => {
@@ -6726,15 +6742,13 @@ var Shell = class extends Component {
     await this.updateComplete;
     this.renderRoot.querySelector("h2")?.focus();
   };
-  /** It is unlocked, or has another end. */
-  hasUnlocked = () => {
+  /** It is unlocked, or has another end: the answer says all that there is to show. */
+  hasUnlocked = (answer) => {
     this.isChanging = false;
-    return this.showSetup(async () => sessionView(await read(routes.session, isSessionState)));
+    void this.showSetup(async () => sessionView({ kind: "answered", answer }));
   };
-  passkeyIsDue = () => {
-    this.isChanging = false;
-    return this.showSetup(async () => triesUsed);
-  };
+  passkeyIsDue = () => this.showSetup(async () => unproven);
+  triesAreUsed = () => this.showSetup(async () => triesUsed);
   tryAgain = () => {
     this.isTrying = true;
     void this.ask(false);
@@ -6770,17 +6784,18 @@ var Shell = class extends Component {
       await forgetMember();
     }
     const isUnproven = view.offer === "prove";
-    const ofMember = isUnproven && this.windowEnd === void 0 && (await ownSession())?.owner === "member";
+    const isOfMember = isUnproven && (await ownSession())?.owner === "member";
     if (views !== this.views) {
       return;
     }
+    if (isUnproven) {
+      this.windowEnd = isOfMember ? this.endStillKnown() : void 0;
+    } else {
+      this.windowEnd = view.unlockedUntil?.getTime();
+      this.isLockedHere = false;
+    }
     if (view === unproven && this.instance.offer === "prove") {
       return;
-    }
-    if (!isUnproven) {
-      this.windowEnd = view.unlockedUntil?.getTime();
-    } else if (ofMember && this.instance.offer !== "unlock") {
-      this.windowEnd = null;
     }
     if (view.offer !== "unlocked") {
       this.isChanging = false;
@@ -6789,6 +6804,14 @@ var Shell = class extends Component {
       setLanguage(view.language === "of_browser" ? void 0 : view.language);
     }
     this.instance = view;
+  }
+  /**
+   * What is known of the end once the session waits for a passkey, and tells nothing any more. The end that was told is
+   * good until it comes: another browser may have set a later one, or unlocked what was locked.
+   */
+  endStillKnown() {
+    const { windowEnd } = this;
+    return typeof windowEnd === "number" && leftUntil(windowEnd, Date.now()) !== null ? windowEnd : null;
   }
   signInAs(owner) {
     const viewOfIt = this.isUnconfirmed ? firstSignInView : signInView;
@@ -6864,8 +6887,7 @@ var Shell = class extends Component {
     if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    const { offer } = this.instance;
-    return offer === "unlock" || offer === "unlocked" ? "not_found" : "home";
+    return this.isOfMember ? "not_found" : "home";
   }
   /** Whether it is the instance admin who is there, with the setup done. */
   get isAdmin() {
@@ -6878,8 +6900,12 @@ var Shell = class extends Component {
    * Whoever finished it sees the notice on the next page.
    */
   get isSignedIn() {
+    return this.isOfInstance && (this.isAdmin || this.isOfMember);
+  }
+  /** Whether the page knows of a member what is unlocked. */
+  get isOfMember() {
     const { offer } = this.instance;
-    return this.isOfInstance && (this.isAdmin || offer === "unlock" || offer === "unlocked");
+    return offer === "unlock" || offer === "unlocked";
   }
   get titleKey() {
     switch (this.shown) {
@@ -6910,7 +6936,8 @@ var Shell = class extends Component {
   };
   updated() {
     const { offer } = this.instance;
-    followChanges(this.isConnected && this.isOfInstance && FOLLOWING.includes(offer));
+    const isFollowing = this.isOfInstance ? FOLLOWING.includes(offer) : this.page === "not_found" && this.isOfMember;
+    followChanges(this.isConnected && isFollowing);
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
   render() {
@@ -6924,7 +6951,12 @@ var Shell = class extends Component {
           ${text("name")}
         </a>
       </header>
-      ${this.windowEnd === void 0 ? A : b2`<vilicus-unlocked .windowEnd=${this.windowEnd} @locked=${this.hasLocked} @over=${this.timeIsOver}></vilicus-unlocked>`}
+      ${this.windowEnd === void 0 ? A : b2`<vilicus-unlocked
+            .windowEnd=${this.windowEnd}
+            .isLockedHere=${this.isLockedHere}
+            @locked=${this.hasLocked}
+            @over=${this.timeIsOver}
+          ></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? b2`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
         ${this.pageShown()}
@@ -7108,8 +7140,9 @@ var Shell = class extends Component {
     return b2`<vilicus-unlock
       .proposed=${this.instance.member?.window_minutes}
       .isUnlocked=${isUnlocked}
-      @kept=${this.hasUnlocked}
+      .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
+      @exhausted=${this.triesAreUsed}
     ></vilicus-unlock>`;
   }
   leavingSession() {

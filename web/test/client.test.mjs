@@ -587,6 +587,13 @@ test("Story 9.3: the windows to choose from have the one that is proposed", () =
   assert.deepEqual(windowsBeside(600), [60, 240, 600, 720, 1440]);
 });
 
+test("Story 9.3: whoever typed a wrong passphrase is told how long the next try may have to wait", () => {
+  for (const key of ["error.unlock.passphrase", "error.unlock.too_soon"]) {
+    assert.match(en[key], /up to five minutes/);
+    assert.match(fr[key], /jusqu’à cinq minutes/);
+  }
+});
+
 test("Story 9.3: what is left is said in minutes that have begun, and again as soon as it is another", () => {
   const minute = 60_000;
   for (const [left, said, next] of [

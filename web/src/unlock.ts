@@ -1,6 +1,6 @@
 import { css, html, nothing, type TemplateResult } from "lit";
 
-import { routes } from "./api/client-api.generated.ts";
+import { routes, type SessionState } from "./api/client-api.generated.ts";
 import { change, isSessionState } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
@@ -9,17 +9,22 @@ import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 import { windowsBeside } from "./window.ts";
 
-/** What the answer says when the member has to show with their passkey that it is them. */
-const PASSKEY_DUE: ReadonlyArray<string> = ["unlock.tries_used", "session.unproven"];
+/** What it sends when the member has to show with their passkey that it is them, by what the answer says. */
+const PASSKEY_DUE = new Map([
+  ["unlock.tries_used", "exhausted"],
+  ["session.unproven", "unproven"],
+]);
 
 /**
- * Has a member unlock their data with their passphrase, or set another end while it is unlocked. It sends `kept` once
- * that is done, and `unproven` when a passkey is due first. It keeps nothing of the passphrase.
+ * Has a member unlock their data with their passphrase, or set another end while it is unlocked. When a passkey is due
+ * first it sends `exhausted` after too many wrong passphrases, and `unproven` when the time of the last one is over. A
+ * wrong passphrase stays in its field, hidden, for a letter that is to be corrected.
  */
 class Unlock extends Component {
   static override properties = {
     proposed: { attribute: false },
     isUnlocked: { attribute: false },
+    whenUnlocked: { attribute: false },
     minutes: { state: true },
     isSeen: { state: true },
     error: { state: true },
@@ -49,6 +54,8 @@ class Unlock extends Component {
   declare proposed: number;
   /** The data is unlocked, and gets another end. */
   declare isUnlocked: boolean;
+  /** Is given the answer once it is unlocked, or has its other end. */
+  declare whenUnlocked: (answer: SessionState) => void;
   /** What the member chose, once they did. */
   declare private minutes: number | null;
   /** What is typed can be read. */
@@ -60,6 +67,7 @@ class Unlock extends Component {
     super();
     this.proposed = 0;
     this.isUnlocked = false;
+    this.whenUnlocked = () => undefined;
     this.minutes = null;
     this.isSeen = false;
     this.error = null;
@@ -77,18 +85,20 @@ class Unlock extends Component {
       return;
     }
     this.isTrying = true;
+    this.isSeen = false;
     this.error = null;
     const asked = { passphrase: field.value, minutes: this.minutes ?? this.proposed };
     const outcome = await change(routes.unlock, asked, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       field.value = "";
-      this.dispatchEvent(new Event("kept"));
+      this.whenUnlocked(outcome.answer);
       return;
     }
-    if (outcome.kind === "refused" && PASSKEY_DUE.includes(outcome.error.code)) {
+    const due = outcome.kind === "refused" ? PASSKEY_DUE.get(outcome.error.code) : undefined;
+    if (due !== undefined) {
       field.value = "";
-      this.dispatchEvent(new Event("unproven"));
+      this.dispatchEvent(new Event(due));
       return;
     }
     this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
@@ -105,7 +115,7 @@ class Unlock extends Component {
             id="passphrase"
             type=${this.isSeen ? "text" : "password"}
             required
-            autocomplete="current-password"
+            autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
           />

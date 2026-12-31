@@ -18,6 +18,7 @@ const OVER_AGAIN_MS = 10_000;
 class Unlocked extends Component {
   static override properties = {
     windowEnd: { attribute: false },
+    isLockedHere: { attribute: false },
     now: { state: true },
     error: { state: true },
     isTrying: { state: true },
@@ -53,6 +54,8 @@ class Unlocked extends Component {
 
   /** When it locks by itself, or `null` when the page does not know: the session waits for a passkey. */
   declare windowEnd: number | null;
+  /** The member locked it on this page, which cannot know what became of it since. */
+  declare isLockedHere: boolean;
   declare private now: number;
   declare private error: TextKey | null;
   declare private isTrying: boolean;
@@ -61,6 +64,7 @@ class Unlocked extends Component {
   constructor() {
     super();
     this.windowEnd = null;
+    this.isLockedHere = false;
     this.now = Date.now();
     this.error = null;
     this.isTrying = false;
@@ -123,7 +127,7 @@ class Unlocked extends Component {
 
   private whatIsLeft(): TemplateResult {
     if (this.windowEnd === null) {
-      return html`${text("window.unknown")}`;
+      return this.isLockedHere ? html`${text("window.locked_here")}` : html`${text("window.unknown")}`;
     }
     const left = leftUntil(this.windowEnd, this.now);
     if (left === null) {

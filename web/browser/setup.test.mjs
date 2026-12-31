@@ -648,12 +648,18 @@ async function unlockAndLock() {
   const beside = await page.context().newPage();
   await beside.goto(`${ORIGIN}/`);
   await left(4, beside).waitFor();
+  // So does one at an address that has no page, without being looked at again.
+  const nowhere = await page.context().newPage();
+  await nowhere.goto(`${ORIGIN}/nowhere`);
+  await left(4, nowhere).waitFor();
   await page.bringToFront();
   await pressed("window.lock").click();
   await shown("member.locked").waitFor();
   await beside.bringToFront();
   await shown("member.locked", beside).waitFor(BY_ITSELF);
   await beside.close();
+  await pressed("window.lock", nowhere).waitFor({ ...BY_ITSELF, state: "detached" });
+  await nowhere.close();
 
   const log = String(await host({ audited: {} }));
   for (const action of ["member.unlock", "member.extend_unlock", "member.lock"]) {

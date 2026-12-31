@@ -40,6 +40,7 @@ import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
 import "./unlock.ts";
 import "./unlocked.ts";
+import { leftUntil } from "./window.ts";
 
 /** What the button says for each thing a member can do. */
 const OFFERS = { sign_out: "action.sign_out", prove: "action.prove" } as const;
@@ -75,6 +76,7 @@ class Shell extends Component {
     isSilent: { state: true },
     owners: { state: true },
     windowEnd: { state: true },
+    isLockedHere: { state: true },
     isChanging: { state: true },
   };
 
@@ -153,6 +155,8 @@ class Shell extends Component {
    * session waits for a passkey, and `undefined` when it is locked or nobody is signed in.
    */
   declare private windowEnd: number | null | undefined;
+  /** The member locked it on this page, and the session that waits for a passkey told nothing since. */
+  declare private isLockedHere: boolean;
   /** The member sets another end to it. */
   declare private isChanging: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
@@ -176,6 +180,7 @@ class Shell extends Component {
     this.isSigning = false;
     this.owners = [];
     this.windowEnd = undefined;
+    this.isLockedHere = false;
     this.isChanging = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
@@ -294,8 +299,8 @@ class Shell extends Component {
   }
 
   /**
-   * The session may have ended, in another tab for example, and what is unlocked may be locked. When nothing says so, the page stays as it is: a Gateway
-   * that is away for a moment takes nothing from the screen.
+   * The session may have ended, in another tab for example, and what is unlocked may be locked. When nothing says so,
+   * the page stays as it is: a Gateway that is away for a moment takes nothing from the screen.
    */
   private readonly lookAgain = async ({ everything, records }: Changed): Promise<void> => {
     const { own } = this.instance;
@@ -322,7 +327,8 @@ class Shell extends Component {
 
   /** It is locked. What the page shows else is read, unless the session waits for a passkey and tells nothing. */
   private readonly hasLocked = (): void => {
-    this.windowEnd = undefined;
+    this.isLockedHere = true;
+    this.windowEnd = this.instance.offer === "prove" ? null : undefined;
     this.timeIsOver();
   };
 
@@ -332,16 +338,15 @@ class Shell extends Component {
     this.renderRoot.querySelector("h2")?.focus();
   };
 
-  /** It is unlocked, or has another end. */
-  private readonly hasUnlocked = (): Promise<void> => {
+  /** It is unlocked, or has another end: the answer says all that there is to show. */
+  private readonly hasUnlocked = (answer: SessionState): void => {
     this.isChanging = false;
-    return this.showSetup(async () => sessionView(await read(routes.session, isSessionState)));
+    void this.showSetup(async () => sessionView({ kind: "answered", answer }));
   };
 
-  private readonly passkeyIsDue = (): Promise<void> => {
-    this.isChanging = false;
-    return this.showSetup(async () => triesUsed);
-  };
+  private readonly passkeyIsDue = (): Promise<void> => this.showSetup(async () => unproven);
+
+  private readonly triesAreUsed = (): Promise<void> => this.showSetup(async () => triesUsed);
 
   private readonly tryAgain = (): void => {
     this.isTrying = true;
@@ -381,20 +386,20 @@ class Shell extends Component {
       await forgetMember();
     }
     const isUnproven = view.offer === "prove";
-    const ofMember = isUnproven && this.windowEnd === undefined && (await ownSession())?.owner === "member";
+    const isOfMember = isUnproven && (await ownSession())?.owner === "member";
     // The browser took its time, and the member went on to something else.
     if (views !== this.views) {
       return;
     }
+    if (isUnproven) {
+      this.windowEnd = isOfMember ? this.endStillKnown() : undefined;
+    } else {
+      this.windowEnd = view.unlockedUntil?.getTime();
+      this.isLockedHere = false;
+    }
     // Why the passkey is due was said already.
     if (view === unproven && this.instance.offer === "prove") {
       return;
-    }
-    if (!isUnproven) {
-      this.windowEnd = view.unlockedUntil?.getTime();
-    } else if (ofMember && this.instance.offer !== "unlock") {
-      // A session that waits for a passkey does not say whether anything is unlocked.
-      this.windowEnd = null;
     }
     if (view.offer !== "unlocked") {
       this.isChanging = false;
@@ -403,6 +408,15 @@ class Shell extends Component {
       setLanguage(view.language === "of_browser" ? undefined : view.language);
     }
     this.instance = view;
+  }
+
+  /**
+   * What is known of the end once the session waits for a passkey, and tells nothing any more. The end that was told is
+   * good until it comes: another browser may have set a later one, or unlocked what was locked.
+   */
+  private endStillKnown(): number | null {
+    const { windowEnd } = this;
+    return typeof windowEnd === "number" && leftUntil(windowEnd, Date.now()) !== null ? windowEnd : null;
   }
 
   private signInAs(owner: Owner): Promise<void> {
@@ -500,8 +514,7 @@ class Shell extends Component {
     if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
-    const { offer } = this.instance;
-    return offer === "unlock" || offer === "unlocked" ? "not_found" : "home";
+    return this.isOfMember ? "not_found" : "home";
   }
 
   /** Whether it is the instance admin who is there, with the setup done. */
@@ -522,8 +535,13 @@ class Shell extends Component {
    * Whoever finished it sees the notice on the next page.
    */
   private get isSignedIn(): boolean {
+    return this.isOfInstance && (this.isAdmin || this.isOfMember);
+  }
+
+  /** Whether the page knows of a member what is unlocked. */
+  private get isOfMember(): boolean {
     const { offer } = this.instance;
-    return this.isOfInstance && (this.isAdmin || offer === "unlock" || offer === "unlocked");
+    return offer === "unlock" || offer === "unlocked";
   }
 
   private get titleKey(): TextKey {
@@ -558,7 +576,8 @@ class Shell extends Component {
 
   protected override updated(): void {
     const { offer } = this.instance;
-    followChanges(this.isConnected && this.isOfInstance && FOLLOWING.includes(offer));
+    const isFollowing = this.isOfInstance ? FOLLOWING.includes(offer) : this.page === "not_found" && this.isOfMember;
+    followChanges(this.isConnected && isFollowing);
     document.title = this.isSilent ? text("name") : text("page.title", { page: text(this.titleKey) });
   }
 
@@ -575,7 +594,12 @@ class Shell extends Component {
       </header>
       ${this.windowEnd === undefined
         ? nothing
-        : html`<vilicus-unlocked .windowEnd=${this.windowEnd} @locked=${this.hasLocked} @over=${this.timeIsOver}></vilicus-unlocked>`}
+        : html`<vilicus-unlocked
+            .windowEnd=${this.windowEnd}
+            .isLockedHere=${this.isLockedHere}
+            @locked=${this.hasLocked}
+            @over=${this.timeIsOver}
+          ></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
         ${this.pageShown()}
@@ -777,8 +801,9 @@ class Shell extends Component {
     return html`<vilicus-unlock
       .proposed=${this.instance.member?.window_minutes}
       .isUnlocked=${isUnlocked}
-      @kept=${this.hasUnlocked}
+      .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
+      @exhausted=${this.triesAreUsed}
     ></vilicus-unlock>`;
   }
 

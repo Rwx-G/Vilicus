@@ -676,6 +676,98 @@ for (const browser of BROWSERS) {
         await assertClean();
       });
 
+      /** The session of a member whose data stays unlocked for so many minutes, or is locked. */
+      const ofElla = (unlocked_minutes) =>
+        json(200, { member: "a", account: { ...ELLA, value: { ...ELLA.value, unlocked_minutes } }, proof_minutes: 240 });
+      const passkeyIsDue = refusal("session.unproven", "not_retryable");
+      const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
+      const lookAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+      const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
+
+      test("Story 9.3: a page whose session waits for a passkey says no more of the data than it knows", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await context.addInitScript(() => {
+          const now = Date.now.bind(Date);
+          globalThis.passed = 0;
+          Date.now = () => now() + globalThis.passed;
+        });
+        const hour = ["window.left.hours", { hours: 1, minutes: 0 }];
+        session = ofElla(60);
+        await page.goto(`${ANSWERED}/`);
+        await says(...hour).waitFor();
+        session = passkeyIsDue;
+        await lookAgain();
+        await title("session.unproven").waitFor();
+        await says(...hour).waitFor();
+        // Another browser may have set a later end by the time this one comes.
+        await page.evaluate(() => {
+          globalThis.passed = 61 * 60_000;
+        });
+        await lookAgain();
+        await says("window.unknown").waitFor();
+        assert.equal(await says("window.over").count(), 0);
+
+        // Nor does it know that what was locked still is.
+        session = ofElla();
+        await page.goto(`${ANSWERED}/`);
+        await title("member.locked").waitFor();
+        assert.equal(await page.getByRole("button", { name: text("window.lock"), exact: true }).count(), 0);
+        session = passkeyIsDue;
+        await lookAgain();
+        await title("session.unproven").waitFor();
+        await says("window.unknown").waitFor();
+        // Whoever locks there hears that it was done.
+        ofAdministrator[routes.lock.path] = json(200, { kind: "own_data" });
+        await press("window.lock");
+        await says("window.locked_here").waitFor();
+        await lookAgain();
+        await page.waitForTimeout(500);
+        assert.equal(await says("window.locked_here").count(), 1);
+        assert.equal(await says("window.unknown").count(), 0);
+        session = ofElla(60);
+        await page.goto(`${ANSWERED}/`);
+        await says(...hour).waitFor();
+        await assertClean();
+      });
+
+      test("Story 9.3: the form says why it asks for the passkey, and goes by the answer alone", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const field = page.getByLabel(text("enroll.passphrase.field"), { exact: true });
+        for (const [given, said, unsaid] of [
+          [passkeyIsDue, "session.unproven.explanation", "error.unlock.tries_used"],
+          [refusal("unlock.tries_used", "not_retryable"), "error.unlock.tries_used", "session.unproven.explanation"],
+        ]) {
+          session = ofElla();
+          ofAdministrator[routes.unlock.path] = given;
+          await page.goto(`${ANSWERED}/`);
+          await field.fill("a passphrase of hers");
+          await press("unlock.give");
+          await title("session.unproven").waitFor();
+          await says(said).waitFor();
+          assert.equal(await says(unsaid).count(), 0);
+        }
+
+        // A wrong one stays to be corrected, and is hidden again. The browser is not asked to fill it in or to keep it.
+        ofAdministrator[routes.unlock.path] = refusal("unlock.passphrase", "not_retryable");
+        await page.goto(`${ANSWERED}/`);
+        assert.equal(await field.getAttribute("autocomplete"), "off");
+        await field.fill("a passphrase of hrs");
+        await press("enroll.passphrase.see");
+        assert.equal(await field.getAttribute("type"), "text");
+        await press("unlock.give");
+        await says("error.unlock.passphrase").waitFor();
+        assert.equal(await field.getAttribute("type"), "password");
+        assert.equal(await field.inputValue(), "a passphrase of hrs");
+
+        // The answer is enough, whatever becomes of the Core after it.
+        ofAdministrator[routes.unlock.path] = ofElla(60);
+        session = refusal("core.stopping", "retryable");
+        await press("unlock.give");
+        await title("session.signed_in").waitFor();
+        await says("window.left.hours", { hours: 1, minutes: 0 }).waitFor();
+        await assertClean();
+      });
+
       test("Story 9.1: the pages of an enrollment say nothing of the clock, and the first page of the new member does", async () => {
         answer = json(200, { bootstrap_complete: true });
         const clock = `${routes.clock.path}?${byItself}`;
@@ -723,8 +815,6 @@ for (const browser of BROWSERS) {
         can_be_checked: true,
       });
       const nameField = () => page.getByLabel(text("setup.name"), { exact: true });
-      const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
-      const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
 
       /**
        * Firefox says of a request to another origin whose connection was cut that it is an error of the page, which did

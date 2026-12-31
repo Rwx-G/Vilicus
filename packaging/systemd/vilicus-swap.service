@@ -1,6 +1,6 @@
-# The Core starts only once this unit ended well: on a host whose swap is not encrypted, what the members have open can
-# reach the disk, and all of the memory does when the host hibernates (D202). Root can acknowledge that. It runs again
-# at each start of the Core.
+# The Core starts only once this unit ended well: on a host whose swap is not encrypted, all of the memory reaches the
+# disk when the host hibernates, and that of the units does if the kernel does not hold it back (D202). Root can
+# acknowledge that. It runs again at each start of the Core.
 [Unit]
 Description=Vilicus check of the swap of the host
 # Once every swap area of the start of the host is there, or the check would pass before one.

@@ -414,23 +414,27 @@ come; update the firmware and these lists by hand, never automatically.
 
 ## Swap
 
-Vilicus does not start by itself on a host with swap that is not encrypted: `vilicus-swap.service` runs before the Core,
-and `journalctl -u vilicus-swap` and `vilicus status` say what it found. This is what it is about, as it was measured on Debian 13:
+Vilicus does not start by itself on a host where its memory can reach swap that is not encrypted: `vilicus-swap.service`
+runs before the Core, and `journalctl -u vilicus-swap` and `vilicus status` say what it found. There are two ways for it,
+as measured on Debian 13:
 
 - **When the host hibernates**, all of its memory is written to the swap, the keys and what the members have open included,
   and it stays there after the host is back. Nothing that Vilicus does keeps its memory out of that. `nohibernate` among the
-  parameters of the kernel rules it out.
+  parameters of the kernel rules it out. A host with swap and without that parameter can hibernate, whether it ever does or not.
 - **While the host runs**, the kernel keeps the memory of the processes of Vilicus out of swap (`MemorySwapMax=0`). A kernel
   whose memory controller is off, by `cgroup_disable=memory` for one, does not, and then what the members have open
   can be written there at any time. systemd shows the line all the same, so the check asks the kernel.
-- **A command of root at a terminal** is none of these processes: what it has in memory can be written there, but for
-  the keys, which are locked.
 
-You can do one of these:
+Where neither is so, Vilicus starts, and `vilicus status` names the swap. One thing is left there: a command of root at a
+terminal is none of these processes, and what it has in memory can be written to the swap, but for the secrets you type.
+
+Otherwise you can do one of these:
 
 - **Encrypt the swap.** A swap in an encrypted volume is encrypted. So is one with a new key at each start, by a line in
   `/etc/crypttab` with `/dev/urandom` and the option `swap`; the host cannot come back from hibernation with that.
 - **Turn it off for good:** `sudo swapoff -a`, and take its line out of `/etc/fstab`. Then `sudo systemctl start vilicus.target`.
+- **Rule out hibernation**, if that is all it says: add `nohibernate` to `GRUB_CMDLINE_LINUX` in `/etc/default/grub`, run
+  `sudo update-grub`, and restart the host.
 - **Take the risk:** `sudo vilicus host acknowledge-swap` shows what it is for this host, asks, starts Vilicus and has it
   in the audit log. `vilicus status` shows it from then on. It holds for these risks on this host, whichever area it is; one that comes
   later, such as a kernel that can hibernate and could not before, is asked about again.
@@ -438,8 +442,9 @@ You can do one of these:
 Each active area counts, a file as well as a partition. It is encrypted if every device it is on is, below a volume, a RAID or a loop
 device too. Compressed memory (zram) is no disk, unless it has a device behind it (`backing_dev`), which then counts. What the check
 cannot make out counts as not encrypted, and it says why. A disk that encrypts by itself does not say so, and counts as not
-encrypted; a device mapper that encrypts with no key (`cipher_null`) is not noticed. The check runs at each start of the Core. Swap
-that you add later holds back the next start, also after a crash: `vilicus status` tells you before.
+encrypted; a device mapper that encrypts with no key (`cipher_null`) is not noticed. The check runs at each start of the Core. **What
+becomes possible after that is not seen while the Core runs:** swap that you add, or hibernation. `vilicus status` looks again each time,
+and tells you before the next start is held back, which may be one after a crash.
 
 ## When a key does not open
 

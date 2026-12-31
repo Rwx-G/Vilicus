@@ -95,6 +95,9 @@ fn the_name_of_an_interface_holds_nothing_else() {
         "..",
         "a/b",
         "\u{e9}th0",
+        "5",
+        "all",
+        "default",
     ] {
         assert_eq!(InterfaceName::new(name), None, "{name:?}");
     }

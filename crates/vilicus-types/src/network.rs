@@ -83,13 +83,15 @@ const MAX_INTERFACE_LEN: usize = 15;
 pub struct InterfaceName(String);
 
 impl InterfaceName {
-    /// The name `text` is, if it is one.
+    /// The name `text` is, if it is one. A number, `all` and `default` are none: the kernel may have such an interface, and
+    /// systemd passes over them in a unit, whose socket is then bound to no interface.
     pub fn new(text: &str) -> Option<Self> {
         let is_named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
         let is_name = !text.is_empty()
             && text.len() <= MAX_INTERFACE_LEN
             && text.bytes().all(is_named)
-            && ![".", ".."].contains(&text);
+            && ![".", "..", "all", "default"].contains(&text)
+            && !text.bytes().all(|byte| byte.is_ascii_digit());
         is_name.then(|| Self(text.to_owned()))
     }
 

@@ -26,7 +26,7 @@ import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { checkErrorKey } from "../src/check.ts";
-import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
+import { hostErrorKey, isRecoveryCode, isToken, isTooLong, keptShut, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import {
   administratorErrorKey,
@@ -586,4 +586,23 @@ test("a path that no page has is that of none", () => {
   for (const path of ["/nothing", "", "//", "toString", "/index.html"]) {
     assert.equal(pageAt(path), "not_found", path);
   }
+});
+
+test("Story 9.2: a browser that has the token is told what is in the way, and not that the token was used", () => {
+  const refused = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}` } });
+  const used = refused("setup.code_used");
+  assert.equal(hostErrorKey(keptShut(used, refused("setup.session_ended"))), "enroll_host.token.used");
+  assert.equal(recoveryErrorKey(keptShut(used, refused("setup.session_ended"))), "recovery.token.used");
+  for (const [code, key] of [["gateway.not_found", "enroll_host.not_due"], ["setup.other_household", null], ["core.stopping", null]]) {
+    const told = hostErrorKey(keptShut(used, refused(code)));
+    assert.equal(told, key ?? hostErrorKey(refused(code)));
+    assert.notEqual(told, "enroll_host.token.used");
+  }
+});
+
+test("Story 9.2: whoever cannot go on is told what became of the passkey and of the token", () => {
+  assert.match(en["enroll_host.ended"], /its last answer was lost.*delete it/);
+  assert.match(fr["enroll_host.ended"], /sa dernière réponse s’est perdue.*supprime-la/);
+  assert.match(en["recovery.token.hint"], /already typed it in this browser, type it again/);
+  assert.match(fr["recovery.token.hint"], /déjà tapé dans ce navigateur, tape-le encore/);
 });

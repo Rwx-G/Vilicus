@@ -184,7 +184,7 @@ export const fr = {
   "recovery.step.token": "Le serveur montre alors un jeton d’administrateur. C’est ce jeton que tu tapes ici.",
   "recovery.token": "Jeton d’administrateur",
   "recovery.token.hint":
-    "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable.",
+    "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable. Si tu l’as déjà tapé dans ce navigateur, tape-le encore.",
   "recovery.token.give": "Continuer",
   "recovery.token.trying": "Vérification du jeton.",
   "recovery.token.is_code":
@@ -361,6 +361,7 @@ export const fr = {
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
   "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration\u202f: elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien. Si elle ne le propose pas, le membre existe\u202f: connecte-toi avec l’autre bouton.",
+  "sign_in.unsettled_alone": "Vilicus n’a pas dit à ce navigateur que ton ajout était allé au bout. Essaie de te connecter. Si Vilicus refuse ta clé d’accès, rien n’a été gardé\u202f: jette le papier avec le secret de récupération, si tu en as écrit un, et supprime la clé d’accès qui commence par «\u202fMembre\u202f». Ils ne servent à rien. La personne qui t’a fait entrer peut recommencer.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
   "enroll.begin": "Ajoute le premier membre",
@@ -409,7 +410,9 @@ export const fr = {
   "enroll_host.token.used":
     "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
   "enroll_host.ended":
-    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, ou un nouveau jeton a été fait. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» te donne un nouveau jeton.",
+    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, sa dernière réponse s’est perdue, ou un nouveau jeton a été fait. Si tu as créé une clé d’accès qui commence par «\u202fMembre\u202f», supprime-la. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» te donne un nouveau jeton.",
+  "enroll_host.other_name":
+    "Le serveur a nommé quelqu’un d’autre depuis. Le nom ci-dessus est celui qui compte maintenant. Si c’est le tien, appuie encore sur le bouton. Sinon, ferme cette page.",
   "enroll_host.not_due":
     "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, «\u202fsudo vilicus status\u202f» dit où en est l’installation.",
   "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
@@ -735,7 +738,7 @@ export const fr = {
   "error.request.replayed":
     "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
-  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40\u00a0caractères.",
+  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40\u00a0caractères, et pas un code.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member":
     "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",

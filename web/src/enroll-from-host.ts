@@ -4,7 +4,7 @@ import { enrollmentMinutes, type NewMember, routes } from "./api/client-api.gene
 import { change, isNewMember, isNewPasskey, read } from "./api/request.ts";
 import { ByToken } from "./by-token.ts";
 import { enrollFromHost } from "./passkey.ts";
-import { hostErrorKey } from "./recovery.ts";
+import { hostErrorKey, keptShut } from "./recovery.ts";
 import { mayHaveOpened } from "./setup.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -34,7 +34,7 @@ class EnrollFromHost extends ByToken {
     // The answer was lost, or the page was loaded again: this browser may have it all the same.
     const begun = mayHaveOpened(outcome) ? await read(routes.beginHostEnrollment, isNewPasskey) : outcome;
     if (begun.kind !== "answered") {
-      return hostErrorKey(outcome);
+      return hostErrorKey(keptShut(outcome, begun));
     }
     this.named = begun.answer.name;
     return null;
@@ -46,10 +46,16 @@ class EnrollFromHost extends ByToken {
     }
     this.isBusy = true;
     this.error = null;
-    const made = await enrollFromHost();
+    const made = await enrollFromHost(this.named);
     this.isBusy = false;
     if (made.kind === "answered") {
       this.dispatchEvent(new Event("made"));
+      return;
+    }
+    if (made.kind === "other_name") {
+      // Another tab of this browser brought another token. Nobody makes a passkey under a name they did not see.
+      this.named = made.name;
+      this.error = "enroll_host.other_name";
       return;
     }
     this.error = hostErrorKey(made);

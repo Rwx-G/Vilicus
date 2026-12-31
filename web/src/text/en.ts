@@ -172,7 +172,7 @@ export const en = {
   "recovery.step.token": "The server then shows an admin token. Type that token here.",
   "recovery.token": "Admin token",
   "recovery.token.hint":
-    "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long.",
+    "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long. If you already typed it in this browser, type it again.",
   "recovery.token.give": "Go on",
   "recovery.token.trying": "Checking the token.",
   "recovery.token.is_code":
@@ -340,6 +340,7 @@ export const en = {
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
   "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "sign_in.unsettled_alone": "Vilicus has not told this browser that adding you as a member ended well. Try to sign in. If Vilicus refuses your passkey, nothing was stored: throw away the paper with the recovery secret, if you wrote one, and delete the passkey that begins with “Member”. Both are good for nothing. Whoever let you in can do it again.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
   "enroll.begin": "Add the first member",
@@ -387,7 +388,9 @@ export const en = {
   "enroll_host.token.used":
     "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
   "enroll_host.ended":
-    "This browser can no longer make the passkey: it waited too long, or a new token was made. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+    "This browser can no longer make the passkey: it waited too long, its last answer was lost, or a new token was made. If you made a passkey that begins with “Member”, delete it. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+  "enroll_host.other_name":
+    "The server has named somebody else since then. The name above is the one that counts now. If it is yours, press the button again. If not, close this page.",
   "enroll_host.not_due":
     "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
   "enroll_host.passkey": "Create your passkey, {name:text}",
@@ -702,7 +705,7 @@ export const en = {
   "error.request.replayed":
     "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
-  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters.",
+  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters, and no code.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member":
     "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",

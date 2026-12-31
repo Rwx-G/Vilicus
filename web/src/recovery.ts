@@ -63,6 +63,17 @@ export function recoveryErrorKey(failure: AdministratorFailure): TextKey {
   return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
 }
 
+/**
+ * Why a browser that brought a token may do nothing for it: `first` is what became of the token, `second` of asking
+ * whether this browser has it all the same. Only when it has not, the first one says why.
+ */
+export function keptShut<First extends AdministratorFailure, Second extends AdministratorFailure>(
+  first: First,
+  second: Second,
+): First | Second {
+  return second.kind === "refused" && second.error.code === "setup.session_ended" ? first : second;
+}
+
 /** What the first member is told of a step that failed, whom the token of the server enrolls. */
 export function hostErrorKey(failure: AdministratorFailure): TextKey {
   if (failure.kind === "refused") {

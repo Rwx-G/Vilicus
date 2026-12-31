@@ -586,8 +586,8 @@ async function enrollFromHost(where, own) {
   const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
   const told = (key) => where.getByRole("status").getByText(text(key), { exact: true }).waitFor();
   const shootThere = (name) => where.screenshot({ path: `/tmp/shots/host-${browser.name}-${language}-${name}.png`, fullPage: true });
-  const token = async () => {
-    const given = await host({ enroll_first: { name: " Ella ", language, code: recoveryCode } });
+  const token = async (name = " Ella ") => {
+    const given = await host({ enroll_first: { name, language, code: recoveryCode } });
     assert.match(given, /^(\w{4}-){6}\w{4}$/);
     return given;
   };
@@ -616,6 +616,11 @@ async function enrollFromHost(where, own) {
   await give(first.toLowerCase());
   await isOpen();
   await shootThere("passkey");
+  // A page that is loaded again asks for the token, and this browser may type the same one.
+  await where.reload();
+  await where.getByText(text("recovery.token.hint"), { exact: true }).waitFor();
+  await give(first);
+  await isOpen();
   const elsewhere = await launched.newContext({ locale: language });
   try {
     const stranger = await elsewhere.newPage();
@@ -643,11 +648,32 @@ async function enrollFromHost(where, own) {
   const next = await token();
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
+  await until(() => field.evaluate((typed) => typed.matches(":focus")));
   await give(first);
   await told("enroll_host.token.used");
   await shootThere("ended");
 
+  // Root names somebody else, and another tab brings that token. The page that shows Ella makes no passkey for them.
   await give(next);
+  await isOpen();
+  const ofBob = await token("Bob");
+  const beside = await where.context().newPage();
+  await beside.goto(`${ORIGIN}/enroll`);
+  await beside.getByRole("textbox").fill(ofBob);
+  await beside.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+  const bob = { level: 2, name: text("enroll_host.passkey", { name: "Bob" }), exact: true };
+  await beside.getByRole("heading", bob).waitFor();
+  await beside.close();
+  const made = (await own.passkeys()).length;
+  await pressed("enroll_host.make").click();
+  await told("enroll_host.other_name");
+  await where.getByRole("heading", bob).waitFor();
+  assert.equal((await own.passkeys()).length, made);
+  const last = await token();
+  await pressed("enroll_host.make").click();
+  await told("enroll_host.ended");
+
+  await give(last);
   await isOpen();
   // The authenticator of Chrome has room for three.
   await own.plug();
@@ -663,9 +689,12 @@ async function enrollFromHost(where, own) {
   await shootThere("passphrase");
   await pressed("enroll.leave").click();
   await title("session.signed_out", where).waitFor();
+  // Nobody administers the instance in this browser, so nothing else says what is good for nothing.
+  await where.getByText(text("sign_in.unsettled_alone"), { exact: true }).waitFor();
+  await shootThere("left");
   const log = String(await host({ audited: {} }));
   assert.ok(log.includes("member.enroll_first Done") && log.includes("member.open_enrollment Done"), log);
-  assert.ok(!log.includes("member.enroll_from_host Done") && !log.includes(first) && !log.includes(next));
+  assert.ok(!log.includes("member.enroll_from_host Done") && ![first, next, ofBob, last].some((one) => log.includes(one)));
 }
 
 test(`Story 9.1: the administrator becomes the first member too, in ${browser?.name}`, async () => {

@@ -125,7 +125,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 type Found = (&'static Route, Option<Id>);
 
 /// The route of `uri` for `method`, or the answer that there is none. The setup is where the entrance `has_setup`
-/// alone, and the recovery of the administrator everywhere else.
+/// alone, and what a token of root opens everywhere else.
 fn route(has_setup: bool, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
     let is_here = |route: &&Route| {

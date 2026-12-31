@@ -44,6 +44,12 @@ export type NoAssertion =
   /** The browser knows no passkeys. */
   | { readonly kind: "no_passkeys" };
 
+/** The passkey would be of a member with another name than the one that was shown. None was made. */
+export interface OtherName {
+  readonly kind: "other_name";
+  readonly name: string;
+}
+
 /** The passkey that was given is of the other account this browser has a key for. Nothing was sent. */
 export interface OtherAccount {
   readonly kind: "other_account";
@@ -225,7 +231,7 @@ export interface Made {
 /** Makes the passkey that `begin` asks for and the key of this browser for `owner`. */
 async function makePasskey(
   owner: Owner,
-  begin: () => Promise<Outcome<NewPasskey>>,
+  begin: () => Promise<Outcome<NewPasskey> | NoAssertion>,
   nameIn: (asked: NewPasskey) => string,
 ): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
   if (typeof PublicKeyCredential === "undefined") {
@@ -367,12 +373,23 @@ export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion
  * session is open, and before any other tab has its turn: a dialog that is answered late overwrites nothing. When that
  * answer is lost the key is gone, and nothing was stored: the server gives another token.
  */
-export async function enrollFromHost(): Promise<Outcome<SessionState> | NoAssertion> {
+export async function enrollFromHost(shown: string | undefined): Promise<Outcome<SessionState> | NoAssertion | OtherName> {
+  const found: { name?: string } = {};
   const made = await makePasskey(
     "member",
-    () => read(routes.beginHostEnrollment, isNewPasskey),
+    async () => {
+      const begun = await read(routes.beginHostEnrollment, isNewPasskey);
+      if (begun.kind !== "answered" || begun.answer.name === undefined || begun.answer.name === shown) {
+        return begun;
+      }
+      found.name = begun.answer.name;
+      return { kind: "not_given" };
+    },
     (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id }),
   );
+  if (found.name !== undefined) {
+    return { kind: "other_name", name: found.name };
+  }
   if (made.kind !== "made") {
     return made;
   }

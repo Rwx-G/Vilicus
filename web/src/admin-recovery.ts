@@ -4,7 +4,7 @@ import { routes } from "./api/client-api.generated.ts";
 import { change, isNewPasskey, isRecoveryStep, read } from "./api/request.ts";
 import { ByToken } from "./by-token.ts";
 import { comeBack, type Made } from "./passkey.ts";
-import { recoveryErrorKey, unsettledKey } from "./recovery.ts";
+import { keptShut, recoveryErrorKey, unsettledKey } from "./recovery.ts";
 import { mayHaveOpened } from "./setup.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -31,8 +31,8 @@ class AdminRecovery extends ByToken {
       return null;
     }
     // The answer was lost, or the page was loaded again: this browser may have it all the same.
-    const isOpened = mayHaveOpened(outcome) && (await read(routes.beginRecovery, isNewPasskey)).kind === "answered";
-    return isOpened ? null : recoveryErrorKey(outcome);
+    const begun = mayHaveOpened(outcome) ? await read(routes.beginRecovery, isNewPasskey) : outcome;
+    return begun.kind === "answered" ? null : recoveryErrorKey(keptShut(outcome, begun));
   }
 
   protected override readonly make = async (): Promise<void> => {

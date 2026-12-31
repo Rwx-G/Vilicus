@@ -140,6 +140,8 @@ class Shell extends Component {
   declare private isSilent: boolean;
   /** The accounts this browser has a key for. */
   declare private owners: ReadonlyArray<Owner>;
+  /** This browser does not know that its member was enrolled in the end. */
+  private isUnsettled = false;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   /** Counts the views that were to be shown: one that comes late is not. */
@@ -312,6 +314,7 @@ class Shell extends Component {
     if (view.offer === "sign_in") {
       const own = await ownDevices();
       this.owners = own.kind === "read" ? ownersOf(own.devices) : [];
+      this.isUnsettled = own.kind === "read" && own.devices.member?.isUnsettled === true;
     }
     if (view.member !== undefined && view.offer === "sign_out") {
       await memberIsEnrolled();
@@ -693,7 +696,7 @@ class Shell extends Component {
   private signingIn(): TemplateResult {
     const [first, other] = this.owners;
     if (first === undefined || other === undefined) {
-      return html`<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
+      return html`${this.isUnsettled ? html`<p>${text("sign_in.unsettled_alone")}</p>` : ""}<button type="button" @click=${this.signInFirst}>${text("action.sign_in")}</button>`;
     }
     return html`
       ${first === "administrator"

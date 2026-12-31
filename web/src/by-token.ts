@@ -91,11 +91,20 @@ export abstract class ByToken extends Component {
     return this.isOpen ? this.passkey() : this.token();
   }
 
+  private readonly makeIt = async (): Promise<void> => {
+    await this.make();
+    await this.updateComplete;
+    if (!this.isOpen) {
+      // The button went away, and the way begins at the token again.
+      this.renderRoot.querySelector("input")?.focus();
+    }
+  };
+
   private passkey(): TemplateResult {
     return html`
       ${this.beforehand()}
       <div class="said" role="status">${this.said(null, "passkey.asking")}</div>
-      <button type="button" ?disabled=${this.isBusy} @click=${this.make}>${text(this.words.makeKey)}</button>
+      <button type="button" ?disabled=${this.isBusy} @click=${this.makeIt}>${text(this.words.makeKey)}</button>
     `;
   }
 

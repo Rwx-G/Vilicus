@@ -34,6 +34,9 @@ const STOP: &str = "stop";
 /// The refusal of the Core once there is a member who was enrolled with a token, until the check.
 const UNCHECKED: &str = "admin.first_unchecked";
 
+/// The refusals of the Core for what was done all the same: its entry is late, or the audit log refused it.
+const DONE: [&str; 2] = ["admin.done_unrecorded", "admin.done_conflict"];
+
 /// How the command waits for the page.
 const WAIT: &str = "Press Enter then, or type stop to end this command before: ";
 
@@ -120,14 +123,14 @@ fn check_again(host: &mut dyn Host, name: &InstanceName, refused: Failure) -> Re
 /// Has `who` sign in as the first member through a Gateway that is started again, and says what became of it. `data` is
 /// what to know of the data of this instance if they cannot.
 fn check(host: &mut dyn Host, who: &str, name: &InstanceName, data: &str) -> Result<(), Failure> {
-    let is_theirs = signs_in(host, who, name).map_err(|failure| {
+    let checked = signs_in(host, who, name).map_err(|failure| {
         Failure::NotEnrolled(format!(
             "this instance has its first member, and nobody checked that it is {who}: {failure}\n\
              Run `sudo {ENROLL_FIRST_COMMAND}` again, which goes straight to that check. See \"The first member from the \
              host\" in /usr/share/doc/vilicus/README.md."
         ))
     })?;
-    if !is_theirs {
+    let Some(entry) = checked else {
         return Err(Failure::NotEnrolled(format!(
             "THE FIRST MEMBER OF THIS INSTANCE MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey \
              they made, in the browser they made it with. Take it that a false page used the token for the passkey of \
@@ -135,10 +138,10 @@ fn check(host: &mut dyn Host, who: &str, name: &InstanceName, data: &str) -> Res
              be undone. Do not use this instance, and set up a new one. {data} {}",
             anew_steps(Some(name))
         )));
-    }
+    };
     host.say(&format!(
         "The first member of this instance is {who}: they signed in with the passkey they made. They and the administrator \
-         are told of the enrollment.\n"
+         are told of the enrollment.\n{entry}"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the first member is enrolled", error),
@@ -179,13 +182,17 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
     }
 }
 
-/// Whether `who` signs in with the passkey that is stored, through a Gateway that is started again. The page they had
+/// That `who` signed in with the passkey that is stored, with what to say of the entry of it, or `None` when they cannot: through a Gateway that is started again. The page they had
 /// cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and told them the
 /// same.
 ///
 /// The Core sees that somebody signed in as the member, and whoever took the token can do that too. So a typed yes alone
 /// ends it well, and what the Core sees is told to nobody who typed anything else.
-fn signs_in(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<bool, Failure> {
+fn signs_in(
+    host: &mut dyn Host,
+    who: &str,
+    name: &InstanceName,
+) -> Result<Option<String>, Failure> {
     // Before the sessions end, so that the Gateway of before opens none after.
     host.restart_gateway()?;
     let AdminReply::FirstMemberSignedOut = host.ask(AdminRequest::FirstMemberSignOut)? else {
@@ -207,15 +214,20 @@ fn signs_in(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<bool,
     loop {
         let typed = host.answer(&question)?.trim().to_lowercase();
         question = match typed.as_str() {
-            "yes" => match host.ask(AdminRequest::FirstMemberSignedIn)? {
-                AdminReply::SignedIn(true) => return Ok(true),
-                AdminReply::SignedIn(false) => format!(
+            "yes" => match host.ask(AdminRequest::FirstMemberSignedIn) {
+                Ok(AdminReply::SignedIn(true)) => return Ok(Some(String::new())),
+                // It is stored, and only its entry is not there.
+                Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
+                    return Ok(Some(format!("{failure}\n")));
+                }
+                Err(failure) => return Err(failure),
+                Ok(AdminReply::SignedIn(false)) => format!(
                     "Vilicus does not know of it: nobody signed in as the first member since it restarted. Let {who} close \
                      that page, and sign in from a new tab.\n{ask}"
                 ),
-                _ => return Err(Failure::OtherAnswer(Server::Core)),
+                Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
             },
-            "no" | "n" if was_refused => return Ok(false),
+            "no" | "n" if was_refused => return Ok(None),
             "no" | "n" => {
                 was_refused = true;
                 format!(

@@ -226,6 +226,14 @@ fn a_member_who_is_not_stored_is_not_said_to_be() {
 /// What the command makes of `typed` once there is a member, with what it asked and what it says, while the Core says that
 /// somebody signed in as them.
 fn checked(typed: &[Option<&'static str>]) -> (Result<(), Failure>, Scripted) {
+    checked_with(typed, Ok(AdminReply::SignedIn(true)))
+}
+
+/// The same with what the Core answers to the yes.
+fn checked_with(
+    typed: &[Option<&'static str>],
+    answer: Result<AdminReply, Failure>,
+) -> (Result<(), Failure>, Scripted) {
     let mut all = vec![Some("Ella"), Some("fr"), Some(CODE), Some("")];
     all.extend(typed);
     let mut host = Scripted::new(
@@ -236,7 +244,7 @@ fn checked(typed: &[Option<&'static str>]) -> (Result<(), Failure>, Scripted) {
             given(),
             refused("admin.first_unchecked"),
             Ok(AdminReply::FirstMemberSignedOut),
-            Ok(AdminReply::SignedIn(true)),
+            answer,
         ],
     );
     (enroll_first(&mut host), host)
@@ -367,4 +375,27 @@ fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
     let said = ended.expect_err("an alarm").to_string();
     assert!(said.contains("MAY BE SOMEBODY ELSE"), "{said}");
     assert!(!said.contains("no data"), "{said}");
+}
+
+/// The yes is stored although its entry is late, or refused by the audit log: that is said, and not that nobody checked.
+/// Any other refusal leaves the check due.
+#[test]
+fn a_check_whose_entry_is_missing_is_done() {
+    for (code, words) in [
+        ("admin.done_unrecorded", "does not have it yet"),
+        ("admin.done_conflict", "refused its entry"),
+    ] {
+        let (ended, host) = checked_with(&[Some("yes")], refused(code));
+        ended.expect("it was done");
+        let said = host.said();
+        assert!(
+            said.starts_with("The first member of this instance is Ella"),
+            "{said}"
+        );
+        assert!(said.contains(words), "no {words} in {said}");
+    }
+    let (ended, host) = checked_with(&[Some("yes")], refused("admin.not_recorded"));
+    let said = ended.expect_err("nothing was done").to_string();
+    assert!(said.contains("nobody checked that it is Ella"), "{said}");
+    assert_eq!(host.said(), "");
 }

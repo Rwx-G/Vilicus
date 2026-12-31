@@ -247,8 +247,12 @@ sudo vilicus member enroll-first
    else: a page that asks for it is not this instance.
 2. The command starts the Gateway again and shows the address of a page and a token, which works once, for 15 minutes. **The member
    types the token on their own device** and makes their passkey there. A browser that never opened this instance is best, as above.
-3. The page goes on with the passphrase, the recovery secret and the notifications, which are theirs alone. Press Enter at the terminal
-   once the page says that they are a member. If you end the command before, the page goes on all the same.
+3. The page goes on with the passphrase, the recovery secret and the notifications, which are theirs alone. They need pen and paper,
+   and the phone the notifications go to. Press Enter at the terminal once the page says that they are a member. Before that, Enter
+   says how far the token has come.
+4. The command starts the Gateway once more and signs the member out. **They close every tab of Vilicus, open the instance in a new
+   one, reload it and sign in with the passkey they just made.** Press Enter then. The command ends well only when the Core says that
+   the first member signed in. This is what shows that no false page used the token for the passkey of somebody else.
 
 It is there while the instance has its administrator, no other step of the setup is open, and nobody is a member: the first member who
 is stored ends it for good. An adult of the household adds the others, and not in this
@@ -259,7 +263,11 @@ way. An enrollment that was begun in a browser ends as the token is made, and le
 | The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
 | The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
 | The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
-| An alert or the command says that there is a first member, and it is none of yours | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance ("A new instance" above) |
+| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. `sudo systemctl restart vilicus-gateway`, then the person signs out, closes every tab of Vilicus and does step 4 by themselves |
+| They cannot sign in at step 4 with the passkey they made | Somebody else may be the member: a false page used the token. Trust neither the browser it was typed in nor this Gateway. Stop `vilicus.target`, find out how it came there, and set up a new instance ("A new instance" above). This one has no data yet |
+| An alert says that there is a first member from the host, and you did not run the command | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance |
+
+Step 4 does not find a false page that the browser keeps over a reload, which is why a browser that never opened this instance is best.
 
 The administrator is told that the member was enrolled from the host, and so is the member. The token shows nobody anything of the
 household, and neither does the code: they let a person begin, and that person chooses what opens their data.

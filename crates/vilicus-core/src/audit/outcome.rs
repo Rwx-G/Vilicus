@@ -9,6 +9,7 @@ use crate::alert::Intruder;
 use crate::availability::Fault;
 use crate::boundary::HandlerError;
 use crate::keys::KeyError;
+use crate::member_keys::MemberKeyRefused;
 use crate::record::RecordError;
 use crate::recovery::RecoveryRefused;
 use crate::sockets::admin::AdminRefused;
@@ -152,6 +153,16 @@ pub(crate) fn of_unlock<T>(unlock: &Result<T, UnlockRefused>) -> AuditOutcome {
         UnlockRefused::Crypto(_) => return failed("unlock.crypto"),
         UnlockRefused::Keys(error) => return of_keys(error),
     })
+}
+
+/// Of a household key that a member did not receive at their unlock.
+pub(crate) fn of_household_key(refused: &MemberKeyRefused) -> AuditOutcome {
+    match refused {
+        MemberKeyRefused::Tampering { .. } | MemberKeyRefused::NoHouseholdAccess => {
+            failed("household_key.refused")
+        }
+        _ => failed("household_key.failed"),
+    }
 }
 
 /// Of the use of a recovery secret.

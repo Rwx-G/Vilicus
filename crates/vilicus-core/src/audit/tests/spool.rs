@@ -678,7 +678,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
     for how in Authentication::ALL.iter().copied() {
         let is_emergency = match how {
             Authentication::Unlock
+            | Authentication::Extended
             | Authentication::Lock
+            | Authentication::WindowEnded
             | Authentication::Login
             | Authentication::Logout
             | Authentication::SessionProof
@@ -722,7 +724,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         assert_eq!(refused.err(), Some(Unrecorded::Away));
                         false
                     }
-                    Authentication::Login
+                    Authentication::Extended
+                    | Authentication::WindowEnded
+                    | Authentication::Login
                     | Authentication::Logout
                     | Authentication::SessionProof
                     | Authentication::DeviceRemoved => {

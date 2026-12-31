@@ -362,6 +362,12 @@ fn listening(observed: &Observed, report: &mut Report) {
             let _ = writeln!(lines, "  {what:<21} {}", addresses_told(addresses));
         }
     }
+    if observed.is_down(Service::Gateway) {
+        // systemd has its sockets then, among those of every other service.
+        lines.push_str(
+            "  The Gateway does not run: a socket that another unit has for it at another port is not shown.\n",
+        );
+    }
     let public = open.public();
     if !public.is_empty() {
         lines.push_str(

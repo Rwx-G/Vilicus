@@ -135,6 +135,7 @@ fn the_addresses_of_the_sockets_are_told() {
         !said.contains("Overlay") && !said.contains("internet"),
         "{said}"
     );
+    assert!(!said.contains("is not shown"), "{said}");
     // One of the shared space that no overlay socket has is public too, as the command says.
     for public in ["198.51.100.7", "0.0.0.0", "::", "100.64.0.7"] {
         let (said, status) = with_listening(listening_at(&["10.0.0.10", public]));
@@ -251,6 +252,7 @@ fn an_overlay_network_that_is_not_served_is_to_be_seen_to() {
         !said.contains("on the overlay network that was named"),
         "{said}"
     );
+    assert!(said.contains("at another port is not shown"), "{said}");
 }
 
 /// A certificate that browsers take.

@@ -121,9 +121,12 @@ echo begun | sudo tee /run/vilicus-listen.lock >/dev/null
 status_at_a_terminal "vilicus status, after a change was cut short" 5
 echo "$shown" | grep -q "cut short" || failed "it does not say so"
 printf '[Socket]\nListenStream=192.0.2.1:443\n' | sudo tee $operator/vilicus-gateway.socket.d/override.conf >/dev/null
-sudo systemctl daemon-reload
+# systemd was not told of it, and the command does not put it in force.
+is "systemd did not read it" "$(systemctl show --property=NeedDaemonReload --value vilicus-gateway.socket)" yes
+before=$(listens 443)
 root_runs "a file of the operator that opens something is not passed over" 1 instance listen 10.77.0.1
 shows "$operator/vilicus-gateway.socket.d/override.conf"
+is "it opened nothing" "$(listens 443)" "$before"
 sudo rm $operator/vilicus-gateway.socket.d/override.conf
 # A socket of the operator that nothing of the sockets of Vilicus tells of.
 printf '[Socket]\nService=%s\nFileDescriptorName=https\nListenStream=192.0.2.1:9443\n' $gateway \

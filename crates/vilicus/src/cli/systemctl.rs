@@ -140,10 +140,34 @@ impl SocketState {
 
 /// What each of `units`, sockets with their kind, does.
 pub(super) fn sockets<const N: usize>(units: &[&str; N]) -> io::Result<[SocketState; N]> {
+    sockets_of(Path::new(PROGRAM), units, BOUND)
+}
+
+/// The same, once systemd read the files that there are now.
+pub(super) fn sockets_read_again<const N: usize>(
+    units: &[&str; N],
+) -> io::Result<[SocketState; N]> {
+    read_again_by(Path::new(PROGRAM), units, RESTART_BOUND)
+}
+
+fn read_again_by<const N: usize>(
+    program: &Path,
+    units: &[&str; N],
+    bound: Duration,
+) -> io::Result<[SocketState; N]> {
+    order(program, &["daemon-reload"], bound)?;
+    sockets_of(program, units, bound)
+}
+
+fn sockets_of<const N: usize>(
+    program: &Path,
+    units: &[&str; N],
+    bound: Duration,
+) -> io::Result<[SocketState; N]> {
     let mut states = units.map(|_| SocketState::MISSING);
     for (state, unit) in states.iter_mut().zip(units) {
         // One at a time: the addresses of all of them can be more than a pipe holds.
-        *state = socket_of(Path::new(PROGRAM), unit, BOUND)?;
+        *state = socket_of(program, unit, bound)?;
     }
     Ok(states)
 }
@@ -156,8 +180,12 @@ fn socket_of(program: &Path, unit: &str, bound: Duration) -> io::Result<SocketSt
     // `Listen=127.0.0.1:443 (Stream)`, a line for each.
     let listens = said.lines().filter_map(|line| line.strip_prefix("Listen="));
     let addresses = listens.map(|one| one.split(' ').next().unwrap_or_default().parse());
-    let addresses = addresses.collect::<Result<_, _>>();
-    let addresses = addresses.map_err(|_| io::ErrorKind::InvalidData)?;
+    let addresses = addresses.collect::<Result<Vec<SocketAddr>, _>>();
+    let mut addresses = addresses.map_err(|_| io::ErrorKind::InvalidData)?;
+    // In the one form that the kernel's table is read in.
+    for address in &mut addresses {
+        address.set_ip(address.ip().to_canonical());
+    }
     let value = |key: &str| {
         let value = said.lines().find_map(|line| line.strip_prefix(key));
         value.unwrap_or_default()
@@ -430,6 +458,29 @@ mod tests {
             assert!(done.is_err(), "{label}");
         }
         std::fs::remove_file(log).expect("removed");
+    }
+
+    /// Story 11.2: a file that was written and that systemd did not read yet is seen, before anything puts it in force.
+    #[test]
+    fn the_files_are_read_again_before_they_are_told() {
+        let long = Duration::from_secs(30);
+        let of = |label, reload: &str| {
+            let script = format!(
+                "case $1 in daemon-reload) {reload} ;; show) \
+                 printf 'Id=a.socket\\nLoadState=loaded\\nActiveState=active\\n'; \
+                 printf 'Listen=[::ffff:10.0.0.10]:443 (Stream)\\n'; \
+                 printf 'DropInPaths=%s\\n' \"$(cat \"$0.read\" 2>/dev/null)\" ;; *) exit 1 ;; esac"
+            );
+            with_script(label, &script, |program| {
+                let told = read_again_by(program, &["a.socket"], long);
+                let _ = std::fs::remove_file(format!("{}.read", program.display()));
+                told
+            })
+        };
+        let [socket] = of("read-again", "echo /etc/a.conf > \"$0.read\"").expect("told");
+        assert_eq!(socket.files, [PathBuf::from("/etc/a.conf")]);
+        assert_eq!(socket.addresses, ["10.0.0.10:443".parse().expect("one")]);
+        of("not-read-again", "exit 1").expect_err("nobody knows what there is");
     }
 
     #[test]

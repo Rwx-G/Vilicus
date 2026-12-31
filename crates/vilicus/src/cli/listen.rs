@@ -671,15 +671,16 @@ impl Sockets for HostSockets {
         Path::new("/sys/class/net").join(name.as_str()).exists()
     }
 
+    /// systemd reads its units first: it names the files that it read last, and [`systemctl::serve_anew`] would put in force
+    /// one that was written since. Reading opens nothing.
     fn of_others(&mut self) -> io::Result<Vec<PathBuf>> {
         let mut others = match Setting::read(Path::new(ROOT_UNITS)) {
             Ok(_) => Vec::new(),
             Err(Unread::Others(others)) => others,
             Err(Unread::Io(error)) => return Err(error),
         };
-        others.extend(open_sockets::files_of_others(&systemctl::sockets(
-            &SOCKETS,
-        )?)?);
+        let sockets = systemctl::sockets_read_again(&SOCKETS)?;
+        others.extend(open_sockets::files_of_others(&sockets)?);
         Ok(others)
     }
 

@@ -98,7 +98,7 @@ fn main() -> ExitCode {
     if std::env::var_os(IS_CLI).is_some() {
         let arguments: Vec<_> = std::env::args_os().skip(1).collect();
         return match cli::parse(arguments.iter().cloned(), DOUBLES) {
-            Some(cli::Command::Host(command)) => cli::run(command),
+            Some(cli::Command::Host(command)) => cli::run(command, Vec::new()),
             _ => {
                 eprint!("{}", cli::refused(&arguments, DOUBLES));
                 ExitCode::from(cli::USAGE_ERROR)

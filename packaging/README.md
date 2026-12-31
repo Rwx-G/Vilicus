@@ -263,8 +263,8 @@ devices of the household to this host, and comes from one of three places:
   through the DNS (DNS-01), so no port of the host has to be open to the internet.
 - **A private network** (an overlay such as Tailscale), which gives the host a name and its certificate. Every device of
   the household joins it. Android runs one VPN at a time, so its app and the tunnel of Vilicus exclude each other there.
-  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface; `vilicus
-  instance listen` is to do that in a later version.
+  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface: `sudo vilicus
+  instance listen tailscale0` ("Where Vilicus listens" below).
 - **An authority of your own**, which you install on every device of the household, for a name that the DNS at home knows.
 
 ### The check
@@ -843,12 +843,42 @@ The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (po
 `vilicus-gateway-content.socket` (port 8443, for external content) and `vilicus-gateway-setup.socket` (port 8444, for the
 setup of a new instance) and hands them over; the Gateway does not run without the first.
 
-- **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
+- **Addresses, unless you say others.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
   host and has them listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
   After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
   one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **Addresses that you say.** Root says them at the host, and nobody can in the web client: a Gateway or a session that was
+  taken over cannot open the instance to the internet. `vilicus status` shows where Vilicus listens.
+
+```
+sudo vilicus instance listen 10.0.0.10 127.0.0.1
+sudo vilicus instance listen 10.0.0.10 tailscale0
+sudo vilicus instance listen --private-addresses
+```
+
+  With your addresses in the place of 10.0.0.10. The last line is the way back to every private address. The Gateway starts
+  again at once, and the members stay unlocked. Every adult is told of each change, and the audit log has it, a refused one
+  too. If Vilicus cannot serve there, the setting from before is put back, which they are told too.
+  - *A public address* is refused without `--acknowledge-public-exposure`. With it, whoever is on the internet may reach the
+    sign-in page, unless a firewall keeps them out; until the instance has its administrator they are refused, and the
+    setup is never at a public address. `0.0.0.0` and `::` stand for every address and count as public.
+  - *A port that your router forwards* to a private address of this host brings the internet to it without Vilicus knowing.
+    The kernel drops what comes from a public address there, so it does not work by itself, and that is no protection to
+    count on: a router may put its own address in the place of the one it comes from.
+  - *An overlay network*, such as Tailscale, is named by its interface, one at most. Only what comes through that interface
+    reaches its address in 100.64.0.0/10. An interface alone leaves the other addresses as they are by default. If this host
+    has several such addresses, the command asks for `<address>%<interface>`. An overlay with another private address needs no
+    interface: name that address. The setup page is not on the overlay.
+  - *When the overlay network starts again* its interface may be another one: Vilicus is then not reached there, `vilicus
+    status` says so, and `sudo systemctl restart vilicus-gateway` brings it back. Without the interface the Gateway starts all
+    the same, 30 seconds later at most. If this host got another address there, run the command again.
+  - *An address that this host does not have yet* is taken, and served once it has it. A link-local address of IPv6 (fe80::)
+    is not: it means nothing without an interface.
+  - *What it writes* is in `/etc/systemd/system`, by a first line that says so. It does not write over a file that you wrote
+    there, such as those for a reverse proxy below: move those away first. Root can write such files by hand too, which nobody
+    is told of.
 - **Port 8443 is for external content**, such as the body of a message: browsers keep apart what they load from two
   ports, so that such content is never on the origin of the client (D139). Both ports are the instance's, under one
   name and one certificate, and no other number will do. When another program of the host has port 8443, the client is

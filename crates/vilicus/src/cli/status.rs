@@ -12,6 +12,7 @@
 //! mail. The Core leaves them out by itself ([`AdminRequest::Health`]).
 
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, CertificateFinding,
@@ -19,11 +20,12 @@ use vilicus_core::host_cli::{
     EntryState, FINISH_COMMAND, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
     LogEnd, MemberHealth, OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus,
     SinkDifference, SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState,
-    shown_at_terminal,
+    is_private_address, is_shared_address, shown_at_terminal,
 };
+use vilicus_gateway::socket_units::{OVERLAY_SOCKET, SOCKETS};
 
 use super::host::{Failure, Host};
-use super::systemctl::UnitState;
+use super::systemctl::{SocketState, UnitState};
 use super::{HostCommand, bootstrap, host_secret};
 
 pub(crate) const STATUS: HostCommand = HostCommand {
@@ -70,6 +72,8 @@ impl Service {
 pub(crate) struct Observed {
     /// The state of the unit of each of [`Service::ALL`]; `None` when systemd did not say.
     pub(super) units: Option<[UnitState; 4]>,
+    /// The state of each of [`SOCKETS`]; `None` when systemd did not say.
+    pub(super) sockets: Option<[SocketState; SOCKETS.len()]>,
     /// The answer of the Core to [`AdminRequest::Health`].
     pub(super) core: Result<AdminReply, AskError>,
     /// How many entries the audit writer says its log has; `None` when it gave the answer to another question.
@@ -137,6 +141,7 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
         processes += &egress(health, &observed, &mut report);
     }
     report.section("Processes", &processes);
+    listening(&observed, &mut report);
     match &observed.core {
         Ok(AdminReply::Health(health)) => core(host, health, &observed, &mut report),
         Ok(_) => report.needs("The Core gave the answer to another question."),
@@ -247,6 +252,70 @@ fn services(observed: &Observed, report: &mut Report) -> String {
         report.needs("The audit writer gave the answer to another question.");
     }
     lines
+}
+
+/// What each of [`SOCKETS`] is for.
+const FOR: [&str; SOCKETS.len()] = [
+    "browsers and apps",
+    "external content",
+    "the setup",
+    "overlay network",
+    "its external content",
+];
+
+/// How many addresses of one socket are told: a host with a container engine may have hundreds.
+const ADDRESSES_TOLD: usize = 8;
+
+/// Where Vilicus listens (Story 11.2), by its socket units: the Gateway opens nothing itself, and one that hangs has its
+/// sockets open all the same.
+fn listening(observed: &Observed, report: &mut Report) {
+    let Some(sockets) = &observed.sockets else {
+        report.needs(
+            "systemd did not say where Vilicus listens. `systemctl list-sockets 'vilicus-gateway*'` asks it again.",
+        );
+        return;
+    };
+    let mut lines = String::new();
+    let mut public = Vec::new();
+    for (socket, (unit, what_for)) in sockets.iter().zip(SOCKETS.iter().zip(FOR)) {
+        let listens = match socket.state {
+            UnitState::Runs => {
+                let addresses = socket.addresses.iter();
+                public.extend(addresses.clone().map(SocketAddr::ip).filter(|address| {
+                    !is_private_address(*address) && !is_shared_address(*address)
+                }));
+                let told: Vec<String> = addresses.map(SocketAddr::to_string).collect();
+                let more = told.len().saturating_sub(ADDRESSES_TOLD);
+                let told = told[..told.len() - more].join(", ");
+                match more {
+                    0 => told,
+                    more => format!("{told} and {more} more"),
+                }
+            }
+            // No overlay network is named, or an earlier version made this host.
+            UnitState::Missing => continue,
+            _ => {
+                if *unit == OVERLAY_SOCKET && !observed.is_down(Service::Gateway) {
+                    report.needs(format!(
+                        "Vilicus does not listen on the overlay network that was named: {unit} does not run. Its \
+                         interface may be gone, or was made again since. Once it is there, `sudo systemctl restart \
+                         vilicus-gateway` has Vilicus listen on it; if its address is another one, name the interface \
+                         again with `sudo vilicus instance listen`."
+                    ));
+                }
+                "not open".to_owned()
+            }
+        };
+        let _ = writeln!(lines, "  {:<21} {listens}", capital(what_for));
+    }
+    public.sort_unstable();
+    public.dedup();
+    if !public.is_empty() {
+        lines.push_str(
+            "  Not all of these addresses are private: the internet may reach Vilicus there, unless a firewall keeps it out.\n",
+        );
+    }
+    report.section("Listening", &lines);
 }
 
 /// What is said when the Core gives no answer: of the audit log all the same what its writer knows.

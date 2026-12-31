@@ -89,6 +89,99 @@ fn shown(observed: Observed) -> (String, u8) {
 
 const WELL: [UnitState; 4] = [UnitState::Runs; 4];
 
+/// The sockets of an instance that is set up, listening at these addresses, without an overlay network.
+fn sockets(addresses: &[&str]) -> [SocketState; SOCKETS.len()] {
+    let mut sockets = SOCKETS.map(|_| SocketState {
+        state: UnitState::Missing,
+        addresses: Vec::new(),
+    });
+    for (socket, port) in sockets.iter_mut().zip([443, 8443]) {
+        socket.state = UnitState::Runs;
+        let address = |one: &&str| SocketAddr::new(one.parse().expect("an address"), port);
+        socket.addresses = addresses.iter().map(address).collect();
+    }
+    sockets[2].state = UnitState::Stopped;
+    sockets
+}
+
+/// An instance that is well but for its sockets.
+fn with_sockets(sockets: Option<[SocketState; SOCKETS.len()]>) -> (String, u8) {
+    shown(Observed {
+        sockets,
+        ..observed(well())
+    })
+}
+
+/// Story 11.2: where Vilicus listens is told, with whether it is public, which root knows and is nothing to see to.
+#[test]
+fn the_addresses_of_the_sockets_are_told() {
+    let private = ["127.0.0.1", "192.168.1.10", "fd00::10"];
+    let (said, status) = with_sockets(Some(sockets(&private)));
+    assert_eq!(status, 0, "{said}");
+    for one in [
+        "127.0.0.1:443, 192.168.1.10:443, [fd00::10]:443",
+        "192.168.1.10:8443",
+    ] {
+        assert!(said.contains(one), "{said}");
+    }
+    assert!(said.contains("The setup             not open"), "{said}");
+    assert!(
+        !said.contains("Overlay") && !said.contains("internet"),
+        "{said}"
+    );
+    for public in ["198.51.100.7", "0.0.0.0", "::"] {
+        let (said, status) = with_sockets(Some(sockets(&["10.0.0.10", public])));
+        assert_eq!(status, 0, "{said}");
+        assert!(said.contains("the internet may reach Vilicus"), "{said}");
+    }
+    let many: Vec<String> = (1..=20).map(|i| format!("10.0.0.{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (said, _) = with_sockets(Some(sockets(&many)));
+    assert!(said.contains("10.0.0.8:443 and 12 more"), "{said}");
+    let (said, status) = with_sockets(None);
+    assert_eq!(status, 5);
+    assert!(said.contains("did not say where Vilicus listens"), "{said}");
+}
+
+/// Story 11.2, AC5: an overlay network that was named and is not listened on is something to see to; the Gateway that
+/// does not run is told already.
+#[test]
+fn an_overlay_network_that_is_not_served_is_to_be_seen_to() {
+    let place = SOCKETS.iter().position(|unit| *unit == OVERLAY_SOCKET);
+    let of = |state| {
+        let mut sockets = sockets(&["10.0.0.10"]);
+        let overlay = &mut sockets[place.expect("one")];
+        overlay.state = state;
+        overlay.addresses = vec!["100.64.0.7:443".parse().expect("an address")];
+        sockets
+    };
+    let (said, status) = with_sockets(Some(of(UnitState::Runs)));
+    assert_eq!(status, 0, "{said}");
+    assert!(
+        said.contains("Overlay network       100.64.0.7:443"),
+        "{said}"
+    );
+    assert!(!said.contains("internet"), "{said}");
+    for state in [UnitState::Failed, UnitState::Stopped, UnitState::Starts] {
+        let (said, status) = with_sockets(Some(of(state)));
+        assert_eq!(status, 5);
+        assert!(said.contains("restart vilicus-gateway` has"), "{said}");
+    }
+    let mut observed = observed(well());
+    observed.sockets = Some(of(UnitState::Stopped));
+    observed.units = Some([
+        UnitState::Runs,
+        UnitState::Stopped,
+        UnitState::Runs,
+        UnitState::Runs,
+    ]);
+    let (said, _) = shown(observed);
+    assert!(
+        !said.contains("on the overlay network that was named"),
+        "{said}"
+    );
+}
+
 /// A certificate that browsers take.
 fn good(is_near: bool) -> CertificateHealth {
     CertificateHealth {
@@ -156,6 +249,7 @@ fn secret(judged: Judged, copy: Copied) -> Told {
 fn observed(health: InstanceHealth) -> Observed {
     Observed {
         units: Some(WELL),
+        sockets: Some(sockets(&["127.0.0.1"])),
         core: Ok(AdminReply::Health(Box::new(health))),
         audit_writer: Ok(Some(42)),
         host_secret: Some(secret(Judged::Fits, Copied::OpensThem)),
@@ -753,6 +847,7 @@ fn nobody_is_well_for_want_of_an_answer() {
     });
     let nobody = || Observed {
         units: None,
+        sockets: None,
         core: Err(AskError::NoPlace),
         audit_writer: Err(AskError::NoAnswer),
         host_secret: Some(secret(Judged::Unused, Copied::None)),

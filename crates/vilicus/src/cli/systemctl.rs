@@ -4,6 +4,7 @@
 //! already, and must not depend on what the Core's user may have changed.
 
 use std::io::{self, Read};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,9 +17,9 @@ const PROGRAM: &str = "/usr/bin/systemctl";
 /// How long it may take. The client of the Core waits for longer.
 const BOUND: Duration = Duration::from_secs(4);
 
-/// Longest answer: the kernel's longest path and the end of the line. It fits a pipe, so the program
-/// never waits for a reader.
-const MAX_ANSWER_LEN: u64 = 4096 + 1;
+/// Longest answer: one of the kernel's longest path is shorter, and so are the addresses of a socket unit, of which the
+/// Gateway serves 256. It fits a pipe, so the program never waits for a reader.
+const MAX_ANSWER_LEN: u64 = 32 * 1024;
 
 /// The systemd of this host.
 pub(crate) struct Systemctl;
@@ -78,29 +79,70 @@ fn states_of<const N: usize>(
     units: &[&str; N],
     bound: Duration,
 ) -> io::Result<[UnitState; N]> {
-    let mut said = String::new();
     let names = units.map(|unit| format!("{unit}.service"));
+    let names = names.each_ref().map(String::as_str);
+    let said = show(program, "Id,LoadState,ActiveState", &names, bound)?;
+    let mut states = [UnitState::Missing; N];
+    for (state, name) in states.iter_mut().zip(&names) {
+        *state = state_in(&said, name).ok_or(io::ErrorKind::InvalidData)?;
+    }
+    Ok(states)
+}
+
+/// What systemd says of `properties` of `units`: for each unit its properties, and an empty line between two.
+fn show(program: &Path, properties: &str, units: &[&str], bound: Duration) -> io::Result<String> {
+    let mut said = String::new();
     let program = Program {
         path: program,
         bound,
         words: Words::Dropped,
         variables: &[],
     };
-    let mut arguments = vec!["show", "--property=Id,LoadState,ActiveState", "--"];
-    arguments.extend(names.iter().map(String::as_str));
+    let properties = format!("--property={properties}");
+    let mut arguments = vec!["show", &properties, "--"];
+    arguments.extend(units);
     let status = program.run(&arguments, &mut |_| Ok(()), &mut |output| {
         let mut output = output.take(MAX_ANSWER_LEN);
         output.read_to_string(&mut said).map(drop)
     })?;
-    let malformed = || io::Error::from(io::ErrorKind::InvalidData);
-    if !status.success() {
-        return Err(malformed());
+    if status.success() {
+        Ok(said)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
     }
-    let mut states = [UnitState::Missing; N];
-    for (state, name) in states.iter_mut().zip(&names) {
-        *state = state_in(&said, name).ok_or_else(malformed)?;
+}
+
+/// A socket unit, as systemd says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SocketState {
+    /// What it does.
+    pub(crate) state: UnitState,
+    /// The addresses in its unit, which it listens on while it runs.
+    pub(crate) addresses: Vec<SocketAddr>,
+}
+
+/// What each of `units`, sockets with their kind, does.
+pub(super) fn sockets<const N: usize>(units: &[&str; N]) -> io::Result<[SocketState; N]> {
+    let mut states = units.map(|_| SocketState {
+        state: UnitState::Missing,
+        addresses: Vec::new(),
+    });
+    for (state, unit) in states.iter_mut().zip(units) {
+        // One at a time: the addresses of all of them can be more than a pipe holds.
+        *state = socket_of(Path::new(PROGRAM), unit, BOUND)?;
     }
     Ok(states)
+}
+
+fn socket_of(program: &Path, unit: &str, bound: Duration) -> io::Result<SocketState> {
+    let said = show(program, "Id,LoadState,ActiveState,Listen", &[unit], bound)?;
+    let state = state_in(&said, unit).ok_or(io::ErrorKind::InvalidData)?;
+    // `Listen=127.0.0.1:443 (Stream)`, a line for each.
+    let listens = said.lines().filter_map(|line| line.strip_prefix("Listen="));
+    let addresses = listens.map(|one| one.split(' ').next().unwrap_or_default().parse());
+    let addresses = addresses.collect::<Result<_, _>>();
+    let addresses = addresses.map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(SocketState { state, addresses })
 }
 
 /// The state of the unit `name` in what systemd said: for each unit its properties, and an empty line between two.
@@ -128,19 +170,64 @@ const RESTART_BOUND: Duration = Duration::from_secs(180);
 
 /// Has systemd start the Gateway again, and waits until it says that it is ready.
 pub(super) fn restart_gateway() -> io::Result<()> {
-    restart(Path::new(PROGRAM), RESTART_BOUND)
+    // Not `reload-or-restart`: what was taken over ends with its process.
+    let arguments = ["restart", "--", "vilicus-gateway.service"];
+    order(Path::new(PROGRAM), &arguments, RESTART_BOUND)
 }
 
-fn restart(program: &Path, bound: Duration) -> io::Result<()> {
+/// Has systemd read its units again, stop `stopped`, start `again` anew in one job, and waits until all of `needed` run
+/// and none of `stopped` does. One of `again` that is not needed may fail.
+pub(super) fn serve_anew(stopped: &[&str], again: &[&str], needed: &[&str]) -> io::Result<()> {
+    serve_anew_by(Path::new(PROGRAM), stopped, again, needed, RESTART_BOUND)
+}
+
+fn serve_anew_by(
+    program: &Path,
+    stopped: &[&str],
+    again: &[&str],
+    needed: &[&str],
+    bound: Duration,
+) -> io::Result<()> {
+    order(program, &["daemon-reload"], bound)?;
+    if !stopped.is_empty() {
+        // It fails for a unit that did not run, whose file is gone by now.
+        in_time(order(program, &[&["stop", "--"], stopped].concat(), bound))?;
+    }
+    in_time(order(program, &[&["restart", "--"], again].concat(), bound))?;
+    let units = [needed, stopped].concat();
+    let said = show(program, "Id,LoadState,ActiveState", &units, bound)?;
+    let runs = |unit: &&str| said_active(&said, unit);
+    let is_so = needed.iter().all(runs) && !stopped.iter().any(runs);
+    is_so.then_some(()).ok_or(io::ErrorKind::Other.into())
+}
+
+/// Whatever became of an order but that it took too long.
+fn in_time(ordered: io::Result<()>) -> io::Result<()> {
+    match ordered {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Whether systemd said that `unit` runs, its file there or not.
+fn said_active(said: &str, unit: &str) -> bool {
+    let id = format!("Id={unit}");
+    let mut units = said.split("\n\n").map(|unit| unit.lines());
+    units.any(|mut lines| {
+        let is_it = lines.clone().any(|line| line == id);
+        is_it && lines.any(|line| line == "ActiveState=active")
+    })
+}
+
+/// Has systemd do what `arguments` say, and waits until it did.
+fn order(program: &Path, arguments: &[&str], bound: Duration) -> io::Result<()> {
     let program = Program {
         path: program,
         bound,
         words: Words::Shown,
         variables: &[],
     };
-    // Not `reload-or-restart`: what was taken over ends with its process.
-    let arguments = ["restart", "--", "vilicus-gateway.service"];
-    let status = program.run(&arguments, &mut |_| Ok(()), &mut |_| Ok(()))?;
+    let status = program.run(arguments, &mut |_| Ok(()), &mut |_| Ok(()))?;
     status
         .success()
         .then_some(())
@@ -223,16 +310,102 @@ mod tests {
 
     /// Story 8.4, AC11.
     #[test]
-    fn the_gateway_is_another_process_afterwards() {
+    fn an_order_that_systemd_does_not_carry_out_is_an_error() {
         let long = Duration::from_secs(30);
-        let run =
-            |label, script: &str| with_script(label, script, |program| restart(program, long));
+        let arguments = ["restart", "--", "vilicus-gateway.service"];
+        let run = |label, script: &str| {
+            with_script(label, script, |program| order(program, &arguments, long))
+        };
         run(
             "restart",
             "test \"$*\" = 'restart -- vilicus-gateway.service'",
         )
         .expect("restarted");
         assert!(run("not-restarted", "exit 1").is_err());
+    }
+
+    /// Story 11.2: a socket cannot start while the service it is for runs, so that all go to systemd at once; what has to
+    /// run is looked at afterwards, whatever the order gave.
+    #[test]
+    fn the_gateway_and_its_sockets_start_in_one_job() {
+        let long = Duration::from_secs(30);
+        let log = std::env::temp_dir().join(format!("vilicus-orders-{}", std::process::id()));
+        let run = |label, stopped: &[&str], restart: &str, states: [&str; 3]| {
+            // The script may be run again before it could start once.
+            std::fs::write(&log, "").expect("written");
+            let [a, b, o] = states;
+            let script = format!(
+                "echo \"$*\" >>{log}\ncase $1 in\n  restart) {restart} ;;\n  show)\n    \
+                 printf 'Id=a.socket\\nLoadState=loaded\\nActiveState={a}\\n\\n'\n    \
+                 printf 'Id=g.service\\nLoadState=loaded\\nActiveState={b}\\n\\n'\n    \
+                 printf 'Id=o.socket\\nLoadState=not-found\\nActiveState={o}\\n' ;;\n  stop) exit 5 ;;\nesac",
+                log = log.display()
+            );
+            let done = with_script(label, &script, |program| {
+                let again = ["a.socket", "b.socket", "g.service"];
+                serve_anew_by(program, stopped, &again, &["a.socket", "g.service"], long)
+            });
+            let orders = std::fs::read_to_string(&log).expect("read");
+            (done, orders)
+        };
+        let (done, orders) = run(
+            "anew",
+            &["o.socket"],
+            "true",
+            ["active", "active", "inactive"],
+        );
+        done.expect("it serves");
+        let orders: Vec<&str> = orders.lines().collect();
+        assert_eq!(
+            orders,
+            [
+                "daemon-reload",
+                "stop -- o.socket",
+                "restart -- a.socket b.socket g.service",
+                "show --property=Id,LoadState,ActiveState -- a.socket g.service o.socket",
+            ]
+        );
+        // What is not needed failed.
+        let (done, orders) = run(
+            "anew-content",
+            &[],
+            "exit 1",
+            ["active", "active", "inactive"],
+        );
+        done.expect("it serves");
+        assert!(!orders.contains("stop"));
+        for (label, states) in [
+            ("anew-socket", ["failed", "active", "inactive"]),
+            ("anew-gateway", ["active", "activating", "inactive"]),
+            // It would go on listening where root wants it no more.
+            ("anew-overlay", ["active", "active", "active"]),
+        ] {
+            let (done, _) = run(label, &["o.socket"], "true", states);
+            assert!(done.is_err(), "{label}");
+        }
+        std::fs::remove_file(log).expect("removed");
+    }
+
+    /// Story 11.2: each address of a socket unit is told, and an answer that has something else is none.
+    #[test]
+    fn the_addresses_of_a_socket_are_told() {
+        let long = Duration::from_secs(30);
+        let of = |label, listens: &str| {
+            let script =
+                format!("printf 'Id=a.socket\\nLoadState=loaded\\nActiveState=active\\n{listens}'");
+            with_script(label, &script, |program| {
+                socket_of(program, "a.socket", long)
+            })
+        };
+        let two = "Listen=10.0.0.10:443 (Stream)\\nListen=[fd00::10]:443 (Stream)\\n";
+        let told = of("listens", two).expect("told");
+        let addresses = ["10.0.0.10:443", "[fd00::10]:443"].map(|one| one.parse().expect("one"));
+        assert_eq!(told.state, UnitState::Runs);
+        assert_eq!(told.addresses, addresses);
+        assert_eq!(of("no-listen", "").expect("told").addresses, []);
+        assert!(of("a-path", "Listen=/run/a.sock (Stream)\\n").is_err());
+        let most = two.repeat(128);
+        assert_eq!(of("most", &most).expect("told").addresses.len(), 256);
     }
 
     #[test]
@@ -243,7 +416,7 @@ mod tests {
             ("no-line", "printf /a"),
             ("control", "printf '/a\\033[2J\\n'"),
             ("two-lines", "echo /a; echo /b"),
-            ("too-long", "printf '%05000d\\n' 0"),
+            ("too-long", "printf '%040000d\\n' 0"),
         ] {
             assert!(said(label, script, long).is_err(), "{label}");
         }

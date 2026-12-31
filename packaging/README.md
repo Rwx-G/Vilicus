@@ -275,6 +275,38 @@ Step 4 does not find a false page that the browser keeps over a reload, which is
 The administrator is told that the member was enrolled from the host, and so is the member. The token shows nobody anything of the
 household, and neither does the code: they let a person begin, and that person chooses what opens their data.
 
+### Suspending a member
+
+If the account of a member may be in other hands, or an adult leaves the household, suspend them. It works at once:
+
+```
+sudo vilicus member suspend
+```
+
+1. The command lists the members. Type the number of the one to suspend.
+2. Choose whose passphrase is typed: that of another adult, or that of the member for their own account. They type it themselves,
+   and the prompt does not show it.
+3. Read what it does, and type yes.
+
+The member is signed out of every browser, none of their browsers and devices is paired any more, and their data is locked. They
+cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus status` lists them as suspended.
+
+- **Nothing is deleted.** Their data, passkeys and keys stay. What they saw or copied before stays with them, and their passphrase
+  still opens a copy of the files of this server that they can get at, such as a backup.
+- **The way back takes another adult**, who lifts the suspension in Vilicus with their passkey. It takes effect after a delay in
+  which any adult can object, and the member then pairs their devices again. **This version cannot do that yet:** the member stays
+  suspended until an update brings it.
+- **The last adult can suspend themselves, and then nobody can lift it,** neither the administrator nor root. The command says so
+  before it goes on.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment. Each wrong one makes the next wait longer, up to five minutes |
+| The command says that the Core is busy | The passphrase of that member is being looked at in a browser. Run the command again |
+| The keys of the member are not what the Core wrote | The passphrase of another adult may do. If somebody has to be kept out now, stop `vilicus.target` |
+| The audit log takes nothing | Nobody is suspended without a record. Bring `vilicus-audit` back first, or stop `vilicus.target` |
+| An alert says that a member was suspended, and none of you did it | Somebody is root on this host and knows the passphrase of an adult; the audit log has which one. Stop `vilicus.target` and find out who |
+
 ### Another admin recovery code
 
 If the paper is lost, or somebody may have read it, sign in as the administrator, choose "Replace the admin recovery code", and

@@ -626,8 +626,8 @@ fn every_decomposition_fits_the_stack_buffer() {
 #[test]
 fn an_unlock_moves_to_the_blocking_pool() {
     fn moves<T: Send + 'static>() {}
-    moves::<Prepared<'static, Box<str>>>();
-    moves::<Unlocked<'static, Box<str>>>();
+    moves::<Prepared<Box<str>>>();
+    moves::<Unlocked<Box<str>>>();
     moves::<DerivationPermit<'static>>();
 }
 

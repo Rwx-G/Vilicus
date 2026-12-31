@@ -389,6 +389,11 @@ impl OpenedDek {
         &self.dek
     }
 
+    /// The DEK alone.
+    pub(crate) fn into_dek(self) -> MemberDek {
+        self.dek
+    }
+
     /// The row it was opened from.
     pub fn row(&self) -> &DekWrapperRow {
         &self.row

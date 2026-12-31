@@ -293,7 +293,7 @@ fn a_member_has_one_recovery_or_unlock_in_flight() {
 #[test]
 fn a_recovery_moves_to_the_blocking_pool() {
     fn moves<T: Send + 'static>() {}
-    moves::<PreparedRecovery<'static>>();
+    moves::<PreparedRecovery>();
     moves::<RecoverySecret>();
 }
 

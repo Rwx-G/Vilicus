@@ -177,6 +177,15 @@ fn what_is_written_is_never_taken_for_what_is_open() {
     listening.sockets.as_mut().expect("there")[0].is_unread = true;
     let (said, status) = with_listening(listening);
     assert!(status == 5 && said.contains(differs), "{said}");
+    // The setup that the Gateway let go of is nothing to see to; the page of the client is.
+    for (place, status_of_it) in [(0, 5), (2, 0)] {
+        let mut listening = listening_at(&["10.0.0.10"]);
+        let socket = &mut listening.sockets.as_mut().expect("there")[place];
+        socket.state = UnitState::Runs;
+        socket.addresses = vec!["10.0.0.10:8444".parse().expect("an address")];
+        let (said, status) = with_listening(listening);
+        assert_eq!(status, status_of_it, "{said}");
+    }
     let mut listening = listening_at(&["10.0.0.10"]);
     listening.is_cut_short = true;
     let (said, status) = with_listening(listening);

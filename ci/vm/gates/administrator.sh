@@ -116,6 +116,8 @@ shows "The administrator has no recovery code yet"
 shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
 shows "never used to sign in"
 shows "sudo vilicus bootstrap finish"
+# systemd has the socket of the setup until the next start, and nobody answers there.
+case $shown in *"is not what it does"*) failed "the setup that is over is taken for a change that was cut short" ;; esac
 
 # --- AC10: whatever happens now, the administrator is there and the setup goes on
 sudo systemctl kill --signal=KILL $core

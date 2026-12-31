@@ -33,7 +33,7 @@ const RUNTIME_UNITS: &str = "/run/systemd/system";
 const DROP_IN: &str = "addresses.conf";
 
 /// The socket of the setup of a new instance.
-const SETUP_SOCKET: &str = "vilicus-gateway-setup.socket";
+pub const SETUP_SOCKET: &str = "vilicus-gateway-setup.socket";
 
 /// A socket unit that listens on the private addresses of the host.
 struct PrivateSocket {

@@ -23,7 +23,7 @@ use vilicus_core::host_cli::{
     SinkDifference, SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState,
     shown_at_terminal,
 };
-use vilicus_gateway::socket_units::{OVERLAY_SOCKET, PORTS, SOCKETS, own_addresses};
+use vilicus_gateway::socket_units::{OVERLAY_SOCKET, PORTS, SETUP_SOCKET, SOCKETS, own_addresses};
 
 use super::host::{Failure, Host};
 use super::open_sockets::{self, Open};
@@ -402,11 +402,17 @@ fn not_as_written(sockets: &[SocketState; SOCKETS.len()], open: &Open, report: &
              its address is another one, name the interface again with `sudo vilicus instance listen`."
         ));
     }
-    let run = sockets
-        .iter()
-        .filter(|socket| socket.state == UnitState::Runs);
-    let written: HashSet<&SocketAddr> = run.flat_map(|socket| &socket.addresses).collect();
     let is_open: HashSet<&SocketAddr> = open.to_all.iter().chain(&open.on_overlay).collect();
+    // Once there is an administrator, the Gateway lets go of the setup, and systemd has its socket until the next start:
+    // nobody answers there.
+    let is_let_go = |unit: &str, socket: &SocketState| {
+        unit == SETUP_SOCKET && !socket.addresses.iter().any(|one| is_open.contains(one))
+    };
+    let run = SOCKETS
+        .iter()
+        .zip(sockets)
+        .filter(|(unit, socket)| socket.state == UnitState::Runs && !is_let_go(unit, socket));
+    let written: HashSet<&SocketAddr> = run.flat_map(|(_, socket)| &socket.addresses).collect();
     if written != is_open || sockets.iter().any(|socket| socket.is_unread) {
         report.needs(
             "What is written of where Vilicus listens is not what it does: a change was cut short, or somebody changed a \

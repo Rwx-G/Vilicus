@@ -120,12 +120,14 @@ is "a restart leaves it so" "$(bound 443)" "100.64.0.7%tailscale0:443"
 running=$(main_pid $core)
 # As an overlay network that is started again makes its interface anew.
 sudo ip link delete tailscale0
-gone() { test -z "$(bound 443)"; }
+# The Gateway still has the one it was handed, bound to an interface that is no more.
+gone() { ! systemctl is-active --quiet vilicus-gateway-overlay.socket; }
 wait_for "the socket goes with the interface" gone
 is "the rest is served on" "$(reaches home 10.77.0.1)" yes
 status_at_a_terminal "vilicus status, without the interface" 5
 echo "$shown" | grep -q "sudo systemctl restart vilicus-gateway" || failed "it does not say what to do"
 overlay_is_up
+is "an interface that was made again is not served by itself" "$(reaches overlay 100.64.0.7)" no
 sudo systemctl restart $gateway
 is "a restart of the Gateway brings it back" "$(bound 443) $(reaches overlay 100.64.0.7)" "100.64.0.7%tailscale0:443 yes"
 

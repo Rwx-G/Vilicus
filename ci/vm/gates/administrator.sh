@@ -335,6 +335,15 @@ gets "the administrator signs in" 200 '"kind":"first_member"' sign-in
 sudo find "$work/member" -type f -delete
 enrolls 2
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+
+# --- Story 11.2, AC4: every adult is told when root changes where Vilicus listens
+pushes() { journal_of vilicus-gate-network | grep -c "^pushed /$topic " || true; }
+before=$(pushes)
+root_runs "root says where Vilicus listens" 0 instance listen 127.0.0.1 10.213.0.1
+is_told() { test "$(pushes)" -gt "$before"; }
+wait_for "the member is told" is_told
+wait_for "the name answers" answers
+
 root_runs "vilicus status, for a script" 0 status
 shows "There is nothing to see to."
 shows "1 in all: 1 unlocked, 0 locked"
@@ -395,13 +404,5 @@ compares() {
 what="over the whole file" status=0 text="every place that the sink was sent" compares true
 # The first: that of the stop is named by none after it.
 what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
-# --- Story 11.2, AC4: every adult is told when root changes where Vilicus listens
-pushes() { journal_of vilicus-gate-network | grep -c "^pushed /$topic " || true; }
-before=$(pushes)
-root_runs "root says where Vilicus listens" 0 instance listen 127.0.0.1 10.213.0.1
-is_told() { test "$(pushes)" -gt "$before"; }
-wait_for "the member is told" is_told
-wait_for "the name answers" answers
-
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
 root_runs "the audit log is whole" 0 audit verify

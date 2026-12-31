@@ -44,6 +44,7 @@
 //! signature.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -84,10 +85,11 @@ use crate::bootstrap::redemption::Redemption;
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
 use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry, record_owed};
-use crate::execution::BlockingPool;
-use crate::household::Household;
+use crate::execution::{BlockingPool, DeriveError};
+use crate::household::{Closing, Household, Openings};
 use crate::log;
 use crate::push::destinations::Destinations;
+use crate::unlock::UnlockGate;
 
 use enrolling::Enrolling;
 use finishing::Finishing;
@@ -102,6 +104,7 @@ pub(crate) mod from_host;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
+pub(crate) mod unlocking;
 
 pub use requests::Admitted;
 
@@ -397,6 +400,10 @@ struct Shared {
     redeeming: tokio::sync::Mutex<()>,
     destinations: Destinations,
     household: Household,
+    /// The unlocks under way, and who waits after a wrong passphrase.
+    unlocks: UnlockGate,
+    /// Whether the unlock windows of the process before are ended.
+    has_ended_windows: AtomicBool,
     /// Held while a step of an enrollment is done: there is one enrollment, and its steps come one after the other.
     step: tokio::sync::Mutex<()>,
 }
@@ -550,10 +557,12 @@ impl Access {
         pool: BlockingPool,
     ) -> Self {
         Self(Arc::new(Shared {
+            household: Household::new(Arc::clone(&clocks), Arc::clone(&core_db), trail.clone()),
+            unlocks: UnlockGate::new(),
+            has_ended_windows: AtomicBool::new(false),
             core_db,
             trail,
             alerts,
-            household: Household::new(Arc::clone(&clocks)),
             clocks,
             pool,
             step: tokio::sync::Mutex::default(),
@@ -623,6 +632,12 @@ impl Access {
         let core_db = self.core_db()?;
         let mut known = self.0.known.lock().await;
         if known.is_none() {
+            // Nobody logs in before this, so nobody has a window of this process yet.
+            if !self.0.has_ended_windows.load(Ordering::Relaxed) {
+                let ended = self.household().end_former_windows(core_db).await;
+                ended.map_err(|_| ApiError::StorageUnavailable)?;
+                self.0.has_ended_windows.store(true, Ordering::Relaxed);
+            }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
             let read = core_db.passkeys(Known::read);

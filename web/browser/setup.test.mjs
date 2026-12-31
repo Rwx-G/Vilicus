@@ -702,6 +702,111 @@ test(`Story 9.1: the administrator becomes the first member too, in ${browser?.n
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.3: a member locks and unlocks their data, in ${browser?.name}`, async () => {
+  await unlockAndLock();
+  assert.deepEqual(faults, []);
+});
+
+/** The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with. */
+const ella = {};
+
+/** Story 9.3: the member that {@link enrollFirstMember} left, whose data is unlocked and who is signed out. */
+async function unlockAndLock() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(spoken, key, ...given);
+  const pressed = (key, where = page) => where.getByRole("button", { name: said(key), exact: true });
+  const shown = (key, where = page) => where.getByRole("heading", { level: 1, name: said(key), exact: true });
+  const told = (key) => page.getByRole("status").getByText(said(key), { exact: true });
+  const left = (hours, where = page) => where.getByText(said("window.left.hours", { hours, minutes: 0 }), { exact: true });
+  const typed = async (passphrase) => {
+    await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(passphrase);
+    await pressed("unlock.give").click();
+  };
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await button("action.sign_in").click();
+  await shown("session.signed_in").waitFor();
+  await shoot("unlocked");
+
+  // "Lock now" is on every page, one that is not there too.
+  await page.goto(`${ORIGIN}/nowhere`);
+  await shown("page.not_found").waitFor();
+  await shoot("unlocked-nowhere");
+  await pressed("window.lock").click();
+  await pressed("window.lock").waitFor({ state: "detached" });
+  await page.goto(`${ORIGIN}/`);
+  await shown("member.locked").waitFor();
+  await page.getByText(said("member.locked.explanation"), { exact: true }).waitFor();
+  await shoot("locked");
+
+  // Five wrong ones in a row, each after its wait, and a passkey is due. The Core says when it looked at one.
+  const looked = [];
+  while (looked.length < 5) {
+    const answer = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+    await typed("nobody chose this one");
+    const { code } = await (await answer).json();
+    if (code === "unlock.too_soon") {
+      await told("error.unlock.too_soon").waitFor();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } else {
+      looked.push(code);
+      await (looked.length < 5 ? told("error.unlock.passphrase") : shown("session.unproven")).waitFor();
+    }
+  }
+  assert.deepEqual(looked, [...Array(4).fill("unlock.passphrase"), "unlock.tries_used"]);
+  await told("error.unlock.tries_used").waitFor();
+  await shoot("tries-used");
+  await pressed("action.prove").click();
+  await shown("member.locked").waitFor();
+
+  // The right one, for an hour, once the wait after the fifth is over.
+  await page.getByRole("radio", { name: said("unlock.hours", { hours: 1 }), exact: true }).check();
+  while (!(await left(1).isVisible())) {
+    const answer = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+    await typed(ella.passphrase);
+    const { code } = await (await answer).json();
+    if (code === undefined) {
+      break;
+    }
+    assert.equal(code, "unlock.too_soon");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  await left(1).waitFor();
+  await shown("session.signed_in").waitFor();
+
+  // Another end, and what it was is over.
+  await pressed("unlock.another").click();
+  await page.getByRole("radio", { name: said("unlock.hours", { hours: 4 }), exact: true }).check();
+  await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(ella.passphrase);
+  await shoot("another-end");
+  await pressed("unlock.change").click();
+  await left(4).waitFor();
+
+  // Another tab shows the same, and that it is over once it is locked here.
+  const beside = await page.context().newPage();
+  await beside.goto(`${ORIGIN}/`);
+  await left(4, beside).waitFor();
+  // So does one at an address that has no page, without being looked at again.
+  const nowhere = await page.context().newPage();
+  await nowhere.goto(`${ORIGIN}/nowhere`);
+  await left(4, nowhere).waitFor();
+  await page.bringToFront();
+  await pressed("window.lock").click();
+  await shown("member.locked").waitFor();
+  await beside.bringToFront();
+  await shown("member.locked", beside).waitFor(BY_ITSELF);
+  await beside.close();
+  await pressed("window.lock", nowhere).waitFor({ ...BY_ITSELF, state: "detached" });
+  await nowhere.close();
+
+  const log = String(await host({ audited: {} }));
+  for (const action of ["member.unlock", "member.extend_unlock", "member.lock"]) {
+    assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
+  }
+  assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
+}
+
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
 async function enrollFirstMember() {
   await page.evaluate(withAnotherTab);
@@ -888,8 +993,7 @@ async function enrollFirstMember() {
   const passkeys = await held.passkeys();
   assert.equal(passkeys.length, 2);
   const isOfAdministration = (passkey) => passkey.credentialId === credentialId;
-  const ofMember = passkeys.find((one) => !isOfAdministration(one));
-  await held.holds(ofMember);
+  await held.holds(passkeys.find((one) => !isOfAdministration(one)));
   await button("action.administer").click();
   await says("passkey.of_member");
   await shoot("other-account");
@@ -897,6 +1001,8 @@ async function enrollFirstMember() {
   await shown("session.signed_in").waitFor();
   await pressed("action.sign_out").click();
   await title("session.signed_out").waitFor();
+  // With the count of its signatures as it is now, for what comes after.
+  const [ofMember] = await held.passkeys();
   await held.holds(passkeys.find(isOfAdministration));
   await button("action.sign_in").click();
   await says("passkey.of_administration");
@@ -911,6 +1017,7 @@ async function enrollFirstMember() {
   await title("confirm.not_done").waitFor();
   await says("passkey.of_member");
   assert.equal(await button("action.confirm").count(), 1);
+  ella.passphrase = chosen;
 }
 
 /**

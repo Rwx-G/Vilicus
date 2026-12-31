@@ -9,6 +9,7 @@ import type {
   EnrollmentStep,
   Id,
   InstanceState,
+  LockScope,
   LoggedIn,
   LoginChallenge,
   LogoutScope,
@@ -404,6 +405,7 @@ function isMemberAccount(value: unknown): value is MemberAccount {
     hasFields(value) &&
     typeof value["name"] === "string" &&
     typeof value["language"] === "string" &&
+    typeof value["window_minutes"] === "number" &&
     (value["unlocked_minutes"] === undefined || typeof value["unlocked_minutes"] === "number")
   );
 }
@@ -590,6 +592,10 @@ export function isClockStatus(value: unknown): value is ClockStatus {
 
 export function isLogoutScope(value: unknown): value is LogoutScope {
   return hasFields(value) && value["kind"] === "this_session";
+}
+
+export function isLockScope(value: unknown): value is LockScope {
+  return hasFields(value) && value["kind"] === "own_data";
 }
 
 export function isStepUpResult(value: unknown): value is StepUpResult {

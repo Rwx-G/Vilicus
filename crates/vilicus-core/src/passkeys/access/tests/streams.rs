@@ -25,7 +25,7 @@ impl Wake for Woken {
 }
 
 /// A question of the Gateway that waits.
-struct Question<'a> {
+pub(super) struct Question<'a> {
     core: &'a Core,
     answer: Pin<Box<dyn Future<Output = Vec<StreamNews>> + 'a>>,
     woken: Arc<Woken>,
@@ -33,7 +33,7 @@ struct Question<'a> {
 
 impl Question<'_> {
     /// What it is answered now, if it is. It does not wait.
-    fn answer(&mut self) -> Option<Vec<StreamNews>> {
+    pub(super) fn answer(&mut self) -> Option<Vec<StreamNews>> {
         let _runtime = self.core.runtime.enter();
         let waker = Waker::from(Arc::clone(&self.woken));
         match self.answer.as_mut().poll(&mut Context::from_waker(&waker)) {
@@ -42,7 +42,7 @@ impl Question<'_> {
         }
     }
 
-    fn is_woken(&self) -> bool {
+    pub(super) fn is_woken(&self) -> bool {
         self.woken.0.load(Ordering::SeqCst)
     }
 }
@@ -65,7 +65,7 @@ impl Core {
     }
 
     /// The question about `held`, which has nothing to tell yet.
-    fn wait_for_news<'a>(&'a self, held: &'a [HeldStream]) -> Question<'a> {
+    pub(super) fn wait_for_news<'a>(&'a self, held: &'a [HeldStream]) -> Question<'a> {
         let mut question = self.ask(held);
         assert_eq!(question.answer(), None);
         assert!(!question.is_woken());

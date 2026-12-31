@@ -761,10 +761,6 @@ fn prepare(
         execution.core_db(),
         execution.alerts(),
     ));
-    log::line(format_args!(
-        "this version is not finished: a partition is opened as its member is enrolled, and not again after a \
-         restart"
-    ));
     if let Some(sockets) = &sockets {
         let admin = AdminService::new(
             execution.core_db_opening(),

@@ -240,6 +240,7 @@ fn a_failed_passphrase_delays_the_next_attempt_exponentially() {
 /// busy after the wait bound.
 #[test]
 fn unlock_refuses_a_bad_header_before_queuing() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let hk = testing::household_key(1).expect("household key");
     let set_key = hk.wrapper_set_key().expect("set key");
@@ -394,6 +395,7 @@ fn nfd(text: &str) -> String {
 #[test]
 #[ignore = "locks Argon2id working memory at the floor or the version 1 cost"]
 fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let hk = testing::household_key(1).expect("household key");
     let set_key = hk.wrapper_set_key().expect("set key");
@@ -469,6 +471,7 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
 #[test]
 #[ignore = "locks Argon2id working memory at the floor or the version 1 cost"]
 fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let hk = testing::household_key(1).expect("household key");
     let set_key = hk.wrapper_set_key().expect("set key");
@@ -626,8 +629,8 @@ fn every_decomposition_fits_the_stack_buffer() {
 #[test]
 fn an_unlock_moves_to_the_blocking_pool() {
     fn moves<T: Send + 'static>() {}
-    moves::<Prepared<'static, Box<str>>>();
-    moves::<Unlocked<'static, Box<str>>>();
+    moves::<Prepared<Box<str>>>();
+    moves::<Unlocked<Box<str>>>();
     moves::<DerivationPermit<'static>>();
 }
 

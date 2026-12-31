@@ -335,6 +335,7 @@ impl Access {
         if let Some(enrolling) = self.enrolling_in(session).await? {
             return Ok(enrolling);
         }
+        let proposed = self.proposed_window().await?;
         let (step, account) = {
             let known = self.settled_again().await?;
             let own = known.administrator.as_ref();
@@ -348,7 +349,11 @@ impl Access {
                 },
             );
             let step = own.map(|own| (open_step(own), own.recovery_code.is_some(), first));
-            (step, own.is_none().then(|| self.account_of(&known, member)))
+            (
+                step,
+                own.is_none()
+                    .then(|| self.account_of(&known, member, proposed)),
+            )
         };
         let setup = match step {
             None => None,

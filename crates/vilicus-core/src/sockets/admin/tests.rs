@@ -1146,6 +1146,7 @@ impl Core {
 /// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
 #[test]
 fn a_code_that_gives_no_token_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
     let core = with_a_code("admin-wrong-code", false);
     // D196: the step ends by a session of theirs, and not by being asked about.
     let signed_in = core.answer(AdminRequest::FinishSignedIn);
@@ -1169,6 +1170,7 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
 /// Story 9.2, AC4: every try of the code has its entry, as for a recovery, and the two commands have their tries together.
 #[test]
 fn a_code_that_enrolls_nobody_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
     let core = with_a_code("admin-wrong-code-first", true);
     let due = core.answer(AdminRequest::MayEnrollFirst);
     let nothing = vilicus_proto::admin::HostEnrollment::Nothing;

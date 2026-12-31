@@ -9,11 +9,12 @@ use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
     DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, NamedDestinations,
-    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, to_json,
+    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -941,6 +942,26 @@ client_routes! {
         changes: TypedReference => SessionRequest::FinishEnrollment,
         sample: crate::client::sample::typed_reference(),
         answer: Enrolling(SessionState),
+    }
+
+    /// Unlocks the data of the member with their passphrase, or has it stay unlocked until another time.
+    unlock {
+        method: Post,
+        path: "unlock",
+        scope: in_session,
+        changes: UnlockRequest => SessionRequest::Unlock,
+        sample: crate::client::sample::unlock_request(),
+        answer: Unlocked(SessionState),
+    }
+
+    /// Locks it at once, wherever it was unlocked.
+    lock {
+        method: Post,
+        path: "lock",
+        scope: in_session,
+        changes: LockScope => SessionRequest::Lock,
+        sample: LockScope::OwnData,
+        answer: Locked(LockScope),
     }
 
     /// Logs out.

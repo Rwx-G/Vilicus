@@ -2,7 +2,7 @@
 //! what the frame of external content is asked for with.
 
 use vilicus_proto::client::{
-    Call, Method, ROUTES, Route, SessionProof, read_signed, sample, to_json,
+    Call, LockScope, Method, ROUTES, Route, SessionProof, read_signed, sample, to_json,
 };
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
@@ -103,7 +103,7 @@ impl Core {
     }
 }
 
-fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
+pub(super) fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
     SessionProof {
         token: begun.token.clone(),
         assertion: of(soft.assert(&challenge_in(&begun.challenge))),
@@ -184,6 +184,8 @@ impl Page {
             (Method::Post, "beginEnrollment") => self.post(path, &sample::new_member()),
             (Method::Post, "openEnrollment") => self.post(path, &sample::made_passkey()),
             (Method::Post, "setPassphrase") => self.post(path, &sample::new_passphrase()),
+            (Method::Post, "unlock") => self.post(path, &sample::unlock_request()),
+            (Method::Post, "lock") => self.post(path, &LockScope::OwnData),
             (Method::Post, name) => panic!("a request of this test for {name}"),
         }
     }
@@ -911,6 +913,13 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
             taken.push(route.name);
         }
     }
-    let free = ["sessionId", "proofChallenge", "prove", "logout", "stepUp"];
+    let free = [
+        "sessionId",
+        "proofChallenge",
+        "prove",
+        "lock",
+        "logout",
+        "stepUp",
+    ];
     assert_eq!(taken, free);
 }

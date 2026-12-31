@@ -88,6 +88,13 @@ export type ErrorCode =
   | "passphrase.too_long"
   | "passphrase.character"
   | "passphrase.too_guessable"
+  | "unlock.passphrase"
+  | "unlock.tries_used"
+  | "unlock.too_soon"
+  | "unlock.in_flight"
+  | "unlock.locked_meanwhile"
+  | "unlock.window"
+  | "unlock.keys_refused"
   | "push.host"
   | "push.topic"
   | "push.token"
@@ -174,6 +181,13 @@ export type ErrorMessageKey =
   | "error.passphrase.too_long"
   | "error.passphrase.character"
   | "error.passphrase.too_guessable"
+  | "error.unlock.passphrase"
+  | "error.unlock.tries_used"
+  | "error.unlock.too_soon"
+  | "error.unlock.in_flight"
+  | "error.unlock.locked_meanwhile"
+  | "error.unlock.window"
+  | "error.unlock.keys_refused"
   | "error.push.host"
   | "error.push.topic"
   | "error.push.token"
@@ -432,6 +446,8 @@ export interface MemberAccount {
   readonly language: Language;
   /** For how many minutes their data stays unlocked, rounded up. Absent when it is locked. */
   readonly unlocked_minutes?: Uint16;
+  /** The window that is proposed to them as they unlock, in minutes. */
+  readonly window_minutes: Uint16;
 }
 
 /** Which account a session is of. */
@@ -687,6 +703,19 @@ export interface NewPassphrase {
   /** It. */
   readonly passphrase: string;
 }
+
+/** An unlock, or another end for what is unlocked. */
+export interface UnlockRequest {
+  /** The passphrase. It is in this request alone, and nothing stores it. */
+  readonly passphrase: string;
+  /** For how many minutes the data of the member is unlocked from now on: a day at most. */
+  readonly minutes: Uint16;
+}
+
+/** What a member locks. */
+export type LockScope =
+  /** Their own data, in every browser of theirs and for what works for them. */
+  | { readonly kind: "own_data" };
 
 /** What a logout ends. */
 export type LogoutScope =
@@ -997,6 +1026,10 @@ export const routes = {
   testMemberDestination: { method: "POST", path: "/api/v1/enrollment/destination", takesId: false, changesState: true, inSession: true },
   /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
   finishEnrollment: { method: "POST", path: "/api/v1/enrollment/finish", takesId: false, changesState: true, inSession: true },
+  /** Unlocks the data of the member with their passphrase, or has it stay unlocked until another time. */
+  unlock: { method: "POST", path: "/api/v1/unlock", takesId: false, changesState: true, inSession: true },
+  /** Locks it at once, wherever it was unlocked. */
+  lock: { method: "POST", path: "/api/v1/lock", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1102,6 +1135,10 @@ export interface Calls {
   readonly testMemberDestination: Call<PushDestination>;
   /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
   readonly finishEnrollment: Call<TypedReference>;
+  /** Unlocks the data of the member with their passphrase, or has it stay unlocked until another time. */
+  readonly unlock: Call<UnlockRequest>;
+  /** Locks it at once, wherever it was unlocked. */
+  readonly lock: Call<LockScope>;
   /** Logs out. */
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1253,6 +1290,10 @@ export interface Answers {
   readonly testMemberDestination: DestinationNext;
   /** Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked. */
   readonly finishEnrollment: SessionState;
+  /** Unlocks the data of the member with their passphrase, or has it stay unlocked until another time. */
+  readonly unlock: SessionState;
+  /** Locks it at once, wherever it was unlocked. */
+  readonly lock: LockScope;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */

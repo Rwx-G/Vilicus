@@ -334,7 +334,7 @@ pub(crate) trait Host {
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
 
-    /// Has no other process finish the setup, bring the administrator back, or enroll the first member beside this one, until this one ends however it does.
+    /// Has no other process finish the setup, bring the administrator back, or enroll a member beside this one, until this one ends however it does.
     fn hold_finish(&mut self) -> Result<(), Failure>;
 
     /// Starts the Gateway again, which is another process then.
@@ -401,7 +401,7 @@ fn only_one(path: &Path) -> Result<File, Failure> {
     match opened.try_lock() {
         Ok(()) => Ok(opened),
         Err(TryLockError::WouldBlock) => Err(Failure::Nothing(
-            "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal. Go on there, or end the command there with Ctrl-C and run \
+            "the setup is being finished, the administrator brought back, or a member enrolled, at another terminal. Go on there, or end the command there with Ctrl-C and run \
              this one again.",
         )),
         Err(TryLockError::Error(error)) => Err(Failure::Lock(error)),

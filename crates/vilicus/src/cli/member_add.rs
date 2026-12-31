@@ -1,0 +1,274 @@
+//! `vilicus member add` (PRD FR-3, FR-8; AD-36, D74, D204; Story 9.5): how an adult of the household has another one
+//! enrolled.
+//!
+//! The adult who adds types their own passphrase at the terminal, with the echo off, and it goes to the Core alone: root
+//! gets no token by themselves. What they get in its place is the token that the new adult types into their page, shown once
+//! the Gateway was started again. It enrolls the one person who is named here, within minutes, and it is over as soon as the
+//! adult who added them locks.
+//!
+//! The end is that of [`super::enroll_first`], for the same reason: a Gateway that was taken over sees the token as it is
+//! typed, and could have enrolled somebody else with it. So the new adult signs in once more, through a Gateway that was
+//! started again, and the operator says that it is they. Until then nobody else is added, and the new member is given nothing
+//! of the household.
+
+use vilicus_core::host_cli::{
+    ADD_COMMAND, AdminReply, AdminRequest, Adult, AdultsWhoAdd, ENROLLMENT_PAGE, HostEnrollment,
+    InstanceName, Server, SetupStatus,
+};
+
+use super::HostCommand;
+use super::enroll_first::{STOP, ToCheck, WAIT, asked, language_name, member, signs_in};
+use super::finish::{is_refused, without_administrator};
+use super::host::{Failure, Host};
+
+pub(crate) const ADD: HostCommand = HostCommand {
+    noun: "member",
+    verb: Some("add"),
+    summary: "let another adult enroll, with the passphrase of an adult of the household",
+    run: add,
+};
+
+/// What the operator types to end an addition that is under way.
+const END: &str = "end";
+
+/// The refusal of the Core while nobody checked the member who was added last.
+const UNCHECKED: &str = "admin.added_unchecked";
+
+const ADDED: ToCheck = ToCheck {
+    called: "the member who was added",
+    stands: "The new member is enrolled.",
+    sign_out: AdminRequest::AddedMemberSignOut,
+    signed_out: AdminReply::AddedMemberSignedOut,
+    signed_in: AdminRequest::AddedMemberSignedIn,
+};
+
+/// What the operator needs, and the question for the name.
+const INTRODUCTION: &str = "\
+This lets another adult enroll. You need:
+  - an adult of the household, who types their own passphrase here and lets nobody see it;
+  - the person to add, with the device they want to sign in with, on which a passkey can be made;
+  - for them, pen and paper, and the phone that their notifications go to.
+It has to be done within 15 minutes, and without the adult who adds them locking their data meanwhile.
+
+The name of the new adult, as the household sees it: ";
+
+fn who_adds(host: &mut dyn Host) -> Result<AdultsWhoAdd, Failure> {
+    match host.ask(AdminRequest::MayAddAdult)? {
+        AdminReply::AdultsWhoAdd(adults) => Ok(adults),
+        _ => Err(Failure::OtherAnswer(Server::Core)),
+    }
+}
+
+/// The name of the instance, for which a passkey is made.
+fn instance_name(host: &mut dyn Host) -> Result<InstanceName, Failure> {
+    let AdminReply::Status(status) = host.ask(AdminRequest::Status)? else {
+        return Err(Failure::OtherAnswer(Server::Core));
+    };
+    match status {
+        SetupStatus::Done(administrator) => administrator.name.ok_or(Failure::Nothing(
+            "this instance has no name, and a passkey is made for one.",
+        )),
+        SetupStatus::Closed => Err(Failure::NoAdministrator(without_administrator())),
+        SetupStatus::Pending(_) => Err(Failure::Nothing(
+            "this instance has no administrator yet. `sudo vilicus status` says how to go on.",
+        )),
+    }
+}
+
+fn add(host: &mut dyn Host) -> Result<(), Failure> {
+    // Before the terminal: root may look for what to do from a script.
+    let name = instance_name(host)?;
+    let adults = match who_adds(host) {
+        Err(failure) if is_refused(&failure, UNCHECKED) => {
+            return check_again(host, &name, failure);
+        }
+        adults => adults?,
+    };
+    host.hold_finish()?;
+    if adults.stands != HostEnrollment::Nothing {
+        end_the_one_before(host, adults.stands)?;
+    }
+    let new = member(host, INTRODUCTION, "passphrase")?;
+    let by = who(host, &adults.adults)?;
+    let passphrase = host.secret(&format!(
+        "\n{} is to be added as an adult, with their pages in {}. Every adult is told.\n\n\
+         {} types their own passphrase now. It is not shown: ",
+        new.name,
+        language_name(new.language),
+        by.name,
+    ))?;
+    let request = AdminRequest::AddAdult {
+        by: by.id,
+        new: new.clone(),
+    };
+    let answer = host.ask_with_secret(request, &passphrase);
+    drop(passphrase);
+    let given = match answer {
+        Ok(AdminReply::AdminToken(given)) => given,
+        Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
+        Err(failure)
+            if is_refused(&failure, "admin.done_unrecorded")
+                || is_refused(&failure, "admin.done_conflict") =>
+        {
+            return Err(Failure::NotEnrolled(format!(
+                "the passphrase is right, and no token is shown: {failure}\nNobody was enrolled. Run the command again \
+                 once the audit log takes entries: it ends what was begun."
+            )));
+        }
+        Err(failure) => return Err(failure),
+    };
+    if let Err(failure) = host.restart_gateway() {
+        cancel(host)?;
+        return Err(Failure::NotEnrolled(format!(
+            "the passphrase is right, and nobody was added: {failure}"
+        )));
+    }
+    let shown = format!(
+        "\nThe passphrase is right. The next step is on the device of {who}, by themselves: they choose a passphrase that \
+         nobody else sees, and write a recovery secret down. If they can, they take a browser that never opened this \
+         instance: what somebody left in one that did could show them a false page.\n\n\
+         Open this page there, and reload it with the browser's own button, with the Shift key held if there is one:\n\n  \
+         {}{ENROLLMENT_PAGE}\n\n\
+         Then type this token. It works once, and all of it has to be done within {} minutes:\n\n  {}\n\n\
+         The page asks for this token alone. The passphrase of {by} is never typed there: a page that asks for it is not \
+         this instance.\n\nThe page is not the last word: once it says that {who} is a member, one step is left here.\n{WAIT}",
+        name.origin(),
+        given.seconds_left / 60,
+        given.token.to_text(),
+        who = new.name,
+        by = by.name,
+    );
+    is_stored(host, shown)?;
+    check(host, &new.name, &name)
+}
+
+/// Has the operator end the addition that is under way, or leaves it.
+fn end_the_one_before(host: &mut dyn Host, stands: HostEnrollment) -> Result<(), Failure> {
+    let typed = host.answer(&format!(
+        "An adult is being added already. {}\nOne is added at a time. Type {END} to end that, so that its token enrolls \
+         nobody, or press Enter to leave it: ",
+        how_far(stands)
+    ))?;
+    if !typed.trim().eq_ignore_ascii_case(END) {
+        return Err(Failure::Declined);
+    }
+    cancel(host)
+}
+
+/// Ends the addition, if it is not over already.
+fn cancel(host: &mut dyn Host) -> Result<(), Failure> {
+    match host.ask(AdminRequest::CancelAddition) {
+        Ok(AdminReply::AdditionCancelled) => Ok(()),
+        Err(failure) if is_refused(&failure, "admin.no_addition") => Ok(()),
+        Ok(_) => Err(Failure::OtherAnswer(Server::Core)),
+        Err(failure) => Err(failure),
+    }
+}
+
+const fn how_far(stands: HostEnrollment) -> &'static str {
+    match stands {
+        HostEnrollment::Nothing => "The addition is over.",
+        HostEnrollment::Waiting => "The token still waits: no browser brought it.",
+        HostEnrollment::InUse => "A browser brought the token, and made no passkey yet.",
+        HostEnrollment::Enrolling => "A passkey was made with the token, and the page goes on.",
+    }
+}
+
+/// Which of `adults` adds the new one.
+fn who<'a>(host: &mut dyn Host, adults: &'a [Adult]) -> Result<&'a Adult, Failure> {
+    if let [only] = adults {
+        return Ok(only);
+    }
+    let lines = (1..).zip(adults);
+    let list: String = lines
+        .map(|(number, adult)| format!("  {number}  {}\n", adult.name))
+        .collect();
+    let question = format!("\nWho adds them?\n{list}The number: ");
+    let again = format!("That is none of these numbers.\n{list}The number: ");
+    asked(host, &question, &again, |typed| {
+        let number: usize = typed.parse().ok()?;
+        adults.get(number.checked_sub(1)?)
+    })
+}
+
+/// Waits until the new member is enrolled, as the operator says at `question`.
+fn is_stored(host: &mut dyn Host, mut question: String) -> Result<(), Failure> {
+    loop {
+        let typed = host.answer(&question)?;
+        let stands = match who_adds(host) {
+            Err(failure) if is_refused(&failure, UNCHECKED) => return Ok(()),
+            adults => adults?.stands,
+        };
+        if typed.trim().eq_ignore_ascii_case(STOP) {
+            cancel(host)?;
+            return Err(Failure::NotEnrolled(
+                "nobody was added. The token is over, and the page can go on no more.".to_owned(),
+            ));
+        }
+        if stands == HostEnrollment::Nothing {
+            return Err(Failure::NotEnrolled(format!(
+                "nobody was added: the time is over, or the adult who added them locked their data, or the token was \
+                 refused. Nothing is stored of the new one, and what they wrote down opens nothing. Run \
+                 `sudo {ADD_COMMAND}` again."
+            )));
+        }
+        let theirs = match stands {
+            HostEnrollment::InUse | HostEnrollment::Enrolling => {
+                " If the page of the person is not that far, type stop, which ends it."
+            }
+            HostEnrollment::Nothing | HostEnrollment::Waiting => "",
+        };
+        question = format!(
+            "They are not enrolled yet. {}{theirs}\n{WAIT}",
+            how_far(stands)
+        );
+    }
+}
+
+/// The check of the member who was added, which a command before was cut off from, once the operator says so. `refused` is
+/// what the Core says of them.
+fn check_again(host: &mut dyn Host, name: &InstanceName, refused: Failure) -> Result<(), Failure> {
+    let typed = host.answer(
+        "An adult was added, and nobody checked yet who they are. It is done now, with the person beside you, and before \
+         anybody else is added: Vilicus restarts, signs them out, and they sign in again.\n\
+         Type yes to check it: ",
+    );
+    match typed {
+        Ok(typed) if typed.trim().eq_ignore_ascii_case("yes") => {}
+        _ => return Err(refused),
+    }
+    host.hold_finish()?;
+    check(host, "the person you named", name)
+}
+
+/// Has `who` sign in as the member who was added through a Gateway that is started again, and says what became of it.
+fn check(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<(), Failure> {
+    let checked = signs_in(host, &ADDED, who, name).map_err(|failure| {
+        Failure::NotEnrolled(format!(
+            "an adult was added, and nobody checked that it is {who}: {failure}\n\
+             Run `sudo {ADD_COMMAND}` again, which goes straight to that check. See \"Another adult\" in \
+             /usr/share/doc/vilicus/README.md."
+        ))
+    })?;
+    let Some(entry) = checked else {
+        return Err(Failure::NotEnrolled(format!(
+            "THE MEMBER WHO WAS ADDED MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey they made, in \
+             the browser they made it with. Take it that a false page used the token for the passkey of somebody else. A \
+             private window that was closed looks the same, and nobody can tell the two apart. That member has none of the \
+             data of the household, and gets none while nobody checked them. Take the host off the network, and find out what \
+             changed it: see \"Another adult\" in /usr/share/doc/vilicus/README.md."
+        )));
+    };
+    host.say(&format!(
+        "{who} is a member of the household: they signed in with the passkey they made. Every adult is told. They have \
+         their own data, and none of the household's yet.\n{entry}"
+    ))
+    .map_err(|failure| match failure {
+        Failure::Output(error) => Failure::OutputAfter("the new adult is enrolled", error),
+        other => other,
+    })
+}
+
+#[cfg(test)]
+#[path = "member_add_tests.rs"]
+mod tests;

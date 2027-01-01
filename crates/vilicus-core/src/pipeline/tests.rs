@@ -573,15 +573,39 @@ fn nothing_is_done_in_the_household_for_a_member_who_is_not_admitted() {
 /// The same for a call that waited for its turn as its member locked.
 #[test]
 fn a_call_that_waited_is_not_done_once_its_member_locked() {
-    is_not_done_after("locked-as-it-waited", |home| {
+    is_not_done_after("locked-as-it-waited", "module_unavailable", |home| {
         assert!(home.house.lock(ella()));
     });
+}
+
+/// Story 10.9: nor is that of a task that the kill switch ended, or the suspension of its member, if the member has
+/// unlocked again by then. The file of the household was open all the time.
+#[test]
+fn a_call_that_waited_is_not_done_once_its_task_is_over() {
+    type End = fn(&crate::tokens::Tokens);
+    let ends: [(&str, End); 2] = [
+        ("stopped-as-it-waited", |tokens| {
+            tokens.stop_all(id(77));
+        }),
+        ("suspended-as-it-waited", |tokens| {
+            tokens.suspend(ella());
+            tokens.resume(ella());
+        }),
+    ];
+    for (label, end) in ends {
+        is_not_done_after(label, "call.task_over", |home| {
+            end(home.house.core.access.tokens());
+            assert!(home.house.lock(ella()));
+            home.house.unlock(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
+        });
+    }
 }
 
 /// Story 9.5: nor if they are unlocked again by then, without the key of the household.
 #[test]
 fn a_call_that_waited_is_not_done_once_its_member_lacks_the_household() {
-    is_not_done_after("without-the-household-as-it-waited", |home| {
+    let label = "without-the-household-as-it-waited";
+    is_not_done_after(label, "module_unavailable", |home| {
         assert!(home.house.lock(ella()));
         home.house
             .unlock_alone(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
@@ -620,8 +644,8 @@ fn who_is_not_admitted_does_not_wait_for_the_household() {
     blocking.expect("joined").expect("ran");
 }
 
-/// A call in the household that waits for its turn while `change` is made is refused.
-fn is_not_done_after(label: &str, change: impl FnOnce(&Home)) {
+/// A call in the household that waits for its turn while `change` is made is refused with `code`.
+fn is_not_done_after(label: &str, code: &str, change: impl FnOnce(&Home)) {
     const TITLE: &str = "holds the household's file";
     let home = Home::new(label);
     home.unlock_noe();
@@ -653,10 +677,7 @@ fn is_not_done_after(label: &str, change: impl FnOnce(&Home)) {
     change(&home);
     open.send(()).expect("the handler waits");
     let refused = home.house.rooms.runtime.block_on(called);
-    assert_eq!(
-        refused.expect_err("locked").code.as_str(),
-        "module_unavailable"
-    );
+    assert_eq!(refused.expect_err("over").code.as_str(), code);
     let blocking = home.house.rooms.runtime.block_on(blocking);
     blocking.expect("joined").expect("ran");
     assert_eq!(home.titles(Partition::Household, "tasks"), [TITLE]);

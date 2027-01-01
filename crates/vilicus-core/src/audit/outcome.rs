@@ -164,6 +164,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::InvalidEffect => "record.invalid_effect",
         RecordError::EffectConflict => "record.effect_conflict",
         RecordError::CallIdReused => "call.id_reused",
+        RecordError::TaskOver => "call.task_over",
         RecordError::NeedsApproval => "approval.needed",
         RecordError::UnknownTopic => "event.unknown_topic",
         RecordError::ForeignTopic => "event.foreign_topic",

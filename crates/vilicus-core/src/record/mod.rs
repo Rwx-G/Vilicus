@@ -233,6 +233,8 @@ pub enum RecordError {
     /// A call whose principal, `source` and `call_id` name an earlier call of the file that
     /// carried another request hash: the call id is reused for another request.
     CallIdReused,
+    /// The task that asks is over: the kill switch was triggered, or its member was suspended, since it was let in.
+    TaskOver,
     /// A write of a tainted task, which a human has to approve, and which was not done before.
     NeedsApproval,
     /// An event of a topic the module does not declare (AD-29).
@@ -349,6 +351,7 @@ impl fmt::Display for RecordError {
                 formatter.write_str("an effect of that name and key exists for another request")
             }
             Self::CallIdReused => formatter.write_str("the call id names another request"),
+            Self::TaskOver => formatter.write_str("the task of the call is over"),
             Self::NeedsApproval => formatter.write_str("a human has to approve the call"),
             Self::UnknownTopic => formatter.write_str("the module declares no such topic"),
             Self::PayloadTooLong => formatter.write_str("an event payload longer than the bound"),

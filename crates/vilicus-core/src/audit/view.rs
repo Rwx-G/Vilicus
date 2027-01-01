@@ -359,6 +359,9 @@ fn taking(sink: Option<&AuditSinkRow>) -> SinkTaking {
     }
 }
 
+/// The command of root that suspends a member (Story 9.10).
+const SUSPENSION: &str = "member.suspend";
+
 /// What `member` is told of `entry`, which concerns them.
 fn told(entry: AuditEntry, member: Id) -> AuditedAction {
     let server = entry
@@ -368,12 +371,12 @@ fn told(entry: AuditEntry, member: Id) -> AuditedAction {
         at: entry.at,
         principal: entry.principal,
         whose: match entry.member {
+            // A suspension has as its member the adult whose passphrase was typed for it, and no entry beside it says so.
+            Some(theirs) if theirs == member && entry.action.as_str() == SUSPENSION => {
+                AuditedFor::AtHost
+            }
             Some(theirs) if theirs == member => {
-                if Authentication::names_one_typed_at_host(&entry.action) {
-                    AuditedFor::AtHost
-                } else {
-                    AuditedFor::Own
-                }
+                Authentication::of_action_told_as(&entry.action).unwrap_or(AuditedFor::Own)
             }
             Some(_) if DONE_TO_EVERYBODY.contains(&entry.action.as_str()) => {
                 AuditedFor::SomebodyElse

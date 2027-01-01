@@ -574,7 +574,8 @@ fn an_action_without_parameters_has_no_hash() {
 }
 
 /// D208 and D209: whoever was suspended reads of it, and of an attempt, without whose passphrase it was. The adult whose
-/// passphrase it was reads what was done; an attempt with a wrong one is not shown to them.
+/// passphrase it was reads what was done, and that it was typed at the host; an attempt with a wrong one is not shown to
+/// them.
 #[test]
 fn a_suspension_is_told_to_whom_it_was_about() {
     let log = Log::new("audit-view-suspended");
@@ -609,7 +610,7 @@ fn a_suspension_is_told_to_whom_it_was_about() {
             AuditedFor::Nobody,
             AuditedOutcome::Refused("admin.wrong_passphrase".to_owned()),
         ),
-        (AuditedFor::Own, AuditedOutcome::Done),
+        (AuditedFor::AtHost, AuditedOutcome::Done),
     ];
     assert_eq!(told, expected);
     let json = vilicus_proto::client::to_json(&view);
@@ -680,6 +681,22 @@ fn everybody_reads_that_everything_was_stopped() {
     );
     let json = vilicus_proto::client::to_json(&view);
     assert!(!json.as_str().contains(&noe().to_string()));
+}
+
+/// What the Core locked by itself, as the time was over or somebody was suspended, is not said to be the member's doing.
+#[test]
+fn what_the_core_locked_is_told_as_its_own_doing() {
+    let log = Log::new("audit-view-itself");
+    for action in ["member.unlock_ended", "member.lock"] {
+        log.plant(action, Some(ella()));
+    }
+    let view = log.read(None).expect("read");
+    let whose = |action: &str| {
+        let told = view.entries.iter().find(|one| one.name == action);
+        &told.expect("there").whose
+    };
+    assert_eq!(whose("member.unlock_ended"), &AuditedFor::Itself);
+    assert_eq!(whose("member.lock"), &AuditedFor::Own);
 }
 
 /// AC3 and AC4: the server of a private destination is told, to every member; that of the audit sink is not, though its

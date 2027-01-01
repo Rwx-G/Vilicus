@@ -63,6 +63,8 @@ pub(crate) const STALLED: Bounds = Bounds {
 pub(crate) enum Mode {
     Records,
     Refuses(AuditError),
+    /// Refuses each entry but those it has, which the Core may send again at any time.
+    RefusesNew(AuditError),
     /// Reads, and never answers.
     Silent,
     /// Closes the connection on whatever it is asked.
@@ -591,8 +593,12 @@ impl Writer {
         });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
+            Mode::RefusesNew(error) if log.entries.iter().all(|known| known.id != entry.id) => {
+                return Some(Err(error));
+            }
             Mode::Silent | Mode::Stuck | Mode::Leaves | Mode::LeavesAtEntries => return None,
             Mode::Records
+            | Mode::RefusesNew(_)
             | Mode::RecordsUnsaid
             | Mode::RecordsUpTo(_)
             | Mode::Holds

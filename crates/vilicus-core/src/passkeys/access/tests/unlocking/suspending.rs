@@ -20,7 +20,7 @@ use crate::record::Consumed;
 use crate::sockets::admin::{AdminRefused, AdminService};
 use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
-use crate::tokens::{Ask, NotIssued};
+use crate::tokens::{Ask, NotIssued, Process};
 
 mod listing;
 
@@ -561,7 +561,7 @@ fn nothing_acts_for_a_suspended_member() {
     {
         let (core, tokens) = (home.core(), home.core().access.tokens().clone());
         let (instance, connection) = plugin_peer();
-        let (held, mut to_give) = tokens.hold(&instance, &connection);
+        let (held, mut to_give) = tokens.hold(&instance, &connection, &Process::default());
         held.issue(grant(suspended)).expect("issued");
         let token = to_give.try_recv().expect("given to the peer");
         let admitted = tokens.admit(&instance, &connection, Some(&token), Ask::Call);
@@ -579,7 +579,7 @@ fn nothing_acts_for_a_suspended_member() {
     home.starts_again();
     let tokens = home.core().access.tokens();
     let (instance, connection) = plugin_peer();
-    let (held, _to_give) = tokens.hold(&instance, &connection);
+    let (held, _to_give) = tokens.hold(&instance, &connection, &Process::default());
     let refused = held.issue(grant(suspended));
     assert_eq!(refused, Err(NotIssued::Suspended));
     held.issue(grant(ella)).expect("for the other");

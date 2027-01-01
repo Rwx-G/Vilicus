@@ -15,11 +15,11 @@ use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::mcp;
 use vilicus_storage::{
     AuditIntent, AuthorityKind, CallKey, EffectIntent, EventIntent, Handle, JournalEntry,
-    JournalRow, LinkIntent, Role, SqlValue, Write,
+    JournalRow, LinkIntent, Partition, Role, SqlValue, Write,
 };
 use vilicus_types::{
     CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Projection, Rev, Source, Taint,
-    UtcMillis,
+    TextTaint, UtcMillis,
 };
 
 use super::envelope::{self, data_types_text};
@@ -207,8 +207,8 @@ pub const GIVEN_BYTES: usize = 512 << 10;
 /// More than the answer has for a record beside its names and its values.
 const RECORD_ROOM: usize = 512;
 
-/// More than the answer has for a field beside its name and its value.
-const FIELD_ROOM: usize = 32;
+/// More than the answer has for a field beside its name and its value, which may be quoted with its taint.
+const FIELD_ROOM: usize = 128;
 
 /// A record that a call gives to whoever made it, as the Core read it.
 #[derive(Clone, PartialEq)]
@@ -217,12 +217,16 @@ pub struct GivenRecord {
     pub module: &'static str,
     /// Its table.
     pub table: &'static str,
+    /// The partition it is in.
+    pub partition: Partition,
     /// Its revision; `None` for a record of another module, whose typed API tells none.
     pub rev: Option<Rev>,
-    /// The fields that were read, each with its value, without those of `left_out`.
+    /// The fields that were read, each with its value, without those of `left_out` and `withheld`.
     pub fields: Vec<(&'static Field, Value)>,
     /// The fields that were read and do not fit in an answer, even in one of this record alone.
     pub left_out: Vec<&'static str>,
+    /// The fields whose text is not for whoever made the call ([`withhold`](Self::withhold)).
+    pub withheld: Vec<&'static str>,
     /// Where it comes from, its id included.
     pub provenance: RecordProvenance,
 }
@@ -244,6 +248,7 @@ impl GivenRecord {
     /// The bytes that an answer has for it without its values.
     fn bare_len(&self) -> usize {
         let names = self.fields.iter().map(|(field, _)| field.name);
+        let names = names.chain(self.withheld.iter().copied());
         let names = names.map(|name| FIELD_ROOM + mcp::written_len(name));
         let kind = mcp::written_len(self.module) + mcp::written_len(self.table);
         RECORD_ROOM + kind + names.sum::<usize>()
@@ -272,13 +277,38 @@ impl GivenRecord {
         self.left_out = left_out.iter().map(|(field, _)| field.name).collect();
     }
 
+    /// Takes out the free text of a stranger, which no AI process is given before a reader made typed values of it (D104).
+    /// A draft of an assistant that a member approved stays. What is taken out taints nobody: nobody reads it.
+    fn withhold(&mut self) {
+        if self.provenance.labels.text_taint() != TextTaint::External {
+            return;
+        }
+        let (withheld, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.fields)
+            .into_iter()
+            .partition(is_text);
+        self.fields = kept;
+        self.withheld = withheld.iter().map(|(field, _)| field.name).collect();
+    }
+
+    /// The taint of `field` for `viewer`: a structured one and a text of the same record may differ (AD-6).
+    pub(crate) fn taint_of(&self, field: &Field, viewer: Id) -> EffectiveTaint {
+        let projection = match field.kind {
+            FieldKind::FreeText { .. } => Projection::WithFreeText,
+            FieldKind::Structured(_) => Projection::Structured,
+        };
+        let RecordProvenance { labels, author, .. } = &self.provenance;
+        labels.for_viewer(*author, Some(viewer), projection)
+    }
+
+    /// Whether a text is given of it.
+    pub(crate) fn has_text(&self) -> bool {
+        self.fields.iter().any(is_text)
+    }
+
     /// The taint that reading what is given has for `viewer`, and that of a task acting for them once it read it: free
     /// text of another member taints it, and a structured field of theirs does not (D70).
     pub(crate) fn taint_for(&self, viewer: Id) -> (EffectiveTaint, Taint) {
-        let is_text = |(field, value): &(&Field, Value)| {
-            matches!(field.kind, FieldKind::FreeText { .. }) && *value != Value::Null
-        };
-        let projection = if self.fields.iter().any(is_text) {
+        let projection = if self.has_text() {
             Projection::WithFreeText
         } else {
             Projection::Structured
@@ -295,6 +325,11 @@ impl GivenRecord {
         };
         (seen, task)
     }
+}
+
+/// Whether a field holds a free text.
+fn is_text((field, value): &(&'static Field, Value)) -> bool {
+    matches!(field.kind, FieldKind::FreeText { .. }) && *value != Value::Null
 }
 
 /// What a call gives to whoever made it.
@@ -1357,9 +1392,11 @@ impl CallRecords<'_> {
         self.has_seen(GivenRecord {
             module: served.module,
             table: served.table.name,
+            partition: served.partition,
             rev: None,
             fields: fields.collect(),
             left_out: Vec::new(),
+            withheld: Vec::new(),
             provenance: served.provenance,
         });
         Ok(served.record)
@@ -1453,9 +1490,11 @@ impl CallRecords<'_> {
             self.has_seen(GivenRecord {
                 module: self.module.name,
                 table: table.name,
+                partition: self.handle.file().partition(),
                 rev: Some(rev),
                 fields: table.fields.iter().zip(stored.held).collect(),
                 left_out: Vec::new(),
+                withheld: Vec::new(),
                 provenance: stored.provenance,
             });
         }
@@ -1481,10 +1520,14 @@ impl CallRecords<'_> {
             return Ok(());
         }
         let seen = self.seen.iter().find(is_it).ok_or(RecordError::NotRead)?;
-        let len = self.given_len + seen.written_len();
+        let mut record = seen.clone();
+        // Before its length counts: a text that is not given takes the room of nothing.
+        if self.call.principal == Principal::AiTask {
+            record.withhold();
+        }
+        let len = self.given_len + record.written_len();
         let fits = self.given.len() < GIVEN_RECORDS && len <= GIVEN_BYTES;
         if self.given.is_empty() || (fits && self.not_given.is_empty()) {
-            let mut record = seen.clone();
             if !fits {
                 record.shorten();
             }

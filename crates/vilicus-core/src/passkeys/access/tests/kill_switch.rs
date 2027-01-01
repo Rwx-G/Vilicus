@@ -12,8 +12,8 @@ use crate::alert::Alert;
 use crate::bootstrap::name::NameSetup;
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::sockets::admin::{AdminRefused, AdminService};
-use crate::tokens::NotIssued;
 use crate::tokens::tests::{grant, id};
+use crate::tokens::{NotIssued, Process};
 
 const TRIGGER: &str = "kill_switch.trigger";
 const RESUME: &str = "kill_switch.resume";
@@ -96,7 +96,10 @@ impl Core {
         let plugin = Arc::new(crate::instances::Instance::plugin("asks", id(91)).expect("one"));
         let peer = crate::sockets::Peer::Unit(plugin.unit().clone());
         let connection = Arc::new(crate::sockets::Connection::new(peer));
-        let (held, _to_give) = self.access.tokens().hold(&plugin, &connection);
+        let (held, _to_give) = self
+            .access
+            .tokens()
+            .hold(&plugin, &connection, &Process::default());
         held.issue(grant(ella())).map(drop)
     }
 }

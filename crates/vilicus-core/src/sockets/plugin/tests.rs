@@ -12,15 +12,16 @@ use vilicus_proto::message::RequestBody;
 use vilicus_proto::message::{Message, Response};
 use vilicus_proto::plugin::PluginMessage;
 use vilicus_proto::plugin_state::{StateName, StateValue};
-use vilicus_types::{DataType, ErrorCode, Principal};
+use vilicus_types::{DataType, EffectiveTaint, ErrorCode, Principal, Taint};
 
 use super::*;
 use crate::instances::{AiProcess, AiRole, Provider};
+use crate::record::Consumed;
 use crate::sockets::mcp::tests::{Counted, serve};
 use crate::sockets::tests::{
     Client, Core, GROUP, LIMITS, LONG, MCP, Said, list, make_peer, peer, until,
 };
-use crate::tokens::tests::{grant, id};
+use crate::tokens::tests::{grant, id, tainted};
 use crate::tokens::{Grant, Held, NotIssued, Reach};
 
 fn plugin() -> Instance {
@@ -353,9 +354,30 @@ fn what_a_plugin_is_given_stays_with_its_process() {
     assert_eq!(with.taint, EffectiveTaint::External);
     let given = call(&mut client, Some(&token), "given");
     assert!(
-        given.contains("MailRaw") && given.contains("(External"),
+        given.contains("MailRaw") && given.contains("taint: External"),
         "{given}"
     );
+}
+
+/// Story 10.5: the store keeps no author, so a plugin of the household stores what a member wrote as not `trusted`. That of
+/// a member stores what they wrote as theirs.
+#[test]
+fn what_a_member_wrote_is_stored_as_trusted_by_their_own_plugin_alone() {
+    let of_member = || Instance::plugin_of("double", id(91), id(1)).expect("a plugin");
+    for (instance, taint) in [
+        (plugin(), EffectiveTaint::Member),
+        (of_member(), EffectiveTaint::Trusted),
+    ] {
+        let core = Core::with_this_process(LIMITS);
+        let tools: Arc<Counted> = Arc::default();
+        serve(&core, instance, &tools);
+        let (mut client, token) = connect_for(&core, &tools, shared(76, 1));
+        call(&mut client, Some(&token), "text");
+        assert_eq!(state(&mut client, put("a")), Ok(StateReply::Stored));
+        let with = tools.stored.lock().expect("held").pop().expect("stored");
+        assert_eq!(with.taint, taint);
+        assert_eq!(with.data_types, [DataType::Health]);
+    }
 }
 
 /// What a member has for themselves is not stored under the key of the household, which opens it while they are locked. A
@@ -367,6 +389,8 @@ fn a_household_plugin_stores_nothing_once_it_acted_in_the_partition_of_a_member(
     serve(&core, plugin(), &tools);
     let (mut client, _) = connect(&core, &tools);
     assert_eq!(state(&mut client, put("a")), Ok(StateReply::Stored));
+    let free = StateRequest::Delete(StateName::parse("b").expect("a name"));
+    assert_eq!(state(&mut client, free), Ok(StateReply::Deleted));
     drop(client);
     let (mut client, token) = connect(&core, &tools);
     call(&mut client, Some(&token), "echo");
@@ -375,7 +399,9 @@ fn a_household_plugin_stores_nothing_once_it_acted_in_the_partition_of_a_member(
     let entry = &core.writer.wait_for(1)[0];
     let code = ErrorCode::from_static("state.personal");
     assert_eq!(entry.outcome, AuditOutcome::Refused(code));
-    // It may read and delete, and goes on so in its next task.
+    let delete = || StateRequest::Delete(StateName::parse("a").expect("a name"));
+    assert_eq!(state(&mut client, delete()), personal);
+    // It may read, and goes on so in its next task.
     state(&mut client, get()).expect("found");
     drop(client);
     let (mut client, _) = connect_for(&core, &tools, shared(77, 2));
@@ -444,4 +470,43 @@ fn a_plugin_gives_no_token() {
     let (mut client, token) = connect(&core, &tools);
     client.send(&PluginMessage::Token(token));
     assert!(client.is_closed());
+}
+
+/// Story 10.5: what one connection of a process is given counts for the tasks of its other ones, on either socket, and for
+/// none of another instance. An instance that is started again has a process of its own.
+#[test]
+fn the_connections_of_a_process_share_what_it_was_given() {
+    let core = Core::with_this_process(LIMITS);
+    let tools: Arc<Counted> = Arc::default();
+    serve(&core, plugin(), &tools);
+    serve(&core, planner(), &tools);
+    let connect_to = |instance: Instance| {
+        let unit = instance.unit().to_string();
+        let mut client = Client::connect(&core.path(&unit));
+        if instance.process().is_none() {
+            client.greet(&unit);
+        }
+        (held(&tools), client)
+    };
+    let begin = |held: &Held, number| {
+        let task = Grant {
+            task: id(number),
+            ..grant(id(1))
+        };
+        held.begin(task).expect("begun")
+    };
+    let [(one, _first), (two, _second)] = [(); 2].map(|()| connect_to(plugin()));
+    let [(three, _third), (four, _fourth)] = [(); 2].map(|()| connect_to(planner()));
+    let of_plugin = [begin(&one, 10), begin(&two, 11)];
+    let of_planner = [begin(&three, 12), begin(&four, 13)];
+    of_plugin[0].is_given(&tainted());
+    assert_eq!(of_plugin[1].taint(), Taint::External);
+    assert_eq!(of_planner[1].taint(), Taint::Trusted);
+    of_planner[0].is_given(&tainted());
+    assert_eq!(of_planner[1].taint(), Taint::External);
+
+    core.runtime.block_on(core.sockets.cut_off(plugin().unit()));
+    serve(&core, plugin(), &tools);
+    let (again, _fifth) = connect_to(plugin());
+    assert_eq!(begin(&again, 14).taint(), Taint::Trusted);
 }

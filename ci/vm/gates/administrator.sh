@@ -432,7 +432,7 @@ shows "no member has that name"
 is "it is not repeated" "$(echo "$shown" | grep -c quartz || true)" 0
 root_runs "more than a name" 2 unlock Ella "$name"
 at_a_terminal "a wrong passphrase at the host" 1 expect "Enter alone" send '2\n' $hidden echo off \
-  send 'quartz umbrella ninety candle\n' expect "not the passphrase" $at_host
+  send 'quartz umbrella ninety candle\n' expect "does not unlock the member" $at_host
 does signed GET /api/v1/session
 case $came in "200 "*unlocked_minutes*) failed "a wrong passphrase unlocked" ;; "200 "*) echo "ok: still locked" ;; *) failed "the session: $came" ;; esac
 sleep 1

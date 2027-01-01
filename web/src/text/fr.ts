@@ -606,7 +606,7 @@ export const fr = {
   "stopped.explanation": "Rien n’agit tout seul pour le foyer, tant qu’un adulte ne l’autorise pas à nouveau.",
   "stopped.since": "Ils ont été arrêtés le {when:instant}.",
   "stopped.people": "Toi, tu peux continuer à utiliser Vilicus.",
-  "stopped.not_kept": "Le serveur n’a pas pu l’enregistrer, et personne n’a été prévenu. Si Vilicus redémarre, les assistants pourront agir à nouveau. Essaie encore une fois\u202f:",
+  "stopped.not_kept": "Le serveur ne confirme pas l’avoir enregistré. S’il ne l’a pas fait, personne n’a été prévenu, et les assistants pourront agir à nouveau quand Vilicus redémarrera. Essaie encore une fois, c’est sans risque\u202f:",
   "stopped.again": "Les arrêter encore une fois",
   "stopped.before": "Avant de les laisser agir à nouveau, cherche pourquoi ils ont été arrêtés.",
   "stopped.who": "L’alerte dit qui l’a fait.",

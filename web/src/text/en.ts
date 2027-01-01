@@ -573,7 +573,7 @@ export const en = {
   "stopped.explanation": "Nothing acts for the household by itself, until an adult allows it again.",
   "stopped.since": "They were stopped on {when:instant}.",
   "stopped.people": "You can go on using Vilicus yourself.",
-  "stopped.not_kept": "The server could not store it, and nobody was told. If Vilicus is started again, the assistants may act again. Try once more:",
+  "stopped.not_kept": "The server does not say that it stored it. If it did not, nobody was told, and the assistants may act again once Vilicus is started again. Try once more, it does no harm:",
   "stopped.again": "Stop them once more",
   "stopped.before": "Before you allow it again, find out why they were stopped.",
   "stopped.who": "The alert says who did it.",

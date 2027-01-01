@@ -252,7 +252,10 @@ export class KillSwitchNotice extends Component {
             <button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.begin(inForce.switch)}>
               ${text("stopped.resume")}
             </button>`
-        : html`<p>${text(this.isAdmin ? "stopped.not_yours.admin" : "stopped.not_yours")}</p>`}
+        : isKept || this.isAdmin
+          ? html`<p>${text(this.isAdmin ? "stopped.not_yours.admin" : "stopped.not_yours")}</p>`
+          : // The server may not have said who the reader is.
+            nothing}
     </section>`;
   }
 }

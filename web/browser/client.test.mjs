@@ -854,6 +854,8 @@ for (const browser of CHOSEN) {
           [ELLA, undefined, {}, ["stopped.not_yours"], ["stopped.not_yours.admin", "stopped.resume", "stopped.again"]],
           [{ kind: "administrator" }, { kind: "first_member" }, {}, ["stopped.not_yours.admin"], ["stopped.not_yours", "stopped.resume"]],
           [ELLA, undefined, { since: undefined, is_kept: false, may_lift: true }, ["stopped.not_kept", "stopped.again", "stopped.resume"], ["stopped.not_yours"]],
+          // As long as `core.db` says nothing, the server cannot tell who may lift it.
+          [ELLA, undefined, { since: undefined, is_kept: false, may_lift: false }, ["stopped.not_kept", "stopped.again"], ["stopped.not_yours", "stopped.resume"]],
         ]) {
           session = json(200, { member: "a", account, proof_minutes: 240, setup });
           ofAdministrator[held] = json(200, { in_force: { ...inForce, ...more } });

@@ -40,11 +40,12 @@ So that the other adult's personal partition stays out of my reach and out of my
 ## Implementation Notes
 
 - The choices are in D217.
-- `Records::find` reads the module's own file by the values of its fields, a page at a time (`FOUND_RECORDS`, `FOUND_BYTES`), and `Records::give` names a record that the call read. What is given is `CallOutcome::given`, which the Core made from its own reading, with the provenance of each record.
-- `pipeline::answer` makes the object of a tool of tier 0 from it: `read` and `more` beside `records`. `By::is_given` says it to the task first (`GivenRecord::taint_for`).
+- `Records::find` reads the module's own file by the values of its fields, a page at a time (`FOUND_RECORDS`, `FOUND_BYTES`), and `Records::give` names a record that the call read. What is given is `CallOutcome::given`, which the Core made from its own reading, with the provenance of each record. `GIVEN_RECORDS` and `GIVEN_BYTES` bound it over the whole call, in the bytes that the answer has (`mcp::written_len`).
+- `CallRecords::take_given` decides `more` and `after` from what was read: a page that was cut and that the call did not read on from, or a record that did not fit. A module is asked for neither.
+- `pipeline::answer` makes the object of a tool of tier 0 from it: `read` and `more` beside `records`, `after` if there is more, and `left_out` in a record that is too long. `By::is_given` says it to the task first (`GivenRecord::taint_for`).
 - `Handlers::call_tool` lets a tool of tier 0 alone give records.
 - The files of a call are those its writer was started with: the partition of the file, and that of the household. `api::OwnPartition` takes the household's away from a call whose token is not good for it.
-- The test over every tool is `pipeline::tests::isolation`. It takes the tools and their arguments from the registry, and fails for a kind of argument it has no value for.
+- The test over every tool is `pipeline::tests::isolation`. It takes the tools and their arguments from the registry, and fails for a kind of argument it has no value for. A partition or a role that is added does not compile before it has its place in `Reach::all` and in the test. Each tool that reads is first shown to find the marker for its owner with the same arguments. A test of the `vilicus` crate fails once the product has a tool that no such test covers.
 
 ## Deviations
 
@@ -56,7 +57,9 @@ So that the other adult's personal partition stays out of my reach and out of my
 
 - `external` free text is given to an assistant as it is, and taints its task (R273): Story 10.5 withholds or quotes it, in `pipeline::shown`, where the field and the provenance of each value are at hand.
 - A tool gives records and no total or text of its own. A module that has to, as a budget, needs a typed result whose inputs the Core knows.
-- The entry of a read says which tool was called, and not which records it gave.
+- The entry of a read says which tool was called, and not which records it gave. This is to be settled before the first module of the product with a tool: their ids, or their number and a hash.
+- A text that is too long for any answer is given to nobody by a tool. Who has to read one needs a way to read it in parts.
+- `Household::serves` does not ask for which partition: a member who is not admitted yet (Story 9.5) has to be refused in the household. It is done with 9.5, in whichever of the two is merged second.
 
 **Dependencies:**
 - Story 10.3 (pipeline)

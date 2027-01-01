@@ -305,7 +305,10 @@ impl Access {
     pub(crate) async fn members_named(&self, name: &str) -> Result<Vec<Named>, ApiError> {
         let name = normalized(name.trim());
         let known = self.known().await?;
-        let rows = known.members.iter().filter(|row| row.name == name && !known.is_refused(row.id));
+        let rows = known
+            .members
+            .iter()
+            .filter(|row| row.name == name && !known.is_refused(row.id));
         Ok(rows.map(|row| self.named(row)).collect())
     }
 

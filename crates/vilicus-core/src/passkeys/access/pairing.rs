@@ -230,7 +230,10 @@ fn may_be_paired(
     member: Id,
 ) -> vilicus_storage::Result<Result<(), NotUnlocked>> {
     // Whoever was refused is no member any more, though their keys are still to go (D212).
-    let is_refused = tables.additions()?.iter().any(|row| row.member == member && row.refused.is_some());
+    let is_refused = tables
+        .additions()?
+        .iter()
+        .any(|row| row.member == member && row.refused.is_some());
     if is_refused || !tables.members()?.iter().any(|row| row.id == member) {
         return Ok(Err(ApiError::NotFound.into()));
     }

@@ -7,8 +7,15 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    AdditionToSettle, ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PendingAdditions, PendingDevice, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, to_json,
+    AdditionToSettle, ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus,
+    ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
+    DeviceToPair, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge,
+    LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName,
+    NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PendingAdditions, PendingDevice,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,

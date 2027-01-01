@@ -22,9 +22,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, HostEnrollment, OpenStep, OpenedSinkRecord, PasskeyStatus,
-    PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus,
-    WrongCodes,
+    AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment, OpenStep, OpenedSinkRecord,
+    PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension,
+    TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -1334,6 +1334,7 @@ closed_types!(
     AdminTokenState,
     AdminTokenStatus,
     HostEnrollment,
+    FoundMember,
     WrongCodes,
     OpenStep,
     PasskeyStatus,

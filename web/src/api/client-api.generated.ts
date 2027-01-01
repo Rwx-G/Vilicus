@@ -542,13 +542,13 @@ export interface PendingDevice {
 
 /** A browser that is to be paired with a member, by the code that the terminal of the host shows. */
 export interface DeviceToPair {
-  /** The pairing code. Spaces and hyphens do not count. */
+  /** The pairing code without its last group, which stays in the browser. Spaces and hyphens do not count. */
   readonly code: string;
   /** The public key of this browser, an uncompressed point of P-256. */
   readonly device_key: Base64Url;
   /**
-   * That this browser holds its private half: its signature for this pairing, whose context is the digits of the
-   * code.
+   * That this browser holds its private half: its signature for this pairing, whose context is the digits of
+   * `code`.
    */
   readonly device_proof: Base64Url;
 }
@@ -1399,9 +1399,10 @@ export const byItself = "by-itself";
 /** How many characters a one-time token has, without its hyphens. */
 export const oneTimeTokenLength = 28;
 
-/** How many digits a pairing code has, without its hyphens, and for how many minutes it is good. How many the number of a key that is to be paired has, and the domain its hash starts with. */
+/** How many digits a pairing code has, without its hyphens, how many of them are sent, and for how many minutes it is good. How many the number of a key that is to be paired has, and the domain that what it is made of starts with. */
 export const pairing = {
   codeLength: 11,
+  sentLength: 7,
   codeMinutes: 2,
   numberLength: 12,
   numberDomain: "vilicus/v1/pair-number",

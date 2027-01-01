@@ -20,8 +20,9 @@ test("a request is signed as the bytes that the Core makes of it", () => {
 // Story 9.7, AC2.
 test("the number a browser shows for its key is the one the Core has", async () => {
   assert.ok(pairings.length > 0 && notPairingCodes.length > 0);
-  for (const { typed, digits, key, number } of pairings) {
+  for (const { typed, digits, sent, key, number } of pairings) {
     assert.equal(codeDigits(typed), digits);
+    assert.equal(sentDigits(digits), sent);
     assert.equal(await numberOf(digits, key), number, typed);
   }
   for (const typed of notPairingCodes) {

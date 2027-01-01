@@ -692,8 +692,10 @@ fn signed_openings() -> String {
     )
 }
 
-/// Pairing codes as a person types them, with their digits, a key and the number of it.
+/// Pairing codes as a person types them, with their digits and those that are sent, a key and the number of it.
 fn pairings() -> String {
+    use aws_lc_rs::hmac::{HMAC_SHA256, Key, sign};
+
     let codes = [
         ("012-3456-7890", [4; 65]),
         (" 012 34567890 ", [5; 65]),
@@ -702,12 +704,13 @@ fn pairings() -> String {
     ];
     let lines = codes.map(|(typed, key)| {
         let code = PairingCode::from_text(typed).expect("a code");
-        let bytes = number_bytes(&code, &key);
-        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
-        let number = PairingNumber::of(hash.as_ref().try_into().expect("its length"));
+        let under = Key::new(HMAC_SHA256, code.digits());
+        let mac = sign(&under, &number_bytes(&key));
+        let number = PairingNumber::of(mac.as_ref().try_into().expect("its length"));
         format!(
-            "  {{ typed: {typed:?}, digits: {:?}, key: {}, number: {:?} }},\n",
+            "  {{ typed: {typed:?}, digits: {:?}, sent: {:?}, key: {}, number: {:?} }},\n",
             str::from_utf8(code.digits()).expect("digits"),
+            str::from_utf8(code.sent().digits()).expect("digits"),
             part(&ByteString(key.to_vec())),
             number.to_text()
         )

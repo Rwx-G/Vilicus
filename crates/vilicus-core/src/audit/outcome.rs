@@ -69,6 +69,8 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::NoBrowser
         | AdminRefused::OtherPairingNumber
         | AdminRefused::PairingNumbersUsed
+        | AdminRefused::DeviceUnchecked
+        | AdminRefused::NothingToCheck
         | AdminRefused::FinishNotBegun
         | AdminRefused::OtherNumber
         | AdminRefused::CheckRefused

@@ -87,6 +87,15 @@ pub enum AdminRequest {
     },
     /// No browser is to be paired with the code any more.
     EndPairing,
+    /// Whether a browser was paired while nobody said yet that it is the one in front of its member.
+    DeviceToCheck,
+    /// End every session of that browser, once root had the Gateway started again: its member signs in there once more.
+    PairedSignOut,
+    /// Root saw the member signed in in the browser they paired: whether the key that was paired has a session, which ends
+    /// the wait for this check. The Core does not know who opened it.
+    PairedSignedIn,
+    /// The member cannot sign in there: take away the key that was paired, whosever it is.
+    RemovePaired,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -153,7 +162,8 @@ impl RequestBody for AdminRequest {
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
-            | Self::OpenSinkRecords { .. } => false,
+            | Self::OpenSinkRecords { .. }
+            | Self::DeviceToCheck => false,
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
@@ -170,6 +180,9 @@ impl RequestBody for AdminRequest {
             | Self::BeginPairing { .. }
             | Self::ConfirmPairing { .. }
             | Self::EndPairing
+            | Self::PairedSignOut
+            | Self::PairedSignedIn
+            | Self::RemovePaired
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -224,6 +237,10 @@ impl Wire for AdminRequest {
                 wire::record([("number", number.to_cbor())]),
             ),
             Self::EndPairing => Cbor::from("end_pairing"),
+            Self::DeviceToCheck => Cbor::from("device_to_check"),
+            Self::PairedSignOut => Cbor::from("paired_sign_out"),
+            Self::PairedSignedIn => Cbor::from("paired_signed_in"),
+            Self::RemovePaired => Cbor::from("remove_paired"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -319,6 +336,10 @@ impl Wire for AdminRequest {
                 Ok(Self::ConfirmPairing { number })
             }
             "end_pairing" => read.no_payload(TYPE).map(|()| Self::EndPairing),
+            "device_to_check" => read.no_payload(TYPE).map(|()| Self::DeviceToCheck),
+            "paired_sign_out" => read.no_payload(TYPE).map(|()| Self::PairedSignOut),
+            "paired_signed_in" => read.no_payload(TYPE).map(|()| Self::PairedSignedIn),
+            "remove_paired" => read.no_payload(TYPE).map(|()| Self::RemovePaired),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -395,7 +416,8 @@ pub enum AdminReply {
     CheckClosed,
     /// To [`AdminRequest::FinishWithoutSignIn`].
     SignInPassedOver,
-    /// To [`AdminRequest::FinishSignedIn`] and [`AdminRequest::FirstMemberSignedIn`]: whether they did.
+    /// To [`AdminRequest::FinishSignedIn`], [`AdminRequest::FirstMemberSignedIn`] and [`AdminRequest::PairedSignedIn`]:
+    /// whether they did.
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
@@ -415,6 +437,15 @@ pub enum AdminReply {
     DevicePaired(PairedCounts),
     /// To [`AdminRequest::EndPairing`]: none is under way.
     PairingEnded,
+    /// To [`AdminRequest::DeviceToCheck`]: whose browser waits to be checked, if one does.
+    DeviceToCheck {
+        /// Its member.
+        member: Option<FoundMember>,
+    },
+    /// To [`AdminRequest::PairedSignOut`]: it has no session.
+    PairedSignedOut,
+    /// To [`AdminRequest::RemovePaired`]: it is no device of anybody.
+    PairedRemoved,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -538,6 +569,12 @@ impl Wire for AdminReply {
             Self::PairingBegun(pending) => wire::tagged("pairing_begun", pending.to_cbor()),
             Self::DevicePaired(counts) => wire::tagged("device_paired", counts.to_cbor()),
             Self::PairingEnded => Cbor::from("pairing_ended"),
+            Self::DeviceToCheck { member } => {
+                let member = member.as_ref().map(|member| ("member", member.to_cbor()));
+                wire::tagged("device_to_check", wire::record(member))
+            }
+            Self::PairedSignedOut => Cbor::from("paired_signed_out"),
+            Self::PairedRemoved => Cbor::from("paired_removed"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -611,6 +648,14 @@ impl Wire for AdminReply {
             }
             "device_paired" => PairedCounts::from_cbor(read.payload(TYPE)?).map(Self::DevicePaired),
             "pairing_ended" => read.no_payload(TYPE).map(|()| Self::PairingEnded),
+            "device_to_check" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.optional("member")?;
+                fields.finish()?;
+                Ok(Self::DeviceToCheck { member })
+            }
+            "paired_signed_out" => read.no_payload(TYPE).map(|()| Self::PairedSignedOut),
+            "paired_removed" => read.no_payload(TYPE).map(|()| Self::PairedRemoved),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -1534,6 +1579,10 @@ mod tests {
                 true,
             ),
             (AdminRequest::EndPairing, true),
+            (AdminRequest::DeviceToCheck, false),
+            (AdminRequest::PairedSignOut, true),
+            (AdminRequest::PairedSignedIn, true),
+            (AdminRequest::RemovePaired, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1812,6 +1861,15 @@ mod tests {
                     devices: 2,
                 }),
                 AdminReply::PairingEnded,
+                AdminReply::DeviceToCheck { member: None },
+                AdminReply::DeviceToCheck {
+                    member: Some(FoundMember {
+                        id: difference().log,
+                        name: "Ella".to_owned(),
+                    }),
+                },
+                AdminReply::PairedSignedOut,
+                AdminReply::PairedRemoved,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

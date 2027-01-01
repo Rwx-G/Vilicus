@@ -4,17 +4,17 @@
 //! # The code
 //!
 //! `HHH-SSSS-SSSS` (D122): a handle that names the pairing, and a secret. Both are drawn, and both are short, so a code
-//! is good for a short time and a few tries. It says which pairing a browser means and keeps others from the terminal.
-//! It proves nothing of who sends it: the Gateway sees it as it is typed.
+//! is good for a short time and a few tries. The browser sends the first two groups ([`SentCode`]), which say which
+//! pairing it means and keep strangers off. The last group never leaves it: the Gateway sees whatever is sent.
 //!
 //! # The number
 //!
-//! The digits that the browser shows are those of a hash of the code and of its public key. Root types them at the host,
-//! and the Core compares them with those of the key it was sent: another key than the one of the browser in front of
-//! the person has another number. They are of the code too, so nobody looks for a key with the number of another before
-//! the code is there. Whoever does it then has the life of the code, since the Core keeps the first key that comes with
-//! it: some 2^40 keys in two minutes. Only who holds up what an honest page sent has a use for that; one who serves the
-//! page shows whatever number they like.
+//! The digits that the browser shows are those of an HMAC-SHA-256 of its public key, under the whole code. Root types them
+//! at the host, and the Core compares them with those of the key it was sent: another key than the one of the browser in
+//! front of the person has another number. Whoever holds up what an honest page sent, to bring a key of their own, does
+//! not know the number that page shows. A key of theirs can be made to fit one guess of the last group, and the Core takes
+//! one key with a code: one chance in [`KEPT_CODES`]. One who serves the page sees the whole code, and shows whatever
+//! number they like.
 //!
 //! The Core and the client make the number apart: the client replays what the tests of `client` print of this.
 
@@ -22,21 +22,26 @@ use core::fmt;
 
 use vilicus_types::SHA256_LEN;
 
-use crate::signed::length_of;
 use crate::value::Cbor;
 use crate::wire::{DecodeError, Wire};
 
-/// The domain of the hash that a number is made of.
+/// The domain of what a number is the HMAC of.
 pub const NUMBER_DOMAIN: &str = "vilicus/v1/pair-number";
 
 /// Digits of the handle.
 const HANDLE_LEN: usize = 3;
+
+/// Digits of a code that the browser sends: the handle and the first group of the secret.
+pub const SENT_CODE_LEN: usize = HANDLE_LEN + GROUP_LEN;
 
 /// Digits of a code.
 pub const PAIRING_CODE_LEN: usize = 11;
 
 /// How many codes there are.
 pub const PAIRING_CODES: u64 = 10_u64.pow(PAIRING_CODE_LEN as u32);
+
+/// How many last groups there are, of which the browser sends none.
+pub const KEPT_CODES: u64 = 10_u64.pow((PAIRING_CODE_LEN - SENT_CODE_LEN) as u32);
 
 /// Digits of a number.
 pub const PAIRING_NUMBER_LEN: usize = 12;
@@ -84,13 +89,14 @@ impl PairingCode {
         grouped(groups, "-")
     }
 
-    /// Which pairing it names. It is no secret.
-    pub fn handle(&self) -> &[u8] {
-        &self.0[..HANDLE_LEN]
+    /// What the browser sends of it.
+    pub fn sent(&self) -> SentCode {
+        let mut sent = [0; SENT_CODE_LEN];
+        sent.copy_from_slice(&self.0[..SENT_CODE_LEN]);
+        SentCode(sent)
     }
 
-    /// Its digits, in ASCII. A new device signs for them, as the context of its pairing
-    /// ([`possession_bytes`](crate::signed::possession_bytes)).
+    /// Its digits, in ASCII: the key of the number.
     pub const fn digits(&self) -> &[u8; PAIRING_CODE_LEN] {
         &self.0
     }
@@ -116,6 +122,50 @@ impl Wire for PairingCode {
     }
 }
 
+/// What a browser sends of a pairing code. Its `Debug` leaves it out.
+///
+/// ```
+/// use vilicus_proto::pairing::{PairingCode, SentCode};
+///
+/// let code = PairingCode::of(1_234_567_890).unwrap();
+/// assert_eq!(SentCode::from_text("012-3456"), Some(code.sent()));
+/// // A page that sends all of it is refused.
+/// assert_eq!(SentCode::from_text("012-3456-7890"), None);
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct SentCode([u8; SENT_CODE_LEN]);
+
+impl SentCode {
+    /// Reads what a browser sent. Spaces and hyphens do not count.
+    pub fn from_text(text: &str) -> Option<Self> {
+        digits(text)?.try_into().ok().map(Self)
+    }
+
+    /// Its text.
+    pub fn to_text(&self) -> String {
+        let (handle, secret) = self.0.split_at(HANDLE_LEN);
+        grouped([handle, secret].into_iter(), "-")
+    }
+
+    /// Which pairing it names. It is no secret.
+    pub fn handle(&self) -> &[u8] {
+        &self.0[..HANDLE_LEN]
+    }
+
+    /// Its digits, in ASCII. A new device signs for them, as the context of its pairing
+    /// ([`possession_bytes`](crate::signed::possession_bytes)). Nothing that is sent covers the rest of the code: whoever
+    /// sees it would try all there are.
+    pub const fn digits(&self) -> &[u8; SENT_CODE_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SentCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SentCode")
+    }
+}
+
 /// The digits of `text`, whose spaces and hyphens do not count; `None` when it has anything else, or more than a person
 /// types here.
 fn digits(text: &str) -> Option<Vec<u8>> {
@@ -132,15 +182,9 @@ fn grouped<'a>(groups: impl Iterator<Item = &'a [u8]>, between: &str) -> String 
     groups.join(between)
 }
 
-/// What the number of the key `public_key` in the pairing of `code` is the hash of.
-pub fn number_bytes(code: &PairingCode, public_key: &[u8]) -> Vec<u8> {
-    [
-        NUMBER_DOMAIN.as_bytes(),
-        &length_of(code.digits()),
-        code.digits(),
-        public_key,
-    ]
-    .concat()
+/// What the number of the key `public_key` is the HMAC of, under the [digits](PairingCode::digits) of the code.
+pub fn number_bytes(public_key: &[u8]) -> Vec<u8> {
+    [NUMBER_DOMAIN.as_bytes(), public_key].concat()
 }
 
 /// The number that a browser shows for its key. It is no secret.
@@ -148,9 +192,9 @@ pub fn number_bytes(code: &PairingCode, public_key: &[u8]) -> Vec<u8> {
 pub struct PairingNumber(u64);
 
 impl PairingNumber {
-    /// That of the key whose [`number_bytes`] have this SHA-256.
-    pub fn of(hash: &[u8; SHA256_LEN]) -> Self {
-        let [a, b, c, d, e, f, g, h, ..] = *hash;
+    /// That of the key whose [`number_bytes`] have this HMAC-SHA-256 under the code.
+    pub fn of(mac: &[u8; SHA256_LEN]) -> Self {
+        let [a, b, c, d, e, f, g, h, ..] = *mac;
         Self(u64::from_be_bytes([a, b, c, d, e, f, g, h]) % NUMBERS)
     }
 
@@ -202,7 +246,12 @@ mod tests {
             assert_eq!(code.to_text(), text);
             let bare = text.replace('-', "");
             assert_eq!(code.digits().as_slice(), bare.as_bytes());
-            assert_eq!(code.handle(), &bare.as_bytes()[..3]);
+            let sent = code.sent();
+            assert_eq!(sent.to_text(), text[..8]);
+            assert_eq!(sent.digits().as_slice(), &bare.as_bytes()[..7]);
+            assert_eq!(sent.handle(), &bare.as_bytes()[..3]);
+            assert_eq!(SentCode::from_text(&bare[..7]), Some(sent));
+            assert_eq!(SentCode::from_text(text), None);
             for typed in [text, &bare, &format!(" {} ", text.replace('-', " "))] {
                 assert_eq!(PairingCode::from_text(typed), Some(code.clone()), "{typed}");
             }
@@ -223,17 +272,11 @@ mod tests {
         assert_eq!(PairingCode::from_text(&"-".repeat(10_000)), None);
     }
 
-    /// AC2: the bytes written out by hand, and the first 64 bits of their hash for the number.
+    /// AC2: the bytes written out by hand, and the first 64 bits of their HMAC for the number.
     #[test]
     fn the_number_of_a_key_is_this() {
-        let code = PairingCode::of(1_234_567_890).expect("a code");
-        let bytes = number_bytes(&code, &[4; 65]);
-        let by_hand = [
-            &b"vilicus/v1/pair-number\0\0\0\x0b01234567890"[..],
-            &[4; 65],
-        ]
-        .concat();
-        assert_eq!(bytes, by_hand);
+        let by_hand = [&b"vilicus/v1/pair-number"[..], &[4; 65]].concat();
+        assert_eq!(number_bytes(&[4; 65]), by_hand);
 
         let mut hash = [0xff; SHA256_LEN];
         hash[..8].copy_from_slice(&3_000_000_000_042_u64.to_be_bytes());

@@ -749,6 +749,7 @@ async function pairFurtherBrowser(where) {
   await told("pair.code.mistyped");
   assert.equal(await field.inputValue(), "");
   assert.ok(!sent.some((body) => body.includes(ella.passphrase)), "it left the page");
+  await where.getByText(text("pair.keeps"), { exact: true }).waitFor();
   await give("000-0000-0000");
   await told("pair.code.refused");
   await shootThere("code");
@@ -767,6 +768,10 @@ async function pairFurtherBrowser(where) {
   assert.match(refused, /^\d{4} \d{4} \d{4}$/);
   await where.getByRole("heading", { level: 2, name: text("pair.number"), exact: true }).waitFor();
   await shootThere("number");
+  // D206: the last group of the code stays in the browser, and the Core knows it from the number alone.
+  const codes = sent.filter((body) => body.includes('"device_key"')).map((body) => JSON.parse(body).code);
+  assert.deepEqual(codes.slice(-2), [first, first].map((code) => code.replaceAll("-", "").slice(0, 7)));
+  assert.ok(!sent.some((body) => body.replaceAll("-", "").includes(first.replaceAll("-", ""))), "all of it left the page");
   // AC2: another number pairs nothing, and after three of them the page begins again.
   const wrong = refused.startsWith("0") ? "1111 1111 1111" : "0000 0000 0000";
   for (const code of ["admin.other_pairing_number", "admin.other_pairing_number", "admin.pairing_numbers_used"]) {
@@ -788,6 +793,7 @@ async function pairFurtherBrowser(where) {
   await pressed("action.sign_in").click();
   const spoken = language === "fr" ? "en" : "fr";
   await where.getByRole("heading", { level: 1, name: textIn(spoken, "member.locked"), exact: true }).waitFor();
+  assert.equal(await host({ pair_signed_in: {} }), true);
   // Whoever comes back to the page is told that this browser has a key already.
   await where.goto(`${ORIGIN}/pair`);
   await where.getByText(text("pair.paired_already"), { exact: true }).waitFor();

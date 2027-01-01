@@ -53,9 +53,9 @@ export function possessionBytes(context: Uint8Array, key: Uint8Array): Uint8Arra
   return joined(encoder.encode(signing.possessionDomain), sized(context), key);
 }
 
-/** What the number of the public key `key` is the hash of, in the pairing whose code has the digits `code`. */
-export function numberBytes(code: Uint8Array, key: Uint8Array): Uint8Array<ArrayBuffer> {
-  return joined(encoder.encode(pairing.numberDomain), sized(code), key);
+/** What the number of the public key `key` is the HMAC of, under the digits of the pairing code. */
+export function numberBytes(key: Uint8Array): Uint8Array<ArrayBuffer> {
+  return joined(encoder.encode(pairing.numberDomain), key);
 }
 
 /** That the device `device` opens a session, for this nonce of the Core. */

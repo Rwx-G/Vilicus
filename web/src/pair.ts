@@ -5,7 +5,7 @@ import { change, isPairingState, isPendingDevice, read } from "./api/request.ts"
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { keepsAnything, type NewDevice, newDevice, ownDevices } from "./device.ts";
-import { codeDigits, numberOf } from "./pair-number.ts";
+import { codeDigits, numberOf, sentDigits } from "./pair-number.ts";
 import { pairErrorKey } from "./setup.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
@@ -13,9 +13,9 @@ import { type TextKey, text } from "./text.ts";
 /** How long the page waits before it asks again whether the number was typed at the server. `[ASSUMPTION]` */
 const ASK_MS = 2_000;
 
-/** The key of this browser in the pairing of the code with these digits. */
+/** The key of this browser in the pairing of the code of which these digits are sent. */
 interface Made {
-  readonly digits: string;
+  readonly sent: string;
   readonly device: NewDevice;
 }
 
@@ -105,13 +105,14 @@ class Pair extends Component {
     if (refused !== null) {
       return pairErrorKey(refused);
     }
-    const isSame = this.last?.digits === digits;
-    const made = isSame && this.last !== null ? this.last : { digits, device: await newDevice(new TextEncoder().encode(digits)) };
+    const sent = sentDigits(digits);
+    // Nor does the proof cover the digits that are kept: they would be found from it.
+    const made = this.last?.sent === sent ? this.last : { sent, device: await newDevice(new TextEncoder().encode(sent)) };
     this.last = made;
     const { key, proof } = made.device;
     const brought = await change(
       routes.openPairing,
-      { code: digits, device_key: key, device_proof: proof },
+      { code: sent, device_key: key, device_proof: proof },
       isPendingDevice,
     );
     if (brought.kind !== "answered") {
@@ -181,6 +182,7 @@ class Pair extends Component {
   private code(): TemplateResult {
     return html`
       <p><strong>${text("pair.never_here")}</strong></p>
+      <p>${text("pair.keeps")}</p>
       ${this.isPairedAlready ? html`<p>${text("pair.paired_already")}</p>` : nothing}
       <h2>${text("pair.passkey")}</h2>
       <p>${text("pair.passkey.needed")}</p>

@@ -3,7 +3,8 @@
 //! **No route leads here.** Whoever calls [`Access::register_device`] has settled that the member may have another
 //! device. Nothing here can tell. No product path does yet: a browser is paired with the passkey that is made in it, at an
 //! enrollment or by the administrator, and a further one from the host ([`super::pairing`]), each in the transaction of
-//! what goes with it. Story 9.8 removes one.
+//! what goes with it. The command that pairs one from the host removes it again when its member cannot sign in with it, and
+//! Story 9.8 removes any.
 
 use vilicus_storage::DeviceRow;
 
@@ -90,16 +91,19 @@ impl Access {
         removed.map_err(|_| ApiError::StorageUnavailable)?;
         let device = known.devices.remove(place);
         drop(known);
-        {
-            let now = self.now();
-            let mut state = self.state();
-            state.endings += 1;
-            state.sessions.end_all(|session| session.device.id == id);
-            state.forget_ended(now);
-        }
+        self.end_sessions_on(id);
         let (member, how) = (Some(device.member), Authentication::DeviceRemoved);
         let done = AuditOutcome::Done;
         self.0.trail.authenticated(member, how, done).await;
         Ok(true)
+    }
+
+    /// Ends the sessions of the device `id`, and the logins that are under way.
+    pub(super) fn end_sessions_on(&self, id: Id) {
+        let now = self.now();
+        let mut state = self.state();
+        state.endings += 1;
+        state.sessions.end_all(|session| session.device.id == id);
+        state.forget_ended(now);
     }
 }

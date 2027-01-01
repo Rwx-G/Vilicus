@@ -84,6 +84,10 @@ kinds!(
     BeginPairing,
     ConfirmPairing,
     EndPairing,
+    DeviceToCheck,
+    PairedSignOut,
+    PairedSignedIn,
+    RemovePaired,
     FirstMemberSignOut,
     FirstMemberSignedIn,
     AdminRecovery,
@@ -132,6 +136,10 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::BeginPairing { .. }) => Kind::BeginPairing,
             Some(AdminRequest::ConfirmPairing { .. }) => Kind::ConfirmPairing,
             Some(AdminRequest::EndPairing) => Kind::EndPairing,
+            Some(AdminRequest::DeviceToCheck) => Kind::DeviceToCheck,
+            Some(AdminRequest::PairedSignOut) => Kind::PairedSignOut,
+            Some(AdminRequest::PairedSignedIn) => Kind::PairedSignedIn,
+            Some(AdminRequest::RemovePaired) => Kind::RemovePaired,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
             Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -427,6 +435,26 @@ impl Core {
                 self.wait(asked).expect("ended");
                 "device.end_pairing"
             }
+            Kind::DeviceToCheck => {
+                let asked = self.admin.answer(AdminRequest::DeviceToCheck);
+                self.wait(asked).expect("none");
+                "device.to_check"
+            }
+            Kind::PairedSignOut => {
+                let asked = self.admin.answer(AdminRequest::PairedSignOut);
+                self.wait(asked).expect_err("none");
+                "device.sign_paired_out"
+            }
+            Kind::PairedSignedIn => {
+                let asked = self.admin.answer(AdminRequest::PairedSignedIn);
+                self.wait(asked).expect_err("none");
+                "device.paired_signed_in"
+            }
+            Kind::RemovePaired => {
+                let asked = self.admin.answer(AdminRequest::RemovePaired);
+                self.wait(asked).expect_err("none");
+                "device.remove_paired"
+            }
             Kind::FirstMemberSignOut => {
                 let asked = self.admin.answer(AdminRequest::FirstMemberSignOut);
                 self.wait(asked).expect_err("no member");
@@ -625,6 +653,10 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::BeginPairing
             | Kind::ConfirmPairing
             | Kind::EndPairing
+            | Kind::DeviceToCheck
+            | Kind::PairedSignOut
+            | Kind::PairedSignedIn
+            | Kind::RemovePaired
             | Kind::FirstMemberSignOut
             | Kind::FirstMemberSignedIn
             | Kind::ClockState

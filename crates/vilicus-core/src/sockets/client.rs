@@ -348,6 +348,13 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.pairing_numbers_used" => {
             "that was not the number of the browser that brought the code either, and it was the last try. No browser was paired."
         }
+        "admin.device_unchecked" => {
+            "a browser was paired, and nobody checked yet that it is the one of its member. There is no other code before. Run \
+             `sudo vilicus device pair` again, with that member beside you: it begins with the check."
+        }
+        "admin.nothing_to_check" => {
+            "no browser waits to be checked any more. Run the command again."
+        }
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \
              administrator came back with the recovery code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \

@@ -222,6 +222,7 @@ mod key;
 mod login_challenge;
 mod member_auth;
 mod memory;
+mod pairing_mac;
 mod passkey_signature;
 mod secret_text;
 mod setup_certificate;
@@ -279,6 +280,7 @@ pub use memory::{
     lock_key_memory, os_random, start_command_key_memory, start_key_memory, take_sigterm,
     wipe_key_memory_before_abort,
 };
+pub use pairing_mac::pairing_mac;
 pub use passkey_signature::{InvalidSignature, PasskeyPublicKey};
 pub use secret_text::{IncomingSecret, SecretText};
 pub use setup_certificate::{SETUP_CERTIFICATE_LIFE_MILLIS, SetupCertificate};

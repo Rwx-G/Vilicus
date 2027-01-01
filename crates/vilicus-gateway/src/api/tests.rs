@@ -1164,7 +1164,7 @@ fn the_tries_of_a_pairing_code_are_limited() {
         assert_eq!(told["code"], "pairing.code_mistyped");
     }
     assert!(fake.asked().is_empty(), "the Core was asked");
-    let code = with("012-3456-7890");
+    let code = with("012-3456");
     let opened = send(1, OPEN_PAIRING, &code);
     assert_eq!(opened.status(), StatusCode::OK);
     assert!(!opened.headers().contains_key(SET_COOKIE));

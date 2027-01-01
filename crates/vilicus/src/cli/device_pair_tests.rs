@@ -37,6 +37,24 @@ fn paired() -> Result<AdminReply, Failure> {
     }))
 }
 
+fn none_due() -> Result<AdminReply, Failure> {
+    Ok(AdminReply::DeviceToCheck { member: None })
+}
+
+fn one_due() -> Result<AdminReply, Failure> {
+    Ok(AdminReply::DeviceToCheck {
+        member: Some(ella()),
+    })
+}
+
+fn signed_out() -> Result<AdminReply, Failure> {
+    Ok(AdminReply::PairedSignedOut)
+}
+
+fn signed_in(is_seen: bool) -> Result<AdminReply, Failure> {
+    Ok(AdminReply::SignedIn(is_seen))
+}
+
 fn ended() -> Result<AdminReply, Failure> {
     Ok(AdminReply::PairingEnded)
 }
@@ -60,9 +78,12 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
             Some("0123 4567 8902"),
             Some(NUMBER_SHOWN),
             Some(NUMBER_SHOWN),
+            Some(""),
+            Some("yes"),
         ],
         [
             status_of(administrator(None)),
+            none_due(),
             refused("admin.no_such_member"),
             found(),
             refused("admin.wrong_passphrase"),
@@ -70,6 +91,8 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
             refused("admin.other_pairing_number"),
             refused("admin.no_browser_yet"),
             paired(),
+            signed_out(),
+            signed_in(true),
         ],
     );
     pair(&mut host).expect("paired");
@@ -92,6 +115,7 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
         host.asked(),
         [
             &AdminRequest::Status,
+            &AdminRequest::DeviceToCheck,
             &find("Bob"),
             &find("Ella"),
             &begin,
@@ -99,6 +123,8 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
             &confirm("012345678902"),
             &confirm(NUMBER_SHOWN),
             &confirm(NUMBER_SHOWN),
+            &AdminRequest::PairedSignOut,
+            &AdminRequest::PairedSignedIn,
         ]
     );
     let questions = host.questions();
@@ -111,15 +137,20 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
         "waited for 5 minutes",
         "it has 12 digits",
         "No browser brought the code yet",
+        "the last four digits of the code were mistyped there",
         "somebody else sent their key in its place",
+        "It is no private window",
+        "it can be read above: clear the screen",
+        "1 passkey(s) and 2 paired device(s)",
+        "https://home.example.org/ in a new one",
+        "type no passphrase yet",
     ] {
         assert!(questions.contains(words), "no {words} in {questions}");
     }
+    let restarts = host.seen.iter().filter(|seen| **seen == Seen::Restarted);
+    assert_eq!(restarts.count(), 2);
     let said = host.said();
-    assert!(
-        said.contains("1 passkey(s) and 2 paired device(s)"),
-        "{said}"
-    );
+    assert!(said.contains("The browser of Ella is paired"), "{said}");
     assert!(!said.contains(&code) && !said.contains(PASSPHRASE));
 
     let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
@@ -134,11 +165,14 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
 fn nothing_is_asked_for_where_no_browser_can_be_paired() {
     let mut host = Scripted::new(&[], [Ok(AdminReply::Status(SetupStatus::Closed))]);
     assert!(told(&mut host).contains("no member yet"));
-    let mut host = Scripted::new(&[Some("Ella")], [status_of(administrator(None)), found()]);
+    let mut host = Scripted::new(
+        &[Some("Ella")],
+        [status_of(administrator(None)), none_due(), found()],
+    );
     host.is_gateway_gone = true;
     assert!(told(&mut host).contains("could not be started again"));
     // Neither the passphrase was asked for, nor a code.
-    assert_eq!(host.asked().len(), 2);
+    assert_eq!(host.asked().len(), 3);
 }
 
 /// However the command ends without the number, the code is taken back.
@@ -156,7 +190,13 @@ fn a_command_that_ends_early_leaves_no_code() {
     ] {
         let mut host = Scripted::new(
             &[Some("Ella"), Some(""), Some(PASSPHRASE), typed],
-            [status_of(administrator(None)), found(), begun(), ended()],
+            [
+                status_of(administrator(None)),
+                none_due(),
+                found(),
+                begun(),
+                ended(),
+            ],
         );
         if let Some(code) = reply {
             host.replies.insert(1, refused(code));
@@ -175,6 +215,7 @@ fn without_the_right_passphrase_there_is_no_code() {
         &[Some("Ella"), Some(""), Some("a"), Some("b"), Some("c")],
         [
             status_of(administrator(None)),
+            none_due(),
             found(),
             refused("admin.wrong_passphrase"),
             refused("admin.passphrase_too_soon"),
@@ -184,7 +225,7 @@ fn without_the_right_passphrase_there_is_no_code() {
     assert!(told(&mut host).contains("no right passphrase"));
     let mut host = Scripted::new(
         &[Some("Ella"), Some(""), Some("")],
-        [status_of(administrator(None)), found()],
+        [status_of(administrator(None)), none_due(), found()],
     );
     assert!(told(&mut host).contains("nothing was typed"));
 }
@@ -194,19 +235,119 @@ fn without_the_right_passphrase_there_is_no_code() {
 fn a_late_entry_does_not_hide_that_the_browser_is_paired() {
     for done in DONE {
         let mut host = Scripted::new(
-            &[Some("Ella"), Some(""), Some(PASSPHRASE), Some(NUMBER_SHOWN)],
+            &[
+                Some("Ella"),
+                Some(""),
+                Some(PASSPHRASE),
+                Some(NUMBER_SHOWN),
+                Some(""),
+                Some("yes"),
+            ],
             [
                 status_of(administrator(None)),
+                none_due(),
                 found(),
                 begun(),
+                refused(done),
+                signed_out(),
                 refused(done),
             ],
         );
         pair(&mut host).expect("paired");
         let said = host.said();
-        assert!(
-            said.starts_with("The browser is paired with Ella"),
-            "{said}"
-        );
+        assert!(said.starts_with("The browser of Ella is paired"), "{said}");
     }
+}
+
+/// What is typed up to where the browser is paired, and what the Core answers.
+fn up_to_the_check(then: &[Option<&'static str>]) -> Scripted {
+    let begin = [
+        Some("Ella"),
+        Some(""),
+        Some(PASSPHRASE),
+        Some(NUMBER_SHOWN),
+        Some(""),
+    ];
+    let typed: Vec<_> = begin.iter().chain(then).copied().collect();
+    let begin = [
+        status_of(administrator(None)),
+        none_due(),
+        found(),
+        begun(),
+        paired(),
+    ];
+    Scripted::new(&typed, begin)
+}
+
+/// AC2, after a false page: the browser in front of the member is not the one that was paired, and they cannot sign in.
+/// What was paired is taken back.
+#[test]
+fn a_browser_its_member_cannot_sign_in_with_is_taken_back() {
+    for done in [None, Some(DONE[0]), Some(DONE[1])] {
+        let mut host = up_to_the_check(&[Some("no"), Some("no")]);
+        let removed = done.map_or(Ok(AdminReply::PairedRemoved), refused);
+        host.replies.splice(0..0, [removed, signed_out()]);
+        let told = told(&mut host);
+        for words in [
+            "is taken away again",
+            "does not know this browser",
+            "they change it",
+        ] {
+            assert!(told.contains(words), "no {words} in {told}");
+        }
+        assert_eq!(host.asked().last(), Some(&&AdminRequest::RemovePaired));
+        assert!(!host.asked().contains(&&AdminRequest::PairedSignedIn));
+        assert!(host.said().is_empty());
+        assert!(host.questions().contains("the page /pair says how"));
+    }
+}
+
+/// A yes alone does not end it: the Core has to know of the sign-in, and a page that says otherwise is false.
+#[test]
+fn a_sign_in_the_core_does_not_know_of_ends_nothing() {
+    let mut host = up_to_the_check(&[Some("yes"), Some("yes")]);
+    let replies = [signed_in(true), signed_in(false), signed_out()];
+    host.replies.splice(0..0, replies);
+    pair(&mut host).expect("paired");
+    assert!(host.questions().contains("it is false: type no"));
+    assert!(!host.asked().contains(&&AdminRequest::RemovePaired));
+}
+
+/// A command that was cut off says what is left, and the next one begins there.
+#[test]
+fn a_check_that_was_cut_off_is_done_by_the_next_command() {
+    // The input ends as the page is waited for, and as the question of the check is asked.
+    for then in [&[][..], &[None]] {
+        let mut host = up_to_the_check(then);
+        if then.is_empty() {
+            host.typed[0] = None;
+        }
+        host.replies.insert(0, signed_out());
+        let told = told(&mut host);
+        assert!(told.contains("nobody checked that it is theirs"), "{told}");
+        assert!(told.contains(PAIR_COMMAND), "{told}");
+    }
+    let mut host = up_to_the_check(&[]);
+    host.starts_left = 2;
+    assert!(told(&mut host).contains("goes straight to that check"));
+
+    let start = || [status_of(administrator(None)), one_due()];
+    for typed in [Some(""), Some("no"), None] {
+        let mut host = Scripted::new(&[typed], start());
+        let told = told(&mut host);
+        assert!(told.contains("checked"), "{told}");
+        assert_eq!(host.asked().len(), 2);
+        assert!(!host.seen.contains(&Seen::Restarted));
+    }
+    let mut host = Scripted::new(&[Some("yes"), Some("yes")], start());
+    host.replies.splice(0..0, [signed_in(true), signed_out()]);
+    pair(&mut host).expect("checked");
+    assert!(host.seen.contains(&Seen::Held));
+    let asked = host.asked();
+    assert!(
+        !asked
+            .iter()
+            .any(|asked| matches!(asked, AdminRequest::FindMember { .. }))
+    );
+    assert_eq!(asked.last(), Some(&&AdminRequest::PairedSignedIn));
 }

@@ -457,14 +457,16 @@ export const fr = {
   "pair.explanation":
     "Cette page sert à un membre du foyer qui veut utiliser Vilicus dans ce navigateur aussi. Il faut quelqu’un devant le serveur. Si ce n’est pas toi, ferme-la.",
   "pair.never_here": "Ne tape jamais ta phrase secrète sur cette page. Tu ne la tapes que sur le serveur. Cette page demande le code que le serveur montre ensuite.",
+  "pair.keeps":
+    "Prends le navigateur que tu veux garder, et pas de fenêtre privée\u202f: une fenêtre privée oublie sa clé quand tu la fermes.",
   "pair.paired_already":
     "Ce navigateur est déjà associé à un membre. Si tu l’associes à quelqu’un d’autre, ce membre ne pourra plus s’y connecter. Deux membres qui partagent un ordinateur ont chacun leur profil de navigateur.",
   "pair.passkey": "D’abord, ta clé d’accès",
   "pair.passkey.needed": "Un navigateur associé ne laisse entrer personne sans clé d’accès. Vérifie que tu peux utiliser la tienne ici\u202f:",
   "pair.passkey.synchronised":
-    "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil.",
+    "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil. Si ce n’est pas possible ici, utilise le téléphone qui a ta clé d’accès.",
   "pair.passkey.phone":
-    "Si ta clé d’accès est sur ton téléphone et que tu es sur un ordinateur, garde le téléphone avec toi et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un téléphone, et scanne le code affiché.",
+    "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
   "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi\u202f: tu la branches ici, ou tu la poses contre le téléphone.",
   "pair.passkey.elsewhere":
     "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
@@ -485,12 +487,12 @@ export const fr = {
   "pair.number": "Tape ce nombre sur le serveur",
   "pair.number.words": "{number:text}",
   "pair.number.refused":
-    "Si le serveur refuse ce nombre, ou n’en a demandé aucun, ne va pas plus loin\u202f: tape «\u202fstop\u202f» là-bas. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
-  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé.",
+    "Si le serveur refuse ce nombre, tape «\u202fstop\u202f» là-bas et recommence avec un nouveau code\u202f: les quatre derniers chiffres ont peut-être été mal tapés ici. S’il refuse le nombre d’un code bien tapé, ou n’en a demandé aucun, ne va pas plus loin. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
+  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé. Regarde alors le serveur\u202f: il reste une étape.",
   "pair.over":
     "Ce navigateur n’a pas été associé\u202f: le temps est passé, la commande a été arrêtée, ou le nombre n’était pas le bon. Recommence sur le serveur.",
   "pair.not_kept":
-    "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Autorise ce site à enregistrer des données, puis recommence sur le serveur.",
+    "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Sur le serveur, continue et tape «\u202fno\u202f» quand il demande si tu es connecté\u202f: ce navigateur est alors retiré. Autorise ce site à enregistrer des données, puis recommence.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",

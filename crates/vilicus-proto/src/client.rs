@@ -468,12 +468,12 @@ client_type! {
 client_type! {
     /// A browser that is to be paired with a member, by the code that the terminal of the host shows.
     DeviceToPair {
-        /// The pairing code. Spaces and hyphens do not count.
+        /// The pairing code without its last group, which stays in the browser. Spaces and hyphens do not count.
         code: String,
         /// The public key of this browser, an uncompressed point of P-256.
         device_key: ByteString,
-        /// That this browser holds its private half: its signature for this pairing, whose context is the digits of the
-        /// code.
+        /// That this browser holds its private half: its signature for this pairing, whose context is the digits of
+        /// `code`.
         device_proof: ByteString,
     }
 }

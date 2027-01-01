@@ -116,6 +116,10 @@ pub(crate) enum AdminRefused {
     OtherPairingNumber,
     /// It has, and that was the last number that was looked at.
     PairingNumbersUsed,
+    /// A browser was paired, and nobody said yet that it is the one in front of its member.
+    DeviceUnchecked,
+    /// No browser waits for that.
+    NothingToCheck,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -266,6 +270,8 @@ impl ClientFacingError for AdminRefused {
             Self::NoBrowser => "admin.no_browser_yet",
             Self::OtherPairingNumber => "admin.other_pairing_number",
             Self::PairingNumbersUsed => "admin.pairing_numbers_used",
+            Self::DeviceUnchecked => "admin.device_unchecked",
+            Self::NothingToCheck => "admin.nothing_to_check",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -311,6 +317,8 @@ impl ClientFacingError for AdminRefused {
             Self::NoBrowser => "error.admin.no_browser_yet",
             Self::OtherPairingNumber => "error.admin.other_pairing_number",
             Self::PairingNumbersUsed => "error.admin.pairing_numbers_used",
+            Self::DeviceUnchecked => "error.admin.device_unchecked",
+            Self::NothingToCheck => "error.admin.nothing_to_check",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -357,6 +365,8 @@ impl ClientFacingError for AdminRefused {
             | Self::NoPairing
             | Self::OtherPairingNumber
             | Self::PairingNumbersUsed
+            | Self::DeviceUnchecked
+            | Self::NothingToCheck
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -646,9 +656,14 @@ impl AdminService {
             }
             AdminRequest::BeginPairing { member } => {
                 let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                if self.names.access.device_to_check().await?.is_some() {
+                    return Err(AdminRefused::DeviceUnchecked);
+                }
                 let pending = self.names.access.begin_pairing(member, typed).await?;
                 Ok((AdminReply::PairingBegun(pending), None))
             }
+            // This and the end of it name no pairing. That is safe while one command at a time asks for them: the CLI holds
+            // the lock of the commands of the setup. Another way in has to name the pairing it means.
             AdminRequest::ConfirmPairing { number } => {
                 let owed = self.trail.made(Event::Command {
                     audited,
@@ -662,6 +677,34 @@ impl AdminService {
                 self.names.access.end_pairing();
                 Ok((AdminReply::PairingEnded, None))
             }
+            AdminRequest::DeviceToCheck => {
+                let member = self.names.access.device_to_check().await?;
+                let member = member.map(|(id, name)| FoundMember { id, name });
+                Ok((AdminReply::DeviceToCheck { member }, None))
+            }
+            AdminRequest::PairedSignOut => match self.names.access.sign_paired_out().await? {
+                true => Ok((AdminReply::PairedSignedOut, None)),
+                false => Err(AdminRefused::NothingToCheck),
+            },
+            AdminRequest::PairedSignedIn => {
+                let signed_in = self.names.access.is_paired_signed_in().await?;
+                if !signed_in.ok_or(AdminRefused::NothingToCheck)? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                match self.names.access.paired_is_checked(owed.clone()).await? {
+                    true => Ok((AdminReply::SignedIn(true), Some(owed))),
+                    false => Err(AdminRefused::NothingToCheck),
+                }
+            }
+            AdminRequest::RemovePaired => match self.names.access.remove_paired().await? {
+                true => Ok((AdminReply::PairedRemoved, None)),
+                false => Err(AdminRefused::NothingToCheck),
+            },
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
                 let last_doubt = state.last_doubt;
@@ -856,6 +899,10 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
             ("device.confirm_pairing", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::EndPairing => ("device.end_pairing", Tier::HumanOnly, Ordinary),
+        AdminRequest::DeviceToCheck => ("device.to_check", Tier::Read, Ordinary),
+        AdminRequest::PairedSignOut => ("device.sign_paired_out", Tier::HumanOnly, Ordinary),
+        AdminRequest::PairedSignedIn => ("device.paired_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::RemovePaired => ("device.remove_paired", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -928,7 +975,9 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 40] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 42] = [
+    AdminRefused::DeviceUnchecked,
+    AdminRefused::NothingToCheck,
     AdminRefused::NoSuchMember,
     AdminRefused::SeveralMembers,
     AdminRefused::WrongPassphrase,

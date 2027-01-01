@@ -427,14 +427,16 @@ export const en = {
   "pair.explanation":
     "This page is for a member of the household who wants to use Vilicus in this browser too. Somebody has to be at the server for it. If that is not you, close this page.",
   "pair.never_here": "Never type your passphrase on this page. You type it at the server only. This page asks for the code that the server then shows.",
+  "pair.keeps":
+    "Use the browser you want to keep, and no private window: a private window forgets its key as you close it.",
   "pair.paired_already":
     "This browser is paired with a member already. Whoever that is can no longer sign in here if you pair it with somebody else. Two members who share a computer each use a browser profile of their own.",
   "pair.passkey": "Your passkey first",
   "pair.passkey.needed": "A paired browser lets nobody in without a passkey. Make sure that you can use yours here:",
   "pair.passkey.synchronised":
-    "If your passkeys follow you through an account or a password manager, sign in to it on this device first.",
+    "If your passkeys follow you through an account or a password manager, sign in to it on this device first. If that is not possible here, use the phone that has your passkey.",
   "pair.passkey.phone":
-    "If your passkey is on your phone and this is a computer, have the phone with you and turn Bluetooth on for both. When the browser asks for the passkey, choose to use a phone, and scan the code it shows.",
+    "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
   "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
   "pair.passkey.elsewhere":
     "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
@@ -455,12 +457,12 @@ export const en = {
   "pair.number": "Type this number at the server",
   "pair.number.words": "{number:text}",
   "pair.number.refused":
-    "If the server refuses this number, or did not ask for one, do not go on: type “stop” there. Somebody may be between this browser and Vilicus.",
-  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed.",
+    "If the server refuses this number, type “stop” there and begin again with a new code: the last four digits may have been mistyped here. If it refuses the number of a code you typed right, or did not ask for one, do not go on. Somebody may be between this browser and Vilicus.",
+  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed. Then look at the server: it has one step left.",
   "pair.over":
     "This browser was not paired: the time was over, the command was stopped, or the number was not the right one. Start again at the server.",
   "pair.not_kept":
-    "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. Allow this site to store data, then start again at the server.",
+    "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. At the server, go on and type “no” when it asks whether you are signed in: that takes this browser back. Allow this site to store data, then start again.",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",

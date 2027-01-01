@@ -51,7 +51,7 @@ export const ALLOWED = {
     "device", "digest", "disconnect", "dispatchEvent", "documentElement", "done", "encode", "entries", "error",
     "every", "exec", "exportKey", "filter", "find", "focus", "format", "from", "fromBase64", "fromHex",
     "generateKey", "get", "getBigUint64", "getItem", "getRandomValues", "getReader", "getRegistrations", "getTime", "groups", "has",
-    "hasOwn", "headers", "hidden", "host", "hostname", "hours", "href", "id", "includes", "index", "instance",
+    "hasOwn", "headers", "hidden", "host", "hostname", "hours", "href", "id", "importKey", "includes", "index", "instance",
     "isArray", "isConnected", "isInteger", "join", "json", "key", "kind", "lang", "language", "length", "links",
     "lock", "locks", "login", "map", "mark", "matchAll", "metaKey", "method", "minutes", "name", "next", "nonce",
     "now", "objectStore", "observe", "ok", "open", "origin", "padStart", "page", "parse", "password", "path",

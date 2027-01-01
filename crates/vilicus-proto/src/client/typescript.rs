@@ -9,7 +9,7 @@ use vilicus_types::{ENROLLMENT_LIFETIME, PAIRING_CODE_LIFETIME, SESSION_IDLE};
 use super::shape::{Shape, Shaped, Variant};
 use super::{ApiError, BY_ITSELF, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
 use crate::one_time_token;
-use crate::pairing::{NUMBER_DOMAIN, PAIRING_CODE_LEN, PAIRING_NUMBER_LEN};
+use crate::pairing::{NUMBER_DOMAIN, PAIRING_CODE_LEN, PAIRING_NUMBER_LEN, SENT_CODE_LEN};
 use crate::signed::{
     COUNTER_HEADER, POSSESSION_DOMAIN, REQUEST_DOMAIN, SESSION_DOMAIN, SIGNATURE_HEADER,
 };
@@ -213,8 +213,8 @@ fn one_time_token() -> String {
 fn pairing() -> String {
     let minutes = PAIRING_CODE_LIFETIME.as_secs() / 60;
     format!(
-        "\n/** How many digits a pairing code has, without its hyphens, and for how many minutes it is good. How many the number of a key that is to be paired has, and the domain its hash starts with. */\n\
-         export const pairing = {{\n  codeLength: {PAIRING_CODE_LEN},\n  codeMinutes: {minutes},\n  numberLength: {PAIRING_NUMBER_LEN},\n  numberDomain: {NUMBER_DOMAIN:?},\n}} as const;\n"
+        "\n/** How many digits a pairing code has, without its hyphens, how many of them are sent, and for how many minutes it is good. How many the number of a key that is to be paired has, and the domain that what it is made of starts with. */\n\
+         export const pairing = {{\n  codeLength: {PAIRING_CODE_LEN},\n  sentLength: {SENT_CODE_LEN},\n  codeMinutes: {minutes},\n  numberLength: {PAIRING_NUMBER_LEN},\n  numberDomain: {NUMBER_DOMAIN:?},\n}} as const;\n"
     )
 }
 

@@ -9,16 +9,20 @@
 //!    sent. The device is stored when the two are the same, with the entries and the alert to every adult in the same
 //!    transaction.
 //!
-//! What that does not keep out is a page that is false from the beginning: it shows the number of the key it brought. The
-//! CLI has the Gateway started again before the page is opened, so that one that was taken over until then is not the
-//! one that serves it (D190). A device that was paired so opens no session either: that takes a passkey of the member.
+//! 4. The member signs in there through a Gateway that is started once more, and root says that they saw it. The device
+//!    stays unchecked in `core.db` until then, and one that they cannot sign in with is taken away.
+//!
+//! The number does not keep out a page that is false from the beginning: it shows the number of the key it brought, and
+//! the next sign-in on it would give that key a session. That is what the last step finds: the browser in front of the
+//! member has no key that the Core knows then. The CLI has the Gateway started again before the page is opened too, so
+//! that one that was taken over until then is not the one that serves it (D190).
 //!
 //! Whatever is wrong with a code is answered in the same words, whether a pairing is under way or not.
 
-use vilicus_crypto::{DevicePublicKey, SecretText, sha256};
+use vilicus_crypto::{DevicePublicKey, SecretText, pairing_mac, sha256};
 use vilicus_proto::admin::{PairedCounts, PendingPairing};
 use vilicus_proto::client::{DeviceToPair, PairedDevice, PairingState, PendingDevice, normalized};
-use vilicus_proto::pairing::{PAIRING_CODES, PairingCode, PairingNumber, number_bytes};
+use vilicus_proto::pairing::{PAIRING_CODES, PairingCode, PairingNumber, SentCode, number_bytes};
 use vilicus_types::{PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT};
 
 use super::*;
@@ -29,6 +33,9 @@ pub const PAIR_COMMAND: &str = "vilicus device pair";
 
 /// The page that takes it, under the name of the instance.
 pub const PAIRING_PAGE: &str = "/pair";
+
+/// How long after it was paired a browser may ask what became of its pairing. It needs a minute. `[ASSUMPTION]`.
+const PAIRED_IS_TOLD_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Wrong secrets under the handle of a code until it is over (D122, PRD FR-16).
 const CODE_TRIES: u32 = 3;
@@ -63,8 +70,8 @@ impl Pending {
     }
 }
 
-/// Whether both are one code. How long it takes says nothing of a code that would be.
-fn is_same(one: &PairingCode, other: &PairingCode) -> bool {
+/// Whether both are of one code. How long it takes says nothing of a code that would be.
+fn is_same(one: &SentCode, other: &SentCode) -> bool {
     sha256(one.digits()) == sha256(other.digits())
 }
 
@@ -124,14 +131,15 @@ impl Pairing {
         self.0.take_if(|pending| pending.member == member);
     }
 
-    /// Whether `code` is the one that waits, for a browser with `key`. A wrong secret under its handle uses a try, until
+    /// Whether `code` is of the one that waits, for a browser with `key`. A wrong secret under its handle uses a try, until
     /// a browser brought the code.
-    fn takes(&mut self, code: &PairingCode, key: &DevicePublicKey, now: Duration) -> bool {
+    fn takes(&mut self, code: &SentCode, key: &DevicePublicKey, now: Duration) -> bool {
         let Some(pending) = self.current(now) else {
             return false;
         };
-        if !is_same(&pending.code, code) {
-            if pending.claim.is_none() && pending.code.handle() == code.handle() {
+        let sent = pending.code.sent();
+        if !is_same(&sent, code) {
+            if pending.claim.is_none() && sent.handle() == code.handle() {
                 pending.wrong_codes += 1;
                 if pending.wrong_codes >= CODE_TRIES {
                     self.0 = None;
@@ -146,7 +154,7 @@ impl Pairing {
     /// was given before.
     fn claim(
         &mut self,
-        code: &PairingCode,
+        code: &SentCode,
         key: DevicePublicKey,
         device: Id,
         now: Duration,
@@ -179,8 +187,8 @@ impl Pairing {
         let pending = self.current(now).ok_or(CannotPair::NotBegun)?;
         let claim = pending.claim.ok_or(CannotPair::NoBrowser)?;
         let member = pending.member;
-        let shown = number_bytes(&pending.code, claim.key.as_bytes());
-        if PairingNumber::of(&sha256(&shown)) == number {
+        let shown = number_bytes(claim.key.as_bytes());
+        if PairingNumber::of(&pairing_mac(pending.code.digits(), &shown)) == number {
             self.0 = None;
             return Ok(Confirmed { member, claim });
         }
@@ -301,7 +309,7 @@ impl Access {
     }
 
     async fn try_to_open_pairing(&self, brought: &DeviceToPair) -> Result<(Id, Id), Failed> {
-        let code = PairingCode::from_text(&brought.code);
+        let code = SentCode::from_text(&brought.code);
         let code = code.ok_or_else(|| Failed::new(ApiError::PairingCodeMistyped))?;
         let (key, proof) = (&brought.device_key.0, &brought.device_proof.0);
         // It says nothing of the code, so it comes first.
@@ -330,15 +338,25 @@ impl Access {
             return Ok(PairingState::Waiting);
         }
         // Held by whoever stores it, from before the pairing ends there.
-        let known = self.known().await?;
-        let paired = known.devices.iter().find(|known| known.id == device);
-        let Some(member) = paired.map(|device| device.member) else {
+        drop(self.known().await?);
+        let now = self.0.clocks.read().wall;
+        let read = self.core_db()?.passkeys(move |tables| {
+            let paired = tables.devices()?.into_iter().find(|row| row.id == device);
+            let is_recent = |row: &DeviceRow| {
+                let age = now
+                    .as_millis()
+                    .saturating_sub(row.registered_at.as_millis());
+                u128::try_from(age).is_ok_and(|age| age < PAIRED_IS_TOLD_FOR.as_millis())
+            };
+            let Some(paired) = paired.filter(is_recent) else {
+                return Ok(None);
+            };
+            let mut passkeys = tables.passkeys()?.into_iter();
+            Ok(Some(passkeys.find(|row| row.member == paired.member)))
+        });
+        let Some(own) = read.await.map_err(|_| ApiError::StorageUnavailable)? else {
             return Ok(PairingState::Over);
         };
-        drop(known);
-        let rows = self.core_db()?.passkeys(|tables| tables.passkeys());
-        let rows = rows.await.map_err(|_| ApiError::StorageUnavailable)?;
-        let own = rows.iter().find(|row| row.member == member);
         let own = own.ok_or(ApiError::StorageUnavailable)?;
         Ok(PairingState::Paired(PairedDevice {
             user_handle: ByteString(own.user_handle.to_vec()),
@@ -385,6 +403,7 @@ impl Access {
             {
                 return Ok(None);
             }
+            tables.set_device_unchecked(row.id, true)?;
             let counts = ways_in(tables, member)?;
             let told = AdultsAlert::DevicePaired {
                 member,
@@ -413,6 +432,59 @@ impl Access {
     pub(crate) fn end_pairing(&self) {
         self.state().pairing = Pairing::default();
     }
+
+    /// The device that was paired while nobody said yet that it is the one in front of its member.
+    async fn unchecked_device(&self) -> Result<Option<DeviceRow>, ApiError> {
+        let read = self.core_db()?.passkeys(|tables| tables.unchecked_device());
+        read.await.map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Whose that device is, by id and name; `None` when there is none.
+    pub(crate) async fn device_to_check(&self) -> Result<Option<(Id, String)>, ApiError> {
+        let Some(device) = self.unchecked_device().await? else {
+            return Ok(None);
+        };
+        let known = self.known().await?;
+        let member = known.members.iter().find(|row| row.id == device.member);
+        let member = member.ok_or(ApiError::StorageUnavailable)?;
+        Ok(Some((member.id, member.name.clone())))
+    }
+
+    /// Ends every session of that device: root had the Gateway started again, and its member signs in there once more.
+    /// False when there is none.
+    pub(crate) async fn sign_paired_out(&self) -> Result<bool, ApiError> {
+        let device = self.unchecked_device().await?;
+        Ok(device.map(|row| self.end_sessions_on(row.id)).is_some())
+    }
+
+    /// Whether that device has a session; `None` when there is no such device.
+    pub(crate) async fn is_paired_signed_in(&self) -> Result<Option<bool>, ApiError> {
+        let device = self.unchecked_device().await?;
+        let now = self.now();
+        Ok(device.map(|row| self.state().sessions.has_one_on(row.id, now)))
+    }
+
+    /// Stores, with the entry `owed`, that root saw the member signed in on that device. False when none waited for that
+    /// any more.
+    pub(crate) async fn paired_is_checked(&self, owed: OwedEntry) -> Result<bool, ApiError> {
+        let checked = self.core_db()?.passkeys(move |tables| {
+            let Some(device) = tables.unchecked_device()? else {
+                return Ok(false);
+            };
+            tables.set_device_unchecked(device.id, false)?;
+            keep_entry(tables, &owed)?;
+            Ok(true)
+        });
+        checked.await.map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Takes that device away: its member cannot sign in on it. False when there is none.
+    pub(crate) async fn remove_paired(&self) -> Result<bool, ApiError> {
+        match self.unchecked_device().await? {
+            Some(device) => self.remove_device(device.id).await,
+            None => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -431,7 +503,7 @@ mod tests {
         // Both parts are drawn, the handle too.
         let some: HashSet<_> = (0..40)
             .map(|_| draw_code(os_number).expect("drawn"))
-            .map(|code| (code.handle().to_vec(), *code.digits()))
+            .map(|code| (code.sent().handle().to_vec(), *code.digits()))
             .collect();
         let handles: HashSet<_> = some.iter().map(|(handle, _)| handle).collect();
         assert!(some.len() == 40 && handles.len() > 20, "{}", handles.len());

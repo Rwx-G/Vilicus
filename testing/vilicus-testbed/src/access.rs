@@ -164,6 +164,8 @@ enum Asked {
     PairNumber {
         number: String,
     },
+    /// Root says that the member signed in in the browser they paired.
+    PairSignedIn {},
     /// The notifications that the phone of the administrator shows, by their topics.
     Pushed {},
     /// The push server of the administrator is away from now on, or is there again.
@@ -386,6 +388,7 @@ impl Test {
                 self.at_the_host(AdminRequest::ConfirmPairing { number })
                     .await
             }
+            Asked::PairSignedIn {} => self.at_the_host(AdminRequest::PairedSignedIn).await,
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 host.phone().set_away(is_away);

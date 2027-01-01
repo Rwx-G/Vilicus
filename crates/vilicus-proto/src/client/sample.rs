@@ -201,7 +201,7 @@ pub fn device_to_pair() -> DeviceToPair {
         ..
     } = made_passkey();
     DeviceToPair {
-        code: "012-3456-7890".to_owned(),
+        code: "012-3456".to_owned(),
         device_key,
         device_proof,
     }

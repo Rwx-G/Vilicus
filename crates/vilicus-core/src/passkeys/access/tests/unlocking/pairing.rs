@@ -3,7 +3,7 @@
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, PairedCounts};
 use vilicus_proto::client::{DeviceToPair, PairingState};
-use vilicus_proto::pairing::{PairingCode, PairingNumber, number_bytes};
+use vilicus_proto::pairing::{PairingCode, PairingNumber, SentCode, number_bytes};
 use vilicus_storage::{MemberRow, WrapperChange};
 use vilicus_types::{PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT, UtcMillis};
 
@@ -27,15 +27,16 @@ const REFUSED: ApiError = ApiError::PairingCodeRefused;
 fn brought(device: &SoftDevice, code: &PairingCode) -> DeviceToPair {
     let key = device.public_key();
     DeviceToPair {
-        code: code.to_text(),
+        code: code.sent().to_text(),
         device_key: ByteString(key.to_vec()),
-        device_proof: ByteString(device.sign(&possession_bytes(code.digits(), key))),
+        device_proof: ByteString(device.sign(&possession_bytes(code.sent().digits(), key))),
     }
 }
 
 /// The number a page shows for the key of `device`.
 fn number_of(device: &SoftDevice, code: &PairingCode) -> PairingNumber {
-    PairingNumber::of(&sha256(&number_bytes(code, device.public_key())))
+    let bytes = number_bytes(device.public_key());
+    PairingNumber::of(&vilicus_crypto::pairing_mac(code.digits(), &bytes))
 }
 
 /// `code` with another secret, or with another handle.
@@ -85,6 +86,25 @@ impl Home {
             AdminReply::DevicePaired(counts) => counts,
             other => panic!("{other:?}"),
         })
+    }
+
+    /// What the check at the end asks of the Core: whether what was paired has a session.
+    fn is_seen(&self) -> Result<bool, AdminRefused> {
+        let seen = self.root(AdminRequest::PairedSignedIn, None);
+        seen.map(|reply| match reply {
+            AdminReply::SignedIn(is_seen) => is_seen,
+            other => panic!("{other:?}"),
+        })
+    }
+
+    fn to_check(&self) -> Option<Id> {
+        match self.root(AdminRequest::DeviceToCheck, None) {
+            Ok(AdminReply::DeviceToCheck { member }) => member.map(|found| {
+                assert_eq!(found.name, "Ella");
+                found.id
+            }),
+            other => panic!("{other:?}"),
+        }
     }
 
     fn state(&self, device: Id) -> PairingState {
@@ -316,6 +336,102 @@ fn a_key_with_another_number_is_not_paired() {
     assert_eq!(home.devices().len(), 1);
 }
 
+/// AC2: what the browser sends says nothing of the digits it keeps, and the number is of all of them: who holds up the
+/// request, and knows the key and what was sent, does not know the number that the page shows.
+#[test]
+fn the_digits_that_are_not_sent_change_the_number() {
+    let _alone = alone();
+    let home = Home::locked("pair-kept");
+    let (code, device) = (home.code(), SoftDevice::new());
+    let others: Vec<_> = (7..11).map(|place| beside(&code, place)).collect();
+    let signed = possession_bytes(code.sent().digits(), device.public_key());
+    for other in &others {
+        assert_eq!(other.sent(), code.sent());
+        let same = possession_bytes(other.sent().digits(), device.public_key());
+        assert_eq!(same, signed);
+    }
+    let sent = SentCode::from_text(&brought(&device, &code).code);
+    assert_eq!(sent, Some(code.sent()));
+    home.bring(&device, &code).expect("brought");
+    for (at, other) in others[..3].iter().enumerate() {
+        let refused = match at {
+            2 => AdminRefused::PairingNumbersUsed,
+            _ => AdminRefused::OtherPairingNumber,
+        };
+        assert_eq!(home.types(number_of(&device, other)), Err(refused));
+    }
+}
+
+/// AC2, after a false page: what was paired is a device of somebody else. It is not checked before it has a session, no
+/// other browser is paired until then, and it is taken away with its sessions when its member cannot sign in.
+#[test]
+fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
+    let _alone = alone();
+    let mut home = Home::locked("pair-check");
+    let member = home.ella.member;
+    let none = Err(AdminRefused::NothingToCheck);
+    assert_eq!(home.to_check(), None);
+    assert_eq!(home.is_seen(), none);
+    for asked in [AdminRequest::PairedSignOut, AdminRequest::RemovePaired] {
+        assert_eq!(home.root(asked, None), Err(AdminRefused::NothingToCheck));
+    }
+
+    let (stranger, number) = home.claimed();
+    home.types(number).expect("paired");
+    // The member signed in on the false page, which passed it on.
+    let taken = home.sign_in_on(&stranger);
+    let signed_out = home.root(AdminRequest::PairedSignOut, None);
+    assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
+    assert!(home.core().session(&taken).is_err());
+    // A browser they had goes on, and it is not the one that is checked.
+    home.core().session(&home.session).expect("lasts");
+    assert_eq!(home.is_seen(), Ok(false));
+    home.sign_in();
+    assert_eq!(home.is_seen(), Ok(false));
+
+    home.starts_again();
+    assert_eq!(home.to_check(), Some(member));
+    let refused = home.code_for(member, PASSPHRASE);
+    assert_eq!(refused, Err(AdminRefused::DeviceUnchecked));
+    let taken = home.sign_in_on(&stranger);
+    let removed = home.root(AdminRequest::RemovePaired, None);
+    assert_eq!(removed, Ok(AdminReply::PairedRemoved));
+    assert!(home.core().session(&taken).is_err());
+    assert!(!home.devices().iter().any(|row| row.id == stranger.id));
+    assert_eq!(home.state(stranger.id), PairingState::Over);
+    assert_eq!(home.to_check(), None);
+
+    let (own, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.sign_in_on(&own);
+    let before = home.core().writer.entries().len();
+    assert_eq!(home.is_seen(), Ok(true));
+    let entries = home.core().writer.wait_for(before + 1).split_off(before);
+    let is_it = |entry: &AuditEntry| entry.action.as_str() == "device.paired_signed_in";
+    assert!(
+        entries
+            .iter()
+            .any(|entry| is_it(entry) && entry.outcome == AuditOutcome::Done)
+    );
+    assert_eq!(home.is_seen(), none);
+    assert!(home.devices().iter().any(|row| row.id == own.id));
+    home.code();
+}
+
+/// What became of a pairing is told for a day, to the page that waits for it. An id is no way to ask whose a device is.
+#[test]
+fn a_device_that_was_paired_long_ago_is_not_told_of() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let _alone = alone();
+    let home = Home::locked("pair-told");
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.core().clocks.pass(DAY - MOMENT);
+    assert!(matches!(home.state(device.id), PairingState::Paired(_)));
+    home.core().clocks.pass(MOMENT);
+    assert_eq!(home.state(device.id), PairingState::Over);
+}
+
 /// AC6: a code is good for a few tries, and every refusal of one reads the same.
 #[test]
 fn a_code_ends_with_its_tries() {
@@ -329,15 +445,19 @@ fn a_code_ends_with_its_tries() {
     for _ in 0..5 {
         assert_eq!(home.bring(&device, &beside(&code, 0)), Err(REFUSED));
     }
-    assert_eq!(home.bring(&device, &beside(&code, 10)), Err(REFUSED));
+    assert_eq!(home.bring(&device, &beside(&code, 6)), Err(REFUSED));
     assert_eq!(home.bring(&device, &beside(&code, 3)), Err(REFUSED));
     // Nor does one that is none, or a key that nobody holds.
     let mut mistyped = brought(&device, &code);
     mistyped.code.push('1');
-    let mut unproven = brought(&device, &beside(&code, 10));
+    // Nor is one that is sent whole.
+    let mut whole = brought(&device, &code);
+    whole.code = code.to_text();
+    let mut unproven = brought(&device, &beside(&code, 6));
     unproven.device_proof = brought(&SoftDevice::new(), &code).device_proof;
     for (sent, told) in [
         (mistyped, ApiError::PairingCodeMistyped),
+        (whole, ApiError::PairingCodeMistyped),
         (unproven, ApiError::DeviceRefused),
     ] {
         let opened = home.core().wait(home.core().access.open_pairing(&sent));
@@ -346,14 +466,14 @@ fn a_code_ends_with_its_tries() {
     let id = home.bring(&device, &code).expect("still good");
     // The answer may be lost: the same key has the same id. Wrong ones end nothing now.
     for _ in 0..5 {
-        assert_eq!(home.bring(&device, &beside(&code, 10)), Err(REFUSED));
+        assert_eq!(home.bring(&device, &beside(&code, 6)), Err(REFUSED));
     }
     assert_eq!(home.bring(&device, &code), Ok(id));
 
     let code = home.code();
     assert_eq!(home.state(id), PairingState::Over);
     for _ in 0..3 {
-        assert_eq!(home.bring(&device, &beside(&code, 10)), Err(REFUSED));
+        assert_eq!(home.bring(&device, &beside(&code, 6)), Err(REFUSED));
     }
     assert_eq!(home.bring(&device, &code), Err(REFUSED));
     let number = number_of(&device, &code);

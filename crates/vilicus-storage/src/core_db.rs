@@ -326,7 +326,8 @@ const SCHEMA: &str = "
         id BLOB NOT NULL CHECK (length(id) = 16),
         member BLOB NOT NULL CHECK (length(member) = 16),
         public_key BLOB NOT NULL CHECK (length(public_key) = 65),
-        registered_at INTEGER NOT NULL
+        registered_at INTEGER NOT NULL,
+        unchecked INTEGER NOT NULL DEFAULT 0 CHECK (unchecked IN (0, 1))
     ) STRICT;
     CREATE TABLE push_destinations (
         seq INTEGER PRIMARY KEY,
@@ -2041,6 +2042,25 @@ impl CoreTables<'_> {
         }
         self.change_one("DELETE FROM devices WHERE id = ?1", [id.to_bytes()])?;
         Ok(true)
+    }
+
+    /// The device that was paired from the host while nobody said yet that it is the one in front of its member, if there
+    /// is one (Story 9.7).
+    pub fn unchecked_device(&self) -> Result<Option<DeviceRow>> {
+        let rows = self.rows(
+            "SELECT id, member, public_key, registered_at FROM devices WHERE unchecked = 1 ORDER BY seq",
+            [],
+            device_of,
+        )?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Stores that root did not say yet whose the device `id` is, or that they did.
+    pub fn set_device_unchecked(&self, id: Id, is_unchecked: bool) -> Result<()> {
+        self.change_one(
+            "UPDATE devices SET unchecked = ?2 WHERE id = ?1",
+            rusqlite::params![id.to_bytes(), is_unchecked],
+        )
     }
 
     /// Every destination, in the order they were set.

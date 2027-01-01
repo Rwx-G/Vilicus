@@ -707,6 +707,11 @@ test(`Story 9.3: a member locks and unlocks their data, in ${browser?.name}`, as
   assert.deepEqual(faults, []);
 });
 
+test(`Story 11.10: a member reads what the audit log says of them, in ${browser?.name}`, async () => {
+  await readTheAuditLog();
+  assert.deepEqual(faults, []);
+});
+
 /** The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with. */
 const ella = {};
 
@@ -805,6 +810,108 @@ async function unlockAndLock() {
     assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
   }
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
+}
+
+/** Story 11.10: the member that {@link unlockAndLock} left, whose data is locked, unlocks it and reads. */
+async function readTheAuditLog() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(spoken, key, ...given);
+  const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
+  const shown = (key) => page.getByRole("heading", { level: 1, name: said(key), exact: true });
+  const entries = page.getByRole("listitem");
+  const { member } = JSON.parse(answers.findLast((answer) => answer.includes('"member":"')));
+  let planted = 0;
+  const plant = async (asked, by) => {
+    planted += 1;
+    const id = `017f22e2-79b0-7cc3-98c4-${planted.toString(16).padStart(12, "0")}`;
+    const [[kind, given]] = Object.entries(asked);
+    await host({ [kind]: { id, member: by, ...given } });
+  };
+  const stranger = "017f22e2-79b0-7cc3-98c4-dc0c0c0739aa";
+
+  // Locked, it says nothing of what is there.
+  await page.goto(`${ORIGIN}/audit-log`);
+  await shown("audit.title").waitFor();
+  await page.getByText(said("audit.locked"), { exact: true }).waitFor();
+  assert.equal(await entries.count(), 0);
+  await shoot("audit-log-locked");
+  await page.getByRole("link", { name: said("not_found.home"), exact: true }).click();
+  await shown("member.locked").waitFor();
+  while (!(await shown("session.signed_in").isVisible())) {
+    const answer = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+    await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(ella.passphrase);
+    await pressed("unlock.give").click();
+    if ((await (await answer).json()).code === undefined) {
+      await shown("session.signed_in").waitFor();
+    }
+  }
+
+  // AC1, AC2 and AC3: their unlock, a command of root, a tool call that was refused, and a server of the household; and
+  // nothing of somebody else.
+  await plant({ refuse_tool: { action: "tasks.of_somebody_else" } }, stranger);
+  for (let more = 0; more < 30; more += 1) {
+    await plant({ refuse_tool: { action: "tasks.earlier" } }, member);
+  }
+  await plant({ refuse_tool: { action: "tasks.of_somebody_else" } }, stranger);
+  await plant({ refuse_tool: { action: "tasks.delete" } }, member);
+  await plant({ name_server: { host: "push.home.arpa" } }, stranger);
+  await page.getByRole("link", { name: said("audit.title"), exact: true }).click();
+  await shown("audit.title").waitFor();
+  assert.ok(await shown("audit.title").evaluate((title) => title.matches(":focus")), "a reader starts at the title");
+  const named = entries.filter({ hasText: said("audit.did.instance.name_private_destination") });
+  await named.getByText("push.home.arpa", { exact: true }).waitFor();
+  await named.getByText("10.0.0.0/24", { exact: true }).waitFor();
+  await named.getByText(said("audit.by", { who: said("audit.by.administrator") }), { exact: true }).waitFor();
+  const refused = entries.filter({ hasText: "tasks.delete" });
+  for (const words of [
+    said("audit.action.unknown"),
+    said("audit.by", { who: said("audit.by.AiTask") }),
+    said("audit.at", { when: new Date(0) }),
+    said("audit.tier.2"),
+  ]) {
+    await refused.getByText(words, { exact: true }).waitFor();
+  }
+  await refused.getByText("policy.denied", { exact: true }).waitFor();
+  await refused.getByText(said("audit.parameters"), { exact: true }).click();
+  await refused.getByText(said("audit.parameters.explanation"), { exact: true }).waitFor();
+  await shoot("audit-log");
+  const first = await entries.count();
+  assert.equal(first, 25);
+
+  // What is added meanwhile does not move the pages, and what came before is there, once each.
+  await plant({ refuse_tool: { action: "tasks.meanwhile" } }, member);
+  while (await pressed("audit.earlier").isVisible()) {
+    const count = await entries.count();
+    await pressed("audit.earlier").click();
+    await page.waitForFunction((count) => {
+      const shell = document.querySelector("vilicus-shell").shadowRoot.querySelector("vilicus-audit-log").shadowRoot;
+      return shell.querySelectorAll("li").length > count;
+    }, count);
+  }
+  assert.equal(await entries.filter({ hasText: "tasks.earlier" }).count(), 30);
+  assert.equal(await entries.filter({ hasText: "tasks.meanwhile" }).count(), 0);
+  for (const action of ["member.unlock", "bootstrap.token"]) {
+    assert.ok(await entries.filter({ hasText: said(`audit.did.${action}`) }).count() > 0, action);
+  }
+  assert.ok(!answers.join().includes("tasks.of_somebody_else"));
+  // AC4: what the head hash is for, and the sink without its place: the administrator set one before.
+  for (const key of ["audit.head.title", "audit.head.explanation", "audit.head.information", "audit.sink.title"]) {
+    await page.getByText(said(key), { exact: true }).waitFor();
+  }
+  const view = JSON.parse(answers.findLast((answer) => answer.includes('"head_hash"')));
+  await page.getByText(view.head_hash, { exact: true }).waitFor();
+  assert.notEqual(view.sink.kind, "absent");
+  assert.ok(!JSON.stringify(view).includes("sink.example.org"));
+  await shoot("audit-log-whole");
+
+  await pressed("audit.latest").click();
+  await entries.filter({ hasText: "tasks.meanwhile" }).waitFor();
+  assert.equal(await entries.count(), first);
+
+  // The entries leave the page with the lock.
+  await pressed("window.lock").click();
+  await page.getByText(said("audit.locked"), { exact: true }).waitFor();
+  assert.equal(await entries.count(), 0);
 }
 
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */

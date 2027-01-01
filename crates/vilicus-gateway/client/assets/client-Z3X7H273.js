@@ -736,6 +736,10 @@ var routes = {
   setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** The last entries of the audit log that the member may read, and what says how the whole log stands. */
+  auditLog: { method: "GET", path: "/api/v1/audit-log", takesId: false, changesState: false, inSession: true },
+  /** Those before, for the `before` of a page that this member was given. */
+  auditLogBefore: { method: "GET", path: "/api/v1/audit-log/before", takesId: true, changesState: false, inSession: true },
   /** Whether the server trusts its clock, or an adult has to look at it. */
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
@@ -1305,6 +1309,17 @@ function isNamedDestinations(value) {
 function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
+}
+var AUDITED_FOR = { own: null, nobody: null, administrator: null };
+var OUTCOMES = { done: null, refused: null, failed: null, unknown: null };
+var TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null };
+var isOfKind = (kinds, withText, value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(kinds, value["kind"]) && (!withText.includes(value["kind"]) || typeof value["value"] === "string");
+function isAuditedAction(value) {
+  const isServer = (server) => hasFields(server) && typeof server["host"] === "string" && typeof server["port"] === "number" && isOptionalText(server["range"]);
+  return hasFields(value) && typeof value["at"] === "string" && typeof value["principal"] === "string" && typeof value["name"] === "string" && typeof value["tier"] === "string" && isOfKind(AUDITED_FOR, [], value["whose"]) && isOfKind(OUTCOMES, ["refused", "failed"], value["outcome"]) && isOptionalText(value["parameters_hash"]) && (value["server"] === void 0 || isServer(value["server"]));
+}
+function isAuditView(value) {
+  return hasFields(value) && Array.isArray(value["entries"]) && value["entries"].every(isAuditedAction) && isOptionalText(value["before"]) && typeof value["head_hash"] === "string" && isOfKind(TAKING, ["takes", "takes_nothing"], value["sink"]);
 }
 function isClockStatus(value) {
   const isOne = (suspended) => hasFields(suspended) && typeof suspended["suspension"] === "string" && typeof suspended["last_doubt"] === "string" && typeof suspended["cause"] === "string" && ["undefined", "string"].includes(typeof suspended["before"]) && typeof suspended["after"] === "string" && typeof suspended["is_measured"] === "boolean" && typeof suspended["is_own"] === "boolean" && typeof suspended["may_acknowledge"] === "boolean" && Array.isArray(suspended["delays"]);
@@ -2185,6 +2200,106 @@ var en = {
   "clock.confirm.goes_on": "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "audit.title": "What the audit log says about you",
+  "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you, and what concerns the whole instance. What concerns another member is not shown.",
+  "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
+  "audit.reading": "Vilicus is reading the audit log.",
+  "audit.none": "There is nothing about you in the audit log.",
+  "audit.none_yet": "Nothing about you in the part that Vilicus has read. There is an older part.",
+  "audit.earlier": "Show what came before",
+  "audit.latest": "Read the end of the log again",
+  "audit.at": "On {when:instant}",
+  "audit.by": "By: {who:text}",
+  "audit.by.you": "You",
+  "audit.by.administrator": "The administrator, at the time",
+  "audit.tier.0": "It only reads.",
+  "audit.tier.1": "It can be undone.",
+  "audit.tier.2": "It cannot be undone, or it reaches somebody outside.",
+  "audit.tier.H": "Only a person can do it, never an assistant.",
+  "audit.done": "Done",
+  "audit.refused": "Refused. Nothing was done. Reason:",
+  "audit.failed": "It failed. Reason:",
+  "audit.unknown": "Vilicus does not know whether it was done.",
+  "audit.action.unknown": "An action with this name:",
+  "audit.range": "In this range of addresses:",
+  "audit.parameters": "Fingerprint of the details",
+  "audit.parameters.explanation": "The log does not say what was typed or chosen. It keeps this fingerprint, which nobody can turn back into the details.",
+  "audit.head.title": "The fingerprint of the whole log",
+  "audit.head.explanation": "Each entry of the log is tied to the one before. This fingerprint stands for all of them, up to the last: had an old entry been changed, it would be another one. It changes with every new entry, also with those that you are not shown.",
+  "audit.head.information": "It is here for information only. You have nothing to do with it, and this page does not check the log: Vilicus does that by itself, regularly.",
+  "audit.sink.title": "A copy elsewhere",
+  "audit.sink.absent": "No other server keeps a copy of the end of the log. If somebody who controls this server wrote the log again, it might not be noticed.",
+  "audit.sink.not_yet": "Another server is to keep a copy of the end of the log. It has kept nothing yet.",
+  "audit.sink.takes": "Another server keeps a copy of the end of the log. It last did so on {when:instant}.",
+  "audit.sink.takes_nothing": "Another server is to keep a copy of the end of the log, but it has kept nothing since {when:instant}. The administrator can look at it.",
+  "audit.by.Member": "Somebody Vilicus does not know",
+  "audit.by.Cli": "A command on the server",
+  "audit.by.AiTask": "An assistant",
+  "audit.by.Plugin": "A plugin",
+  "audit.by.Event": "Vilicus itself",
+  "audit.by.Rule": "A rule of the house",
+  "audit.by.Display": "A screen of the household",
+  "audit.by.Adapter": "A link to a device",
+  "audit.by.Playbook": "A prepared procedure",
+  "audit.did.member.unlock": "Unlock the data of a member",
+  "audit.did.member.extend_unlock": "Change until when the data stays unlocked",
+  "audit.did.member.lock": "Lock the data of a member",
+  "audit.did.member.unlock_ended": "The time was over, and the data locked by itself",
+  "audit.did.member.recover": "Get back in with the recovery secret",
+  "audit.did.member.login": "Sign in",
+  "audit.did.member.logout": "Sign out",
+  "audit.did.member.step_up": "Confirm an action with a passkey",
+  "audit.did.member.add_passkey": "Add a passkey",
+  "audit.did.member.use_session": "Use a session",
+  "audit.did.member.prove_session": "Show with a passkey who is there",
+  "audit.did.member.enroll": "Add a member",
+  "audit.did.member.enroll_from_host": "Add the first member from the server",
+  "audit.did.member.open_enrollment": "Begin to add a member",
+  "audit.did.member.add_device": "Add a browser or a device",
+  "audit.did.member.remove_device": "Remove a browser or a device",
+  "audit.did.member.may_enroll_first": "Ask whether the first member can be added",
+  "audit.did.member.enroll_first": "Have the first member added",
+  "audit.did.member.sign_first_out": "Sign the first member out",
+  "audit.did.member.first_signed_in": "Ask whether the first member has signed in",
+  "audit.did.bootstrap.open": "Open the setup with the setup code",
+  "audit.did.bootstrap.name": "Choose a name for the instance",
+  "audit.did.bootstrap.token": "Make a setup code",
+  "audit.did.bootstrap.restart": "Start the setup again",
+  "audit.did.bootstrap.finish": "Finish the setup at the server",
+  "audit.did.administrator.create": "Make the administrator",
+  "audit.did.administrator.open_recovery": "Open the way back of the administrator",
+  "audit.did.administrator.recover": "Ask for the way back of the administrator",
+  "audit.did.administrator.recovered": "The administrator came back",
+  "audit.did.administrator.check_passkey": "Check the passkey of the administrator",
+  "audit.did.administrator.code": "Show the recovery code of the administrator",
+  "audit.did.administrator.code_kept": "Check that the recovery code was copied",
+  "audit.did.administrator.pass_over_check": "Go on although the passkey could not be checked",
+  "audit.did.administrator.check_refused": "Say that the passkey is not that of the administrator",
+  "audit.did.administrator.signed_in": "Ask whether the administrator has signed in",
+  "audit.did.administrator.pass_over_sign_in": "Go on although the administrator could not sign in",
+  "audit.did.administrator.destination": "Set where the administrator is alerted",
+  "audit.did.administrator.change_destination": "Change where the administrator is alerted",
+  "audit.did.administrator.replace_code": "Replace the recovery code of the administrator",
+  "audit.did.administrator.enroll_member": "Allow a new member",
+  "audit.did.backup.secret": "Make the backup secret",
+  "audit.did.instance.create": "Create the instance",
+  "audit.did.instance.name": "Give the instance its name",
+  "audit.did.instance.status": "Ask how Vilicus is doing",
+  "audit.did.instance.set_audit_sink": "Set the remote audit sink",
+  "audit.did.instance.remove_audit_sink": "Remove the remote audit sink",
+  "audit.did.instance.name_private_destination": "Name a server at home that Vilicus may reach",
+  "audit.did.instance.remove_private_destination": "Remove a server at home from the list",
+  "audit.did.clock.acknowledge_jump": "Confirm the time of the server",
+  "audit.did.clock.acknowledge": "Confirm the time from the server",
+  "audit.did.clock.state": "Ask how the clock is doing",
+  "audit.did.audit.verify": "Check the audit log",
+  "audit.did.audit.loss": "Ask whether the audit log lost entries",
+  "audit.did.audit.acknowledge": "Take note of a loss in the audit log",
+  "audit.did.audit.open_sink_records": "Read the copy of the audit sink",
+  "audit.did.audit.compare_sink": "Compare the audit log with the copy of the sink",
+  "audit.did.notification.send": "A notification was held back, as there were too many",
+  "audit.did.socket.connect": "Connect to the core of Vilicus",
+  "audit.did.egress.connect": "Connect to a server outside",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
   "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
@@ -2323,6 +2438,10 @@ var en = {
   "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url": "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
+  "error.audit_log.unread": "Vilicus could not read its audit log just now. This does not mean that it is empty. Try again in a moment.",
+  "error.audit_log.in_flight": "The audit log is being read for you already, in another tab or browser. Try again in a moment.",
+  "error.audit_log.locked": "Your data is locked, and what the audit log says about you with it. Unlock it on the home page.",
+  "error.audit_log.page_over": "Vilicus does not know any more where you were in the log. Read the end of the log again.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
@@ -2833,6 +2952,106 @@ var fr = {
   "clock.confirm.goes_on": "Les délais reprennent alors. Aucun ne raccourcit : chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
+  "audit.title": "Ce que le journal d’audit dit de toi",
+  "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré.",
+  "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
+  "audit.reading": "Vilicus lit le journal d’audit.",
+  "audit.none": "Il n’y a rien sur toi dans le journal d’audit.",
+  "audit.none_yet": "Rien sur toi dans la partie que Vilicus a lue. Il y a une partie plus ancienne.",
+  "audit.earlier": "Voir ce qui précède",
+  "audit.latest": "Relire la fin du journal",
+  "audit.at": "Le {when:instant}",
+  "audit.by": "Par : {who:text}",
+  "audit.by.you": "Toi",
+  "audit.by.administrator": "L’administrateur d’alors",
+  "audit.tier.0": "Cela ne fait que lire.",
+  "audit.tier.1": "Cela peut être annulé.",
+  "audit.tier.2": "Cela ne peut pas être annulé, ou touche quelqu’un à l’extérieur.",
+  "audit.tier.H": "Seule une personne peut le faire, jamais un assistant.",
+  "audit.done": "Fait",
+  "audit.refused": "Refusé. Rien n’a été fait. Raison :",
+  "audit.failed": "Échec. Raison :",
+  "audit.unknown": "Vilicus ne sait pas si cela a été fait.",
+  "audit.action.unknown": "Une action qui porte ce nom :",
+  "audit.range": "Dans cette plage d’adresses :",
+  "audit.parameters": "Empreinte des détails",
+  "audit.parameters.explanation": "Le journal ne dit pas ce qui a été tapé ou choisi. Il en garde cette empreinte, dont personne ne peut retrouver les détails.",
+  "audit.head.title": "L’empreinte de tout le journal",
+  "audit.head.explanation": "Chaque ligne du journal est liée à la précédente. Cette empreinte les représente toutes, jusqu’à la dernière : si une ancienne ligne avait été changée, elle serait différente. Elle change à chaque nouvelle ligne, même à celles que tu ne vois pas.",
+  "audit.head.information": "Elle est là pour information seulement. Tu n’as rien à en faire, et cette page ne vérifie pas le journal : Vilicus le fait tout seul, régulièrement.",
+  "audit.sink.title": "Une copie ailleurs",
+  "audit.sink.absent": "Aucun autre serveur ne garde une copie de la fin du journal. Si quelqu’un qui a la main sur ce serveur réécrivait le journal, cela pourrait passer inaperçu.",
+  "audit.sink.not_yet": "Un autre serveur doit garder une copie de la fin du journal. Il n’a encore rien gardé.",
+  "audit.sink.takes": "Un autre serveur garde une copie de la fin du journal. La dernière date du {when:instant}.",
+  "audit.sink.takes_nothing": "Un autre serveur doit garder une copie de la fin du journal, mais il ne garde plus rien depuis le {when:instant}. L’administrateur peut s’en occuper.",
+  "audit.by.Member": "Quelqu’un que Vilicus ne connaît pas",
+  "audit.by.Cli": "Une commande sur le serveur",
+  "audit.by.AiTask": "Un assistant",
+  "audit.by.Plugin": "Une extension",
+  "audit.by.Event": "Vilicus lui-même",
+  "audit.by.Rule": "Une règle de la maison",
+  "audit.by.Display": "Un écran du foyer",
+  "audit.by.Adapter": "Un lien vers un appareil",
+  "audit.by.Playbook": "Une procédure préparée",
+  "audit.did.member.unlock": "Déverrouiller les données d’un membre",
+  "audit.did.member.extend_unlock": "Changer jusqu’à quand les données restent déverrouillées",
+  "audit.did.member.lock": "Verrouiller les données d’un membre",
+  "audit.did.member.unlock_ended": "Le temps était écoulé, et les données se sont verrouillées seules",
+  "audit.did.member.recover": "Retrouver l’accès avec le secret de secours",
+  "audit.did.member.login": "Se connecter",
+  "audit.did.member.logout": "Se déconnecter",
+  "audit.did.member.step_up": "Confirmer une action avec une clé d’accès",
+  "audit.did.member.add_passkey": "Ajouter une clé d’accès",
+  "audit.did.member.use_session": "Utiliser une session",
+  "audit.did.member.prove_session": "Montrer avec une clé d’accès qui est là",
+  "audit.did.member.enroll": "Ajouter un membre",
+  "audit.did.member.enroll_from_host": "Ajouter le premier membre depuis le serveur",
+  "audit.did.member.open_enrollment": "Commencer à ajouter un membre",
+  "audit.did.member.add_device": "Ajouter un navigateur ou un appareil",
+  "audit.did.member.remove_device": "Retirer un navigateur ou un appareil",
+  "audit.did.member.may_enroll_first": "Demander si le premier membre peut être ajouté",
+  "audit.did.member.enroll_first": "Faire ajouter le premier membre",
+  "audit.did.member.sign_first_out": "Déconnecter le premier membre",
+  "audit.did.member.first_signed_in": "Demander si le premier membre s’est connecté",
+  "audit.did.bootstrap.open": "Ouvrir la configuration avec son code",
+  "audit.did.bootstrap.name": "Choisir un nom pour l’instance",
+  "audit.did.bootstrap.token": "Faire un code de configuration",
+  "audit.did.bootstrap.restart": "Recommencer la configuration",
+  "audit.did.bootstrap.finish": "Terminer la configuration sur le serveur",
+  "audit.did.administrator.create": "Créer l’administrateur",
+  "audit.did.administrator.open_recovery": "Ouvrir le retour de l’administrateur",
+  "audit.did.administrator.recover": "Demander le retour de l’administrateur",
+  "audit.did.administrator.recovered": "Le retour de l’administrateur",
+  "audit.did.administrator.check_passkey": "Vérifier la clé d’accès de l’administrateur",
+  "audit.did.administrator.code": "Montrer le code de secours de l’administrateur",
+  "audit.did.administrator.code_kept": "Vérifier que le code de secours est bien noté",
+  "audit.did.administrator.pass_over_check": "Continuer alors que la clé d’accès n’a pas pu être vérifiée",
+  "audit.did.administrator.check_refused": "Dire que la clé d’accès n’est pas celle de l’administrateur",
+  "audit.did.administrator.signed_in": "Demander si l’administrateur s’est connecté",
+  "audit.did.administrator.pass_over_sign_in": "Continuer alors que l’administrateur n’a pas pu se connecter",
+  "audit.did.administrator.destination": "Régler où l’administrateur reçoit ses alertes",
+  "audit.did.administrator.change_destination": "Changer où l’administrateur reçoit ses alertes",
+  "audit.did.administrator.replace_code": "Remplacer le code de secours de l’administrateur",
+  "audit.did.administrator.enroll_member": "Autoriser un nouveau membre",
+  "audit.did.backup.secret": "Faire le secret de sauvegarde",
+  "audit.did.instance.create": "Créer l’instance",
+  "audit.did.instance.name": "Donner son nom à l’instance",
+  "audit.did.instance.status": "Demander comment va Vilicus",
+  "audit.did.instance.set_audit_sink": "Mettre en place le puits d’audit distant",
+  "audit.did.instance.remove_audit_sink": "Retirer le puits d’audit distant",
+  "audit.did.instance.name_private_destination": "Désigner un serveur de la maison que Vilicus peut joindre",
+  "audit.did.instance.remove_private_destination": "Retirer un serveur de la maison de la liste",
+  "audit.did.clock.acknowledge_jump": "Confirmer l’heure du serveur",
+  "audit.did.clock.acknowledge": "Confirmer l’heure depuis le serveur",
+  "audit.did.clock.state": "Demander l’état de l’horloge",
+  "audit.did.audit.verify": "Vérifier le journal d’audit",
+  "audit.did.audit.loss": "Demander si le journal d’audit a perdu des lignes",
+  "audit.did.audit.acknowledge": "Prendre acte d’une perte dans le journal d’audit",
+  "audit.did.audit.open_sink_records": "Lire la copie du puits d’audit",
+  "audit.did.audit.compare_sink": "Comparer le journal d’audit avec la copie du puits",
+  "audit.did.notification.send": "Une notification a été retenue, car il y en avait trop",
+  "audit.did.socket.connect": "Se connecter au cœur de Vilicus",
+  "audit.did.egress.connect": "Se connecter à un serveur extérieur",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
   "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
@@ -2971,6 +3190,10 @@ var fr = {
   "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url": "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
+  "error.audit_log.unread": "Vilicus n’a pas pu lire son journal d’audit à l’instant. Cela ne veut pas dire qu’il est vide. Réessaie dans un moment.",
+  "error.audit_log.in_flight": "Le journal d’audit est déjà en train d’être lu pour toi, dans un autre onglet ou navigateur. Réessaie dans un instant.",
+  "error.audit_log.locked": "Tes données sont verrouillées, et ce que le journal d’audit dit de toi aussi. Déverrouille-les sur la page d’accueil.",
+  "error.audit_log.page_over": "Vilicus ne sait plus où tu en étais dans le journal. Relis la fin du journal.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
@@ -3867,7 +4090,8 @@ var pages = {
   "/enroll": "enroll_from_host",
   "/check": "check",
   "/private-destinations": "private_destinations",
-  "/audit-sink": "audit_sink"
+  "/audit-sink": "audit_sink",
+  "/audit-log": "audit_log"
 };
 function pageAt(path) {
   return isPath(path) ? pages[path] : "not_found";
@@ -4887,6 +5111,268 @@ var AdminRecovery = class extends ByToken {
 };
 customElements.define("vilicus-admin-recovery", AdminRecovery);
 
+// src/audit-log.ts
+var ACTIONS = {
+  "member.unlock": "audit.did.member.unlock",
+  "member.extend_unlock": "audit.did.member.extend_unlock",
+  "member.lock": "audit.did.member.lock",
+  "member.unlock_ended": "audit.did.member.unlock_ended",
+  "member.recover": "audit.did.member.recover",
+  "member.login": "audit.did.member.login",
+  "member.logout": "audit.did.member.logout",
+  "member.step_up": "audit.did.member.step_up",
+  "member.add_passkey": "audit.did.member.add_passkey",
+  "member.use_session": "audit.did.member.use_session",
+  "member.prove_session": "audit.did.member.prove_session",
+  "member.enroll": "audit.did.member.enroll",
+  "member.enroll_from_host": "audit.did.member.enroll_from_host",
+  "member.open_enrollment": "audit.did.member.open_enrollment",
+  "member.add_device": "audit.did.member.add_device",
+  "member.remove_device": "audit.did.member.remove_device",
+  "member.may_enroll_first": "audit.did.member.may_enroll_first",
+  "member.enroll_first": "audit.did.member.enroll_first",
+  "member.sign_first_out": "audit.did.member.sign_first_out",
+  "member.first_signed_in": "audit.did.member.first_signed_in",
+  "bootstrap.open": "audit.did.bootstrap.open",
+  "bootstrap.name": "audit.did.bootstrap.name",
+  "bootstrap.token": "audit.did.bootstrap.token",
+  "bootstrap.restart": "audit.did.bootstrap.restart",
+  "bootstrap.finish": "audit.did.bootstrap.finish",
+  "administrator.create": "audit.did.administrator.create",
+  "administrator.open_recovery": "audit.did.administrator.open_recovery",
+  "administrator.recover": "audit.did.administrator.recover",
+  "administrator.recovered": "audit.did.administrator.recovered",
+  "administrator.check_passkey": "audit.did.administrator.check_passkey",
+  "administrator.code": "audit.did.administrator.code",
+  "administrator.code_kept": "audit.did.administrator.code_kept",
+  "administrator.pass_over_check": "audit.did.administrator.pass_over_check",
+  "administrator.check_refused": "audit.did.administrator.check_refused",
+  "administrator.signed_in": "audit.did.administrator.signed_in",
+  "administrator.pass_over_sign_in": "audit.did.administrator.pass_over_sign_in",
+  "administrator.destination": "audit.did.administrator.destination",
+  "administrator.change_destination": "audit.did.administrator.change_destination",
+  "administrator.replace_code": "audit.did.administrator.replace_code",
+  "administrator.enroll_member": "audit.did.administrator.enroll_member",
+  "backup.secret": "audit.did.backup.secret",
+  "instance.create": "audit.did.instance.create",
+  "instance.name": "audit.did.instance.name",
+  "instance.status": "audit.did.instance.status",
+  "instance.set_audit_sink": "audit.did.instance.set_audit_sink",
+  "instance.remove_audit_sink": "audit.did.instance.remove_audit_sink",
+  "instance.name_private_destination": "audit.did.instance.name_private_destination",
+  "instance.remove_private_destination": "audit.did.instance.remove_private_destination",
+  "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
+  "clock.acknowledge": "audit.did.clock.acknowledge",
+  "clock.state": "audit.did.clock.state",
+  "audit.verify": "audit.did.audit.verify",
+  "audit.loss": "audit.did.audit.loss",
+  "audit.acknowledge": "audit.did.audit.acknowledge",
+  "audit.open_sink_records": "audit.did.audit.open_sink_records",
+  "audit.compare_sink": "audit.did.audit.compare_sink",
+  "notification.send": "audit.did.notification.send",
+  "socket.connect": "audit.did.socket.connect",
+  "egress.connect": "audit.did.egress.connect"
+};
+var PRINCIPALS = {
+  Member: "audit.by.Member",
+  Cli: "audit.by.Cli",
+  AiTask: "audit.by.AiTask",
+  Plugin: "audit.by.Plugin",
+  Event: "audit.by.Event",
+  Rule: "audit.by.Rule",
+  Display: "audit.by.Display",
+  Adapter: "audit.by.Adapter",
+  Playbook: "audit.by.Playbook"
+};
+var TIERS = {
+  "0": "audit.tier.0",
+  "1": "audit.tier.1",
+  "2": "audit.tier.2",
+  H: "audit.tier.H"
+};
+var isKnown = (known, key) => Object.hasOwn(known, key);
+function whoOf({ principal, whose }) {
+  if (principal === "Member" && whose.kind !== "nobody") {
+    return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+  }
+  return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
+}
+function reasonOf(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.audit_log.unread";
+  }
+}
+var AuditLog = class extends Component {
+  static properties = {
+    entries: { state: true },
+    last: { state: true },
+    error: { state: true },
+    isReading: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ol {
+        margin: 1.25rem 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        padding-block: 0.875rem;
+        border-top: 1px solid var(--line);
+      }
+      li p {
+        margin: 0;
+      }
+      .action {
+        font-weight: 600;
+      }
+      vilicus-foreign-text {
+        margin-top: 0.375rem;
+      }
+      h2 {
+        margin: 2rem 0 0.5rem;
+        font-size: 1.25rem;
+      }
+      summary {
+        min-height: 1.5rem;
+        cursor: pointer;
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.entries = [];
+    this.last = null;
+    this.error = null;
+    this.isReading = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.readLatest();
+  }
+  /** Reads one page, after those there are or in their place. */
+  async readPage(reading, isNext) {
+    if (this.isReading) {
+      return;
+    }
+    this.isReading = true;
+    const outcome = await reading();
+    this.isReading = false;
+    if (outcome.kind === "answered") {
+      const { entries } = outcome.answer;
+      this.entries = isNext ? [...this.entries, ...entries] : entries;
+      this.last = outcome.answer;
+      this.error = null;
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  }
+  readLatest = () => this.readPage(() => read(routes.auditLog, isAuditView), false);
+  readEarlier = async () => {
+    const before = this.last?.before;
+    if (before !== void 0) {
+      await this.readPage(() => read(routes.auditLogBefore, isAuditView, before), true);
+    }
+  };
+  render() {
+    const { last } = this;
+    const hasMore = last?.before !== void 0;
+    return b2`
+      <h1 tabindex="-1">${text("audit.title")}</h1>
+      <p>${text("audit.explanation")}</p>
+      <ol>${this.entries.map((entry) => this.shownEntry(entry))}</ol>
+      <div role="status">
+        ${this.isReading ? b2`<p class="quiet">${text("audit.reading")}</p>` : A}
+        ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+        ${last === null || last.entries.length > 0 || this.isReading ? A : b2`${hasMore ? b2`<p>${text("audit.none_yet")}</p>` : this.entries.length === 0 ? b2`<p>${text("audit.none")}</p>` : A}`}
+      </div>
+      ${hasMore ? b2`<button type="button" ?disabled=${this.isReading} @click=${this.readEarlier}>${text("audit.earlier")}</button>` : A}
+      <button type="button" class="other" ?disabled=${this.isReading} @click=${this.readLatest}>${text("audit.latest")}</button>
+      ${last === null ? A : this.ofTheLog(last)}
+    `;
+  }
+  shownEntry(entry) {
+    const { at, outcome, parameters_hash: parametersHash, server, tier } = entry;
+    const words = isKnown(ACTIONS, entry.name) ? ACTIONS[entry.name] : void 0;
+    return b2`<li>
+      ${words === void 0 ? b2`<p>${text("audit.action.unknown")}</p>${this.foreign({ foreign: entry.name })}` : b2`<p class="action">${text(words)}</p>`}
+      <p>${text("audit.at", { when: new Date(at) })}</p>
+      <p>${text("audit.by", { who: text(whoOf(entry)) })}</p>
+      ${this.outcome(outcome)}
+      ${isKnown(TIERS, tier) ? b2`<p class="quiet">${text(TIERS[tier])}</p>` : A}
+      ${server === void 0 ? A : this.server(server)}
+      ${parametersHash === void 0 ? A : b2`<details>
+            <summary>${text("audit.parameters")}</summary>
+            <p>${text("audit.parameters.explanation")}</p>
+            <code>${text("text.foreign", { words: parametersHash })}</code>
+          </details>`}
+    </li>`;
+  }
+  outcome(outcome) {
+    switch (outcome.kind) {
+      case "done":
+        return b2`<p>${text("audit.done")}</p>`;
+      case "refused":
+        return b2`<p>${text("audit.refused")} <code>${text("text.foreign", { words: outcome.value })}</code></p>`;
+      case "failed":
+        return b2`<p>${text("audit.failed")} <code>${text("text.foreign", { words: outcome.value })}</code></p>`;
+      case "unknown":
+        return b2`<p>${text("audit.unknown")}</p>`;
+    }
+  }
+  /** The instance admin typed it. */
+  server({ host, port, range }) {
+    return b2`
+      ${this.foreign({ foreign: host })}
+      <p>${text("private.port.is", { port: port.toString() })}</p>
+      ${range === void 0 ? A : b2`<p>${text("audit.range")}</p>${this.foreign({ foreign: range })}`}
+    `;
+  }
+  foreign(foreign) {
+    return b2`<vilicus-foreign-text .foreign=${foreign}></vilicus-foreign-text>`;
+  }
+  /** What is said of the log as a whole. */
+  ofTheLog({ head_hash: headHash, sink }) {
+    return b2`
+      <h2>${text("audit.sink.title")}</h2>
+      ${this.sink(sink)}
+      <h2>${text("audit.head.title")}</h2>
+      <p>${text("audit.head.explanation")}</p>
+      <p><code>${text("text.foreign", { words: headHash })}</code></p>
+      <p>${text("audit.head.information")}</p>
+    `;
+  }
+  sink(sink) {
+    switch (sink.kind) {
+      case "absent":
+        return b2`<p>${text("audit.sink.absent")}</p>`;
+      case "not_yet":
+        return b2`<p>${text("audit.sink.not_yet")}</p>`;
+      case "takes":
+        return b2`<p>${text("audit.sink.takes", { when: new Date(sink.value) })}</p>`;
+      case "takes_nothing":
+        return b2`<p class="wrong">${text("audit.sink.takes_nothing", { when: new Date(sink.value) })}</p>`;
+    }
+  }
+};
+customElements.define("vilicus-audit-log", AuditLog);
+
 // src/audit-sink.ts
 var ConfirmSetting = class extends Confirm {
   actionName = "instance.set_audit_sink";
@@ -4919,7 +5405,7 @@ var ConfirmRemoval = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval);
-function reasonOf(outcome) {
+function reasonOf2(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -4990,7 +5476,7 @@ var AuditSink = class extends Component {
       this.sink = outcome.answer.sink;
       this.error = null;
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -5002,7 +5488,7 @@ var AuditSink = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   }
   beginSetting = async (submit) => {
@@ -5231,7 +5717,7 @@ var ConfirmRemoval2 = class extends ConfirmPlace {
   }
 };
 customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval2);
-function reasonOf2(outcome) {
+function reasonOf3(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -5306,7 +5792,7 @@ var PrivateDestinations = class extends Component {
       this.named = outcome.answer.destinations;
       this.error = null;
     } else {
-      this.error = reasonOf2(outcome);
+      this.error = reasonOf3(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -5318,7 +5804,7 @@ var PrivateDestinations = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf2(outcome);
+      this.error = reasonOf3(outcome);
     }
   }
   beginNaming = async (submit) => {
@@ -6094,9 +6580,9 @@ var SetupDestination = class extends Component {
       <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
     `;
   }
-  own(isKnown) {
+  own(isKnown2) {
     return b2`
-      ${isKnown ? A : this.address()}
+      ${isKnown2 ? A : this.address()}
       <p>
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
@@ -7087,7 +7573,7 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink");
+    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log");
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -7096,8 +7582,11 @@ var Shell = class extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
-    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
       return this.page;
+    }
+    if (this.page === "audit_log") {
+      return this.isOfMember ? this.page : "home";
     }
     return this.isOfMember ? "not_found" : "home";
   }
@@ -7131,6 +7620,8 @@ var Shell = class extends Component {
         return "check.title";
       case "not_found":
         return "page.not_found";
+      case "audit_log":
+        return "audit.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -7223,7 +7714,16 @@ var Shell = class extends Component {
           <vilicus-audit-sink></vilicus-audit-sink>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
+      case "audit_log":
+        return this.auditLog();
     }
+  }
+  /** What a member did is locked with their data, and leaves the page with it. */
+  auditLog() {
+    return b2`
+      ${this.instance.offer === "unlock" ? b2`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>` : b2`<vilicus-audit-log></vilicus-audit-log>`}
+      <p>${this.linkTo("/", "not_found.home")}</p>
+    `;
   }
   linkTo(path, words) {
     return b2`<a href=${path} @click=${this.follow}>${text(words)}</a>`;
@@ -7254,6 +7754,7 @@ var Shell = class extends Component {
       <ul>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+        <li>${this.linkTo("/audit-log", "audit.title")}</li>
       </ul>
     `;
   }
@@ -7341,6 +7842,7 @@ var Shell = class extends Component {
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;

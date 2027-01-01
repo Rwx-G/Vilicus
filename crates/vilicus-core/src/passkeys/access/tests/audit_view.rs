@@ -550,6 +550,54 @@ fn a_private_destination_is_told_and_the_sink_is_not() {
     assert_eq!(leaked(json.as_str(), SINK.as_bytes()), None);
 }
 
+/// Each action that the code of the Core names has its words on the page of the audit log, or a member would be shown its
+/// name as that of an action of somebody else.
+#[test]
+fn every_action_of_the_core_has_its_words() {
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = |path: &std::path::Path| std::fs::read_to_string(path).expect("read");
+    let page = source(&own.join("../../web/src/audit-log.ts"));
+    let mut left = vec![own.join("src")];
+    let mut named = std::collections::BTreeSet::new();
+    while let Some(directory) = left.pop() {
+        for one in std::fs::read_dir(directory).expect("listed") {
+            let path = one.expect("one").path();
+            if path
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with("tests"))
+            {
+                continue;
+            }
+            if path.is_dir() {
+                left.push(path);
+                continue;
+            }
+            let text = source(&path);
+            let code = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"));
+            // A constant, how somebody came in, and what root asks for.
+            for line in code {
+                let quoted = line.split('"').nth(1).unwrap_or_default();
+                let is_action = line.contains("ActionName::from_static(\"")
+                    || (path.ends_with("audit/entry.rs") && line.contains("=> \""))
+                    || (path.ends_with("sockets/admin.rs") && line.contains(", Tier::"));
+                if is_action && ActionName::parse(quoted).is_ok() {
+                    named.insert(quoted.to_owned());
+                }
+            }
+        }
+    }
+    for known in ["instance.create", "member.unlock", "bootstrap.token"] {
+        assert!(named.contains(known), "{known} is not found any more");
+    }
+    let without: Vec<_> = named
+        .iter()
+        .filter(|name| !page.contains(&format!("\"{name}\": \"audit.did.{name}\"")))
+        .collect();
+    assert_eq!(without, Vec::<&String>::new());
+}
+
 /// AC4: the hash is the one the log ends with now, on each page, and it moves as the log does.
 #[test]
 fn the_head_hash_is_that_of_the_end_of_the_log() {

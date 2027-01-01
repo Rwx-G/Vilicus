@@ -382,10 +382,15 @@ for (const browser of BROWSERS) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "check"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "check", "audit_log"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
+      // What they did is locked with their data (Story 11.10).
+      await page.goto(`${ORIGIN}/audit-log`);
+      await title("audit.title").waitFor();
+      await page.getByText(textIn("en", "audit.locked"), { exact: true }).waitFor();
+      assert.equal(await page.getByRole("listitem").count(), 0);
       await page.goto(`${ORIGIN}/`);
       await title("member.locked").waitFor();
       await button("action.sign_out").click();

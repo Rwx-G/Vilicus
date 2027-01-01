@@ -139,7 +139,7 @@ So that I learn of recoveries, additions and new ways in even when the app is cl
 | AC4 | **Pass** in the Core | `a_destination_is_kept_once_its_test_was_seen`, `a_test_ends_after_its_time`, `a_test_ends_after_too_many_wrong_references`, `a_new_test_ends_the_one_before`, `a_test_that_fails_late_does_not_end_the_next_one` |
 | AC5 | **Partly**: failures are stored and can be asked for, and the second destination is tried; nothing shows them yet | `a_push_that_fails_is_sent_again`, `a_push_that_the_second_destination_took_arrived`, `a_server_that_is_down_is_tried_again` |
 | AC6 | **Pass** | `a_flood_never_passes_the_cap_in_any_hour`, `what_the_cap_holds_is_told_and_recorded_once` |
-| AC7 | **Partly**: whether it has been a day; the banner is of Story 9.9 | `a_day_without_a_working_destination_is_too_long`, `the_state_of_each_destination_is_told` |
+| AC7 | Whether it has been a day; the banner is that of Story 9.9 | `a_day_without_a_working_destination_is_too_long`, `the_state_of_each_destination_is_told` |
 | AC8 | **Partly**: the numbers; the page is of Story 9.1 | `a_member_sees_their_alerts_and_their_ways_in` |
 | AC9 | **Pass**, the reading back by hand | `a_push_sets_nothing_beside_its_text` |
 | AC10 | **Partly**: each destination has its language; Stories 9.1 and 9.9 set it | `a_body_is_the_text_of_its_severity_and_a_reference` |

@@ -70,6 +70,7 @@ use vilicus_proto::message::{
 };
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::plugin::{CallTool, Returned};
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
@@ -1332,6 +1333,10 @@ closed_types!(
     Arguments,
     CallTool,
     Returned,
+    StateName,
+    StateValue,
+    StateRequest,
+    StateReply,
     Source,
     Taint,
     Tier,

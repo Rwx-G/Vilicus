@@ -13,6 +13,7 @@ use crate::keys::tests::secret_text;
 use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, LastConfirmedVersion, receive_with_set};
 use crate::passkeys::access::adding::{Adding, CannotAdd, is_taken};
 use crate::passkeys::access::suspending::CannotSuspend;
+use crate::sockets::admin::AdminRefused;
 use crate::unlock::FirstFactor;
 
 const WRONG: &str = "quartz umbrella ninety candle";
@@ -1143,4 +1144,73 @@ fn keys_that_cannot_be_written_give_no_token() {
     assert_eq!(std::fs::read(&path).expect("read"), older);
     assert_eq!(home.additions().len(), 1);
     assert_eq!(home.held(), None);
+}
+
+/// Story 11.10: who reads in the audit log what root did to add somebody. Until they are a member that is the adult whose
+/// passphrase was typed, and nobody else; then both read of their check.
+#[test]
+fn what_root_does_to_add_somebody_is_read_by_the_two() {
+    let _alone = alone();
+    let home = Home::new("adding-entries");
+    let (ella, stranger) = (home.ella.member, new_id());
+    let asked = |request: AdminRequest, typed: Option<&str>| {
+        let service = home.wizard.admin_service();
+        let typed = typed.map(secret_text);
+        home.core().wait(service.answer_to(request, typed))
+    };
+    let add = |new, typed| {
+        let by = ella;
+        asked(AdminRequest::AddAdult { by, new }, Some(typed))
+    };
+    // Whether Ella reads the last entry of `action`, and whether `other` does.
+    let readers = |action: &str, other: Id| {
+        let entries = home.core().writer.entries();
+        let last = entries.iter().rfind(|one| one.action.as_str() == action);
+        let last = last.expect("recorded");
+        assert!(!last.concerns(stranger), "{action}");
+        [last.concerns(ella), last.concerns(other)]
+    };
+    assert!(asked(AdminRequest::CancelAddition, None).is_err());
+    assert_eq!(readers("member.cancel_addition", stranger), [false; 2]);
+
+    let Ok(AdminReply::AdditionBegun { member, .. }) = add(noah_by_name(), PASSPHRASE) else {
+        panic!("it begins");
+    };
+    assert_eq!(readers("member.add_adult", member), [true, false]);
+    assert_eq!(readers("member.authorize_addition", member), [true, false]);
+    assert!(asked(AdminRequest::CancelAddition, None).is_ok());
+    assert_eq!(readers("member.cancel_addition", member), [true, false]);
+
+    let noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    let member = noah.member;
+    let (sign_out, signed_in) = (
+        AdminRequest::AddedMemberSignOut { member },
+        AdminRequest::AddedMemberSignedIn { member },
+    );
+    assert!(asked(sign_out.clone(), None).is_ok());
+    assert_eq!(readers("member.sign_added_out", member), [true, true]);
+    assert_eq!(
+        asked(signed_in.clone(), None),
+        Ok(AdminReply::SignedIn(false))
+    );
+    assert_eq!(readers("member.added_signed_in", member), [true, true]);
+    home.core().login_on(&noah.device, &noah.soft);
+    assert_eq!(
+        asked(signed_in.clone(), None),
+        Ok(AdminReply::SignedIn(true))
+    );
+    assert_eq!(readers("member.added_signed_in", member), [true, true]);
+    // Checked already: refused, and said to nobody but who it is about.
+    for (again, action) in [
+        (sign_out, "member.sign_added_out"),
+        (signed_in, "member.added_signed_in"),
+    ] {
+        assert!(asked(again, None).is_err());
+        assert_eq!(readers(action, member), [false, true], "{action}");
+    }
+
+    let wrong = add(zoe(), WRONG).map(drop);
+    assert_eq!(wrong, Err(AdminRefused::WrongPassphrase));
+    assert_eq!(readers("member.add_adult", member), [true, false]);
 }

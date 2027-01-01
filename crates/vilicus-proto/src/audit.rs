@@ -293,9 +293,13 @@ pub const OF_THE_HOUSEHOLD: [&str; 4] = [
     "instance.set_audit_sink",
 ];
 
-/// The commands of root whose entry names first, of what it was about, the member they were given about. That member
-/// reads it, done or refused, beside whoever it has as its member.
-pub const ABOUT_THE_FIRST: [&str; 1] = ["member.suspend"];
+/// The commands of root whose entry names, first of its identifiers, a member who reads it beside the one that it has: of
+/// a suspension the suspended one, and of the check of somebody who was added the adult who added them.
+pub const READ_BY_THE_FIRST_NAMED: [&str; 3] = [
+    "member.added_signed_in",
+    "member.sign_added_out",
+    "member.suspend",
+];
 
 impl AuditEntry {
     /// The message that asks for this entry to be recorded. Its call id is the entry's own.
@@ -309,14 +313,14 @@ impl AuditEntry {
 
     /// Whether `member` may read this entry in their view of the log (Story 11.10): it has them as its member, it is one
     /// of [`OF_THE_HOUSEHOLD`], or it has no member and is one of [`OF_THE_INSTANCE`], of root at the host or of somebody
-    /// who showed no account. A command of [`ABOUT_THE_FIRST`] is also of the member it was about.
+    /// who showed no account. One of [`READ_BY_THE_FIRST_NAMED`] is of two members.
     ///
     /// Every other entry without a member is given to nobody. A rule, an event or an AI process that was refused may have
     /// acted on the data of one member, and a command of root may have been about one, which the entry does not say.
     pub fn concerns(&self, member: Id) -> bool {
         let is_of = |actions: &[&str]| actions.contains(&self.action.as_str());
         if self.principal == Principal::Cli
-            && is_of(&ABOUT_THE_FIRST)
+            && is_of(&READ_BY_THE_FIRST_NAMED)
             && self.identifiers.as_slice().first() == Some(&member)
         {
             return true;
@@ -1376,7 +1380,13 @@ mod tests {
         );
         assert_eq!(of(cli, suspend, None, vec![about]), [true, false, false]);
         assert_eq!(of(cli, suspend, None, vec![]), [false; 3]);
+        // Of the check of somebody who was added, which is about them: the adult who added them is named.
+        let check = "member.added_signed_in";
+        assert_eq!(of(cli, check, Some(about), vec![by]), [true, true, false]);
+        assert_eq!(of(cli, check, Some(about), vec![]), [true, false, false]);
         assert_eq!(of(cli, "member.find", None, vec![about]), [false; 3]);
+        // A dead letter is named too, and is no member.
+        assert_eq!(of(cli, "events.replay", None, vec![about]), [false; 3]);
         for principal in Principal::ALL.iter().filter(|one| **one != cli) {
             assert_eq!(
                 of(*principal, suspend, None, vec![about]),

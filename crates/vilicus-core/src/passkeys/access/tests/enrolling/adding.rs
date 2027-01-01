@@ -1246,6 +1246,8 @@ fn what_root_does_to_add_somebody_is_read_by_the_two() {
     );
     assert!(asked(sign_out.clone(), None).is_ok());
     assert_eq!(readers("member.sign_added_out", member), [true, true]);
+    // What was asked before the sign-out is not good after it.
+    home.core().clocks.pass(Duration::from_millis(1));
     assert_eq!(
         asked(signed_in.clone(), None),
         Ok(AdminReply::SignedIn(false))

@@ -395,8 +395,8 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              enrolled."
         }
         "admin.added_unchecked" => {
-            "nobody checked yet who the adult is who was added last. Nobody else is added before that. Run \
-             `sudo vilicus member add` at a terminal, with that person beside you, to check it. Nothing was changed."
+            "nobody checked yet who an adult is who was added. Nobody else is added before that. Run `sudo vilicus member \
+             add` at a terminal, with that person beside you, to check it. Nothing was changed."
         }
         "admin.addition_under_way" => {
             "an adult is being added already. Nobody else is added before that is over. Nothing was changed."
@@ -412,13 +412,14 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              has to do it. Nothing was changed."
         }
         "admin.name_taken" => {
-            "another member has that name, and the household could not tell the two apart. Nothing was changed."
+            "another member has that name, one who is suspended perhaps, and the household could not tell the two apart. Add \
+             them under another name. Nothing was changed."
         }
         "admin.adult_locked" => {
             "whoever adds the new adult was locked meanwhile, so nobody was added. Run the command again."
         }
         "admin.member_suspended" => {
-            "the member is suspended, or the one whose passphrase was asked for is. Nothing was changed. `sudo vilicus status` \
+            "the member is suspended, or the one whose passphrase was asked for is, or every adult. Nothing was changed. `sudo vilicus status` \
              says who is suspended, and another adult has to lift it."
         }
         "admin.last_adult" => {

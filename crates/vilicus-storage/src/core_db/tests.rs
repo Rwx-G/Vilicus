@@ -715,6 +715,7 @@ fn an_addition_is_kept_from_the_command_to_its_check() {
         added_by: subject(1),
         begun_at: at(5),
         enrolled,
+        waits_since: enrolled,
         is_checked,
     };
     within(&mut store, |tables| {
@@ -758,6 +759,47 @@ fn an_addition_is_kept_from_the_command_to_its_check() {
         assert_eq!(tables.additions()?, [enrolled]);
         Ok(())
     });
+}
+
+/// Story 9.5, with 9.10: a suspension takes back the word of root and ends the delay of whoever was added, and ends that of
+/// whom the suspended one added. Nobody else's changes, nor that of somebody who enrolls still.
+#[test]
+fn a_suspension_has_an_addition_checked_and_waited_for_again() {
+    let (_dir, mut store) = created("core-additions-suspended");
+    within(&mut store, |tables| {
+        for number in 1..=5 {
+            assert!(tables.insert_member(&member(number))?);
+        }
+        // Of 3 and 6, whom 2 added; of 4 and 5, whom 1 did.
+        for (added, by) in [(3, 2), (4, 1), (5, 1), (6, 2)] {
+            assert!(tables.insert_addition(subject(added), subject(by), at(5))?);
+        }
+        for added in [3, 4, 5] {
+            tables.set_addition_enrolled(subject(added), moment(7))?;
+            tables.set_addition_checked(subject(added))?;
+        }
+        Ok(())
+    });
+    let stand = |store: &mut CoreStore| {
+        let rows = within(store, |tables| tables.additions());
+        let of = |row: &AdditionRow| (row.enrolled, row.waits_since, row.is_checked);
+        rows.iter().map(of).collect::<Vec<_>>()
+    };
+    let since = Some(moment(7));
+    let (waits, begun) = ((since, since, true), (None, None, false));
+    assert_eq!(stand(&mut store), [waits, waits, waits, begun]);
+    within(&mut store, |tables| {
+        assert!(tables.suspend_member(subject(4), at(8))?);
+        Ok(())
+    });
+    let suspended = (since, None, false);
+    assert_eq!(stand(&mut store), [waits, suspended, waits, begun]);
+    within(&mut store, |tables| {
+        assert!(tables.suspend_member(subject(2), at(9))?);
+        Ok(())
+    });
+    let added_by_them = (since, None, true);
+    assert_eq!(stand(&mut store), [added_by_them, suspended, waits, begun]);
 }
 
 /// An entry stays, in the order it came, until it is removed; the log is remembered, and what it was before.

@@ -9,17 +9,19 @@
 //! The end is that of [`super::enroll_first`], for the same reason: a Gateway that was taken over sees the token as it is
 //! typed, and could have enrolled somebody else with it. So the new adult signs in once more, through a Gateway that was
 //! started again, and the operator says that it is they. Until then nobody else is added, and the new member is given nothing
-//! of the household.
+//! of the household. Each is checked by their id, which the Core gave: a member whose suspension is lifted meanwhile may be
+//! unchecked too, and a yes about one is never one about the other.
 
 use vilicus_core::host_cli::{
     ADD_COMMAND, AdminReply, AdminRequest, Adult, AdultsWhoAdd, ENROLLMENT_PAGE, HostEnrollment,
-    InstanceName, Server, SetupStatus,
+    Id, InstanceName, Server, SetupStatus, shown_at_terminal,
 };
 
 use super::HostCommand;
 use super::enroll_first::{STOP, ToCheck, WAIT, asked, language_name, member, signs_in};
 use super::finish::{is_refused, without_administrator};
 use super::host::{Failure, Host};
+use super::member_suspend::SUSPEND;
 
 pub(crate) const ADD: HostCommand = HostCommand {
     noun: "member",
@@ -31,16 +33,16 @@ pub(crate) const ADD: HostCommand = HostCommand {
 /// What the operator types to end an addition that is under way.
 const END: &str = "end";
 
-/// The refusal of the Core while nobody checked the member who was added last.
-const UNCHECKED: &str = "admin.added_unchecked";
-
-const ADDED: ToCheck = ToCheck {
-    called: "the member who was added",
-    stands: "The new member is enrolled.",
-    sign_out: AdminRequest::AddedMemberSignOut,
-    signed_out: AdminReply::AddedMemberSignedOut,
-    signed_in: AdminRequest::AddedMemberSignedIn,
-};
+/// The check of `member`, who was added.
+const fn added(member: Id) -> ToCheck {
+    ToCheck {
+        called: "the member who was added",
+        stands: "The new member is enrolled.",
+        sign_out: AdminRequest::AddedMemberSignOut { member },
+        signed_out: AdminReply::AddedMemberSignedOut,
+        signed_in: AdminRequest::AddedMemberSignedIn { member },
+    }
+}
 
 /// What the operator needs, and the question for the name.
 const INTRODUCTION: &str = "\
@@ -78,12 +80,10 @@ fn instance_name(host: &mut dyn Host) -> Result<InstanceName, Failure> {
 fn add(host: &mut dyn Host) -> Result<(), Failure> {
     // Before the terminal: root may look for what to do from a script.
     let name = instance_name(host)?;
-    let adults = match who_adds(host) {
-        Err(failure) if is_refused(&failure, UNCHECKED) => {
-            return check_again(host, &name, failure);
-        }
-        adults => adults?,
-    };
+    let adults = who_adds(host)?;
+    if !adults.unchecked.is_empty() {
+        return check_again(host, &name, &adults.unchecked);
+    }
     host.hold_finish()?;
     if adults.stands != HostEnrollment::Nothing {
         end_the_one_before(host, adults.stands)?;
@@ -103,8 +103,8 @@ fn add(host: &mut dyn Host) -> Result<(), Failure> {
     };
     let answer = host.ask_with_secret(request, &passphrase);
     drop(passphrase);
-    let given = match answer {
-        Ok(AdminReply::AdminToken(given)) => given,
+    let (id, given) = match answer {
+        Ok(AdminReply::AdditionBegun { member, token }) => (member, token),
         Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
         Err(failure)
             if is_refused(&failure, "admin.done_unrecorded")
@@ -138,8 +138,8 @@ fn add(host: &mut dyn Host) -> Result<(), Failure> {
         who = new.name,
         by = by.name,
     );
-    is_stored(host, shown)?;
-    check(host, &new.name, &name)
+    is_stored(host, shown, (id, &new.name))?;
+    check(host, (id, &new.name), &name)
 }
 
 /// Has the operator end the addition that is under way, or leaves it.
@@ -216,14 +216,23 @@ fn who<'a>(host: &mut dyn Host, adults: &'a [Adult]) -> Result<&'a Adult, Failur
     })
 }
 
-/// Waits until the new member is enrolled, as the operator says at `question`.
-fn is_stored(host: &mut dyn Host, mut question: String) -> Result<(), Failure> {
+/// Waits until the new member, whom the Core knows by `id`, is enrolled, as the operator says at `question`.
+fn is_stored(
+    host: &mut dyn Host,
+    mut question: String,
+    (id, who): (Id, &str),
+) -> Result<(), Failure> {
     loop {
         let typed = host.answer(&question)?;
-        let stands = match who_adds(host) {
-            Err(failure) if is_refused(&failure, UNCHECKED) => return Ok(()),
-            adults => adults?.stands,
-        };
+        let AdultsWhoAdd {
+            stands, unchecked, ..
+        } = who_adds(host)?;
+        if unchecked.iter().any(|one| one.id == id) {
+            return Ok(());
+        }
+        if stands == HostEnrollment::Nothing && is_member(host, id)? {
+            return Err(suspended_before(who));
+        }
         if typed.trim().eq_ignore_ascii_case(STOP) {
             cancel(host)?;
             return Err(Failure::NotEnrolled(
@@ -250,27 +259,62 @@ fn is_stored(host: &mut dyn Host, mut question: String) -> Result<(), Failure> {
     }
 }
 
-/// The check of the member who was added, which a command before was cut off from, once the operator says so. `refused` is
-/// what the Core says of them.
-fn check_again(host: &mut dyn Host, name: &InstanceName, refused: Failure) -> Result<(), Failure> {
-    let typed = host.answer(
-        "An adult was added, and nobody checked yet who they are. It is done now, with the person beside you, and before \
-         anybody else is added: Vilicus restarts, signs them out, and they sign in again.\n\
-         Type yes to check it: ",
-    );
-    match typed {
-        Ok(typed) if typed.trim().eq_ignore_ascii_case("yes") => {}
-        _ => return Err(refused),
+/// Whether the Core has `id` as a member.
+fn is_member(host: &mut dyn Host, id: Id) -> Result<bool, Failure> {
+    match host.ask(AdminRequest::Members)? {
+        AdminReply::Members(members) => Ok(members.iter().any(|one| one.id == id)),
+        _ => Err(Failure::OtherAnswer(Server::Core)),
     }
-    host.hold_finish()?;
-    check(host, "the person you named", name)
 }
 
-/// Has `who` sign in as the member who was added through a Gateway that is started again, and says what became of it.
-fn check(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<(), Failure> {
-    let checked = signs_in(host, &ADDED, who, name).map_err(|failure| {
+fn suspended_before(who: &str) -> Failure {
+    Failure::NotEnrolled(format!(
+        "{who} was added, and is suspended since: nobody checked that it is they. They have none of the data of the household, \
+         and can do nothing. Others can be added, and the name {who} stays taken. `sudo vilicus status` says who is suspended."
+    ))
+}
+
+/// The check of each of `unchecked`, members who were added, which a command before was cut off from, once the operator says
+/// so: one after the other.
+fn check_again(
+    host: &mut dyn Host,
+    name: &InstanceName,
+    unchecked: &[Adult],
+) -> Result<(), Failure> {
+    for one in unchecked {
+        let who = shown_at_terminal(&one.name);
+        let typed = host.answer(&format!(
+            "{who} was added as an adult, and nobody checked yet that it is they. It is done now, with {who} beside you, and \
+             before anybody else is added: Vilicus restarts, signs them out, and they sign in again.\n\
+             Type yes to check it: "
+        ));
+        match typed {
+            Ok(typed) if typed.trim().eq_ignore_ascii_case("yes") => {}
+            _ => {
+                return Err(Failure::NotEnrolled(format!(
+                    "nobody checked yet that the member {who} is the person of that name, and nobody else is added before \
+                     that. Run `sudo {ADD_COMMAND}` at a terminal with them beside you. If it is somebody else, keep them \
+                     out: `sudo vilicus {SUSPEND}`."
+                )));
+            }
+        }
+        if one.id == unchecked[0].id {
+            host.hold_finish()?;
+        }
+        check(host, (one.id, &who), name)?;
+    }
+    Ok(())
+}
+
+/// Has `who` sign in as the member `id`, who was added, through a Gateway that is started again, and says what became of
+/// it.
+fn check(host: &mut dyn Host, (id, who): (Id, &str), name: &InstanceName) -> Result<(), Failure> {
+    let checked = signs_in(host, &added(id), who, name).map_err(|failure| {
+        if is_refused(&failure, "admin.member_suspended") {
+            return suspended_before(who);
+        }
         Failure::NotEnrolled(format!(
-            "an adult was added, and nobody checked that it is {who}: {failure}\n\
+            "{who} was added as an adult, and nobody checked that it is they: {failure}\n\
              Run `sudo {ADD_COMMAND}` again, which goes straight to that check. See \"Another adult\" in \
              /usr/share/doc/vilicus/README.md."
         ))
@@ -280,8 +324,11 @@ fn check(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<(), Fail
             "THE MEMBER WHO WAS ADDED MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey they made, in \
              the browser they made it with. Take it that a false page used the token for the passkey of somebody else. A \
              private window that was closed looks the same, and nobody can tell the two apart. That member has none of the \
-             data of the household, and gets none while nobody checked them. Take the host off the network, and find out what \
-             changed it: see \"Another adult\" in /usr/share/doc/vilicus/README.md."
+             data of the household, and gets none while nobody checked them.\n\
+             Keep them out now: `sudo vilicus {SUSPEND}`, with the passphrase of an adult. Others can be added after that. \
+             This version of Vilicus cannot remove the member, and the name {who} stays taken: add the person under another \
+             name. Before that, take the host off the network, and find out what changed it: see \"Another adult\" in \
+             /usr/share/doc/vilicus/README.md."
         )));
     };
     host.say(&format!(

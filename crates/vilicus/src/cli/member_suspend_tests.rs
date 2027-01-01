@@ -88,6 +88,23 @@ fn the_last_adult_reads_that_nobody_could_lift_it() {
     assert_eq!(host.asked(), [&AdminRequest::Members]);
 }
 
+/// Whoever was added and is not admitted yet neither suspends nor lifts: their passphrase is not asked for, and the one adult
+/// beside them is the last one.
+#[test]
+fn who_waits_for_the_household_is_suspended_by_an_adult() {
+    let waits = HostMember {
+        is_adult: false,
+        ..member(2, "Noe")
+    };
+    let members = [member(1, "Ella"), waits];
+    let replies = [household(&members), Ok(AdminReply::MemberSuspended)];
+    let mut host = Scripted::new(&[Some("2"), Some("yes"), Some(PASSPHRASE)], replies);
+    suspend(&mut host).expect("suspended");
+    assert_eq!(host.asked()[1], &asks(2, 1, false));
+    let questions = host.questions();
+    assert!(questions.contains("The passphrase of Ella") && !questions.contains("NOBODY"));
+}
+
 /// Nothing is sent where nobody is chosen, and nobody is asked where there is nobody.
 #[test]
 fn nobody_is_suspended_who_was_not_chosen() {

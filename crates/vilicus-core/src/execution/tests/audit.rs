@@ -148,8 +148,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::MayAddAdult) => Kind::MayAddAdult,
             Some(AdminRequest::AddAdult { .. }) => Kind::AddAdult,
             Some(AdminRequest::CancelAddition) => Kind::CancelAddition,
-            Some(AdminRequest::AddedMemberSignOut) => Kind::AddedMemberSignOut,
-            Some(AdminRequest::AddedMemberSignedIn) => Kind::AddedMemberSignedIn,
+            Some(AdminRequest::AddedMemberSignOut { .. }) => Kind::AddedMemberSignOut,
+            Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
             Some(AdminRequest::Members) => Kind::Members,
             Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -475,12 +475,16 @@ impl Core {
                 "member.cancel_addition"
             }
             Kind::AddedMemberSignOut => {
-                let asked = self.admin.answer(AdminRequest::AddedMemberSignOut);
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::AddedMemberSignOut { member: ella() });
                 self.wait(asked).expect_err("nobody was added");
                 "member.sign_added_out"
             }
             Kind::AddedMemberSignedIn => {
-                let asked = self.admin.answer(AdminRequest::AddedMemberSignedIn);
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::AddedMemberSignedIn { member: ella() });
                 self.wait(asked).expect_err("nobody was added");
                 "member.added_signed_in"
             }

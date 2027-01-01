@@ -13,8 +13,8 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, Adult, AdultsWhoAdd, AuditLoss, ClockState, FoundMember,
-    OpenedSinkRecord, PendingDelay, PendingSetup, SinkDifference, Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, FoundMember, OpenedSinkRecord, PendingDelay,
+    PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::client::ApiError;
@@ -244,6 +244,7 @@ impl From<CannotAdd> for AdminRefused {
             CannotAdd::NotUnderWay => Self::NoAddition,
             CannotAdd::NotAMember => Self::NotAMember,
             CannotAdd::NotAdmitted => Self::NotAdmitted,
+            CannotAdd::Suspended => Self::MemberSuspended,
             CannotAdd::Name => Self::NameRefused,
             CannotAdd::NameTaken => Self::NameTaken,
             CannotAdd::Passphrase => Self::WrongPassphrase,
@@ -739,14 +740,8 @@ impl AdminService {
                 Ok(answered(redeemed, owed))
             }
             AdminRequest::MayAddAdult => {
-                let (adults, stands) = self.names.access.may_add_adult().await?;
-                let adults = adults.into_iter().map(|row| Adult {
-                    id: row.id,
-                    name: row.name,
-                });
-                let adults = adults.collect();
-                let reply = AdminReply::AdultsWhoAdd(AdultsWhoAdd { adults, stands });
-                Ok((reply, None))
+                let adults = self.names.access.may_add_adult().await?;
+                Ok((AdminReply::AdultsWhoAdd(adults), None))
             }
             AdminRequest::AddAdult { by, new } => {
                 let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
@@ -756,8 +751,8 @@ impl AdminService {
                     outcome: AuditOutcome::Done,
                 })?;
                 let access = &self.names.access;
-                let token = access.add_adult(by, new, passphrase, owed.clone()).await?;
-                Ok((AdminReply::AdminToken(token), Some(owed)))
+                let (member, token) = access.add_adult(by, new, passphrase, owed.clone()).await?;
+                Ok((AdminReply::AdditionBegun { member, token }, Some(owed)))
             }
             AdminRequest::CancelAddition => {
                 let owed = self.trail.made(Event::Command {
@@ -768,12 +763,12 @@ impl AdminService {
                 self.names.access.cancel_addition(owed.clone()).await?;
                 Ok((AdminReply::AdditionCancelled, Some(owed)))
             }
-            AdminRequest::AddedMemberSignOut => {
-                self.names.access.sign_added_member_out().await?;
+            AdminRequest::AddedMemberSignOut { member } => {
+                self.names.access.sign_added_member_out(member).await?;
                 Ok((AdminReply::AddedMemberSignedOut, None))
             }
-            AdminRequest::AddedMemberSignedIn => {
-                if !self.names.access.is_added_member_signed_in().await? {
+            AdminRequest::AddedMemberSignedIn { member } => {
+                if !self.names.access.is_added_member_signed_in(member).await? {
                     return Ok((AdminReply::SignedIn(false), None));
                 }
                 let owed = self.trail.made(Event::Command {
@@ -782,7 +777,7 @@ impl AdminService {
                     outcome: AuditOutcome::Done,
                 })?;
                 let access = &self.names.access;
-                access.added_member_is_checked(owed.clone()).await?;
+                access.added_member_is_checked(member, owed.clone()).await?;
                 Ok((AdminReply::SignedIn(true), Some(owed)))
             }
             AdminRequest::Members => {
@@ -1080,8 +1075,12 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
         AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),
-        AdminRequest::AddedMemberSignOut => ("member.sign_added_out", Tier::HumanOnly, Ordinary),
-        AdminRequest::AddedMemberSignedIn => ("member.added_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::AddedMemberSignOut { .. } => {
+            ("member.sign_added_out", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::AddedMemberSignedIn { .. } => {
+            ("member.added_signed_in", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::Members => ("member.list", Tier::Read, Ordinary),
         // The set of section 17 is closed, and does not name it (D208).
         AdminRequest::SuspendMember(_) => ("member.suspend", Tier::HumanOnly, Ordinary),

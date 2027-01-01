@@ -324,8 +324,12 @@ const SCHEMA: &str = "
         begun_at INTEGER NOT NULL,
         enrolled_at INTEGER,
         enrolled_uptime INTEGER CHECK (enrolled_uptime >= 0),
+        waits_at INTEGER,
+        waits_uptime INTEGER CHECK (waits_uptime >= 0),
         is_checked INTEGER NOT NULL CHECK (is_checked IN (0, 1)),
         CHECK ((enrolled_at IS NULL) = (enrolled_uptime IS NULL)),
+        CHECK ((waits_at IS NULL) = (waits_uptime IS NULL)),
+        CHECK (waits_at IS NULL OR enrolled_at IS NOT NULL),
         CHECK (is_checked = 0 OR enrolled_at IS NOT NULL)
     ) STRICT;
     CREATE TABLE passkeys (
@@ -858,9 +862,12 @@ pub struct AdditionRow {
     pub added_by: Id,
     /// When that was, on the wall clock.
     pub begun_at: UtcMillis,
-    /// When they enrolled, from which their delay counts; `None` until then.
+    /// When they enrolled; `None` until then.
     pub enrolled: Option<Moment>,
-    /// Whether root said that they are the person who was named.
+    /// From when on their delay counts: since they enrolled, or `None` since they or who added them were suspended. Nobody
+    /// is admitted without it, and the lift of a suspension has to begin it anew.
+    pub waits_since: Option<Moment>,
+    /// Whether root said that they are the person who was named, and they were not suspended since.
     pub is_checked: bool,
 }
 
@@ -1540,17 +1547,18 @@ fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
 
 fn addition_of(row: &Row<'_>) -> Result<AdditionRow> {
     let column = |column| malformed("additions", column);
-    let enrolled: Option<i64> = row.get(3)?;
-    let uptime: Option<i64> = row.get(4)?;
+    let at = |wall: Option<i64>, uptime: Option<i64>, name| {
+        let both = wall.zip(uptime);
+        both.map(|(wall, uptime)| moment(wall, uptime, column(name)))
+            .transpose()
+    };
     Ok(AdditionRow {
         member: id_of(row.get(0)?, || column("member"))?,
         added_by: id_of(row.get(1)?, || column("added_by"))?,
         begun_at: instant(row.get(2)?, column("begun_at"))?,
-        enrolled: enrolled
-            .zip(uptime)
-            .map(|(wall, uptime)| moment(wall, uptime, column("enrolled_at")))
-            .transpose()?,
-        is_checked: row.get(5)?,
+        enrolled: at(row.get(3)?, row.get(4)?, "enrolled_at")?,
+        waits_since: at(row.get(5)?, row.get(6)?, "waits_at")?,
+        is_checked: row.get(7)?,
     })
 }
 
@@ -2000,8 +2008,9 @@ impl CoreTables<'_> {
     }
 
     /// Suspends `member` at `at`: their devices are gone, and nobody has to say any more whether they are who they
-    /// should be. Their passkeys and all else that is stored of them stays. False, and nothing changes, when they are no
-    /// member or are suspended already.
+    /// should be. Their passkeys and all else that is stored of them stays. Whoever was added and has no key of the household
+    /// is unchecked again, and the delay ends of them and of all whom the suspended one added. False, and nothing changes,
+    /// when they are no member or are suspended already.
     pub fn suspend_member(&self, member: Id, at: UtcMillis) -> Result<bool> {
         let is_member = self.members()?.iter().any(|row| row.id == member);
         if !is_member || self.is_suspended(member)? {
@@ -2021,6 +2030,15 @@ impl CoreTables<'_> {
         let administrator = self.administrator()?;
         if administrator.is_some_and(|row| row.unchecked_member == Some(member)) {
             self.set_unchecked_member(None)?;
+        }
+        for row in self.additions()? {
+            if row.enrolled.is_some() && (row.member == member || row.added_by == member) {
+                let is_checked = row.is_checked && row.member != member;
+                self.change_one(
+                    "UPDATE additions SET is_checked = ?2, waits_at = NULL, waits_uptime = NULL WHERE member = ?1",
+                    rusqlite::params![row.member.to_bytes(), is_checked],
+                )?;
+            }
         }
         Ok(true)
     }
@@ -2089,7 +2107,8 @@ impl CoreTables<'_> {
     /// Every member who is being added, in the order it was begun.
     pub fn additions(&self) -> Result<Vec<AdditionRow>> {
         self.rows(
-            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, is_checked FROM additions ORDER BY seq",
+            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, waits_at, waits_uptime, is_checked
+             FROM additions ORDER BY seq",
             [],
             addition_of,
         )
@@ -2107,10 +2126,11 @@ impl CoreTables<'_> {
         Ok(true)
     }
 
-    /// Stores that `member`, who is being added, enrolled at `at`; fails when they are not, or did already.
+    /// Stores that `member`, who is being added, enrolled at `at`, and waits since; fails when they are not, or did already.
     pub fn set_addition_enrolled(&self, member: Id, at: Moment) -> Result<()> {
         self.change_one(
-            "UPDATE additions SET enrolled_at = ?2, enrolled_uptime = ?3 WHERE member = ?1 AND enrolled_at IS NULL",
+            "UPDATE additions SET enrolled_at = ?2, enrolled_uptime = ?3, waits_at = ?2, waits_uptime = ?3
+             WHERE member = ?1 AND enrolled_at IS NULL",
             rusqlite::params![
                 member.to_bytes(),
                 at.wall.as_millis(),

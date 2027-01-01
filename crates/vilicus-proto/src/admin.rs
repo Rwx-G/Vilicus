@@ -92,10 +92,16 @@ pub enum AdminRequest {
     },
     /// End the addition that is under way. Its token enrolls nobody then.
     CancelAddition,
-    /// As [`Self::FirstMemberSignOut`], for the adult who was added last.
-    AddedMemberSignOut,
-    /// As [`Self::FirstMemberSignedIn`], for the adult who was added last.
-    AddedMemberSignedIn,
+    /// As [`Self::FirstMemberSignOut`], for one of [`AdultsWhoAdd::unchecked`].
+    AddedMemberSignOut {
+        /// Who that is. There may be two, and each is checked by themselves.
+        member: Id,
+    },
+    /// As [`Self::FirstMemberSignedIn`], for the same one.
+    AddedMemberSignedIn {
+        /// Who the operator sees signed in.
+        member: Id,
+    },
     /// Who is a member, for a command that is about one of them. Root is at a terminal: the names are for nobody else.
     Members,
     /// Suspend a member (Story 9.10). The passphrase of the member `by` comes with this as its secret.
@@ -201,8 +207,8 @@ impl RequestBody for AdminRequest {
             | Self::FirstMemberSignedIn
             | Self::AddAdult { .. }
             | Self::CancelAddition
-            | Self::AddedMemberSignOut
-            | Self::AddedMemberSignedIn
+            | Self::AddedMemberSignOut { .. }
+            | Self::AddedMemberSignedIn { .. }
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
@@ -264,8 +270,14 @@ impl Wire for AdminRequest {
                 wire::record([("by", by.to_cbor()), ("new", new.to_cbor())]),
             ),
             Self::CancelAddition => Cbor::from("cancel_addition"),
-            Self::AddedMemberSignOut => Cbor::from("added_member_sign_out"),
-            Self::AddedMemberSignedIn => Cbor::from("added_member_signed_in"),
+            Self::AddedMemberSignOut { member } => wire::tagged(
+                "added_member_sign_out",
+                wire::record([("member", member.to_cbor())]),
+            ),
+            Self::AddedMemberSignedIn { member } => wire::tagged(
+                "added_member_signed_in",
+                wire::record([("member", member.to_cbor())]),
+            ),
             Self::Members => Cbor::from("members"),
             Self::SuspendMember(asked) => wire::tagged("suspend_member", asked.to_cbor()),
             Self::ClockState => Cbor::from("clock_state"),
@@ -385,8 +397,18 @@ impl Wire for AdminRequest {
                 Ok(request)
             }
             "cancel_addition" => read.no_payload(TYPE).map(|()| Self::CancelAddition),
-            "added_member_sign_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignOut),
-            "added_member_signed_in" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedIn),
+            "added_member_sign_out" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::AddedMemberSignOut { member })
+            }
+            "added_member_signed_in" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::AddedMemberSignedIn { member })
+            }
             "members" => read.no_payload(TYPE).map(|()| Self::Members),
             "suspend_member" => {
                 MemberToSuspend::from_cbor(read.payload(TYPE)?).map(Self::SuspendMember)
@@ -490,10 +512,9 @@ pub enum AdminReply {
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
-    /// To [`AdminRequest::Recover`] and [`AdminRequest::EnrollFirst`]: the code is right, and the token waits. To
-    /// [`AdminRequest::AddAdult`]: the passphrase is.
+    /// To [`AdminRequest::Recover`] and [`AdminRequest::EnrollFirst`]: the code is right, and the token waits.
     AdminToken(AdminToken),
-    /// To the first two: it is not, or was not looked at.
+    /// To the same: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
     /// To [`AdminRequest::FindMember`].
     MemberFound(FoundMember),
@@ -506,9 +527,16 @@ pub enum AdminReply {
     FirstMemberDue(HostEnrollment),
     /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
     FirstMemberSignedOut,
-    /// To [`AdminRequest::MayAddAdult`]: one can be added. What keeps one from it is a refusal, but for an addition that
-    /// is under way.
+    /// To [`AdminRequest::MayAddAdult`]: who can add one. What keeps everybody from it is a refusal, but for an addition that
+    /// is under way, or that nobody checked.
     AdultsWhoAdd(AdultsWhoAdd),
+    /// To [`AdminRequest::AddAdult`]: the passphrase is right, and the token waits.
+    AdditionBegun {
+        /// Who is added.
+        member: Id,
+        /// What enrolls them.
+        token: AdminToken,
+    },
     /// To [`AdminRequest::CancelAddition`]: it is over.
     AdditionCancelled,
     /// To [`AdminRequest::AddedMemberSignOut`]: they have no session.
@@ -568,6 +596,9 @@ pub struct AdultsWhoAdd {
     pub adults: Vec<Adult>,
     /// How far the addition is that is under way, if one is.
     pub stands: HostEnrollment,
+    /// Those who were added and whom nobody checked yet, in the order they were added. Nobody is added before that. Who is
+    /// suspended is none of them: they are checked once that is lifted, so there may be two.
+    pub unchecked: Vec<Adult>,
 }
 
 impl Wire for AdultsWhoAdd {
@@ -575,6 +606,7 @@ impl Wire for AdultsWhoAdd {
         wire::record([
             ("adults", self.adults.to_cbor()),
             ("stands", self.stands.to_cbor()),
+            ("unchecked", self.unchecked.to_cbor()),
         ])
     }
 
@@ -583,6 +615,7 @@ impl Wire for AdultsWhoAdd {
         let read = Self {
             adults: fields.required("adults")?,
             stands: fields.required("stands")?,
+            unchecked: fields.required("unchecked")?,
         };
         fields.finish()?;
         Ok(read)
@@ -698,6 +731,10 @@ impl Wire for AdminReply {
             Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
             Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
             Self::AdultsWhoAdd(adults) => wire::tagged("adults_who_add", adults.to_cbor()),
+            Self::AdditionBegun { member, token } => wire::tagged(
+                "addition_begun",
+                wire::record([("member", member.to_cbor()), ("token", token.to_cbor())]),
+            ),
             Self::AdditionCancelled => Cbor::from("addition_cancelled"),
             Self::AddedMemberSignedOut => Cbor::from("added_member_signed_out"),
             Self::Members(members) => wire::tagged("members", members.to_cbor()),
@@ -780,6 +817,15 @@ impl Wire for AdminReply {
             "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
             "adults_who_add" => {
                 AdultsWhoAdd::from_cbor(read.payload(TYPE)?).map(Self::AdultsWhoAdd)
+            }
+            "addition_begun" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let reply = Self::AdditionBegun {
+                    member: fields.required("member")?,
+                    token: fields.required("token")?,
+                };
+                fields.finish()?;
+                Ok(reply)
             }
             "addition_cancelled" => read.no_payload(TYPE).map(|()| Self::AdditionCancelled),
             "added_member_signed_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedOut),
@@ -874,8 +920,8 @@ impl Wire for FoundMember {
     }
 }
 
-/// A token that lets one browser make the administrator another passkey, or the first member theirs, for root on this
-/// host.
+/// A token that lets one browser make the administrator another passkey, or the first member or an added one
+/// theirs, for root on this host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminToken {
     /// What is typed into the page.
@@ -912,8 +958,8 @@ pub struct HostMember {
     pub name: String,
     /// Whether they are suspended.
     pub is_suspended: bool,
-    /// Whether they are one of the adults whose passphrase counts for another member: they have a passkey, and are not
-    /// suspended.
+    /// Whether they are one of the adults whose passphrase counts for another member: they have a passkey and are admitted
+    /// to the household, and are not suspended.
     pub is_adult: bool,
 }
 
@@ -1741,8 +1787,18 @@ mod tests {
                 true,
             ),
             (AdminRequest::CancelAddition, true),
-            (AdminRequest::AddedMemberSignOut, true),
-            (AdminRequest::AddedMemberSignedIn, true),
+            (
+                AdminRequest::AddedMemberSignOut {
+                    member: sample::member(),
+                },
+                true,
+            ),
+            (
+                AdminRequest::AddedMemberSignedIn {
+                    member: sample::member(),
+                },
+                true,
+            ),
             (AdminRequest::Members, false),
             (
                 AdminRequest::SuspendMember(MemberToSuspend {
@@ -2055,7 +2111,18 @@ mod tests {
                         name: "Ella".to_owned(),
                     }],
                     stands: HostEnrollment::InUse,
+                    unchecked: vec![Adult {
+                        id: difference().log,
+                        name: "Noe".to_owned(),
+                    }],
                 }),
+                AdminReply::AdditionBegun {
+                    member: sample::member(),
+                    token: AdminToken {
+                        token: OneTimeToken::from_bytes([7; 16]),
+                        seconds_left: 900,
+                    },
+                },
                 AdminReply::AdditionCancelled,
                 AdminReply::AddedMemberSignedOut,
                 AdminReply::Members(vec![HostMember {

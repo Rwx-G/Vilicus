@@ -25,12 +25,20 @@
 //! # After the enrollment
 //!
 //! The new member has their own partition, and no key of the household. `core.db` has since when they wait
-//! ([`AdditionRow::enrolled`]), and whether root said that they are the person who was named
+//! ([`AdditionRow::waits_since`]), and whether root said that they are the person who was named
 //! ([`Access::added_member_is_checked`]). Admitting them is of Story 9.6, which counts the delay from the one and is to
-//! admit nobody without the other.
+//! admit nobody without the other. Until then they count for nothing that an adult does ([`queue::active_adults`]).
+//!
+//! # A suspension in between
+//!
+//! Somebody may be suspended who was added and is not admitted, which is how the household keeps out whoever used the token
+//! of another person. Their addition stays: it says that they have no key of the household, without which the end of the
+//! suspension would make an adult of them. They hold up nobody else meanwhile, so there may be two whom nobody checked once
+//! it ends, and each is checked by their id. What root said of them before, and the time they waited, count no more
+//! ([`CoreTables::suspend_member`]).
 
 use vilicus_crypto::{EnrollmentToken, HouseholdKey, MemberDek, SecretText};
-use vilicus_proto::admin::{AdminToken, HostEnrollment};
+use vilicus_proto::admin::{AdminToken, Adult, AdultsWhoAdd, HostEnrollment};
 use vilicus_proto::client::{NewMember, SetupCode, normalized};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_storage::{AdditionRow, EnrollmentIntentRow, WrapperChange};
@@ -75,6 +83,8 @@ pub(crate) enum CannotAdd {
     NotAMember,
     /// They have no key of the household yet.
     NotAdmitted,
+    /// They are suspended, or the one who was added is, or there is nobody else.
+    Suspended,
     /// No member can have that name.
     Name,
     /// Another member has it.
@@ -175,8 +185,7 @@ pub(super) fn is_taken(members: &[MemberRow], name: &str) -> bool {
     members.iter().any(|row| typed(&row.name) == name)
 }
 
-/// The adults who may add another one, as far as `known` says. The one place that says so at the command: a suspended adult
-/// is to be left out here (Story 9.10).
+/// The adults who may add another one, as far as `known` says, but for an addition that nobody checked yet.
 fn adults_in(known: &Known) -> Result<Vec<&MemberRow>, CannotAdd> {
     if known.is_unsettled {
         return Err(CannotAdd::Unavailable);
@@ -188,11 +197,24 @@ fn adults_in(known: &Known) -> Result<Vec<&MemberRow>, CannotAdd> {
     if own.is_some_and(|own| own.unchecked_member.is_some()) {
         return Err(CannotAdd::FirstUnchecked);
     }
-    if known.unchecked_addition().is_some() {
-        return Err(CannotAdd::AddedUnchecked);
+    let may = |row: &&MemberRow| !known.is_waiting(row.id) && !known.suspended.contains(&row.id);
+    let adults: Vec<_> = known.members.iter().filter(may).collect();
+    if adults.is_empty() {
+        return Err(CannotAdd::Suspended);
     }
-    let is_admitted = |row: &&MemberRow| !known.is_waiting(row.id);
-    Ok(known.members.iter().filter(is_admitted).collect())
+    Ok(adults)
+}
+
+fn adult(row: &MemberRow) -> Adult {
+    Adult {
+        id: row.id,
+        name: row.name.clone(),
+    }
+}
+
+/// Whether the one of `row` is a member of whom root did not say yet that they are the person who was named.
+fn is_unchecked(row: &AdditionRow) -> bool {
+    row.enrolled.is_some() && !row.is_checked
 }
 
 /// Forgets the additions that nobody can go on with, which are all but that of `held`, and tells the adults of each.
@@ -224,13 +246,13 @@ impl Known {
         self.additions.iter().any(|row| row.member == member)
     }
 
-    /// The member who was added and whom nobody checked yet.
-    pub(super) fn unchecked_addition(&self) -> Option<Id> {
-        let is_unchecked = |row: &&AdditionRow| row.enrolled.is_some() && !row.is_checked;
-        self.additions
-            .iter()
-            .find(is_unchecked)
-            .map(|row| row.member)
+    /// Those who were added and whom nobody checked yet, in the order they were. Who is suspended holds nobody up.
+    fn unchecked(&self) -> Vec<Adult> {
+        let is_due =
+            |row: &&AdditionRow| is_unchecked(row) && !self.suspended.contains(&row.member);
+        let due = self.additions.iter().filter(is_due);
+        let row_of = |one: &AdditionRow| self.members.iter().find(|row| row.id == one.member);
+        due.filter_map(row_of).map(adult).collect()
     }
 }
 
@@ -285,13 +307,12 @@ fn write_in<T>(
 }
 
 impl Access {
-    /// Who may add an adult, and how far the one is who is being added.
-    pub(crate) async fn may_add_adult(
-        &self,
-    ) -> Result<(Vec<MemberRow>, HostEnrollment), CannotAdd> {
+    /// Who may add an adult, how far the one is who is being added, and whom nobody checked yet.
+    pub(crate) async fn may_add_adult(&self) -> Result<AdultsWhoAdd, CannotAdd> {
         self.look_at_addition();
         let known = self.settled_again().await?;
-        let adults = adults_in(&known)?.into_iter().cloned().collect();
+        let adults = adults_in(&known)?.into_iter().map(adult).collect();
+        let unchecked = known.unchecked();
         drop(known);
         // Read first: what comes after it takes the lock of the state again.
         let is_under_way = self.state().adding.now.is_some();
@@ -300,18 +321,22 @@ impl Access {
         } else {
             HostEnrollment::Nothing
         };
-        Ok((adults, stands))
+        Ok(AdultsWhoAdd {
+            adults,
+            stands,
+            unchecked,
+        })
     }
 
-    /// Has the adult `by`, whose passphrase was typed at the host, add `new`, and gives the token of the enrollment. `owed`
-    /// is the entry of a token that is made.
+    /// Has the adult `by`, whose passphrase was typed at the host, add `new`, and gives who that is and the token of the
+    /// enrollment. `owed` is the entry of a token that is made.
     pub(crate) async fn add_adult(
         &self,
         by: Id,
         new: NewMember,
         passphrase: SecretText,
         owed: OwedEntry,
-    ) -> Result<AdminToken, CannotAdd> {
+    ) -> Result<(Id, AdminToken), CannotAdd> {
         // Before anything is waited for: a lock from now on ends it.
         let asked = self.household().asked(by);
         let _alone = self.0.step.lock().await;
@@ -320,6 +345,12 @@ impl Access {
         let name = {
             let known = self.settled_again().await?;
             let adults = adults_in(&known)?;
+            if !known.unchecked().is_empty() {
+                return Err(CannotAdd::AddedUnchecked);
+            }
+            if known.suspended.contains(&by) {
+                return Err(CannotAdd::Suspended);
+            }
             if known.is_waiting(by) {
                 return Err(CannotAdd::NotAdmitted);
             }
@@ -372,10 +403,11 @@ impl Access {
             one.stage = Stage::Open(Box::new(held));
         }
         let left = state.adding.left(member, self.now());
-        Ok(AdminToken {
+        let given = AdminToken {
             token,
             seconds_left: left.unwrap_or_default().as_secs(),
-        })
+        };
+        Ok((member, given))
     }
 
     /// The key of the household, by the passphrase of `by`. The audit log has whose it was to be.
@@ -812,10 +844,14 @@ impl Access {
         let household = self.household().clone();
         move |tables| {
             let is_added = |row: &AdditionRow| row.member == member && row.enrolled.is_none();
-            // The one place that says, in the transaction that stores, whether `by` may add still. That they were not
-            // suspended since is to be asked here too (Story 9.10).
-            let is_as_asked = by.is_some_and(|(by, asked)| household.is_as_asked(by, asked));
-            if !is_as_asked || !tables.additions()?.iter().any(is_added) {
+            // The one place that says, in the transaction that stores, whether `by` may add still.
+            let may_add = match by {
+                Some((by, asked)) => {
+                    household.is_as_asked(by, asked) && !tables.is_suspended(by)?
+                }
+                None => false,
+            };
+            if !may_add || !tables.additions()?.iter().any(is_added) {
                 return Ok(Err(ApiError::SessionEnded));
             }
             // The browser is told that it is over, and not that there is somebody of that name.
@@ -833,39 +869,60 @@ impl Access {
         }
     }
 
-    /// The member who was added and whom nobody checked yet.
-    async fn unchecked_added(&self) -> Result<Id, CannotAdd> {
+    /// That `member` was added, and nobody checked them yet.
+    async fn is_to_be_checked(&self, member: Id) -> Result<(), CannotAdd> {
         let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(CannotAdd::Unavailable);
         }
-        known.unchecked_addition().ok_or(CannotAdd::NotUnderWay)
-    }
-
-    /// Ends every session of the member who was added, whom nobody checked yet: root had the Gateway started again, and
-    /// they sign in once more.
-    pub(crate) async fn sign_added_member_out(&self) -> Result<(), CannotAdd> {
-        self.end_sessions_of(self.unchecked_added().await?);
+        let is_theirs = |row: &&AdditionRow| row.member == member;
+        let row = known.additions.iter().find(is_theirs);
+        if !row.is_some_and(is_unchecked) {
+            return Err(CannotAdd::NotUnderWay);
+        }
+        if known.suspended.contains(&member) {
+            return Err(CannotAdd::Suspended);
+        }
         Ok(())
     }
 
-    /// Whether the member who was added, and whom nobody checked yet, has a session.
-    pub(crate) async fn is_added_member_signed_in(&self) -> Result<bool, CannotAdd> {
-        let member = self.unchecked_added().await?;
+    /// Ends every session of `member`, who was added and whom nobody checked yet: root had the Gateway started again, and
+    /// they sign in once more.
+    pub(crate) async fn sign_added_member_out(&self, member: Id) -> Result<(), CannotAdd> {
+        self.is_to_be_checked(member).await?;
+        self.end_sessions_of(member);
+        Ok(())
+    }
+
+    /// Whether `member`, who was added and whom nobody checked yet, has a session.
+    pub(crate) async fn is_added_member_signed_in(&self, member: Id) -> Result<bool, CannotAdd> {
+        self.is_to_be_checked(member).await?;
         let now = self.now();
         Ok(self.state().sessions.has_one_of(member, now))
     }
 
-    /// Stores, with the entry `owed`, that root saw the person they named signed in as the member who was added.
-    pub(crate) async fn added_member_is_checked(&self, owed: OwedEntry) -> Result<(), CannotAdd> {
-        let member = self.unchecked_added().await?;
-        let mut known = self.known().await?;
+    /// Stores, with the entry `owed`, that root saw the person they named signed in as `member`, who was added.
+    pub(crate) async fn added_member_is_checked(
+        &self,
+        member: Id,
+        owed: OwedEntry,
+    ) -> Result<(), CannotAdd> {
+        let mut known = self.settled_again().await?;
         let checked = self.core_db()?.passkeys(move |tables| {
+            let additions = tables.additions()?;
+            let row = additions.iter().find(|row| row.member == member);
+            if !row.is_some_and(is_unchecked) {
+                return Ok(Err(CannotAdd::NotUnderWay));
+            }
+            // They may have been since root saw them signed in.
+            if tables.is_suspended(member)? {
+                return Ok(Err(CannotAdd::Suspended));
+            }
             tables.set_addition_checked(member)?;
             keep_entry(tables, &owed)?;
-            tables.additions()
+            Ok(Ok(tables.additions()?))
         });
-        known.additions = checked.await.map_err(|_| CannotAdd::Unavailable)?;
+        known.additions = checked.await.map_err(|_| CannotAdd::Unavailable)??;
         Ok(())
     }
 }

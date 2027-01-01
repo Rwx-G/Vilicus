@@ -1,12 +1,25 @@
 //! Story 9.5, AC1, AC2 and AC7: what the operator is asked and told at the host as an adult is added, and where the
 //! passphrase and the token are.
 
-use vilicus_core::host_cli::{AdminToken, Id, Language, NewMember, OneTimeToken, UtcMillis};
+use vilicus_core::host_cli::{
+    AdminToken, HostMember, Language, NewMember, OneTimeToken, UtcMillis,
+};
 
 use super::super::finish::tests::{Scripted, Seen, administrator, refused, status_of};
 use super::*;
 
 const PASSPHRASE: &str = "seven brown geese over a quiet lake";
+
+/// Whom the Core adds.
+const NOE: u8 = 9;
+
+fn sign_out(number: u8) -> AdminRequest {
+    AdminRequest::AddedMemberSignOut { member: id(number) }
+}
+
+fn signed_in(number: u8) -> AdminRequest {
+    AdminRequest::AddedMemberSignedIn { member: id(number) }
+}
 
 fn id(number: u8) -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id")
@@ -23,6 +36,17 @@ fn stands(stands: HostEnrollment) -> Result<AdminReply, Failure> {
     Ok(AdminReply::AdultsWhoAdd(AdultsWhoAdd {
         adults: vec![adult(1, "Ella")],
         stands,
+        unchecked: Vec::new(),
+    }))
+}
+
+/// Noe, whose id the token came with, is a member; whoever is in `before` was unchecked already.
+fn enrolled(before: &[Adult]) -> Result<AdminReply, Failure> {
+    let unchecked = before.iter().cloned().chain([adult(NOE, "Noe")]);
+    Ok(AdminReply::AdultsWhoAdd(AdultsWhoAdd {
+        adults: vec![adult(1, "Ella")],
+        stands: HostEnrollment::Nothing,
+        unchecked: unchecked.collect(),
     }))
 }
 
@@ -35,10 +59,13 @@ fn the_token() -> OneTimeToken {
 }
 
 fn given() -> Result<AdminReply, Failure> {
-    Ok(AdminReply::AdminToken(AdminToken {
-        token: the_token(),
-        seconds_left: 900,
-    }))
+    Ok(AdminReply::AdditionBegun {
+        member: id(NOE),
+        token: AdminToken {
+            token: the_token(),
+            seconds_left: 900,
+        },
+    })
 }
 
 fn noe_by(number: u8) -> AdminRequest {
@@ -74,7 +101,7 @@ fn the_right_passphrase_gives_a_token_for_the_page() {
             free(),
             given(),
             stands(HostEnrollment::Enrolling),
-            refused(UNCHECKED),
+            enrolled(&[adult(3, "Lou")]),
             Ok(AdminReply::AddedMemberSignedOut),
             Ok(AdminReply::SignedIn(false)),
             Ok(AdminReply::SignedIn(true)),
@@ -89,10 +116,8 @@ fn the_right_passphrase_gives_a_token_for_the_page() {
     let shown = place(&|seen| matches!(seen, Seen::Question(text) if text.contains(&token)));
     assert!(held < sent && sent < restarted && restarted < shown);
     let may = &AdminRequest::MayAddAdult;
-    let (out, signed_in) = (
-        &AdminRequest::AddedMemberSignOut,
-        &AdminRequest::AddedMemberSignedIn,
-    );
+    // Lou, whose suspension was lifted meanwhile, is not who signed in here.
+    let (out, signed_in) = (&sign_out(NOE), &signed_in(NOE));
     assert_eq!(
         host.asked(),
         [
@@ -172,6 +197,7 @@ fn the_adult_who_adds_is_chosen_from_the_household() {
         Ok(AdminReply::AdultsWhoAdd(AdultsWhoAdd {
             adults: vec![adult(1, "Ella"), adult(2, "Lou")],
             stands: HostEnrollment::Nothing,
+            unchecked: Vec::new(),
         }))
     };
     let run = |numbers: &[&'static str]| {
@@ -262,10 +288,52 @@ fn what_enrolls_nobody_is_ended_and_said() {
 
     let mut host = Scripted::new(
         &[Some("Noe"), Some("fr"), Some(PASSPHRASE), Some("")],
-        [status_of(administrator(None)), free(), given(), free()],
+        [
+            status_of(administrator(None)),
+            free(),
+            given(),
+            free(),
+            Ok(AdminReply::Members(Vec::new())),
+        ],
     );
     let said = told(&mut host);
     assert!(said.contains("the time is over"), "{said}");
+}
+
+/// Another adult suspended them before the check: they are a member, and the command neither says that nobody was added nor
+/// that the check can be made.
+#[test]
+fn one_who_was_suspended_before_the_check_is_said_to_be() {
+    let noe = HostMember {
+        id: id(NOE),
+        name: "Noe".to_owned(),
+        is_suspended: true,
+        is_adult: false,
+    };
+    let typed = [
+        Some("Noe"),
+        Some("fr"),
+        Some(PASSPHRASE),
+        Some(""),
+        Some("yes"),
+    ];
+    let as_it_waits = [free(), Ok(AdminReply::Members(vec![noe]))];
+    let as_they_sign_in = [
+        enrolled(&[]),
+        Ok(AdminReply::AddedMemberSignedOut),
+        refused("admin.member_suspended"),
+    ];
+    for since in [Vec::from(as_it_waits), Vec::from(as_they_sign_in)] {
+        let mut host = Scripted::new(&typed, [status_of(administrator(None)), free(), given()]);
+        // The last one is given first.
+        host.replies.splice(0..0, since.into_iter().rev());
+        let said = told(&mut host);
+        assert!(
+            said.starts_with("Noe was added, and is suspended"),
+            "{said}"
+        );
+        assert!(said.contains("the name Noe stays taken"), "{said}");
+    }
 }
 
 /// The page said that all is well, and the person cannot sign in: the member may be somebody else's.
@@ -284,7 +352,7 @@ fn a_member_who_cannot_sign_in_may_be_somebody_else() {
             status_of(administrator(None)),
             free(),
             given(),
-            refused(UNCHECKED),
+            enrolled(&[]),
             Ok(AdminReply::AddedMemberSignedOut),
         ],
     );
@@ -292,26 +360,31 @@ fn a_member_who_cannot_sign_in_may_be_somebody_else() {
     for words in [
         "MAY BE SOMEBODY ELSE THAN Noe",
         "gets none while nobody checked them",
+        "`sudo vilicus member suspend`",
+        "under another name",
     ] {
         assert!(said.contains(words), "no {words} in {said}");
     }
     assert_eq!(host.said(), "");
-    assert!(!host.asked().contains(&&AdminRequest::AddedMemberSignedIn));
+    assert!(!host.asked().contains(&&signed_in(NOE)));
     let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/README.md");
     let readme = std::fs::read_to_string(readme).expect("the README of the package");
     assert!(readme.contains("\n### Another adult\n"));
     assert!(readme.contains(&format!("sudo {ADD_COMMAND}\n")));
 }
 
-/// A command that was cut off before the check goes on there when it is run again, once the operator said so.
+/// A command that was cut off before the check goes on there when it is run again, once the operator said so. It names whom
+/// it checks, and of two it checks one after the other, each by their own id.
 #[test]
-fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
+fn whom_nobody_checked_is_checked_when_the_command_is_run_again() {
     let again = |typed: &[Option<&'static str>]| {
         let mut host = Scripted::new(
             typed,
             [
                 status_of(administrator(None)),
-                refused(UNCHECKED),
+                enrolled(&[adult(3, "Lou")]),
+                Ok(AdminReply::AddedMemberSignedOut),
+                Ok(AdminReply::SignedIn(true)),
                 Ok(AdminReply::AddedMemberSignedOut),
                 Ok(AdminReply::SignedIn(true)),
             ],
@@ -321,11 +394,29 @@ fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
     for typed in [None, Some(""), Some("no")] {
         let (ended, host) = again(&[typed]);
         let said = ended.expect_err("nobody was checked").to_string();
-        assert!(said.contains("nobody checked yet"), "{said}");
+        assert!(
+            said.contains("nobody checked yet that the member Lou"),
+            "{said}"
+        );
         assert!(!host.has_restarted());
     }
-    let (ended, host) = again(&[Some("yes"), Some("yes")]);
+    let checks = |host: &Scripted| {
+        host.asked()[2..]
+            .iter()
+            .copied()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    // The second one is left.
+    let (ended, host) = again(&[Some("yes"), Some("yes"), Some("")]);
+    let said = ended.expect_err("Noe was not checked").to_string();
+    assert!(said.contains("the member Noe"), "{said}");
+    assert!(host.said().starts_with("Lou is a member"));
+    assert_eq!(checks(&host), [sign_out(3), signed_in(3)]);
+    let (ended, host) = again(&[Some("yes"); 4]);
     ended.expect("checked");
     assert!(host.has_restarted() && host.seen.contains(&Seen::Held));
-    assert!(host.said().contains("the person you named is a member"));
+    let both = [sign_out(3), signed_in(3), sign_out(NOE), signed_in(NOE)];
+    assert_eq!(checks(&host), both);
+    assert!(host.said().contains("Noe is a member"));
 }

@@ -11,6 +11,7 @@ use super::*;
 use crate::hierarchy::sealed::token;
 use crate::member_auth;
 use crate::member_auth::tests::derivations as member_auth_derivations;
+use crate::plugin_state::PluginStateKey;
 use crate::test_support::hex;
 use crate::wrapper::{Kdf, KekDerivation};
 use crate::wrapper_set::WrapperSetKey;
@@ -614,6 +615,20 @@ fn produced_role(derivation: &Derivation) -> Role {
         Role::InstanceKey if label == INSTANCE_BACKUP_COMMITMENT_KEY.label.as_str() => {
             instance.backup_commitment_key().expect("commitment key");
             <BackupCommitmentKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::InstanceKey if label == INSTANCE_PLUGIN_STATE_ROOT.label.as_str() => {
+            instance.plugin_state_root().expect("a root");
+            <PluginStateRoot as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::MemberDek if label == MEMBER_PLUGIN_STATE_ROOT.label.as_str() => {
+            let root = dek(root, member(), 1).plugin_state_root();
+            root.expect("a root");
+            <PluginStateRoot as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::PluginStateRoot => {
+            let root = instance.plugin_state_root().expect("a root");
+            root.store_key(member(), 0).expect("a store key");
+            <PluginStateKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::AuditKey if label == AUDIT_BACKUP_COMMITMENT_KEY.label.as_str() => {
             audit.backup_commitment_key().expect("commitment key");

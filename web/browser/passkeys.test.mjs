@@ -1168,7 +1168,7 @@ for (const browser of CHOSEN) {
       await acknowledge();
       await page.goto(`${ORIGIN}/alerts`);
       const acknowledged = alertOf("adults.suspension_acknowledged");
-      await acknowledged.getByText(text("audit.by", { who: text("audit.by.you") }), { exact: true }).waitFor();
+      await acknowledged.getByText(textIn("en", "audit.by", { who: text("audit.by.you") }), { exact: true }).waitFor();
       await move(-1);
       await notice.waitFor();
       await acknowledge();

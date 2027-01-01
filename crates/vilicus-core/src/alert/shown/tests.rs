@@ -314,6 +314,10 @@ fn only_who_can_come_in_holds_a_security_alert() {
     assert_eq!(given(&mut store), None, "noe can come in");
     within(&mut store, |tables| tables.suspend_member(noe(), noon()));
     assert_eq!(given(&mut store), Some(oldest[1]));
+    // Once Lou is admitted, what was withheld from them stays so, and they cannot mark it.
+    within(&mut store, |tables| tables.remove_addition(lou));
+    mark(&mut store, lou, oldest[1]);
+    assert_eq!(given(&mut store), Some(oldest[1]));
     // Nobody saw the other one, and nobody can now.
     within(&mut store, |tables| {
         tables.suspend_member(ella(), noon())?;

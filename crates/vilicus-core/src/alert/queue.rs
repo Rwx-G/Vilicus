@@ -27,7 +27,7 @@
 //! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, those about security
 //! after the others, the one raised last the longest ago first, then, for an alert about security, from those that are
 //! not. A recipient has an alert once their channel took it, which does not say that they saw it (R145): one about
-//! security goes only once each recipient who still has an account marked it as seen ([`mark_seen`]). Each
+//! security goes only once each recipient who can come in and is shown it marked it as seen ([`mark_seen`]), and one at least. Each
 //! alert lost before that, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
 //! times as it was raised. An alert about security is never dropped before that: with no room left it is stored
 //! beyond the bound.

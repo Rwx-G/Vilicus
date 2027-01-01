@@ -2681,11 +2681,14 @@ impl CoreTables<'_> {
     /// The alert that was raised last the longest ago among those every recipient has. One about security is only given
     /// when there is no other, and once its recipients marked it as seen since it was last raised: each of them who can
     /// come in, and one of them at least, so that a suspension does not let it go unseen. Who has no account any more, or
-    /// is not admitted to the household yet, counts for nothing here.
+    /// is not admitted to the household yet, counts for nothing here, nor does one from whom the alert is withheld: they
+    /// cannot mark what they are not shown.
     pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
         const RECIPIENT: &str = "SELECT 1 FROM alert_deliveries AS sent WHERE sent.alert = alerts.id \
              AND (length(sent.recipient) = 0 OR sent.recipient IN (SELECT id FROM members)) \
-             AND sent.recipient NOT IN (SELECT member FROM additions)";
+             AND sent.recipient NOT IN (SELECT member FROM additions) \
+             AND NOT EXISTS (SELECT 1 FROM alerts_withheld AS hidden WHERE hidden.alert = sent.alert \
+                 AND hidden.recipient = sent.recipient AND hidden.times >= alerts.times)";
         const SAW_IT: &str = "EXISTS (SELECT 1 FROM alerts_seen AS seen \
              WHERE seen.alert = sent.alert AND seen.recipient = sent.recipient AND seen.times >= alerts.times)";
         self.oldest_alert(

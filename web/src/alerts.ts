@@ -135,7 +135,7 @@ class Alerts extends Component {
       this.drawn = [];
       this.error = null;
       this.isOld = false;
-      void this.receive(read(routes.alerts, isAlertList));
+      void this.receive(readAgain(this.gone.signal, routes.alerts, isAlertList));
     }
   }
 

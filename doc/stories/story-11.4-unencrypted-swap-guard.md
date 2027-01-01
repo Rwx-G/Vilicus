@@ -2,7 +2,7 @@
 title: 'Unencrypted swap guard'
 epic: 11
 story: 4
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [NFR-5, FR-3, D131]
@@ -43,6 +43,21 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 
 **Decision tasks:**
 - [x] Decide whether the guard also covers hibernation: `doc/architecture.md` section 4 requires swap disabled or encrypted and hibernation disabled (D131, Story 1.10 "Limits": hibernation images are outside the E16 claim), and no V0.1 story checks hibernation. Recommended: refuse to start, with the same acknowledgement path as AC3, when hibernation is enabled to an unencrypted swap area. Gives up: one more host check and acknowledgement to explain.
+
+**Results (2027-01-01, on `96b5d9f1`, with `ec9ce4be` taken in):**
+
+| Criterion | Result | What fails without it |
+|---|---|---|
+| AC1 | **Pass** | `the_kernel_says_what_can_reach_the_swap`, `the_core_waits_for_the_acknowledgement`; `swap.sh`, with a host that can hibernate and with a limit that is not in force |
+| AC2 | **Pass** | `what_is_above_encryption_is_encrypted`, `compressed_memory_is_as_what_is_behind_it`, `the_kernel_says_what_can_reach_the_swap`; `swap.sh`, without swap, with a host that cannot hibernate, with encrypted swap and with zram |
+| AC3 | **Pass** | `what_was_shown_is_acknowledged_and_recorded`, `nothing_is_acknowledged_without_root_or_without_a_risk`, `the_command_run_again_records_it`; `swap.sh` |
+| AC4 | **Pass** | `the_setup_tells_of_swap_that_was_accepted`, `the_core_is_told_what_is_in_force`, `unencrypted_swap_is_told_with_its_acknowledgement`; the browser test of the step with the passkey; `swap.sh`, for `vilicus status` and the file that the Core looks at |
+| AC5 | **Pass** | `every_area_on_a_disk_is_found`, `a_file_on_btrfs_is_as_all_of_its_devices`, `what_is_not_known_counts_as_clear`; `swap.sh`, with swap files and with two areas at once |
+
+- Clippy and the tests of the workspace, the checks of `ci/` and cargo vet pass, and the tests of the client's page and of the setup in chrome-current and firefox-current.
+- In a guest with a TPM, five gates of `ci/release_gates.toml` pass on the release build: `package-waits-for-unencrypted-swap`, `package-units-hold-their-profile`, `package-units-are-confined`, `package-core-ready-and-stopped` and `package-installs-upgrades-and-goes`. In the gate the kernel does not hibernate: that it can, or cannot, is what its file says, which the gate replaces for the second.
+- Before the base was taken in, each of 42 changes that break a rule of this story made a test fail; two of them only after the test for btrfs was made stronger. This was not repeated with the base.
+- The other gates, those without a TPM, the other browsers, the tests of passkeys in a browser and `external.sh` were not run for this story.
 
 **Dependencies:**
 - Story 11.1 (status output)

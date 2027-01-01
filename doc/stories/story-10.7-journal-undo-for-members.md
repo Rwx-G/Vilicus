@@ -52,6 +52,7 @@ So that a mistaken or unwanted change, by me or by the assistant, can be reverse
 
 **Dependencies:**
 - Story 10.6 (elevated queue, member web screens for requests)
+- Story 10.3: `Handlers::call_undo` runs through `Actions::act` as a tool does; a member goes through `Pipeline::call_by_member`. An undo handler is not held to what its tool declares yet, as `Handlers::call_tool` holds the tool
 
 **References:**
 - `doc/prd.md` FR-29, FR-50

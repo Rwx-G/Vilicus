@@ -51,6 +51,7 @@ So that I can stop every assistant and plugin activity at once when something lo
 **Dependencies:**
 - Story 10.2: `Tokens::revoke` and `revoke_all_of` exist; the kill switch adds a call that revokes all and bars new ones until the resume, under the same lock
 - Story 10.8 (caps and detectors)
+- Story 10.3: `Tokens::revoke_all_of` also ends the tasks of a member, so that none gets another token (`NotIssued::TaskOver`); the switch does the same for all
 
 **References:**
 - `doc/prd.md` FR-3, FR-12, FR-30

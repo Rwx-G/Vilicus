@@ -73,11 +73,13 @@ impl Host {
         hashes.key_from(&instance_key()).expect("keyed");
         let clocks = Arc::new(SetClocks::at(noon()));
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let tokens = Tokens::new(on, trail);
+        tokens.suspended_are([]);
         Self {
             runtime,
             writer,
             clocks,
-            tokens: Tokens::new(on, trail),
+            tokens,
         }
     }
 
@@ -390,6 +392,28 @@ fn a_suspended_member_gets_no_token() {
     host.call(&planner, &new).expect("admitted");
     let old = host.call(&planner, &token);
     assert_eq!(old.expect_err("gone"), TokenRefused::Unknown);
+}
+
+/// Story 9.10: nobody has one before `core.db` said who is suspended, and those who are have none then.
+#[test]
+fn no_token_is_issued_before_it_is_known_who_is_suspended() {
+    let host = Host::new();
+    let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&host.clocks);
+    let trail = trail_to(host.runtime.handle(), &host.writer, Arc::default(), PATIENT).0;
+    let another = Host {
+        tokens: Tokens::new(on, trail),
+        ..host
+    };
+    let mut plugin = another.open(Instance::plugin("double", id(90)).expect("a plugin"));
+    let asked = |open: &Open, member| open.held.issue(grant(id(member)));
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
+    // To say it of one member tells nothing of the others.
+    another.tokens.suspend(id(MEMBER));
+    another.tokens.resume(id(MEMBER));
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
+    another.tokens.suspended_are([id(MEMBER)]);
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::Suspended));
+    plugin.issue(grant(id(OTHER_MEMBER)));
 }
 
 /// AC7: all those of the connection as it ends, and none of another one of the same instance.

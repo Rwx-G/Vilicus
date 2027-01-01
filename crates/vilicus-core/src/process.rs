@@ -508,6 +508,11 @@ pub fn run_with_instances<F: Future<Output = ()> + Send + 'static>(
             prepared.await;
             let helper = Arc::new(crate::sockets::units_helper());
             let tools = Arc::new(crate::pipeline::Pipeline::new(&access, issuer));
+            let tokens = access.tokens().clone();
+            // An instance that is greeted before would get no token.
+            while !tokens.knows_who_is_suspended() {
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
             let running = crate::instances::Instances::new(sockets, helper, tools, &access);
             // Each outcome is in the log.
             for one in &instances {

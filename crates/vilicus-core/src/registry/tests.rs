@@ -1370,19 +1370,28 @@ fn fts5_tables_absent_undeclared_or_of_another_kind_are_refused() {
     );
 }
 
-/// What defensive mode leaves module SQL on a shadow table, an index (Story 3.7, AC9), is an
-/// object the declaration does not hold, and the registry refuses the file.
+/// An index on a shadow table (Story 3.7, AC9): defensive mode refuses the migration that makes one,
+/// since SQLite 3.55.0 (D215), and the registry refuses a file that holds one, as an object the
+/// declaration does not hold.
 #[test]
-fn an_index_a_migration_puts_on_a_shadow_table_is_refused() {
-    let outcome = verify_fts5_migration(
-        NOTES_SEARCH,
-        &format!(
-            "{NOTES_SEARCH_SQL}{SECURE_DELETE_SQL}
-             CREATE INDEX shadow_sizes ON notes_search_docsize (sz);"
-        ),
-        "fts5-shadow-index",
+fn an_index_on_a_shadow_table_is_refused() {
+    let sql = format!(
+        "{NOTES_SEARCH_SQL}{SECURE_DELETE_SQL}
+         CREATE INDEX shadow_sizes ON notes_search_docsize (sz);"
     );
-    assert!(matches!(&outcome, Err(FileError::Schema(_))), "{outcome:?}");
+    let migrated = verify_fts5_migration(NOTES_SEARCH, &sql, "fts5-shadow-index");
+    let Err(FileError::Storage(error)) = &migrated else {
+        panic!("{migrated:?}");
+    };
+    assert!(
+        error.to_string().contains("may not be indexed"),
+        "{error:?}"
+    );
+    let opened = open_with(
+        sample_declaring(NOTES_SEARCH),
+        &fts5_file("fts5-shadow-index-held", &sql),
+    );
+    assert!(matches!(&opened, Err(FileError::Schema(_))), "{opened:?}");
 }
 
 // Story 3.8: the access list of each topic decides which consumers its events reach (D20).

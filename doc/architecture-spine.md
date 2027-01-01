@@ -124,7 +124,7 @@ flowchart BT
 
 - **Binds:** FR-24, FR-41 to FR-43, every module that reacts to another
 - **Prevents:** cross-file transactions, duplicated facts, links that cross partitions.
-- **Rule:** a change and its outbox row commit in one transaction in one file; the Core delivers at least once after unlock; consumers are idempotent by event id, recorded in `_consumed` (AD-26). Cross-module references are opaque ids registered in the link table of the partition that owns the data; because that table is in `core.<partition>.db`, a link is registered by the Core when it delivers the outbox row that requests it, never in the module's transaction, and only while the linking record is in its file and once the linked record is found in its module's file of the same partition; otherwise the request is refused with an instance admin alert; a link table that fails keeps the request pending (D150). No link crosses partitions (D20, `doc/architecture.md` section 5.3).
+- **Rule:** a change and its outbox row commit in one transaction in one file; the Core delivers at least once, after the commit and while the partition is unlocked (D211); consumers are idempotent by event id, recorded in `_consumed` (AD-26). Cross-module references are opaque ids registered in the link table of the partition that owns the data; because that table is in `core.<partition>.db`, a link is registered by the Core when it delivers the outbox row that requests it, never in the module's transaction, and only while the linking record is in its file and once the linked record is found in its module's file of the same partition; otherwise the request is refused with an instance admin alert; a link table that fails keeps the request pending (D150). No link crosses partitions (D20, `doc/architecture.md` section 5.3).
 
 ### AD-11: Capability tokens are references, not credentials
 
@@ -471,7 +471,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | typescript (checks the types of the web client, never shipped, D179) | 7.1.2, pinned exactly |
 | Node (checks and tests of the web client, never shipped, D179) | 26.15.1, by the digest of its image |
 | rusqlite with `sqlcipher` (links the SQLCipher of `vilicus-storage`, D143, D157) | 0.41.1 |
-| SQLCipher (vendored amalgamation, built by `vilicus-storage`, D143, D157) | 4.20.0 (tag v4.20.0) |
+| SQLCipher (vendored amalgamation, built by `vilicus-storage`, D143, D157, D215) | 4.22.0 (tag v4.22.0) |
 | webauthn-rs-core (judges the verification of passkeys from outside the workspace, never shipped, D183) | 0.6.3, pinned exactly |
 | argon2 | 0.6.0, pinned exactly, without the `parallel` feature |
 | aws-lc-rs (AES-256-GCM, HKDF, and the ECDSA P-256 of the temporary certificate, D177, and the signatures of passkeys, D183) | 1.19.0, as pulled by rustls |

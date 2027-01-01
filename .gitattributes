@@ -31,3 +31,5 @@ web/**/*.generated.ts -text linguist-generated
 # Written by web/build.mjs (Story 7.3). Left out of GitHub's language statistics as vendored and never as generated,
 # since GitHub folds away the changes of what is generated, and these are to be read
 crates/vilicus-gateway/client/** -text linguist-vendored
+# Encrypted module files the SQLCipher release before wrote (D215), read byte for byte
+crates/vilicus-storage/fixtures/** -text

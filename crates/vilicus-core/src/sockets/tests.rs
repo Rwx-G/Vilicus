@@ -248,6 +248,7 @@ impl Core {
         hashes.key_from(&instance_key()).expect("keyed");
         let on: Arc<dyn Clocks> = Arc::new(SetClocks::at(crate::record::tests::noon()));
         let tokens = Tokens::new(on, trail.0.clone());
+        tokens.suspended_are([]);
         let sockets = Sockets::open(
             runtime.handle().clone(),
             &directory,

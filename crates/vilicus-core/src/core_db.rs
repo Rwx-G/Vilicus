@@ -347,6 +347,8 @@ pub enum CoreDbError {
     Panicked,
     /// A deadline of that kind already runs for that subject, or is over and not settled.
     DeadlineExists,
+    /// The member whose unlock window it is was suspended (D208).
+    MemberSuspended,
     /// No such deadline.
     UnknownDeadline,
     /// The deadline is over: it is too late to cancel it.
@@ -382,6 +384,7 @@ impl fmt::Display for CoreDbError {
             Self::Busy => "the writer of core.db has too many jobs waiting",
             Self::Panicked => "a job of the writer of core.db panicked",
             Self::DeadlineExists => "such a deadline is already kept for this subject",
+            Self::MemberSuspended => "its member is suspended",
             Self::UnknownDeadline => "no such deadline",
             Self::DeadlineOver => "the deadline is over",
             Self::DeadlinePending => "the deadline still runs",
@@ -1768,7 +1771,8 @@ impl CoreDb {
         self.run(move |keeper| keeper.start_deadline(start)).await
     }
 
-    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither. The
+    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither: none
+    /// of a member who is suspended. The
     /// one before may be a `former` window whose end was not stored: its entry is kept in the same commit if it is there
     /// still, and the answer says whether it was.
     pub(crate) async fn start_unlock_window(
@@ -1784,6 +1788,10 @@ impl CoreDb {
             let now = keeper.clocks.read();
             let Keeper { store, time, .. } = keeper;
             store.transaction(|tables| {
+                // Whoever suspends them has this wait before it, or finds the window there.
+                if tables.is_suspended(member)? {
+                    return Err(CoreDbError::MemberSuspended);
+                }
                 let kept = tables.deadlines()?;
                 let former = former.filter(|(id, _)| kept.iter().any(|row| row.id == *id));
                 if let Some((_, ended)) = &former {

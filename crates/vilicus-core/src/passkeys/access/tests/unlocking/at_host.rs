@@ -16,7 +16,7 @@ use crate::sockets::admin::AdminRefused;
 use crate::strength::check_passphrase_strength;
 use crate::unlock::{FirstFactor, UnlockGate, current_cost, passphrase_wrapper_change, prepare};
 
-const NOES: &str = "walnut harbour seventeen velvet compass";
+pub(super) const NOES: &str = "walnut harbour seventeen velvet compass";
 
 impl Home {
     /// `member` with `passphrase` at the host: until when they are unlocked.
@@ -35,7 +35,11 @@ impl Home {
         })
     }
 
-    fn at_host(&self, passphrase: &str, minutes: u16) -> Result<UtcMillis, AdminRefused> {
+    pub(super) fn at_host(
+        &self,
+        passphrase: &str,
+        minutes: u16,
+    ) -> Result<UtcMillis, AdminRefused> {
         self.at_host_for(self.ella.member, passphrase, minutes)
     }
 
@@ -64,7 +68,12 @@ impl Home {
     }
 
     /// Wraps the key of a new member under [`NOES`], and has them in the household with the key of the first member.
-    fn has_noe(&mut self) {
+    pub(super) fn has_noe(&mut self) {
+        self.has_noe_who(true);
+    }
+
+    /// Like [`has_noe`](Self::has_noe), and nobody gave them the key of the household unless they are `admitted`.
+    pub(super) fn has_noe_who(&mut self, is_admitted: bool) {
         let core = self.core();
         let mut wrappers = Wrappers::open(&core.data).expect("opened");
         let (at, gate) = (core.access.0.clocks.read().wall, UnlockGate::new());
@@ -90,7 +99,9 @@ impl Home {
                 .expect("wrapped");
         let wrapped = vec![wrapped];
         enroll(&mut wrappers, &mut held, None, token, &own, wrapped, at).expect("enrolled");
-        admit_member(&mut wrappers, &household_key, None, noe(), at).expect("admitted");
+        if is_admitted {
+            admit_member(&mut wrappers, &household_key, None, noe(), at).expect("admitted");
+        }
         self.has_a_member(noe(), "No\u{e9}");
     }
 
@@ -101,7 +112,7 @@ impl Home {
     }
 
     /// The unlock at the host, during whose derivation `happens` is done.
-    fn at_host_while(&self, happens: impl FnOnce()) -> Result<AdminReply, AdminRefused> {
+    pub(super) fn at_host_while(&self, happens: impl FnOnce()) -> Result<AdminReply, AdminRefused> {
         let core = self.core();
         let cost = crate::unlock::current_cost().expect("cost");
         let slots = [(); ARGON2ID_CONCURRENCY_LIMIT].map(|()| {
@@ -403,22 +414,16 @@ fn failures_at_the_host_take_no_entry_from_the_browsers() {
     }
 }
 
-/// AC4: one unlock of a member at a time, whichever side it is asked on, and the limiter of the browsers.
+/// AC4, D208: one unlock of a member at a time at the host, and the limiter of the browsers.
 #[test]
 fn the_host_takes_its_turn_with_the_browsers() {
     let _alone = alone();
     let home = Home::locked("host-turn");
     let unlocked = home.at_host_while(|| {
-        let refused = home.unlock(PASSPHRASE, HOUR);
-        assert_eq!(refused, Err(ApiError::UnlockInFlight));
-    });
-    assert!(unlocked.is_ok(), "{unlocked:?}");
-    home.lock_in(&home.session);
-    let unlocked = home.unlock_while(&home.session, || {
         let refused = home.at_host(PASSPHRASE, HOUR);
         assert_eq!(refused, Err(AdminRefused::UnlockInFlight));
     });
-    assert!(unlocked.is_ok());
+    assert!(unlocked.is_ok(), "{unlocked:?}");
     home.lock_in(&home.session);
 
     // Nobody gives a slot back.
@@ -433,6 +438,42 @@ fn the_host_takes_its_turn_with_the_browsers() {
     drop(slots);
     // It was no try: the next one does not wait.
     assert!(home.at_host(PASSPHRASE, HOUR).is_ok());
+}
+
+/// D208: a browser and the host that have the key at once leave one window, the one that `core.db` has, whose lock ends it.
+#[test]
+fn a_browser_and_the_host_at_once_leave_one_window() {
+    let _alone = alone();
+    let home = Home::locked("host-beside");
+    let (core, member) = (home.core(), home.ella.member);
+    for _ in 0..3 {
+        let by = core.admitted(&home.session).expect("let in");
+        let (access, service) = (core.access.clone(), home.wizard.admin_service());
+        let request = AdminRequest::Unlock {
+            member,
+            minutes: HOUR,
+        };
+        let in_browser = core
+            .runtime
+            .spawn(async move { access.unlock(&by, asked(PASSPHRASE, HOUR)).await });
+        let at_host = core.runtime.spawn(async move {
+            let typed = Some(secret_text(PASSPHRASE));
+            service.answer_to(request, typed).await
+        });
+        let (in_browser, at_host) =
+            core.wait(async { (in_browser.await.expect("ran"), at_host.await.expect("ran")) });
+        assert!(in_browser.is_ok(), "{in_browser:?}");
+        assert!(at_host.is_ok(), "{at_host:?}");
+        assert_eq!(home.wizard.read(|tables| tables.deadlines()).len(), 1);
+        assert_eq!(home.lock_in(&home.session), None);
+        let deadline = std::time::Instant::now() + LONG;
+        while !home.wizard.read(|tables| tables.deadlines()).is_empty()
+            || home.wizard.rooms.are_open(member) != [false, false]
+        {
+            assert!(std::time::Instant::now() < deadline, "a window is left");
+            std::thread::sleep(MOMENT);
+        }
+    }
 }
 
 /// A lock that comes while the passphrase is looked at wins, as over a browser.

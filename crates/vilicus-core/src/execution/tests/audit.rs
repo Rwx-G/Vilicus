@@ -1128,11 +1128,27 @@ fn rows(instance: &Instance, writers: &PartitionWriters) -> usize {
     read.expect("read").len()
 }
 
+/// Opens the partition, and returns once the opening read what the files owe. That read comes at any time after
+/// the opening, and takes the entries with it that are acknowledged by then. The file has one to send, which is gone
+/// when it was the last that was read.
+fn open_and_read(instance: &Instance) -> Arc<PartitionWriters> {
+    let (writers, _) = instance.open();
+    instance.writer.set(Mode::Refuses(AuditError::Conflict));
+    let act = instance.act(&writers, "add", "owed");
+    instance.runtime.block_on(act).expect_err("not audited");
+    drop(writers);
+    instance.close(LONG);
+    instance.writer.set(Mode::Records);
+    let (writers, _) = instance.open();
+    until(|| rows(instance, &writers) == 0);
+    writers
+}
+
 /// A file that stays open does not keep the entries the log has: they go, many at once.
 #[test]
 fn acknowledged_entries_leave_a_file_that_stays_open() {
     let instance = Instance::new("entries-removed");
-    let (writers, _) = instance.open();
+    let writers = open_and_read(&instance);
     let act = |number: usize| {
         let act = instance.act(&writers, "add", &format!("title {number}"));
         instance.runtime.block_on(act).expect("done");
@@ -1143,11 +1159,57 @@ fn acknowledged_entries_leave_a_file_that_stays_open() {
     assert_eq!(rows(&instance, &writers), 0);
 }
 
+/// Whenever the entries of a file go, and however often one of them is acknowledged: none goes that the log does not
+/// have.
+#[test]
+fn an_entry_is_in_the_file_until_it_is_in_the_log() {
+    let instance = Instance::new("entries-kept");
+    let (writers, _) = instance.open();
+    let writer = writers.writer(&name("tasks")).expect("an open file");
+    let mut committed = Vec::new();
+    for number in 0..2 * RECORDED_AT_ONCE {
+        let is_refused = number % 8 == 3;
+        instance.writer.set(if is_refused {
+            Mode::Refuses(AuditError::Conflict)
+        } else {
+            Mode::Records
+        });
+        let sent = instance.writer.sent();
+        let act = instance.act(&writers, "add", &format!("title {number}"));
+        let (result, is_recorded) = match instance.runtime.block_on(act) {
+            Ok((result, _)) => (result, true),
+            Err(ActionError::Unaudited {
+                outcome: Ok(result),
+                ..
+            }) => (result, false),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(is_recorded, !is_refused);
+        if is_refused {
+            // By the action, and from the file, where it is refused as well.
+            instance.writer.wait_sent(sent + 2);
+        }
+        let CallResult::Committed(done) = result else {
+            panic!("a new call")
+        };
+        committed.push(done.entry.entry().id);
+        // The file first: what leaves it after that is in the log already.
+        let read = writer.run(|file| file.handle.pending_audit_intents(0, 1000));
+        let read = instance.runtime.block_on(read).expect("ran").value;
+        let in_file: Vec<_> = read.expect("read").iter().map(|row| row.id).collect();
+        let entries = instance.writer.entries();
+        let in_log: Vec<_> = entries.iter().map(|entry| entry.id).collect();
+        for id in &committed {
+            assert!(in_file.contains(id) || in_log.contains(id), "{number}");
+        }
+    }
+}
+
 /// Those that are left go as the file closes.
 #[test]
 fn acknowledged_entries_leave_a_file_that_closes() {
     let instance = Instance::new("entries-closed");
-    let (writers, _) = instance.open();
+    let writers = open_and_read(&instance);
     let act = instance.act(&writers, "add", "the last");
     instance.runtime.block_on(act).expect("done");
     assert_eq!(rows(&instance, &writers), 1);

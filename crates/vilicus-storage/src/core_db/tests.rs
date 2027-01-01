@@ -715,7 +715,7 @@ fn an_addition_is_kept_from_the_command_to_its_check() {
         added_by: subject(1),
         begun_at: at(5),
         enrolled,
-        waits_since: enrolled,
+        waits_since: enrolled.map(|_| moment(9)),
         is_checked,
     };
     within(&mut store, |tables| {
@@ -737,13 +737,13 @@ fn an_addition_is_kept_from_the_command_to_its_check() {
         tables.set_addition_checked(subject(3))
     });
     refused(&mut store, &|tables| {
-        tables.set_addition_enrolled(subject(4), moment(7))
+        tables.set_addition_enrolled(subject(4), moment(7), moment(9))
     });
     within(&mut store, |tables| {
-        tables.set_addition_enrolled(subject(3), moment(7))
+        tables.set_addition_enrolled(subject(3), moment(7), moment(9))
     });
     refused(&mut store, &|tables| {
-        tables.set_addition_enrolled(subject(3), moment(8))
+        tables.set_addition_enrolled(subject(3), moment(8), moment(9))
     });
     within(&mut store, |tables| tables.set_addition_checked(subject(3)));
     refused(&mut store, &|tables| {
@@ -775,7 +775,7 @@ fn a_suspension_has_an_addition_checked_and_waited_for_again() {
             assert!(tables.insert_addition(subject(added), subject(by), at(5))?);
         }
         for added in [3, 4, 5] {
-            tables.set_addition_enrolled(subject(added), moment(7))?;
+            tables.set_addition_enrolled(subject(added), moment(7), moment(7))?;
             tables.set_addition_checked(subject(added))?;
         }
         Ok(())
@@ -800,6 +800,13 @@ fn a_suspension_has_an_addition_checked_and_waited_for_again() {
     });
     let added_by_them = (since, None, true);
     assert_eq!(stand(&mut store), [added_by_them, suspended, waits, begun]);
+    // Whose account is stored after the one who added them was suspended.
+    within(&mut store, |tables| {
+        tables.set_addition_enrolled(subject(6), moment(7), moment(10))
+    });
+    let enrolled_late = (since, None, false);
+    let rows = [added_by_them, suspended, waits, enrolled_late];
+    assert_eq!(stand(&mut store), rows);
 }
 
 /// An entry stays, in the order it came, until it is removed; the log is remembered, and what it was before.

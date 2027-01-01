@@ -2,7 +2,7 @@
 title: 'Add an adult from the CLI'
 epic: 9
 story: 5
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-8, FR-3, AD-36, D34, D74, FR-56, UJ-2, D121]
@@ -98,7 +98,7 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 - What reaches the other adults says that there is something, and not what. Who was added and by whom is on no page yet: the alert has both, as `member` and `by`, for the list of Story 9.16.
 - R230: who was added and is not checked yet can sign in before the command ends their sessions, and a signature of a passkey made before that stays good after it. So the sign-in that the command waits for does not prove that it began after the Gateway was started again. Story 9.2 has the same for the first member. Story 9.7 closes it for both with one rule, and connects `sign_added_member_out` and the additions to it.
 - R232: an adult who is not the person who was named cannot be removed before the veto of Story 9.6. They can be suspended, and hold up nobody else then; their name stays taken.
-- A suspension clears `waits_since` of the member and of everybody the suspended one added. The lift (Story 9.11) has to begin it anew, and Story 9.6 is to admit nobody without it. No command lifts a suspension yet, so the test with two unchecked members makes the second one by hand.
+- A suspension clears `waits_since` of the member and of everybody the suspended one added. The lift (Story 9.11) has to begin it anew: as a lift takes effect, every enrolled addition whose member or adder is the one it lifts waits from that moment on, whatever is there, if neither of the two is suspended then. And Story 9.6 is to admit nobody without it. No command lifts a suspension yet, so the test with two unchecked members makes the second one by hand.
 - A member who is unlocked as they are admitted stays without the household until they lock, for Story 9.6.
 - `vilicus status` does not say that an added adult was not checked. The command says so when it is run again.
 - The unlock of a member who waits cannot check the set of `wrappers.db`: they have no household key for it.
@@ -118,5 +118,5 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 | AC7 | To come | `an_addition_ends_with_its_time`, `a_lock_ends_the_addition`, `an_added_adult_is_not_stored_after_a_lock`, `a_restart_ends_the_addition`, `one_adult_is_added_at_a_time` |
 | No two members have one name (D204, point 1) | To come | `only_a_member_adds_an_adult`, `the_name_of_an_added_adult_is_of_nobody_else` |
 | A suspension of who adds, or of who was added (D204, point 10) | To come | `a_suspended_addition_stays_and_holds_nobody_up`, `of_two_whom_nobody_checked_each_is_checked_as_themselves`, `who_waits_for_the_household_suspends_nobody`, `a_suspension_of_who_adds_ends_the_addition`, `an_added_adult_is_not_stored_for_a_suspended_one`, `a_suspension_has_an_addition_checked_and_waited_for_again`, `whom_nobody_checked_is_checked_when_the_command_is_run_again` |
-| Who is not admitted is served in their own partition alone (D204, D211) | To come | `nothing_is_done_in_the_household_for_a_member_who_is_not_admitted`, `a_call_that_waited_is_not_done_once_its_member_lacks_the_household` |
+| Who is not admitted is served in their own partition alone (D204, D211) | To come | `nothing_is_done_in_the_household_for_a_member_who_is_not_admitted`, `who_is_not_admitted_does_not_wait_for_the_household`, `a_call_that_waited_is_not_done_once_its_member_lacks_the_household` |
 | The member is the person who was named (D204, point 6) | To come | `the_adult_who_was_added_signs_in_once_more`, `a_member_who_cannot_sign_in_may_be_somebody_else`; `administrator.sh` |

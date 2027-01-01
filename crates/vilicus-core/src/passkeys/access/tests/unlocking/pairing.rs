@@ -576,7 +576,7 @@ fn needs_both(is_added: bool) {
     home.wizard.read(move |tables| {
         if is_added {
             assert!(tables.insert_addition(ella, noe(), noon())?);
-            tables.set_addition_enrolled(ella, at_once(noon()))
+            tables.set_addition_enrolled(ella, at_once(noon()), at_once(noon()))
         } else {
             tables.set_unchecked_member(Some(ella))
         }

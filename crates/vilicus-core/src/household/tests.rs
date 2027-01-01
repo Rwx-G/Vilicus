@@ -13,6 +13,7 @@ use crate::execution::threads::tests::Joined;
 use crate::passkeys::access::tests::Core;
 use crate::record::tests::noon;
 use crate::record::tests_call::{ella, noe};
+use crate::testing::key_of;
 
 /// The execution model of a Core with two modules.
 pub(crate) struct Rooms {
@@ -66,16 +67,6 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 fn length(time: Duration) -> UnlockWindowLength {
     UnlockWindowLength::new(time).expect("in bounds")
-}
-
-/// The household key, as an unlock has it from what is stored.
-fn key_of(founded: &FoundedHousehold, key_pairs: &MemberKeyPairs, dek: &MemberDek) -> HouseholdKey {
-    let opened = key_pairs.member_key();
-    let opened = opened.open_household_key(&founded.wrapped, &founded.permanent_mac);
-    let confirmed = opened
-        .expect("opened")
-        .confirm_commitment(dek, &founded.commitment);
-    confirmed.expect("confirmed")
 }
 
 /// A household of two, whose keys are at hand.
@@ -595,6 +586,30 @@ fn a_lock_that_comes_as_an_unlock_is_stored_wins() {
     // The next one is not held back.
     home.unlock(&home.dek, MINUTE);
     assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// D208: a browser and the host that have the key at once begin one window. The second finds it, and sets its end alone.
+#[test]
+fn two_unlocks_at_once_begin_one_window() {
+    let home = Home::new("two-at-once");
+    let held = home.core.core_db.get().expect("open").hold();
+    let asked = home.household.asked(ella());
+    let [first, second] = [(); 2].map(|()| {
+        let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
+        begun(&home.rooms.runtime, async move {
+            household.unlock(dek, key, length(60 * MINUTE), asked).await
+        })
+    });
+    drop(held);
+    let first = home.rooms.runtime.block_on(first).expect("unlocked");
+    let second = home.rooms.runtime.block_on(second).expect("unlocked");
+    assert!(second.is_none(), "a second window");
+    let openings = first.expect("the files of the window");
+    assert!(home.core.wait(home.household.open(openings)));
+    assert_eq!(home.stored(), [(ella(), false)]);
+    assert!(home.lock(ella()));
+    assert_eq!(home.stored(), []);
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
 }
 
 /// What was asked for before a lock, or before the window ended, opens nothing: the passphrase was looked at meanwhile.

@@ -865,7 +865,7 @@ pub struct AdditionRow {
     pub begun_at: UtcMillis,
     /// When they enrolled; `None` until then.
     pub enrolled: Option<Moment>,
-    /// From when on their delay counts: since they enrolled, or `None` since they or who added them were suspended. Nobody
+    /// From when on their delay counts: since their account was stored, or `None` since they or who added them were suspended. Nobody
     /// is admitted without it, and the lift of a suspension has to begin it anew.
     pub waits_since: Option<Moment>,
     /// Whether root said that they are the person who was named, and they were not suspended since.
@@ -2127,15 +2127,25 @@ impl CoreTables<'_> {
         Ok(true)
     }
 
-    /// Stores that `member`, who is being added, enrolled at `at`, and waits since; fails when they are not, or did already.
-    pub fn set_addition_enrolled(&self, member: Id, at: Moment) -> Result<()> {
+    /// Stores that `member`, who is being added, enrolled at `at`. They wait from `now` on, unless the one who added them was
+    /// suspended meanwhile; fails when they are not being added, or enrolled already.
+    pub fn set_addition_enrolled(&self, member: Id, at: Moment, now: Moment) -> Result<()> {
+        let suspended = self.suspended_members()?;
+        let additions = self.additions()?;
+        let mut of_suspended = additions
+            .iter()
+            .filter(|row| suspended.contains(&row.added_by));
+        let waits = (!of_suspended.any(|row| row.member == member)).then_some(now);
+        let uptime = |at: Moment| signed(at.uptime, malformed("additions", "enrolled_uptime"));
         self.change_one(
-            "UPDATE additions SET enrolled_at = ?2, enrolled_uptime = ?3, waits_at = ?2, waits_uptime = ?3
+            "UPDATE additions SET enrolled_at = ?2, enrolled_uptime = ?3, waits_at = ?4, waits_uptime = ?5
              WHERE member = ?1 AND enrolled_at IS NULL",
             rusqlite::params![
                 member.to_bytes(),
                 at.wall.as_millis(),
-                signed(at.uptime, malformed("additions", "enrolled_uptime"))?,
+                uptime(at)?,
+                waits.map(|now| now.wall.as_millis()),
+                waits.map(uptime).transpose()?,
             ],
         )
     }

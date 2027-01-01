@@ -150,7 +150,10 @@ fn the_parameters_of_a_file_are_those_of_sqlcipher_4() {
 #[test]
 #[ignore = "writes the fixtures of this build to VILICUS_FIXTURE_DIRECTORY"]
 fn write_the_fixtures() {
-    let directory = PathBuf::from(std::env::var(FIXTURE_DIRECTORY_VAR).expect("a directory"));
+    // The run of all ignored tests (`oracles/argon2id/run.sh`) names no directory.
+    let Some(directory) = std::env::var_os(FIXTURE_DIRECTORY_VAR).map(PathBuf::from) else {
+        return;
+    };
     let file = create_module_file(&scratch_dir("format-write"));
     let mut migration = open::<Migration>(&file, &KEY).expect("open to migrate");
     migration.apply_migration(TABLES).expect("the tables");

@@ -53,7 +53,7 @@ use vilicus_storage::{
     EnrollmentIntentRow, KekKind, Moment, Partition, PushDestinationRow, WipedText, WrapperChange,
     WrapperCounterRow,
 };
-use vilicus_types::Language;
+use vilicus_types::{Language, UtcMillis};
 
 use super::adding::seconds;
 use super::finishing::{
@@ -430,11 +430,12 @@ fn undo(tables: &CoreTables<'_>, intent: &EnrollmentIntentRow) -> vilicus_storag
 }
 
 /// Makes the account of `intent`, whose keys are written, with the entries `owed` and what the members and the
-/// administrator are told.
+/// administrator are told, `now`.
 fn make_account(
     tables: &CoreTables<'_>,
     intent: &EnrollmentIntentRow,
     owed: &[OwedEntry],
+    now: UtcMillis,
 ) -> vilicus_storage::Result<()> {
     let (member, at) = (intent.member().id, intent.member().enrolled_at);
     let is_new = tables.insert_member(intent.member())?
@@ -461,8 +462,9 @@ fn make_account(
     let devices = count(devices.iter().filter(|row| row.member == member).count());
     let additions = tables.additions()?;
     if let Some(addition) = additions.iter().find(|row| row.member == member) {
-        // The delay before they are admitted counts from here (Story 9.6).
-        tables.set_addition_enrolled(member, intent.passkey().registered_at)?;
+        // The delay before they are admitted counts from now on, as the adults are told now (Story 9.6).
+        let registered = intent.passkey().registered_at;
+        tables.set_addition_enrolled(member, registered, tables.moment(now)?)?;
         let added = AdultsAlert::AdultAdded {
             member,
             by: addition.added_by,
@@ -1242,10 +1244,10 @@ impl Access {
                 owed.push(made.map_err(|_| ApiError::NotRecorded)?);
             }
         }
-        let kept = owed.clone();
+        let (kept, clocks) = (owed.clone(), Arc::clone(&self.0.clocks));
         let settled = core_db.passkeys(move |tables| {
             if has_keys {
-                make_account(tables, &intent, &kept)
+                make_account(tables, &intent, &kept, clocks.read().wall)
             } else {
                 undo(tables, &intent)
             }

@@ -12,6 +12,8 @@ crypt=vilicus-gate-swap
 plain=vilicus-gate-plain
 in_force=/run/vilicus/swap-accepted/now
 states=$(mktemp)
+# As the file of the kernel: the look at the swap is root without the right to pass over a mode.
+chmod 644 "$states"
 closed=/home/gate-swap
 cleanup() {
   sudo swapoff -a

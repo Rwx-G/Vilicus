@@ -117,6 +117,8 @@ shows "The administrator has no recovery code yet"
 shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
 shows "never used to sign in"
 shows "sudo vilicus bootstrap finish"
+# systemd has the socket of the setup until the next start, and nobody answers there.
+case $shown in *"is not what it does"*) failed "the setup that is over is taken for a change that was cut short" ;; esac
 
 # --- AC10: whatever happens now, the administrator is there and the setup goes on
 sudo systemctl kill --signal=KILL $core
@@ -382,6 +384,15 @@ root_runs "without a terminal" 1 member enroll-first
 shows "no terminal"
 enrolls 2 root_enrolls
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+
+# --- Story 11.2, AC4: every adult is told when root changes where Vilicus listens
+pushes() { journal_of vilicus-gate-network | grep -c "^pushed /$topic " || true; }
+before=$(pushes)
+root_runs "root says where Vilicus listens" 0 instance listen 127.0.0.1 10.213.0.1
+is_told() { test "$(pushes)" -gt "$before"; }
+wait_for "the member is told" is_told
+wait_for "the name answers" answers
+
 root_checks
 root_runs "vilicus status, for a script" 0 status
 shows "There is nothing to see to."

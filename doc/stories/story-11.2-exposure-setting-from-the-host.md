@@ -44,6 +44,11 @@ So that a compromised Gateway or web session can never expose the instance to th
 **Then** that interface's address in 100.64.0.0/10 becomes private for FR-6 and FR-4, the Gateway's socket for it is bound to that interface (`BindToDevice=`), and a peer on that address is accepted only on that socket; without the named interface, listening on such an address still needs `--acknowledge-public-exposure` (AC2)
 **And** at most one overlay interface is named, and naming it is audited and alerted to every adult like any exposure change (AC4).
 
+**Open and limits:**
+- AC1 names link-local addresses as private. Those of IPv4 are taken; one of IPv6 (fe80::/10) is refused, since it means nothing without an interface (D177, point 2; D201, point 9).
+- AC5 makes the address of the overlay private for FR-4 too. The setup page on port 8444 is not on it: the owner decided that on 2026-12-31 (D201, point 8), which amends FR-4 and D137. Who reaches the host through the overlay alone opens it with `ssh -L`. The setup goes on over the overlay once the instance has its name.
+- What is private is said from what the kernel has open, never from what was written: a file or a socket unit of somebody else can open more, and the command, the alert and `vilicus status` then say so (D201, points 3 and 10).
+
 **Dependencies:**
 - Story 11.1 (status reports the active listening addresses)
 

@@ -17,6 +17,7 @@ use vilicus_proto::admin::{
     SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
+use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
@@ -26,6 +27,7 @@ use vilicus_types::{
 use health::Parts;
 
 use super::connection::{Connection, Service};
+use crate::alert::AdultsAlert;
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome, watch};
 use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
@@ -80,6 +82,8 @@ pub(crate) enum AdminRefused {
     CodeNotCopied,
     /// No code could be made, or what stands for it. The one that was shown is good for nothing.
     NoAdminCode,
+    /// An address where the Gateway is to listen is public, and root did not acknowledge it.
+    PublicAddress,
     /// The instance has a member, and the first one is enrolled from the host alone.
     HasMember,
     /// It has one whom root had enrolled, and nobody checked yet who they are.
@@ -197,6 +201,7 @@ impl ClientFacingError for AdminRefused {
             Self::SomebodySignedIn => "admin.somebody_signed_in",
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
+            Self::PublicAddress => "admin.public_address",
             Self::HasMember => "admin.has_member",
             Self::FirstUnchecked => "admin.first_unchecked",
             Self::SetupOpen => "admin.setup_open",
@@ -231,6 +236,7 @@ impl ClientFacingError for AdminRefused {
             Self::SomebodySignedIn => "error.admin.somebody_signed_in",
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
+            Self::PublicAddress => "error.admin.public_address",
             Self::HasMember => "error.admin.has_member",
             Self::FirstUnchecked => "error.admin.first_unchecked",
             Self::SetupOpen => "error.admin.setup_open",
@@ -266,6 +272,7 @@ impl ClientFacingError for AdminRefused {
             | Self::CheckRefused
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
+            | Self::PublicAddress
             | Self::HasMember
             | Self::FirstUnchecked
             | Self::SetupOpen
@@ -403,12 +410,14 @@ impl AdminService {
         // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
-        // matters. Its entry stays in `core.db` when the spool has no room for it.
+        // matters. So is how a change of where Vilicus listens ended. Its entry stays in `core.db` when the spool has no
+        // room for it.
         let is_result = matches!(
             request,
             AdminRequest::AuditChecked { .. }
                 | AdminRequest::AuditSinkDiffers { .. }
                 | AdminRequest::AuditSinkHolds { .. }
+                | AdminRequest::ListenEnded { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -667,6 +676,58 @@ impl AdminService {
                 done.await?;
                 Ok((AdminReply::AuditSinkAcknowledged, Some(owed)))
             }
+            AdminRequest::Listen {
+                exposure,
+                is_acknowledged,
+            } => {
+                let is_public = exposure.public().next().is_some();
+                if is_public && !is_acknowledged {
+                    return Err(AdminRefused::PublicAddress);
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let has_overlay = exposure.overlay.is_some();
+                if is_public || has_overlay {
+                    let changing = move |at| AdultsAlert::ExposureChanging {
+                        is_public,
+                        has_overlay,
+                        at,
+                    };
+                    core_db.tell_adults(changing, owed.clone()).await?;
+                } else {
+                    // Of this one the adults are told once it holds, and never that it is private before it is.
+                    core_db.owe(owed.clone()).await?;
+                }
+                Ok((AdminReply::MayListen, Some(owed)))
+            }
+            AdminRequest::ListenEnded { end, listening } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: outcome::of_exposure(end, listening),
+                })?;
+                if end == ListenEnd::Refused {
+                    core_db.owe(owed.clone()).await?;
+                } else {
+                    let changed = move |at| match listening {
+                        Some(Listening {
+                            is_public,
+                            has_overlay,
+                        }) => AdultsAlert::ExposureChanged {
+                            is_as_asked: end == ListenEnd::Held,
+                            is_public,
+                            has_overlay,
+                            at,
+                        },
+                        None => AdultsAlert::ExposureUnknown { at },
+                    };
+                    core_db.tell_adults(changed, owed.clone()).await?;
+                }
+                Ok((AdminReply::ListenEndKept, Some(owed)))
+            }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
                 let opened = (0..).zip(&records).filter_map(|(number, record)| {
@@ -746,6 +807,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::AuditLossAcknowledge { .. } | AdminRequest::AuditSinkAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
+        AdminRequest::Listen { .. } | AdminRequest::ListenEnded { .. } => {
+            ("instance.listen", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
         AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
             ("audit.compare_sink", Tier::Read, Ordinary)
@@ -809,7 +873,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 30] = [
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -830,6 +894,7 @@ pub(super) const ALL_REFUSED: [AdminRefused; 29] = [
     AdminRefused::LostAgain,
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
+    AdminRefused::PublicAddress,
     AdminRefused::HasMember,
     AdminRefused::FirstUnchecked,
     AdminRefused::SetupOpen,

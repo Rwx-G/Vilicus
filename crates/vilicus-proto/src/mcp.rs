@@ -3,19 +3,25 @@
 //!
 //! The Core is the server, and an AI process asks it three things: what it speaks (`server/discover`), its
 //! tools (`tools/list`) and to run one (`tools/call`). Nothing else of the protocol is here: no older
-//! revision, whose handshake [`PROTOCOL_VERSION`] did away with, no notification and no batch.
+//! revision, whose handshake [`PROTOCOL_VERSION`] did away with, and no batch. The Core sends one notification, which
+//! gives the process a capability token ([`write_token`]), and takes none.
 //!
 //! Every object is of a closed type, stricter than the protocol asks: a field that is unknown or there twice is
 //! refused wherever it is, `_meta` included, which the protocol leaves open to a client. What cannot be answered,
 //! for want of an id, is an [`InvalidRequest`]; the rest is a [`Fault`], which is answered.
 
 use core::fmt;
+use std::collections::BTreeMap;
 
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::{DeserializeOwned, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use vilicus_types::ClientError;
+
+use crate::capability_token::CapabilityToken;
+use crate::value::Cbor;
+use crate::wire::{DecodeError, Wire};
 
 /// The revision of the protocol, and the only one spoken.
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
@@ -66,6 +72,9 @@ impl<'de> Deserialize<'de> for RequestId {
 pub struct Incoming {
     /// Its id.
     pub id: RequestId,
+    /// The capability token it came with. The Core refuses a request without one: the protocol lets a client leave out
+    /// what is no part of it. `None` for a request that is a [`Fault`] as well.
+    pub token: Option<CapabilityToken>,
     /// What it asks.
     pub request: Result<McpRequest, Fault>,
 }
@@ -87,14 +96,148 @@ pub enum McpRequest {
 }
 
 /// The arguments of a call: a JSON object, which nothing read yet.
-#[derive(Debug)]
+#[derive(Clone)]
 pub struct Arguments(Box<RawValue>);
+
+/// The value of one argument of a tool of a module.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Scalar {
+    /// A whole number.
+    Integer(i64),
+    /// A text.
+    Text(String),
+}
+
+/// What it is, without its content.
+impl fmt::Debug for Scalar {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Integer(_) => formatter.write_str("Integer"),
+            Self::Text(text) => write!(formatter, "Text({} bytes)", text.len()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Scalar {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Scalars;
+        impl Visitor<'_> for Scalars {
+            type Value = Scalar;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a whole number or a text")
+            }
+
+            fn visit_i64<E>(self, number: i64) -> Result<Scalar, E> {
+                Ok(Scalar::Integer(number))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<Scalar, E> {
+                i64::try_from(number)
+                    .map(Scalar::Integer)
+                    .map_err(E::custom)
+            }
+
+            fn visit_str<E>(self, text: &str) -> Result<Scalar, E> {
+                Ok(Scalar::Text(text.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(Scalars)
+    }
+}
+
+/// Fields by their names, each once.
+struct Named(BTreeMap<String, Scalar>);
+
+impl<'de> Deserialize<'de> for Named {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = Named;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Named, A::Error> {
+                let mut named = BTreeMap::new();
+                while let Some((name, value)) = map.next_entry()? {
+                    if named.insert(name, value).is_some() {
+                        return Err(A::Error::custom("a field twice"));
+                    }
+                }
+                Ok(Named(named))
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
 
 impl Arguments {
     /// The arguments as the type of the tool. A field that is there twice is refused; one that is unknown is
     /// where `T` and the types in it are closed, with `deny_unknown_fields`, as those of every tool must be.
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, Fault> {
         object(&self.0).ok_or(Fault::InvalidParams)
+    }
+
+    /// The arguments by their names, for the Core to hold to what a tool of a module declares. A field that is there
+    /// twice is refused, and so is a value that is no [`Scalar`].
+    pub fn fields(&self) -> Result<BTreeMap<String, Scalar>, Fault> {
+        self.read().map(|Named(fields)| fields)
+    }
+
+    /// Those of the object `given`; `None` for one without a JSON text, which none is known to be.
+    pub fn of(given: &Object) -> Option<Self> {
+        let text = serde_json::to_string(given).ok()?;
+        RawValue::from_string(text).ok().map(Self)
+    }
+
+    /// Their JSON.
+    pub fn as_json(&self) -> &str {
+        self.0.get()
+    }
+}
+
+/// The names of its fields and the bytes of the JSON of each. The content is a member's.
+impl fmt::Debug for Arguments {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fields: BTreeMap<String, &RawValue> =
+            serde_json::from_str(self.as_json()).map_err(|_| fmt::Error)?;
+        let sizes = fields.iter().map(|(name, value)| (name, value.get().len()));
+        formatter.debug_map().entries(sizes).finish()
+    }
+}
+
+impl PartialEq for Arguments {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_json() == other.as_json()
+    }
+}
+
+impl Eq for Arguments {}
+
+/// The bytes of the object, nothing before them or after them.
+impl Wire for Arguments {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::Bytes(self.as_json().as_bytes().to_vec())
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "Arguments";
+        let Cbor::Bytes(bytes) = value else {
+            return Err(DecodeError::Expected {
+                type_name: TYPE,
+                expected: "a byte string",
+            });
+        };
+        let object: Option<Box<RawValue>> = serde_json::from_slice(bytes).ok();
+        object
+            .filter(|object| object.get().starts_with('{') && object.get().len() == bytes.len())
+            .map(Self)
+            .ok_or(DecodeError::Invalid {
+                type_name: TYPE,
+                reason: "not one JSON object",
+            })
     }
 }
 
@@ -112,15 +255,19 @@ pub enum Fault {
         /// That version.
         requested: String,
     },
+    /// The Core does not take its capability token, or it has none. It is an error of the protocol and not the result
+    /// of a call, since it is the same for every request.
+    Token(ClientError),
 }
 
 impl Fault {
-    /// The number the protocol gives it.
+    /// The number the protocol gives it, or for [`Token`](Self::Token) one of those it leaves to a server.
     pub const fn code(&self) -> i32 {
         match self {
             Self::UnknownMethod => -32601,
             Self::InvalidParams => -32602,
             Self::UnsupportedVersion { .. } => -32022,
+            Self::Token(_) => -32050,
         }
     }
 
@@ -129,6 +276,7 @@ impl Fault {
             Self::UnknownMethod => "method not found",
             Self::InvalidParams => "invalid params",
             Self::UnsupportedVersion { .. } => "unsupported protocol version",
+            Self::Token(_) => "capability token refused",
         }
     }
 }
@@ -146,7 +294,7 @@ pub struct Tool {
 }
 
 /// What the Core answers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum McpAnswer {
     /// To [`McpRequest::Discover`].
     Discovered {
@@ -157,6 +305,20 @@ pub enum McpAnswer {
     Tools(Vec<Tool>),
     /// To [`McpRequest::CallTool`]: what the tool gives, or why it was refused or failed (AD-12).
     Called(Result<Object, ClientError>),
+}
+
+/// What a tool gives as [`Arguments`] show it: without its content.
+impl fmt::Debug for McpAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Discovered { build } => formatter.debug_tuple("Discovered").field(build).finish(),
+            Self::Tools(tools) => formatter.debug_tuple("Tools").field(tools).finish(),
+            Self::Called(called) => {
+                let called = called.as_ref().map(Arguments::of);
+                formatter.debug_tuple("Called").field(&called).finish()
+            }
+        }
+    }
 }
 
 /// A JSON object, as a tool gives it.
@@ -207,6 +369,12 @@ struct Meta<'a> {
     /// A client may ask to be told how far a call is, and a server need not say: the Core never does.
     #[serde(default, rename = "progressToken", deserialize_with = "present")]
     _progress: Option<RequestId>,
+    #[serde(
+        default,
+        rename = "vilicus/capabilityToken",
+        deserialize_with = "present"
+    )]
+    token: Option<CapabilityToken>,
 }
 
 /// A field that may be left out, and is no `null` when it is there.
@@ -245,14 +413,19 @@ pub fn read_request(message: &[u8]) -> Result<Incoming, InvalidRequest> {
     if envelope.jsonrpc != "2.0" {
         return Err(InvalidRequest);
     }
-    let request = match envelope.method.as_str() {
-        "server/discover" => bare(envelope.params).map(|()| McpRequest::Discover),
-        "tools/list" => bare(envelope.params).map(|()| McpRequest::ListTools),
+    let read = match envelope.method.as_str() {
+        "server/discover" => bare(envelope.params).map(|token| (McpRequest::Discover, token)),
+        "tools/list" => bare(envelope.params).map(|token| (McpRequest::ListTools, token)),
         "tools/call" => call(envelope.params),
         _ => Err(Fault::UnknownMethod),
     };
+    let (request, token) = match read {
+        Ok((request, token)) => (Ok(request), token),
+        Err(fault) => (Err(fault), None),
+    };
     Ok(Incoming {
         id: envelope.id,
+        token,
         request,
     })
 }
@@ -261,25 +434,27 @@ fn params<'a, T: Deserialize<'a>>(params: Option<&'a RawValue>) -> Result<T, Fau
     params.and_then(object).ok_or(Fault::InvalidParams)
 }
 
-fn bare(raw: Option<&RawValue>) -> Result<(), Fault> {
+fn bare(raw: Option<&RawValue>) -> Result<Option<CapabilityToken>, Fault> {
     check(params::<MetaOnly>(raw)?.meta)
 }
 
-fn call(raw: Option<&RawValue>) -> Result<McpRequest, Fault> {
+fn call(raw: Option<&RawValue>) -> Result<(McpRequest, Option<CapabilityToken>), Fault> {
     let call: Call = params(raw)?;
-    check(call.meta)?;
+    let token = check(call.meta)?;
     let arguments = match call.arguments {
         Some(arguments) if arguments.get().starts_with('{') => arguments.to_owned(),
         Some(_) => return Err(Fault::InvalidParams),
         None => RawValue::from_string("{}".to_owned()).map_err(|_| Fault::InvalidParams)?,
     };
-    Ok(McpRequest::CallTool {
+    let request = McpRequest::CallTool {
         name: call.name,
         arguments: Arguments(arguments),
-    })
+    };
+    Ok((request, token))
 }
 
-fn check(meta: &RawValue) -> Result<(), Fault> {
+/// The capability token of a request whose metadata is as it must be.
+fn check(meta: &RawValue) -> Result<Option<CapabilityToken>, Fault> {
     let meta: Meta = object(meta).ok_or(Fault::InvalidParams)?;
     if meta.version.len() > MAX_REPEATED_LEN {
         return Err(Fault::InvalidParams);
@@ -293,7 +468,7 @@ fn check(meta: &RawValue) -> Result<(), Fault> {
     if let Some(client) = meta.client {
         object::<ClientInfo>(client).ok_or(Fault::InvalidParams)?;
     }
-    Ok(())
+    Ok(meta.token)
 }
 
 /// The message that answers the request `id`.
@@ -302,13 +477,37 @@ pub fn write_answer(id: &RequestId, answer: &Result<McpAnswer, Fault>) -> Vec<u8
         Ok(answer) => json!({ "jsonrpc": "2.0", "id": id, "result": result(answer) }),
         Err(fault) => {
             let mut error = json!({ "code": fault.code(), "message": fault.message() });
-            if let Fault::UnsupportedVersion { requested } = fault {
-                error["data"] = json!({ "supported": [PROTOCOL_VERSION], "requested": requested });
+            match fault {
+                Fault::UnsupportedVersion { requested } => {
+                    error["data"] =
+                        json!({ "supported": [PROTOCOL_VERSION], "requested": requested });
+                }
+                Fault::Token(why) => error["data"] = told(why),
+                Fault::UnknownMethod | Fault::InvalidParams => {}
             }
             json!({ "jsonrpc": "2.0", "id": id, "error": error })
         }
     };
     message.to_string().into_bytes()
+}
+
+/// The notification that gives an AI process the capability token `token`. The protocol has none for it: the name is
+/// the Core's own.
+pub fn write_token(token: &CapabilityToken) -> Vec<u8> {
+    let message = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/vilicus/capabilityToken",
+        "params": { "token": token.to_text() },
+    });
+    message.to_string().into_bytes()
+}
+
+fn told(error: &ClientError) -> Value {
+    json!({
+        "code": error.code.as_str(),
+        "message_key": error.message_key.as_str(),
+        "retry_class": error.retry_class.as_str(),
+    })
 }
 
 /// Nothing is to be kept by the client: what it is shown depends on who it is, and may change.
@@ -331,11 +530,7 @@ fn result(answer: &McpAnswer) -> Value {
         McpAnswer::Called(called) => {
             let given = match called {
                 Ok(given) => Value::Object(given.clone()),
-                Err(error) => json!({
-                    "code": error.code.as_str(),
-                    "message_key": error.message_key.as_str(),
-                    "retry_class": error.retry_class.as_str(),
-                }),
+                Err(error) => told(error),
             };
             json!({
                 "resultType": "complete",

@@ -260,6 +260,11 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "core.db is not open, and the Core cannot do this without it. Its journal says why: \
              `journalctl -u vilicus-core`."
         }
+        "admin.public_address" => {
+            "one of these addresses is not private, so that the internet may reach Vilicus there. Nothing was changed. If you \
+             mean it, run the command again with --acknowledge-public-exposure. If it is the address of this host on an overlay \
+             network, such as Tailscale, name its interface in the place of the address."
+        }
         "admin.not_recorded" => {
             "The audit writer records nothing now, and the Core does nothing without a record. Nothing \
              changed. See the log of vilicus-audit.service, then try again."
@@ -312,7 +317,41 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "that is not how an admin recovery code is written: a character is missing, wrong or too many. It counts as \
              no try. Read the paper again, and run the command again."
         }
-        "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
+        "admin.no_secret" => "the command came without the secret it needs. Nothing was changed.",
+        "admin.no_such_member" => {
+            "no member has that name. `sudo vilicus status` shows the names, at a terminal. If you typed a passphrase in the \
+             place of the name, others can read it now: the history of your shell has it, and the journal too if you used \
+             sudo. Its member has to change it, in their browser."
+        }
+        "admin.several_members" => {
+            "more than one member has that name, and this command does not guess which. Nothing was unlocked. They unlock in \
+             their browser."
+        }
+        "admin.wrong_passphrase" => {
+            "this does not unlock the member of that name. Nothing was unlocked. Only the passphrase that this member \
+             unlocks with in the browser does. If what was typed is right there, nothing is wrong with it: `sudo vilicus \
+             status` shows the names, at a terminal, and two of them may look the same. The next try at this host waits: a second at first, twice as long each time, five minutes at most. \
+             Their browsers do not wait for it."
+        }
+        "admin.passphrase_too_soon" => {
+            "this came too soon after a wrong passphrase, and was not looked at: it may be right. Wait, five minutes at most, and \
+             run the command again."
+        }
+        "admin.unlock_in_flight" => {
+            "another unlock of the same member runs at this host now. Run the command again in a moment."
+        }
+        "admin.unlock_busy" => {
+            "other members unlock now, and this did not get its turn. The passphrase was not looked at. Run the command again."
+        }
+        "admin.locked_meanwhile" => {
+            "the member was locked while the passphrase was looked at, and that counts: nothing is unlocked. Run the command \
+             again if they still want it."
+        }
+        "admin.window_refused" => "nobody can be unlocked for that long. Nothing was unlocked.",
+        "admin.keys_refused" => {
+            "the stored keys are not as the Core wrote them, so no passphrase helps. Nothing was unlocked. Every adult is told. \
+             `sudo vilicus status` and `journalctl -u vilicus-core` say more. Delete nothing."
+        }
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \
              administrator came back with the recovery code. No code was made, and one that was shown is good for nothing. `sudo vilicus status` shows the \
@@ -351,30 +390,13 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.no_first_member" => {
             "nobody waits for the check of the first member. Nothing was changed."
         }
-        "admin.no_such_member" => {
-            "there is no such member any more, or the one whose passphrase was asked for is no adult who may do this. Nothing \
-             was changed."
-        }
         "admin.member_suspended" => {
-            "that member is suspended already, or the one whose passphrase was asked for is. Nothing was changed: \
-             `sudo vilicus status` says who is suspended."
+            "the member is suspended, or the one whose passphrase was asked for is. Nothing was changed. `sudo vilicus status` \
+             says who is suspended, and another adult has to lift it."
         }
         "admin.last_adult" => {
             "no adult would be left who could lift it, which was not so a moment ago. Nothing was changed. Run the command \
              again: it says what that means."
-        }
-        "admin.wrong_passphrase" => {
-            "that is not the passphrase of the member who was asked for it. Nothing was changed, and the audit log has the \
-             attempt."
-        }
-        "admin.passphrase_too_soon" => {
-            "a wrong passphrase was typed for that member just before, so this one was not looked at. Nothing was changed. \
-             Wait a moment, and run the command again."
-        }
-        "admin.keys_refused" => {
-            "the keys of that member in wrappers.db are not what the Core wrote, so nothing shows whose passphrase it is. \
-             Nothing was changed, and the adults are told. The passphrase of another adult may do. If somebody has to be kept \
-             out now, stop vilicus.target."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

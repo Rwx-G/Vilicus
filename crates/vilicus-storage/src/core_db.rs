@@ -1743,10 +1743,10 @@ impl CoreTables<'_> {
         )
     }
 
-    /// Stores a passkey; false when one has its credential id.
+    /// Stores a passkey; false when one has its credential id, or its member is suspended.
     pub fn insert_passkey(&self, passkey: &PasskeyRow) -> Result<bool> {
         let is_same = |row: &PasskeyRow| row.credential_id == passkey.credential_id;
-        if self.passkeys()?.iter().any(is_same) {
+        if self.passkeys()?.iter().any(is_same) || self.is_suspended(passkey.member)? {
             return Ok(false);
         }
         self.change_one(
@@ -2063,10 +2063,10 @@ impl CoreTables<'_> {
         )
     }
 
-    /// Stores a device; false when one has its id or its key.
+    /// Stores a device; false when one has its id or its key, or its member is suspended.
     pub fn insert_device(&self, device: &DeviceRow) -> Result<bool> {
         let is_same = |row: &DeviceRow| row.id == device.id || row.public_key == device.public_key;
-        if self.devices()?.iter().any(is_same) {
+        if self.devices()?.iter().any(is_same) || self.is_suspended(device.member)? {
             return Ok(false);
         }
         self.change_one(

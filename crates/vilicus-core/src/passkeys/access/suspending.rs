@@ -10,7 +10,7 @@
 //! # All at once
 //!
 //! One job of the one writer of `core.db` stores the suspension with its alert and its entry, and removes the devices. It
-//! ends the sessions, what was begun in them, and the unlock window before it gives the writer back, so whatever is under
+//! ends the sessions, what was begun in them, the capability tokens that act for the member, and the unlock window before it gives the writer back, so whatever is under
 //! way is on one side of it:
 //!
 //! - what was stored before it is ended by it: a session, a window, a device;
@@ -28,7 +28,7 @@
 //! The passkeys, the wrappers, the data and the household key (D77). A suspended member is told of what the adults are
 //! told, and counts for nothing else that adults do ([`queue::active_adults`]).
 
-use vilicus_crypto::SecretText;
+use vilicus_crypto::{HouseholdKey, MemberDek, SecretText};
 use vilicus_proto::admin::{HostMember, MemberToSuspend};
 
 use super::*;
@@ -49,7 +49,7 @@ pub(crate) enum CannotSuspend {
     Passphrase,
     /// It was not looked at: a wrong one was typed just before.
     TooSoon,
-    /// Too much is under way, an unlock of the same member among it.
+    /// Too much is under way.
     Busy,
     /// The keys of that member are not what the Core wrote.
     Keys,
@@ -196,6 +196,8 @@ impl Access {
         let closing = locked.lock().unwrap_or_else(PoisonError::into_inner).take();
         let suspended = stored.map_err(CannotSuspend::from).and_then(|done| {
             *known = done?;
+            // The end of the sessions revoked those there were. This one is for the time after.
+            self.tokens().suspend(asked.member);
             Ok(())
         });
         drop(known);
@@ -217,13 +219,16 @@ impl Access {
             if let Some(alert) = refused.alert() {
                 self.0.alerts.raise(alert);
             }
+            self.told_of_guesses(by, &refused);
             CannotSuspend::from(&refused)
         })?;
         let received = self.receive_household_key(wrappers, opened).await;
-        received.map(drop).map_err(|failed| match failed.told {
+        // Both, by their types: the passphrase of somebody without the key of the household suspends nobody.
+        let _both: (MemberDek, HouseholdKey) = received.map_err(|failed| match failed.told {
             ApiError::KeysRefused => CannotSuspend::Keys,
             ApiError::Busy => CannotSuspend::Busy,
             _ => CannotSuspend::Unavailable,
-        })
+        })?;
+        Ok(())
     }
 }

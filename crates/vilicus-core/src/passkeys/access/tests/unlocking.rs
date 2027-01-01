@@ -8,6 +8,8 @@ use vilicus_types::{
     PASSPHRASE_BACKOFF_MAX, UNLOCK_WINDOW_DEFAULT,
 };
 
+mod at_host;
+
 use super::enrolling::{Newcomer, PASSPHRASE, Wizard, name_and_language};
 use super::finishing::alone;
 use super::streams::{held, is_over};

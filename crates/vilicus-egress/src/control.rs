@@ -176,7 +176,7 @@ impl Control {
                 Message::Ping => Message::Pong,
                 // Each request is answered before the next is read: nothing is left to give up.
                 Message::Cancel(_) => continue,
-                Message::Pong | Message::Response(_) => {
+                Message::Pong | Message::Response(_) | Message::Token(_) => {
                     return Err(io::Error::other("a message only the proxy sends"));
                 }
                 Message::Request(request) => EgressMessage::Response(Response {

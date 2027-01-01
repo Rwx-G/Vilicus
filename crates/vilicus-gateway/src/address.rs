@@ -35,6 +35,27 @@ impl KernelTables {
         }
     }
 
+    /// Every address of the host that stays.
+    pub(crate) fn addresses(&self) -> io::Result<Vec<IpAddr>> {
+        let ipv4 = own_ipv4(&fs::read_to_string(&self.ipv4)?);
+        let mut found: Vec<IpAddr> = ipv4.into_iter().map(IpAddr::from).collect();
+        let ipv6 = self.own_ipv6()?.into_iter();
+        found.extend(ipv6.map(|(address, _)| address));
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// Those of IPv6, with the interface of each.
+    fn own_ipv6(&self) -> io::Result<Vec<(IpAddr, String)>> {
+        match fs::read_to_string(&self.ipv6) {
+            Ok(table) => own_ipv6(&table),
+            // A kernel without IPv6 has no such file, and no such address.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The private addresses of the host that stay, those that matter most first: loopback, then those of the
     /// interfaces its default route leaves by, where the household is, then the others, such as those of the
     /// bridges of a container engine.
@@ -45,16 +66,10 @@ impl KernelTables {
             .into_iter()
             .map(|address| (routes.is_of_the_household(address), address.into()))
             .collect();
-        match fs::read_to_string(&self.ipv6) {
-            Ok(table) => found.extend(
-                own_ipv6(&table)?
-                    .into_iter()
-                    .map(|(address, interface)| (routes.default.contains(&interface), address)),
-            ),
-            // A kernel without IPv6 has no such file, and no such address.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        let ipv6 = self.own_ipv6()?.into_iter();
+        found.extend(
+            ipv6.map(|(address, interface)| (routes.default.contains(&interface), address)),
+        );
         found.retain(|(_, address)| is_served_by_default(*address));
         found.sort_unstable_by_key(|(of_the_household, address)| {
             (!address.is_loopback(), !of_the_household, *address)

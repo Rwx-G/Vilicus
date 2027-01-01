@@ -13,10 +13,12 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, OpenedSinkRecord, PendingDelay, PendingSetup,
-    SinkDifference, Suspension,
+    AdminReply, AdminRequest, AuditLoss, ClockState, FoundMember, OpenedSinkRecord, PendingDelay,
+    PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
+use vilicus_proto::client::ApiError;
+use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
@@ -26,6 +28,7 @@ use vilicus_types::{
 use health::Parts;
 
 use super::connection::{Connection, Service};
+use crate::alert::AdultsAlert;
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome, watch};
 use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
@@ -35,6 +38,7 @@ use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 use crate::passkeys::access::suspending::CannotSuspend;
+use crate::passkeys::access::unlocking::NotUnlocked;
 
 pub(crate) mod health;
 
@@ -69,6 +73,24 @@ pub(crate) enum AdminRefused {
     CodeMistyped,
     /// The command came without what it needs, or with a secret that it does not take.
     NoSecret,
+    /// No member has that name, or that id any more.
+    NoSuchMember,
+    /// More than one member has that name, and nobody guesses which was meant.
+    SeveralMembers,
+    /// That is not their passphrase, and the next one waits.
+    WrongPassphrase,
+    /// The wait after a wrong passphrase at this host is not over. It was not looked at.
+    PassphraseTooSoon,
+    /// Another unlock of the same member runs, here or in a browser.
+    UnlockInFlight,
+    /// Other members unlock, and it did not get its turn in time.
+    UnlockBusy,
+    /// The member was locked while their passphrase was looked at, which wins.
+    LockedMeanwhile,
+    /// Nobody may be unlocked for that long.
+    WindowRefused,
+    /// The keys of the member are not what the Core wrote, so no passphrase helps.
+    KeysRefused,
     /// The setup is not being finished: nobody began, or the Core was started again since.
     FinishNotBegun,
     /// Nothing that counts shows that number.
@@ -81,6 +103,8 @@ pub(crate) enum AdminRefused {
     CodeNotCopied,
     /// No code could be made, or what stands for it. The one that was shown is good for nothing.
     NoAdminCode,
+    /// An address where the Gateway is to listen is public, and root did not acknowledge it.
+    PublicAddress,
     /// The instance has a member, and the first one is enrolled from the host alone.
     HasMember,
     /// It has one whom root had enrolled, and nobody checked yet who they are.
@@ -93,18 +117,10 @@ pub(crate) enum AdminRefused {
     NameRefused,
     /// Nobody is the only member.
     NoFirstMember,
-    /// Nobody has that id among the members, or the one whose passphrase was typed is no adult who may do this.
-    NoSuchMember,
     /// The member is suspended, or the one whose passphrase was typed is.
     MemberSuspended,
     /// No adult would be left who could lift it, and the operator was not told so.
     LastAdult,
-    /// The passphrase does not open the keys of the member it is to be of.
-    WrongPassphrase,
-    /// A wrong one was typed just before, and this one was not looked at.
-    PassphraseTooSoon,
-    /// The keys of that member in `wrappers.db` are not what the Core wrote.
-    KeysRefused,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -154,6 +170,32 @@ impl From<CannotRecover> for AdminRefused {
             CannotRecover::Mistyped => Self::CodeMistyped,
             CannotRecover::Busy => Self::Busy,
             CannotRecover::NoToken => Self::NoToken,
+        }
+    }
+}
+
+/// Of what the unlock of a member at the host tells.
+impl From<ApiError> for AdminRefused {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::NotFound => Self::NoSuchMember,
+            ApiError::PassphraseRefused => Self::WrongPassphrase,
+            ApiError::UnlockTooSoon => Self::PassphraseTooSoon,
+            ApiError::UnlockInFlight => Self::UnlockInFlight,
+            ApiError::Busy => Self::UnlockBusy,
+            ApiError::LockedMeanwhile => Self::LockedMeanwhile,
+            ApiError::UnlockWindowRefused => Self::WindowRefused,
+            ApiError::KeysRefused => Self::KeysRefused,
+            _ => Self::CoreDbFailed,
+        }
+    }
+}
+
+impl From<NotUnlocked> for AdminRefused {
+    fn from(why: NotUnlocked) -> Self {
+        match why {
+            NotUnlocked::Suspended => Self::MemberSuspended,
+            NotUnlocked::Other(error) => error.into(),
         }
     }
 }
@@ -219,24 +261,30 @@ impl ClientFacingError for AdminRefused {
             Self::NeverHadCode => "admin.never_had_code",
             Self::CodeMistyped => "admin.code_mistyped",
             Self::NoSecret => "admin.no_secret",
+            Self::NoSuchMember => "admin.no_such_member",
+            Self::SeveralMembers => "admin.several_members",
+            Self::WrongPassphrase => "admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "admin.passphrase_too_soon",
+            Self::UnlockInFlight => "admin.unlock_in_flight",
+            Self::UnlockBusy => "admin.unlock_busy",
+            Self::LockedMeanwhile => "admin.locked_meanwhile",
+            Self::WindowRefused => "admin.window_refused",
+            Self::KeysRefused => "admin.keys_refused",
             Self::FinishNotBegun => "admin.finish_not_begun",
             Self::OtherNumber => "admin.other_number",
             Self::CheckRefused => "admin.check_refused",
             Self::SomebodySignedIn => "admin.somebody_signed_in",
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
+            Self::PublicAddress => "admin.public_address",
             Self::HasMember => "admin.has_member",
             Self::FirstUnchecked => "admin.first_unchecked",
             Self::SetupOpen => "admin.setup_open",
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
             Self::NoFirstMember => "admin.no_first_member",
-            Self::NoSuchMember => "admin.no_such_member",
             Self::MemberSuspended => "admin.member_suspended",
             Self::LastAdult => "admin.last_adult",
-            Self::WrongPassphrase => "admin.wrong_passphrase",
-            Self::PassphraseTooSoon => "admin.passphrase_too_soon",
-            Self::KeysRefused => "admin.keys_refused",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -259,24 +307,30 @@ impl ClientFacingError for AdminRefused {
             Self::NeverHadCode => "error.admin.never_had_code",
             Self::CodeMistyped => "error.admin.code_mistyped",
             Self::NoSecret => "error.admin.no_secret",
+            Self::NoSuchMember => "error.admin.no_such_member",
+            Self::SeveralMembers => "error.admin.several_members",
+            Self::WrongPassphrase => "error.admin.wrong_passphrase",
+            Self::PassphraseTooSoon => "error.admin.passphrase_too_soon",
+            Self::UnlockInFlight => "error.admin.unlock_in_flight",
+            Self::UnlockBusy => "error.admin.unlock_busy",
+            Self::LockedMeanwhile => "error.admin.locked_meanwhile",
+            Self::WindowRefused => "error.admin.window_refused",
+            Self::KeysRefused => "error.admin.keys_refused",
             Self::FinishNotBegun => "error.admin.finish_not_begun",
             Self::OtherNumber => "error.admin.other_number",
             Self::CheckRefused => "error.admin.check_refused",
             Self::SomebodySignedIn => "error.admin.somebody_signed_in",
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
+            Self::PublicAddress => "error.admin.public_address",
             Self::HasMember => "error.admin.has_member",
             Self::FirstUnchecked => "error.admin.first_unchecked",
             Self::SetupOpen => "error.admin.setup_open",
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
             Self::NoFirstMember => "error.admin.no_first_member",
-            Self::NoSuchMember => "error.admin.no_such_member",
             Self::MemberSuspended => "error.admin.member_suspended",
             Self::LastAdult => "error.admin.last_adult",
-            Self::WrongPassphrase => "error.admin.wrong_passphrase",
-            Self::PassphraseTooSoon => "error.admin.passphrase_too_soon",
-            Self::KeysRefused => "error.admin.keys_refused",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -291,6 +345,8 @@ impl ClientFacingError for AdminRefused {
             | Self::NoToken
             | Self::NoAdminCode
             | Self::PassphraseTooSoon
+            | Self::UnlockInFlight
+            | Self::UnlockBusy
             | Self::NotRecorded => RetryClass::Retryable,
             Self::NotSuspended
             | Self::DoubtedAgain
@@ -302,22 +358,26 @@ impl ClientFacingError for AdminRefused {
             | Self::NeverHadCode
             | Self::CodeMistyped
             | Self::NoSecret
+            | Self::NoSuchMember
+            | Self::SeveralMembers
+            | Self::WrongPassphrase
+            | Self::LockedMeanwhile
+            | Self::WindowRefused
+            | Self::KeysRefused
             | Self::FinishNotBegun
             | Self::OtherNumber
             | Self::CheckRefused
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
+            | Self::PublicAddress
             | Self::HasMember
             | Self::FirstUnchecked
             | Self::SetupOpen
             | Self::OtherHousehold
             | Self::NameRefused
             | Self::NoFirstMember
-            | Self::NoSuchMember
             | Self::MemberSuspended
             | Self::LastAdult
-            | Self::WrongPassphrase
-            | Self::KeysRefused
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -389,7 +449,7 @@ impl AdminService {
             return Ok(AdminReply::Health(Box::new(health)));
         }
         let about = match &request {
-            AdminRequest::SuspendMember(asked) => Some(asked.member),
+            AdminRequest::SuspendMember(asked) => Some(*asked),
             _ => None,
         };
         let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
@@ -433,9 +493,10 @@ impl AdminService {
         let audited = &audited;
         let event = match about {
             // It did not come to its end, so nothing shows whose passphrase it was.
-            Some(about) => Event::CommandAbout {
-                about,
-                by: None,
+            Some(asked) => Event::CommandAbout {
+                about: asked.member,
+                by: asked.by,
+                is_theirs: false,
                 audited,
                 standing,
                 outcome,
@@ -463,12 +524,14 @@ impl AdminService {
         // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
-        // matters. Its entry stays in `core.db` when the spool has no room for it.
+        // matters. So is how a change of where Vilicus listens ended. Its entry stays in `core.db` when the spool has no
+        // room for it.
         let is_result = matches!(
             request,
             AdminRequest::AuditChecked { .. }
                 | AdminRequest::AuditSinkDiffers { .. }
                 | AdminRequest::AuditSinkHolds { .. }
+                | AdminRequest::ListenEnded { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -619,7 +682,8 @@ impl AdminService {
                 let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
                 let owed = self.trail.made(Event::CommandAbout {
                     about: asked.member,
-                    by: Some(asked.by),
+                    by: asked.by,
+                    is_theirs: true,
                     audited,
                     standing,
                     outcome: AuditOutcome::Done,
@@ -628,6 +692,36 @@ impl AdminService {
                 let suspended = access.suspend_member(asked, passphrase, owed.clone());
                 suspended.await?;
                 Ok((AdminReply::MemberSuspended, Some(owed)))
+            }
+            AdminRequest::FindMember { name } => {
+                let mut found = self.names.access.members_named(&name).await?;
+                let first = found.pop().ok_or(AdminRefused::NoSuchMember)?;
+                let found = match &*found {
+                    [] => first,
+                    _ => return Err(AdminRefused::SeveralMembers),
+                };
+                let reply = AdminReply::MemberFound(FoundMember {
+                    id: found.id,
+                    name: found.name,
+                    unlocked_until: found.unlocked_until,
+                    proposed_minutes: self.names.access.proposed_minutes().await?,
+                });
+                Ok((reply, None))
+            }
+            AdminRequest::Unlock { member, minutes } => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                let access = &self.names.access;
+                let until = access.unlock_at_host(member, typed, minutes).await?;
+                // The window is stored with an entry of the member. This one says that it was done at the host.
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                });
+                let owed = owed.map_err(|_| AdminRefused::DoneUnrecorded)?;
+                let kept = core_db.owe(owed.clone()).await;
+                kept.map_err(|_| AdminRefused::DoneUnrecorded)?;
+                Ok((AdminReply::Unlocked { until }, Some(owed)))
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -745,6 +839,58 @@ impl AdminService {
                 done.await?;
                 Ok((AdminReply::AuditSinkAcknowledged, Some(owed)))
             }
+            AdminRequest::Listen {
+                exposure,
+                is_acknowledged,
+            } => {
+                let is_public = exposure.public().next().is_some();
+                if is_public && !is_acknowledged {
+                    return Err(AdminRefused::PublicAddress);
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let has_overlay = exposure.overlay.is_some();
+                if is_public || has_overlay {
+                    let changing = move |at| AdultsAlert::ExposureChanging {
+                        is_public,
+                        has_overlay,
+                        at,
+                    };
+                    core_db.tell_adults(changing, owed.clone()).await?;
+                } else {
+                    // Of this one the adults are told once it holds, and never that it is private before it is.
+                    core_db.owe(owed.clone()).await?;
+                }
+                Ok((AdminReply::MayListen, Some(owed)))
+            }
+            AdminRequest::ListenEnded { end, listening } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: outcome::of_exposure(end, listening),
+                })?;
+                if end == ListenEnd::Refused {
+                    core_db.owe(owed.clone()).await?;
+                } else {
+                    let changed = move |at| match listening {
+                        Some(Listening {
+                            is_public,
+                            has_overlay,
+                        }) => AdultsAlert::ExposureChanged {
+                            is_as_asked: end == ListenEnd::Held,
+                            is_public,
+                            has_overlay,
+                            at,
+                        },
+                        None => AdultsAlert::ExposureUnknown { at },
+                    };
+                    core_db.tell_adults(changed, owed.clone()).await?;
+                }
+                Ok((AdminReply::ListenEndKept, Some(owed)))
+            }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
                 let opened = (0..).zip(&records).filter_map(|(number, record)| {
@@ -794,7 +940,7 @@ impl AdminService {
 /// What the entry of `request` says, and whether the command is of the emergency set. A secret that comes with
 /// a command is no part of its request.
 fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
-    use Standing::Ordinary;
+    use Standing::{Emergency, Ordinary};
     let (action, tier, standing) = match request {
         AdminRequest::Status | AdminRequest::Health { .. } => {
             ("instance.status", Tier::Read, Ordinary)
@@ -813,6 +959,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         }
         AdminRequest::FinishCopied { .. } => ("administrator.code_kept", Tier::HumanOnly, Ordinary),
         AdminRequest::Recover => ("administrator.recover", Tier::HumanOnly, Ordinary),
+        // As in a browser, a member unlocks while the audit writer is away (architecture.md, section 17).
+        AdminRequest::FindMember { .. } => ("member.find", Tier::Read, Emergency),
+        AdminRequest::Unlock { .. } => ("member.unlock_at_host", Tier::HumanOnly, Emergency),
         AdminRequest::MayEnrollFirst => ("member.may_enroll_first", Tier::Read, Ordinary),
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
@@ -827,6 +976,9 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::AuditLossAcknowledge { .. } | AdminRequest::AuditSinkAcknowledge { .. } => {
             ("audit.acknowledge", Tier::HumanOnly, Ordinary)
         }
+        AdminRequest::Listen { .. } | AdminRequest::ListenEnded { .. } => {
+            ("instance.listen", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
         AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
             ("audit.compare_sink", Tier::Read, Ordinary)
@@ -835,6 +987,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     let action = ActionName::from_static(action);
     let audited = match request {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        // Whoever reads the log could try names against the hash, and what was typed may be a passphrase by mistake.
+        AdminRequest::FindMember { .. } => Audited::new(action, tier, &AdminRequest::Status),
         // Nor whose name was typed, which the hash of a guess would show.
         AdminRequest::EnrollFirst(_) => Audited::new(action, tier, &AdminRequest::MayEnrollFirst),
         _ => Audited::new(action, tier, request),
@@ -890,7 +1044,16 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 35] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 41] = [
+    AdminRefused::SeveralMembers,
+    AdminRefused::NoSuchMember,
+    AdminRefused::WrongPassphrase,
+    AdminRefused::PassphraseTooSoon,
+    AdminRefused::UnlockInFlight,
+    AdminRefused::UnlockBusy,
+    AdminRefused::LockedMeanwhile,
+    AdminRefused::WindowRefused,
+    AdminRefused::KeysRefused,
     AdminRefused::NoAdministrator,
     AdminRefused::NeverHadCode,
     AdminRefused::CodeMistyped,
@@ -911,18 +1074,15 @@ pub(super) const ALL_REFUSED: [AdminRefused; 35] = [
     AdminRefused::LostAgain,
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
+    AdminRefused::PublicAddress,
     AdminRefused::HasMember,
     AdminRefused::FirstUnchecked,
     AdminRefused::SetupOpen,
     AdminRefused::OtherHousehold,
     AdminRefused::NameRefused,
     AdminRefused::NoFirstMember,
-    AdminRefused::NoSuchMember,
     AdminRefused::MemberSuspended,
     AdminRefused::LastAdult,
-    AdminRefused::WrongPassphrase,
-    AdminRefused::PassphraseTooSoon,
-    AdminRefused::KeysRefused,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

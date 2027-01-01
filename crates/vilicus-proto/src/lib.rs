@@ -15,10 +15,13 @@
 //! - [`secret`]: the frame that carries a passphrase.
 //! - [`egress`]: what the Core tells the egress proxy.
 //! - [`gateway`]: what the Gateway asks the Core.
+//! - [`exposure`]: where the Gateway listens, as root says it.
 //! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`audit_sink`]: what the remote audit sink is sent.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
+//! - [`plugin`]: what a plugin asks the Core.
+//! - [`capability_token`]: what either shows with each request.
 //! - [`session`]: the secret of a web session.
 //! - [`signed`]: what a paired device signs.
 //! - [`step_up`]: the request a member confirms.
@@ -46,15 +49,18 @@ pub mod admin;
 pub mod audit;
 pub mod audit_sink;
 pub mod canonical;
+pub mod capability_token;
 pub mod changes;
 pub mod client;
 pub mod egress;
+pub mod exposure;
 pub mod frame;
 pub mod gateway;
 pub mod health;
 pub mod mcp;
 pub mod message;
 pub mod one_time_token;
+pub mod plugin;
 pub mod profile;
 pub mod secret;
 pub mod session;

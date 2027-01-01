@@ -110,14 +110,8 @@ fn a_refusal_and_a_late_entry_say_what_became_of_it() {
         let ended = suspend(&mut host).map_err(|failure| failure.to_string());
         (ended, host.said())
     };
-    for code in [
-        "admin.wrong_passphrase",
-        "admin.passphrase_too_soon",
-        "admin.last_adult",
-        "admin.member_suspended",
-        "admin.no_such_member",
-        "admin.keys_refused",
-    ] {
+    let shared = ["admin.last_adult", "admin.member_suspended"];
+    for code in WORDS.map(|(code, _)| code).into_iter().chain(shared) {
         let (ended, said) = run(code);
         let why = ended.expect_err(code);
         assert!(why.contains("Nothing was changed"), "{code}: {why}");

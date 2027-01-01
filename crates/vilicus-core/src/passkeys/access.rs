@@ -89,6 +89,7 @@ use crate::execution::{BlockingPool, DeriveError};
 use crate::household::{Closing, Household, Openings};
 use crate::log;
 use crate::push::destinations::Destinations;
+use crate::tokens::Tokens;
 use crate::unlock::UnlockGate;
 
 use enrolling::Enrolling;
@@ -113,7 +114,7 @@ pub use requests::Admitted;
 pub(crate) const ENTRIES_AT_ONCE: u32 = 30;
 
 /// The time between two of them from then on. `[ASSUMPTION]`.
-const ENTRY_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const ENTRY_EVERY: Duration = Duration::from_secs(60);
 
 /// Registrations begun and not finished. The oldest goes for another. `[ASSUMPTION]`.
 const REGISTRATIONS_AT_ONCE: usize = 16;
@@ -263,6 +264,11 @@ enum Counted {
     Checks,
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
+    /// The passphrases for a member at the host that were not looked at, which whoever is there can have many of. They
+    /// take no room from what the member tries in a browser.
+    AtHost(Id),
+    /// Those that were wrong: each has its entry, since the delay lets fewer through than there is room for.
+    WrongAtHost(Id),
     /// Everything else a member tries.
     Of(Id),
     /// The same of nobody that is known.
@@ -403,6 +409,7 @@ struct Shared {
     redeeming: tokio::sync::Mutex<()>,
     destinations: Destinations,
     household: Household,
+    tokens: Tokens,
     /// The unlocks under way, and who waits after a wrong passphrase.
     unlocks: UnlockGate,
     /// Whether the unlock windows of the process before are ended.
@@ -447,6 +454,11 @@ impl Failed {
             told,
             outcome: AuditOutcome::Refused(Refusal::Suspended.code()),
         }
+    }
+
+    /// Whether it is of a member who is suspended.
+    fn is_of_suspended(&self) -> bool {
+        self.outcome == AuditOutcome::Refused(Refusal::Suspended.code())
     }
 
     /// What `refusal` of an assertion tells: `told`, whatever is wrong, unless the passkey itself signed and its
@@ -577,6 +589,7 @@ impl Access {
     ) -> Self {
         Self(Arc::new(Shared {
             household: Household::new(Arc::clone(&clocks), Arc::clone(&core_db), trail.clone()),
+            tokens: Tokens::new(Arc::clone(&clocks), trail.clone()),
             unlocks: UnlockGate::new(),
             has_ended_windows: AtomicBool::new(false),
             core_db,
@@ -628,6 +641,11 @@ impl Access {
         &self.0.destinations
     }
 
+    /// The capability tokens that act for the members.
+    pub fn tokens(&self) -> &Tokens {
+        &self.0.tokens
+    }
+
     /// What the members unlocked.
     pub(crate) fn household(&self) -> &Household {
         &self.0.household
@@ -659,8 +677,11 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
-            let read = core_db.passkeys(Known::read);
-            let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            let read =
+                core_db.passkeys(|tables| Ok((Known::read(tables)?, tables.suspended_members()?)));
+            let (mut read, suspended) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            // Whoever suspends somebody holds `known` too, so this is never the older word.
+            self.0.tokens.suspended_are(suspended);
             if read.members.is_empty() && !read.is_unsettled {
                 read.has_other_household = self.has_other_household().await.unwrap_or(false);
                 if read.has_other_household {
@@ -927,7 +948,6 @@ impl Access {
 
     /// Records a failure, and gives what the client is told of it, which does not wait for the entry.
     fn failed(&self, how: Authentication, failed: Failed) -> ApiError {
-        let now = self.now();
         let of = match (how, failed.member) {
             (Authentication::Login, _) => Counted::Logins,
             (Authentication::PasskeyCheck, _) => Counted::Checks,
@@ -937,6 +957,12 @@ impl Access {
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,
         };
+        self.failed_among(of, how, failed)
+    }
+
+    /// The same, counted with those of `of`.
+    fn failed_among(&self, of: Counted, how: Authentication, failed: Failed) -> ApiError {
+        let now = self.now();
         let entry = {
             let mut state = self.state();
             let entries = state.entries.entry(of);
@@ -981,10 +1007,10 @@ impl Access {
     }
 
     /// Ends every session of `member`, with the requests that wait in them, and what was begun and is not done: a
-    /// login and the registration of a passkey, by which whoever is thrown out would come back. It is for a
-    /// suspension, a new enrollment, a recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it
-    /// records why. It bars no login that comes after: a member who may have none is refused where one is verified
-    /// ([`verified`]).
+    /// login and the registration of a passkey, by which whoever is thrown out would come back. Every capability token
+    /// that acts for them is revoked too. It is for a suspension, a new enrollment, a recovery, or a passkey that is
+    /// removed (Stories 8.x and 9.x). Whoever calls it records why. It bars no login that comes after: a member who may
+    /// have none is refused where one is verified ([`verified`]), and gets no token after [`Tokens::suspend`].
     pub fn end_sessions_of(&self, member: Id) -> usize {
         let now = self.now();
         let mut state = self.state();
@@ -992,6 +1018,8 @@ impl Access {
         state.registering.retain(|begun| begun.member != member);
         let ended = state.sessions.end_all(|session| session.member == member);
         state.forget_ended(now);
+        drop(state);
+        self.0.tokens.revoke_all_of(member);
         ended
     }
 

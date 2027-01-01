@@ -1099,8 +1099,12 @@ const fn every_get_only_reads(routes: &[Route]) -> bool {
 pub(super) mod tests {
     use super::*;
 
+    use crate::admin::AdminRequest;
     use crate::client::sample::Nested;
+    use crate::exposure::{Exposure, ListenEnd, OverlayAddress};
     use crate::message::RequestBody;
+    use crate::{Cbor, Wire};
+    use vilicus_types::InterfaceName;
 
     // The Core takes nothing that changes something yet, so the request of the second is none.
     client_routes! {
@@ -1470,8 +1474,8 @@ pub(super) mod tests {
         }
     }
 
-    /// Whether the request of `route` writes as the route says. The Gateway sends no other to the Core.
-    fn is_true_of_its_request(route: &Route) -> bool {
+    /// What the Gateway sends the Core for the sample of `route`.
+    fn request_of(route: &Route) -> GatewayRequest {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
@@ -1482,7 +1486,70 @@ pub(super) mod tests {
         } else {
             route.ask(id, body, Some(crate::client::sample::signed(route.path)))
         };
-        ask.expect("its own sample").request.writes() == route.changes_state
+        ask.expect("its own sample").request
+    }
+
+    /// Whether the request of `route` writes as the route says. The Gateway sends no other to the Core.
+    fn is_true_of_its_request(route: &Route) -> bool {
+        request_of(route).writes() == route.changes_state
+    }
+
+    /// Every name in `value`: the keys of its maps, and its texts, of which some are the names of variants.
+    fn names_in(value: &Cbor, names: &mut Vec<String>) {
+        match value {
+            Cbor::Text(text) => names.push(text.clone()),
+            Cbor::Array(items) => items.iter().for_each(|item| names_in(item, names)),
+            Cbor::Map(map) => {
+                for (key, value) in map.iter() {
+                    names_in(key, names);
+                    names_in(value, names);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Story 11.2, AC3 (FR-6, D101): no route changes where the instance listens. What the Core is asked for each has
+    /// nothing of what root asks it on another socket, nor has a route a name or a path for it, and the Core does not take
+    /// that request from the Gateway.
+    #[test]
+    fn no_route_changes_where_the_instance_listens() {
+        let interface = InterfaceName::new("overlay0").expect("a name");
+        let overlay = OverlayAddress::new(interface, [100, 64, 0, 7].into()).expect("one");
+        let listen = AdminRequest::Listen {
+            exposure: Exposure {
+                addresses: vec![[10, 0, 0, 10].into()],
+                overlay: Some(overlay),
+            },
+            is_acknowledged: true,
+        };
+        let mut of_root = Vec::new();
+        names_in(&listen.to_cbor(), &mut of_root);
+        assert!(of_root.contains(&"exposure".to_owned()), "{of_root:?}");
+        for route in ROUTES {
+            let mut asked = Vec::new();
+            names_in(&request_of(route).to_cbor(), &mut asked);
+            assert!(!asked.is_empty(), "{}", route.path);
+            for name in &of_root {
+                assert!(!asked.contains(name), "{}: {name}", route.path);
+            }
+            for text in [route.name, route.path] {
+                let text = text.to_lowercase();
+                for word in ["listen", "expos", "interface", "address"] {
+                    assert!(!text.contains(word), "{text}");
+                }
+            }
+        }
+        let refused =
+            [listen]
+                .into_iter()
+                .chain(ListenEnd::ALL.map(|end| AdminRequest::ListenEnded {
+                    end,
+                    listening: None,
+                }));
+        for request in refused {
+            assert!(GatewayRequest::from_cbor(&request.to_cbor()).is_err());
+        }
     }
 
     /// What a route says of itself is what its request does, and nobody takes the place of another.

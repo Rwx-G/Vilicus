@@ -230,6 +230,7 @@ stored! {
         SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
+        WrongPassphrasesAtHost = "wrong_passphrases_at_host" { member },
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
@@ -245,6 +246,9 @@ stored! {
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        ExposureChanged = "exposure_changed" { is_as_asked, is_public, has_overlay, at },
+        ExposureChanging = "exposure_changing" { is_public, has_overlay, at },
+        ExposureUnknown = "exposure_unknown" { at },
     }
 }
 

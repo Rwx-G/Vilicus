@@ -1,7 +1,7 @@
 //! `vilicus member suspend` (PRD FR-107; D77, D101, D208; Story 9.10): who has the server suspends a member with an adult.
 //!
-//! Who it is about, and whose passphrase is typed, is asked at the terminal: a command takes nothing after its verb
-//! (spine AD-22), and the names of the members are for a terminal alone. The Core decides what is allowed; what is said
+//! Who it is about, and whose passphrase is typed, is chosen from a list at the terminal and is no argument: other users
+//! of the host read those, and a name that is mistyped would suspend somebody else (D208). The Core decides what is allowed; what is said
 //! here before the passphrase is what the operator needs to know to go on.
 
 use vilicus_core::host_cli::{
@@ -83,7 +83,7 @@ fn suspend(host: &mut dyn Host) -> Result<(), Failure> {
         Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
             format!("{failure}\n")
         }
-        Err(failure) => return Err(failure),
+        Err(failure) => return Err(in_words(failure)),
     };
     host.say(&format!(
         "{who} is suspended: signed out everywhere, their data locked. Every adult is told, {who} as well.\n{late}"
@@ -92,6 +92,37 @@ fn suspend(host: &mut dyn Host) -> Result<(), Failure> {
         Failure::Output(error) => Failure::OutputAfter("the member is suspended", error),
         other => other,
     })
+}
+
+/// The refusals of a passphrase and of a member, which an unlock at the host has too, said of a suspension.
+const WORDS: [(&str, &str); 4] = [
+    (
+        "admin.no_such_member",
+        "one of the two is no member any more, or the one whose passphrase was asked for is no adult who may do this. \
+         Nothing was changed.",
+    ),
+    (
+        "admin.wrong_passphrase",
+        "that is not the passphrase of the member who was asked for it. Nothing was changed, and the audit log has the \
+         attempt. The next try at this host waits: a second at first, twice as long each time, five minutes at most.",
+    ),
+    (
+        "admin.passphrase_too_soon",
+        "a wrong passphrase was typed for that member just before, so this one was not looked at: it may be right. Nothing \
+         was changed. Wait, five minutes at most, and run the command again.",
+    ),
+    (
+        "admin.keys_refused",
+        "the keys of that member in wrappers.db are not what the Core wrote, so nothing shows whose passphrase it is. \
+         Nothing was changed, and the adults are told. The passphrase of another adult may do. If somebody has to be kept \
+         out now, stop vilicus.target.",
+    ),
+];
+
+/// `failure` in the words of this command, where it has some.
+fn in_words(failure: Failure) -> Failure {
+    let words = WORDS.iter().find(|(code, _)| is_refused(&failure, code));
+    words.map_or(failure, |(_, words)| Failure::Nothing(words))
 }
 
 /// What the operator is told that the suspension of `who` does, and does not.

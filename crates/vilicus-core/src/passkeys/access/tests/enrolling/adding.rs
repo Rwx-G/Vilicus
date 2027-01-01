@@ -10,7 +10,9 @@ use vilicus_types::{ARGON2ID_CONCURRENCY_LIMIT, ONE_TIME_TOKEN_LIFETIME, PASSPHR
 use super::*;
 use crate::execution::tests::begun;
 use crate::keys::tests::secret_text;
-use crate::passkeys::access::adding::{CannotAdd, is_taken};
+use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, LastConfirmedVersion, receive_with_set};
+use crate::passkeys::access::adding::{Adding, CannotAdd, is_taken};
+use crate::unlock::FirstFactor;
 
 const WRONG: &str = "quartz umbrella ninety candle";
 
@@ -24,6 +26,13 @@ fn noah_by_name() -> NewMember {
     NewMember {
         name: " Noah ".to_owned(),
         language: Language::English,
+    }
+}
+
+fn zoe() -> NewMember {
+    NewMember {
+        name: "Zoe".to_owned(),
+        ..noah_by_name()
     }
 }
 
@@ -104,12 +113,19 @@ impl Home {
         told.map(|(_, stands)| stands)
     }
 
-    /// What `wrappers.db` has of the household for `member`.
+    /// What `wrappers.db` has of the household for `member`. The Core may be about to close the file, which nobody reads
+    /// for a moment then.
     fn access_of(&self, member: Id) -> Option<HouseholdAccess> {
-        let wrappers = Wrappers::open(&self.core().data).expect("opened");
-        let records = wrappers.own_household_records(member).expect("read");
-        wrappers.close().expect("closed");
-        records.access
+        let deadline = std::time::Instant::now() + LONG;
+        loop {
+            let read = Wrappers::open(&self.core().data)
+                .and_then(|wrappers| wrappers.own_household_records(member));
+            match read {
+                Ok(records) => return records.access,
+                Err(error) => assert!(std::time::Instant::now() < deadline, "{error}"),
+            }
+            std::thread::sleep(MOMENT);
+        }
     }
 
     fn lock(&self, session: &SessionSecret) {
@@ -337,13 +353,16 @@ fn nobody_is_added_without_the_passphrase_of_an_adult() {
     assert_eq!(home.add().map(drop), Err(CannotAdd::TooSoon));
     assert_eq!((home.additions(), home.held()), (Vec::new(), None));
     assert_eq!(home.wizard.counter(), counter);
-    let entries = home.core().writer.entries();
-    let tried: Vec<_> = entries
-        .iter()
-        .filter(|entry| entry.action.as_str() == "member.authorize_addition")
-        .map(|entry| (entry.member, entry.outcome == AuditOutcome::Done))
-        .collect();
-    assert_eq!(tried, [(Some(ella), false); 2]);
+    // Who was refused does not wait for the entry of it.
+    let tried = || -> Vec<_> {
+        let entries = home.core().writer.entries().into_iter();
+        entries
+            .filter(|entry| entry.action.as_str() == "member.authorize_addition")
+            .map(|entry| (entry.member, entry.outcome == AuditOutcome::Done))
+            .collect()
+    };
+    home.turns_until(|| tried().len() >= 2);
+    assert_eq!(tried(), [(Some(ella), false); 2]);
     // It holds back nobody in a browser.
     home.unlock(&home.ella.session, PASSPHRASE)
         .expect("extended");
@@ -532,6 +551,89 @@ fn a_lock_ends_the_addition() {
         home.unlock(&session, PASSPHRASE).expect("unlocked");
         home.has_nothing_of(noah.member, false);
     }
+}
+
+/// An unlock read `wrappers.db` while somebody was being added, and goes on once they have enrolled: they are held no more,
+/// and keep their keys all the same. The row of somebody who never enrolled goes.
+#[test]
+fn an_unlock_that_read_the_file_before_an_enrollment_leaves_its_keys() {
+    let _alone = alone();
+    let home = Home::new("adding-read-before");
+    let core = home.core();
+    let access = &core.access;
+    let noah = home.nearly(3);
+    let read = || {
+        let factor = FirstFactor::of_host(home.ella.member);
+        let opened = access.open_dek(home.ella.member, factor, secret_text(PASSPHRASE));
+        let (wrappers, opened, _in_flight) =
+            core.wait(opened).map_err(|_| "refused").expect("opened");
+        let last = LastConfirmedVersion::Known(FIRST_HOUSEHOLD_KEY_VERSION);
+        receive_with_set(&wrappers, home.wizard.counter().confirmed, last, &opened)
+            .expect("received")
+    };
+    let (household_key, set) = read();
+    assert_eq!(access.left_in(&set), []);
+    home.ends(&noah).expect("enrolled");
+    let left = access.left_in(&set);
+    assert_eq!(left, [noah.member]);
+    assert!(core.wait(access.remove_left(household_key, left)).is_some());
+    home.has_all_of(&noah);
+    home.lock(&noah.session);
+    let state = home.unlock(&noah.session, THEIRS).expect("unlocked");
+    assert!(!has_household(&state));
+
+    let owed = home.wizard.made.entry();
+    core.wait(access.added_member_is_checked(owed))
+        .expect("checked");
+    home.add_by(home.ella.member, zoe(), PASSPHRASE)
+        .expect("a token");
+    let zoe = home.held().expect("held");
+    let (household_key, set) = read();
+    // What a lock leaves.
+    access.state().adding = Adding::default();
+    assert_eq!(access.left_in(&set), [zoe]);
+    assert!(
+        core.wait(access.remove_left(household_key, vec![zoe]))
+            .is_some()
+    );
+    assert_eq!(home.access_of(zoe), None);
+    assert!(home.access_of(noah.member).is_some());
+}
+
+/// Who is held is asked as what is known is read, and the additions of all others are forgotten after that. Nobody begins
+/// to be added in between.
+#[test]
+fn nobody_begins_to_be_added_while_what_is_known_is_read() {
+    let _alone = alone();
+    let home = Home::new("adding-known");
+    let core = home.core();
+    let access = core.access.clone();
+    let cost = crate::unlock::current_cost().expect("cost");
+    let slots = [(); ARGON2ID_CONCURRENCY_LIMIT].map(|()| {
+        let admitted = async { admit_derivation(&cost, tokio::time::sleep).await };
+        core.wait(admitted).expect("a slot")
+    });
+    let (typed, owed) = (secret_text(PASSPHRASE), home.wizard.made.entry());
+    let (adding, by) = (core.access.clone(), home.ella.member);
+    let mut added =
+        Box::pin(async move { adding.add_adult(by, noah_by_name(), typed, owed).await });
+    let runtime = &home.wizard.rooms.runtime;
+    let mut goes_on_for =
+        |time| runtime.block_on(async { tokio::time::timeout(time, &mut added).await.is_err() });
+    // Until it waits for a slot, past all that is looked at before the passphrase.
+    while !access.0.unlocks.is_in_flight_for_tests(by) {
+        assert!(goes_on_for(MOMENT));
+    }
+    // The part of a reading that asked who is held, and did not forget the others yet.
+    let known = core.wait(access.0.known.lock());
+    assert_eq!(home.held(), None);
+    drop(slots);
+    assert!(goes_on_for(Duration::from_secs(2)));
+    assert_eq!(home.held(), None);
+    drop(known);
+    runtime.block_on(added).expect("a token");
+    assert_eq!(home.additions().len(), 1);
+    assert_eq!(home.told_of_the_end(home.held().expect("held")), 0);
 }
 
 /// The adult is locked while their passphrase is looked at: there is no token, and nothing is left of the try.
@@ -784,10 +886,6 @@ fn the_adult_who_was_added_signs_in_once_more() {
     let told = core.wait(core.access.may_add_adult()).expect("told");
     let ids: Vec<Id> = told.0.iter().map(|row| row.id).collect();
     assert_eq!(ids, [home.ella.member]);
-    let zoe = || NewMember {
-        name: "Zoe".to_owned(),
-        ..noah_by_name()
-    };
     let refused = home.add_by(noah.member, zoe(), THEIRS).map(drop);
     assert_eq!(refused, Err(CannotAdd::NotAdmitted));
     home.add_by(home.ella.member, zoe(), PASSPHRASE)
@@ -832,11 +930,7 @@ fn keys_that_cannot_be_written_give_no_token() {
         .expect("checked");
     // A file of before is put back: it is refused as the passphrase is looked at, and nothing is written over it.
     std::fs::write(&path, &older).expect("written");
-    let zoe = NewMember {
-        name: "Zoe".to_owned(),
-        ..noah_by_name()
-    };
-    let refused = home.add_by(home.ella.member, zoe, PASSPHRASE).map(drop);
+    let refused = home.add_by(home.ella.member, zoe(), PASSPHRASE).map(drop);
     assert_eq!(refused, Err(CannotAdd::KeysRefused));
     assert_eq!(std::fs::read(&path).expect("read"), older);
     assert_eq!(home.additions().len(), 1);

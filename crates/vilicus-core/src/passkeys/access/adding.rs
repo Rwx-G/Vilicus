@@ -41,9 +41,10 @@ use super::*;
 use crate::audit::outcome;
 use crate::core_db::IntendedWrapperWrite;
 use crate::household::Asked;
-use crate::keys::Wrappers;
+use crate::keys::{Verified, Wrappers};
 use crate::member_keys::{
-    HeldEnrollment, MemberKeyRefused, add_member, cancel_enrollment, cancel_held_enrollment, enroll,
+    HeldEnrollment, MemberKeyRefused, add_member, cancel_held_enrollment, enroll,
+    remove_unused_enrollment,
 };
 use crate::unlock::{FirstFactor, UnlockRefused};
 
@@ -337,7 +338,9 @@ impl Access {
         let household_key = self.authorized(by, passphrase).await?;
         let at = self.0.clocks.read();
         let member = new_id(at.wall).map_err(|_| CannotAdd::NoToken)?;
-        // Known here before it is stored anywhere: what nobody holds is taken away wherever it is found.
+        // Known here before it is stored anywhere: what nobody holds is taken away wherever it is found. And not while
+        // what is known is being read, which asks who is held first and forgets the others after it.
+        let known = self.0.known.lock().await;
         self.state().adding.now = Some(Addition {
             member,
             by,
@@ -346,6 +349,7 @@ impl Access {
             token: None,
             stage: Stage::Preparing,
         });
+        drop(known);
         let prepared = self
             .prepare(member, (by, asked), at.wall, household_key, owed)
             .await;
@@ -529,8 +533,18 @@ impl Access {
         }
     }
 
+    /// Who of `set`, as `wrappers.db` was read, waits for an enrollment that nobody holds. To be asked after that reading:
+    /// whoever has a row in it was held before it was written. They may have enrolled since, which
+    /// [`remove_left`](Self::remove_left) looks at.
+    pub(super) fn left_in(&self, set: &Verified) -> Vec<Id> {
+        let held = self.state().adding.member();
+        let is_left = |member: &Id| Some(*member) != held;
+        set.awaiting_enrollment().filter(is_left).collect()
+    }
+
     /// Takes the rows of `left` out of `wrappers.db`, additions that nobody holds any more, under the key of an adult who
-    /// was just let in, and gives the key back. What fails is left to the next one.
+    /// was just let in, and gives the key back. Who enrolled meanwhile keeps all they have. What fails is left to the next
+    /// one.
     pub(super) async fn remove_left(
         &self,
         household_key: HouseholdKey,
@@ -540,11 +554,11 @@ impl Access {
         for member in left {
             let own = Arc::clone(&household_key);
             let removed = self.write_wrappers(move |wrappers, copy| {
-                let held = &mut HeldEnrollment::default();
-                cancel_enrollment(wrappers, held, &own, copy, member)
+                remove_unused_enrollment(wrappers, &own, copy, member)
             });
-            if let Err(why) = removed.await {
-                self.log_not_written(member, &why);
+            match removed.await {
+                Ok(_) | Err(NotWritten::Refused(MemberKeyRefused::NotAwaited)) => {}
+                Err(why) => self.log_not_written(member, &why),
             }
         }
         Arc::into_inner(household_key)
@@ -730,6 +744,10 @@ impl Access {
 
     /// The intent, and the write of the keys after it. It gives back what was held for the next try, and how the write
     /// ended, if it was begun, with the hold on that file. `core.db` is still to be settled by what the file has.
+    ///
+    /// The caller holds the lock of the steps. What is known is locked before the hold on `wrappers.db` is taken, and
+    /// [`store_added`](Self::store_added) locks it once more while it has that hold: only whoever has the lock of the
+    /// steps may wait for the hold with what is known locked, or the two would wait for each other.
     pub(super) async fn write_added(
         &self,
         intent: EnrollmentIntentRow,

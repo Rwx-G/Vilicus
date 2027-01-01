@@ -647,6 +647,7 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
+            // Nobody begins to be added while this is locked.
             let (held, at) = (self.state().adding.member(), self.0.clocks.read().wall);
             let read = core_db.passkeys(move |tables| {
                 adding::forget_left(tables, held, at)?;

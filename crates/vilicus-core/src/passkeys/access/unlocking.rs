@@ -263,9 +263,7 @@ impl Access {
             }
             let version = household_key.version();
             core_db.raise_confirmed_version(member, version).await?;
-            let now = self.state().adding.member();
-            let left = set.awaiting_enrollment().filter(|row| Some(*row) != now);
-            let left: Vec<Id> = left.collect();
+            let left = self.left_in(&set);
             let (wrappers, opened) = held;
             // Each write opens the file for itself.
             drop(wrappers);

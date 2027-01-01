@@ -439,6 +439,14 @@ impl UnlockGate {
         }
     }
 
+    /// Whether an unlock of `member` is under way.
+    #[cfg(test)]
+    pub(crate) fn is_in_flight_for_tests(&self, member: Id) -> bool {
+        self.members()
+            .get(&member)
+            .is_some_and(|state| state.in_flight)
+    }
+
     /// How many members the gate keeps a state for.
     #[cfg(test)]
     fn members_known(&self) -> usize {

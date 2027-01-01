@@ -54,6 +54,7 @@ use super::finishing::{
     confirmed, destination_of, open_step, proof_minutes, told, told_of, told_of_destination,
 };
 use super::from_host::Word;
+use super::unchecked::UNCHECKED_SESSION;
 use super::*;
 use crate::alert::{InstanceAdminAlert, queue};
 use crate::bootstrap::administrator;
@@ -971,10 +972,12 @@ impl Access {
             })?;
         }
         let founded = self.store_enrolled(by).await?;
+        let is_unchecked = self.is_unchecked(member).await;
         let now = self.now();
+        let must_end = is_unchecked.then_some(now + UNCHECKED_SESSION);
         let one = {
             let mut state = self.state();
-            state.sessions.is_of_a_member(by.handle, now);
+            state.sessions.is_of_a_member(by.handle, must_end, now);
             state.enrolling.0.take()
         };
         let dek = one.and_then(|one| match one.stage {

@@ -301,6 +301,7 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
     files(&health.files, report);
     if let Some(kept) = &health.kept {
         members(&kept.members, health.entry, report);
+        unchecked_browser(&kept.members, report);
     }
     if let Some(first_member) = health.first_member {
         no_member(first_member, report);
@@ -792,6 +793,19 @@ fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
         );
     }
     report.section("Members", &lines);
+}
+
+/// Whose browser was paired and not checked.
+fn unchecked_browser(members: &[MemberHealth], report: &mut Report) {
+    if let Some(member) = members.iter().find(|one| one.has_unchecked_browser) {
+        let of = member.name.as_deref().map(shown_at_terminal);
+        let of = of.unwrap_or_else(|| "a member".to_owned());
+        report.needs_first(format!(
+            "NOBODY CHECKED THE BROWSER THAT WAS PAIRED LAST, for {of}: a false page could have paired another one. Nobody \
+             signs in on it, and no other browser is paired, until that is done. Run `sudo vilicus device pair` with \
+             them beside you, which goes straight to that check.",
+        ));
+    }
 }
 
 /// What is awaited of the first member.

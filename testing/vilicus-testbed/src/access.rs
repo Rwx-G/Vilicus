@@ -164,6 +164,8 @@ enum Asked {
     PairNumber {
         number: String,
     },
+    /// Root has the sessions of the browser that was paired end. Nobody signs in there before.
+    PairSignOut {},
     /// Root says that the member signed in in the browser they paired.
     PairSignedIn {},
     /// The notifications that the phone of the administrator shows, by their topics.
@@ -388,6 +390,7 @@ impl Test {
                 self.at_the_host(AdminRequest::ConfirmPairing { number })
                     .await
             }
+            Asked::PairSignOut {} => self.at_the_host(AdminRequest::PairedSignOut).await,
             Asked::PairSignedIn {} => self.at_the_host(AdminRequest::PairedSignedIn).await,
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");

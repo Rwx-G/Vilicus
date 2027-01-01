@@ -468,6 +468,8 @@ impl Access {
             from_host: _,
             // Nor is a pairing.
             pairing: _,
+            // Only root changes it.
+            signed_out: _,
             clock_news: _,
         } = &*state;
         (

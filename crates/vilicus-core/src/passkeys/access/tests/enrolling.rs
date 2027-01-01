@@ -111,7 +111,7 @@ impl Wizard {
     }
 
     /// What `vilicus status` gets of the Core.
-    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+    pub(super) fn status(&self, is_at_terminal: bool) -> InstanceHealth {
         let service = self.admin_service();
         let asked = service.answer(AdminRequest::Health { is_at_terminal });
         match self.core().wait(asked) {

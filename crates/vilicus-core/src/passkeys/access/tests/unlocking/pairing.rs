@@ -97,6 +97,25 @@ impl Home {
         })
     }
 
+    /// Root had the Gateway started again, and the sessions of what was paired end.
+    fn is_signed_out(&self) {
+        let signed_out = self.root(AdminRequest::PairedSignOut, None);
+        assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
+        self.core().clocks.pass(MOMENT);
+    }
+
+    /// A sign-in on `device`, with the challenge `asked`.
+    fn signs_in_with(
+        &self,
+        asked: &LoginChallenge,
+        device: &SoftDevice,
+    ) -> Result<SessionSecret, ApiError> {
+        let core = self.core();
+        let login = login_for(asked, &self.ella.soft, core.proof_of(device));
+        let opened = core.wait(core.access.login(&login));
+        opened.map(|opened| opened.secret)
+    }
+
     fn to_check(&self) -> Option<Id> {
         match self.root(AdminRequest::DeviceToCheck, None) {
             Ok(AdminReply::DeviceToCheck { member }) => member.map(|found| {
@@ -199,7 +218,9 @@ fn a_member_pairs_a_further_browser() {
         other => panic!("{other:?}"),
     };
     paired(&home);
+    home.is_signed_out();
     home.sign_in_on(&device);
+    assert_eq!(home.is_seen(), Ok(true));
 
     let entries = home.core().writer.wait_for(before + 6).split_off(before);
     let of = |action: &str| -> Vec<_> {
@@ -378,10 +399,10 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
 
     let (stranger, number) = home.claimed();
     home.types(number).expect("paired");
+    home.is_signed_out();
     // The member signed in on the false page, which passed it on.
     let taken = home.sign_in_on(&stranger);
-    let signed_out = home.root(AdminRequest::PairedSignOut, None);
-    assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
+    home.is_signed_out();
     assert!(home.core().session(&taken).is_err());
     // A browser they had goes on, and it is not the one that is checked.
     home.core().session(&home.session).expect("lasts");
@@ -393,6 +414,7 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     assert_eq!(home.to_check(), Some(member));
     let refused = home.code_for(member, PASSPHRASE);
     assert_eq!(refused, Err(AdminRefused::DeviceUnchecked));
+    home.is_signed_out();
     let taken = home.sign_in_on(&stranger);
     let removed = home.root(AdminRequest::RemovePaired, None);
     assert_eq!(removed, Ok(AdminReply::PairedRemoved));
@@ -403,6 +425,7 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
 
     let (own, number) = home.claimed();
     home.types(number).expect("paired");
+    home.is_signed_out();
     home.sign_in_on(&own);
     let before = home.core().writer.entries().len();
     assert_eq!(home.is_seen(), Ok(true));
@@ -503,6 +526,142 @@ fn a_pairing_ends_with_its_time() {
     let number = number_of(&device, &code);
     assert_eq!(home.types(number), Err(AdminRefused::NoPairing));
     assert_eq!(home.devices().len(), 1);
+}
+
+/// N1 of the review: nobody signs in on what was paired before the check had its sessions end, in this run of the Core, nor
+/// after it with a signature from before. Root is told that it waits, and the other browsers of the member go on.
+#[test]
+fn nobody_signs_in_on_what_was_paired_before_its_check() {
+    let _alone = alone();
+    let mut home = Home::locked("pair-unchecked");
+    let waits = |home: &Home| {
+        let health = home.wizard.status(true);
+        let members = health.kept.expect("read").members;
+        members.iter().any(|one| one.has_unchecked_browser)
+    };
+    assert!(!waits(&home));
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    let signs_in = |home: &Home| home.signs_in_with(&home.core().begin_login(), &device);
+    let unchecked = Err(ApiError::LoginUnchecked);
+    assert_eq!(signs_in(&home).map(drop), unchecked);
+    // The passkey did not sign in, and the log says for whom it was tried.
+    let is_it = |entry: &AuditEntry| {
+        entry.member == Some(home.ella.member) && entry.outcome == refused("login.unchecked")
+    };
+    let deadline = std::time::Instant::now() + LONG;
+    while !home.core().writer.entries().iter().any(is_it) {
+        assert!(std::time::Instant::now() < deadline, "no entry of it");
+        std::thread::sleep(MOMENT);
+    }
+    assert!(waits(&home));
+    home.sign_in();
+
+    let early = home.core().begin_login();
+    home.is_signed_out();
+    let late = home.signs_in_with(&early, &device);
+    assert_eq!(late.map(drop), Err(ApiError::LoginExpired));
+    signs_in(&home).expect("signed in");
+
+    // Another run of the Core knows of no check.
+    home.starts_again();
+    assert!(waits(&home));
+    assert_eq!(signs_in(&home).map(drop), unchecked);
+    home.is_signed_out();
+    signs_in(&home).expect("signed in");
+    assert_eq!(home.is_seen(), Ok(true));
+    assert!(!waits(&home));
+    home.starts_again();
+    signs_in(&home).expect("signed in");
+}
+
+/// A member who was not checked, on a browser that was not: both checks come first, each for its own. Neither says
+/// anything of another one, and what ends the sessions of the member has theirs begin anew.
+#[test]
+fn who_waits_for_two_checks_needs_both() {
+    let _alone = alone();
+    let mut home = Home::locked("pair-both");
+    let ella = home.ella.member;
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.wizard
+        .read(move |tables| tables.set_unchecked_member(Some(ella)));
+    home.starts_again();
+    let sign_in = |home: &Home, device: &SoftDevice| {
+        let asked = home.core().begin_login();
+        home.signs_in_with(&asked, device).map(drop)
+    };
+    let member_signs_out = |home: &Home| {
+        let access = &home.core().access;
+        assert_eq!(home.core().wait(access.sign_first_member_out()), Ok(true));
+        home.core().clocks.pass(MOMENT);
+    };
+    let unchecked = Err(ApiError::LoginUnchecked);
+    home.is_signed_out();
+    assert_eq!(sign_in(&home, &device), unchecked);
+    assert_eq!(sign_in(&home, &home.ella.device), unchecked);
+    member_signs_out(&home);
+    assert_eq!(sign_in(&home, &device), Ok(()));
+    assert_eq!(sign_in(&home, &home.ella.device), Ok(()));
+    // The one of somebody else ends nothing of it.
+    home.core().access.end_sessions_of(noe());
+    assert_eq!(sign_in(&home, &device), Ok(()));
+    home.core().access.end_sessions_of(ella);
+    assert_eq!(sign_in(&home, &device), unchecked);
+
+    home.starts_again();
+    member_signs_out(&home);
+    assert_eq!(sign_in(&home, &device), unchecked);
+    assert_eq!(sign_in(&home, &home.ella.device), Ok(()));
+}
+
+/// A check that ended well lets nobody in who waits for another one later, in the same run of the Core.
+#[test]
+fn a_check_is_good_for_itself_alone() {
+    let _alone = alone();
+    let mut home = Home::locked("pair-later-check");
+    let ella = home.ella.member;
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.wizard
+        .read(move |tables| tables.set_unchecked_member(Some(ella)));
+    home.starts_again();
+    let sign_in = || {
+        let asked = home.core().begin_login();
+        home.signs_in_with(&asked, &device).map(drop)
+    };
+    let access = &home.core().access;
+    assert_eq!(home.core().wait(access.sign_first_member_out()), Ok(true));
+    home.is_signed_out();
+    assert_eq!(sign_in(), Ok(()));
+    let checked = access.first_member_is_checked(home.wizard.made.entry());
+    assert_eq!(home.core().wait(checked), Ok(true));
+    assert_eq!(home.is_seen(), Ok(true));
+    assert_eq!(sign_in(), Ok(()));
+    let unchecked = Err(ApiError::LoginUnchecked);
+    home.wizard
+        .read(move |tables| tables.set_unchecked_member(Some(ella)));
+    assert_eq!(sign_in(), unchecked);
+    let id = device.id;
+    home.wizard.read(move |tables| {
+        tables.set_unchecked_member(None)?;
+        tables.set_device_unchecked(id, true)
+    });
+    assert_eq!(sign_in(), unchecked);
+}
+
+/// A challenge of the very moment of the check may be from before it.
+#[test]
+fn a_challenge_of_the_moment_of_the_check_is_not_good() {
+    let _alone = alone();
+    let home = Home::locked("pair-moment");
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    let asked = home.core().begin_login();
+    let signed_out = home.root(AdminRequest::PairedSignOut, None);
+    assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
+    let refused = home.signs_in_with(&asked, &device);
+    assert_eq!(refused.map(drop), Err(ApiError::LoginExpired));
 }
 
 type End = fn(&mut Home);

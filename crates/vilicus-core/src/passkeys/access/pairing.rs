@@ -10,7 +10,8 @@
 //!    transaction.
 //!
 //! 4. The member signs in there through a Gateway that is started once more, and root says that they saw it. The device
-//!    stays unchecked in `core.db` until then, and one that they cannot sign in with is taken away.
+//!    stays unchecked in `core.db` until then, and one that they cannot sign in with is taken away. Nobody signs in on it
+//!    before that step ([`unchecked`]).
 //!
 //! The number does not keep out a page that is false from the beginning: it shows the number of the key it brought, and
 //! the next sign-in on it would give that key a session. That is what the last step finds: the browser in front of the
@@ -450,11 +451,12 @@ impl Access {
         Ok(Some((member.id, member.name.clone())))
     }
 
-    /// Ends every session of that device: root had the Gateway started again, and its member signs in there once more.
+    /// Ends every session of that device: root had the Gateway started again, and its member signs in there from now on.
     /// False when there is none.
     pub(crate) async fn sign_paired_out(&self) -> Result<bool, ApiError> {
         let device = self.unchecked_device().await?;
-        Ok(device.map(|row| self.end_sessions_on(row.id)).is_some())
+        let device = device.map(|row| self.sign_out_unchecked(Unchecked::Device(row.id)));
+        Ok(device.is_some())
     }
 
     /// Whether that device has a session; `None` when there is no such device.
@@ -469,13 +471,18 @@ impl Access {
     pub(crate) async fn paired_is_checked(&self, owed: OwedEntry) -> Result<bool, ApiError> {
         let checked = self.core_db()?.passkeys(move |tables| {
             let Some(device) = tables.unchecked_device()? else {
-                return Ok(false);
+                return Ok(None);
             };
             tables.set_device_unchecked(device.id, false)?;
             keep_entry(tables, &owed)?;
-            Ok(true)
+            Ok(Some(device.id))
         });
-        checked.await.map_err(|_| ApiError::StorageUnavailable)
+        let checked = checked.await.map_err(|_| ApiError::StorageUnavailable)?;
+        if let Some(device) = checked {
+            let device = Unchecked::Device(device);
+            self.state().signed_out.forget(device);
+        }
+        Ok(checked.is_some())
     }
 
     /// Takes that device away: its member cannot sign in on it. False when there is none.

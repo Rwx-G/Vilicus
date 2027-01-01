@@ -95,6 +95,7 @@ use enrolling::Enrolling;
 use finishing::Finishing;
 use from_host::{FromHost, Word};
 use pairing::Pairing;
+use unchecked::{SignedOut, Unchecked};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
 mod checking;
@@ -106,6 +107,7 @@ pub(crate) mod pairing;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
+mod unchecked;
 pub(crate) mod unlocking;
 
 pub use requests::Admitted;
@@ -345,6 +347,8 @@ struct State {
     enrolling: Enrolling,
     from_host: FromHost,
     pairing: Pairing,
+    /// Of whoever root has yet to see.
+    signed_out: SignedOut,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -592,6 +596,7 @@ impl Access {
                 enrolling: Enrolling::default(),
                 from_host: FromHost::default(),
                 pairing: Pairing::default(),
+                signed_out: SignedOut::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -848,8 +853,15 @@ impl Access {
             return Err(refused((None, Refusal::UnknownCredential)));
         }
         let assertion = login.assertion.clone();
-        let of_device = bound.device().member;
+        let device = *bound.device();
+        let of_device = device.member;
         let core_db = self.core_db().map_err(Failed::new)?;
+        let unchecked = core_db.passkeys(move |tables| Unchecked::of(tables, &device));
+        self.may_sign_in(&unchecked.await?, at)
+            .map_err(|told| Failed {
+                member: Some(of_device),
+                ..Failed::new(told)
+            })?;
         let at_wall = self.0.clocks.read().wall;
         let (member, stored) = core_db
             .passkeys(move |tables| {
@@ -979,6 +991,7 @@ impl Access {
         state.endings += 1;
         state.registering.retain(|begun| begun.member != member);
         state.pairing.end_of(member);
+        state.signed_out.forget(Unchecked::Member(member));
         let ended = state.sessions.end_all(|session| session.member == member);
         state.forget_ended(now);
         ended

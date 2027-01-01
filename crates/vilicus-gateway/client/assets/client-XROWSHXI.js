@@ -764,6 +764,7 @@ var byItself = "by-itself";
 var oneTimeTokenLength = 28;
 var pairing = {
   codeLength: 11,
+  sentLength: 7,
   codeMinutes: 2,
   numberLength: 12,
   numberDomain: "vilicus/v1/pair-number"
@@ -836,8 +837,8 @@ function requestBytes(session, counter, method, path, bodyHash) {
 function possessionBytes(context, key) {
   return joined(encoder.encode(signing.possessionDomain), sized(context), key);
 }
-function numberBytes(code, key) {
-  return joined(encoder.encode(pairing.numberDomain), sized(code), key);
+function numberBytes(key) {
+  return joined(encoder.encode(pairing.numberDomain), key);
 }
 function openingBytes(device, nonce) {
   const id = Uint8Array.fromHex(device.replaceAll("-", ""));
@@ -2063,11 +2064,12 @@ var en = {
   "pair.title": "Pair this browser",
   "pair.explanation": "This page is for a member of the household who wants to use Vilicus in this browser too. Somebody has to be at the server for it. If that is not you, close this page.",
   "pair.never_here": "Never type your passphrase on this page. You type it at the server only. This page asks for the code that the server then shows.",
+  "pair.keeps": "Use the browser you want to keep, and no private window: a private window forgets its key as you close it.",
   "pair.paired_already": "This browser is paired with a member already. Whoever that is can no longer sign in here if you pair it with somebody else. Two members who share a computer each use a browser profile of their own.",
   "pair.passkey": "Your passkey first",
   "pair.passkey.needed": "A paired browser lets nobody in without a passkey. Make sure that you can use yours here:",
-  "pair.passkey.synchronised": "If your passkeys follow you through an account or a password manager, sign in to it on this device first.",
-  "pair.passkey.phone": "If your passkey is on your phone and this is a computer, have the phone with you and turn Bluetooth on for both. When the browser asks for the passkey, choose to use a phone, and scan the code it shows.",
+  "pair.passkey.synchronised": "If your passkeys follow you through an account or a password manager, sign in to it on this device first. If that is not possible here, use the phone that has your passkey.",
+  "pair.passkey.phone": "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
   "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
   "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
   "pair.steps": "Then at the server",
@@ -2084,10 +2086,10 @@ var en = {
   "pair.trying": "Making the key of this browser.",
   "pair.number": "Type this number at the server",
   "pair.number.words": "{number:text}",
-  "pair.number.refused": "If the server refuses this number, or did not ask for one, do not go on: type “stop” there. Somebody may be between this browser and Vilicus.",
-  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed.",
+  "pair.number.refused": "If the server refuses this number, type “stop” there and begin again with a new code: the last four digits may have been mistyped here. If it refuses the number of a code you typed right, or did not ask for one, do not go on. Somebody may be between this browser and Vilicus.",
+  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed. Then look at the server: it has one step left.",
   "pair.over": "This browser was not paired: the time was over, the command was stopped, or the number was not the right one. Start again at the server.",
-  "pair.not_kept": "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. Allow this site to store data, then start again at the server.",
+  "pair.not_kept": "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. At the server, go on and type “no” when it asks whether you are signed in: that takes this browser back. Allow this site to store data, then start again.",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -2328,6 +2330,7 @@ var en = {
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.login.unchecked": "Nobody signs in here before the check at the server. Go on there, and sign in when it says so. If the command there was ended, the operator has to run it again. “sudo vilicus status” names it.",
   "error.check.of_member": "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
   "error.check.passkey_copied": "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
   "error.check.not_awaited": "Your passkey is right, but the server is waiting for no number. Run the command there, and use your passkey here once it asks for the number.",
@@ -2736,11 +2739,12 @@ var fr = {
   "pair.title": "Associer ce navigateur",
   "pair.explanation": "Cette page sert à un membre du foyer qui veut utiliser Vilicus dans ce navigateur aussi. Il faut quelqu’un devant le serveur. Si ce n’est pas toi, ferme-la.",
   "pair.never_here": "Ne tape jamais ta phrase secrète sur cette page. Tu ne la tapes que sur le serveur. Cette page demande le code que le serveur montre ensuite.",
+  "pair.keeps": "Prends le navigateur que tu veux garder, et pas de fenêtre privée : une fenêtre privée oublie sa clé quand tu la fermes.",
   "pair.paired_already": "Ce navigateur est déjà associé à un membre. Si tu l’associes à quelqu’un d’autre, ce membre ne pourra plus s’y connecter. Deux membres qui partagent un ordinateur ont chacun leur profil de navigateur.",
   "pair.passkey": "D’abord, ta clé d’accès",
   "pair.passkey.needed": "Un navigateur associé ne laisse entrer personne sans clé d’accès. Vérifie que tu peux utiliser la tienne ici :",
-  "pair.passkey.synchronised": "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil.",
-  "pair.passkey.phone": "Si ta clé d’accès est sur ton téléphone et que tu es sur un ordinateur, garde le téléphone avec toi et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un téléphone, et scanne le code affiché.",
+  "pair.passkey.synchronised": "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil. Si ce n’est pas possible ici, utilise le téléphone qui a ta clé d’accès.",
+  "pair.passkey.phone": "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
   "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi : tu la branches ici, ou tu la poses contre le téléphone.",
   "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
   "pair.steps": "Ensuite, sur le serveur",
@@ -2757,10 +2761,10 @@ var fr = {
   "pair.trying": "Création de la clé de ce navigateur.",
   "pair.number": "Tape ce nombre sur le serveur",
   "pair.number.words": "{number:text}",
-  "pair.number.refused": "Si le serveur refuse ce nombre, ou n’en a demandé aucun, ne va pas plus loin : tape « stop » là-bas. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
-  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé.",
+  "pair.number.refused": "Si le serveur refuse ce nombre, tape « stop » là-bas et recommence avec un nouveau code : les quatre derniers chiffres ont peut-être été mal tapés ici. S’il refuse le nombre d’un code bien tapé, ou n’en a demandé aucun, ne va pas plus loin. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
+  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé. Regarde alors le serveur : il reste une étape.",
   "pair.over": "Ce navigateur n’a pas été associé : le temps est passé, la commande a été arrêtée, ou le nombre n’était pas le bon. Recommence sur le serveur.",
-  "pair.not_kept": "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Autorise ce site à enregistrer des données, puis recommence sur le serveur.",
+  "pair.not_kept": "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Sur le serveur, continue et tape « no » quand il demande si tu es connecté : ce navigateur est alors retiré. Autorise ce site à enregistrer des données, puis recommence.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
@@ -3006,6 +3010,7 @@ var fr = {
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.login.unchecked": "Personne ne se connecte ici avant la vérification sur le serveur. Continue là-bas, et connecte-toi quand il le dit. Si la commande y a été interrompue, l’administrateur du serveur doit la relancer. « sudo vilicus status » dit laquelle.",
   "error.check.of_member": "C’est la clé d’accès d’un membre du foyer, pas celle de l’administrateur. Si les deux sont à toi, réessaie avec celle de l’administrateur. Si tu n’as que celle-ci, arrête-toi là.",
   "error.check.passkey_copied": "C’est bien la clé d’accès de l’administrateur, mais son compteur est revenu en arrière : il en existe peut-être une copie, donc elle n’est pas acceptée. Si tu as le code de secours de l’administrateur, reviens avec lui sur le serveur. Sinon, recommence l’installation.",
   "error.check.not_awaited": "Ta clé d’accès est la bonne, mais le serveur n’attend aucun nombre. Lance la commande sur le serveur, puis utilise ta clé d’accès ici quand elle demande le nombre.",
@@ -5181,10 +5186,14 @@ function codeDigits(typed) {
   const digits = typed.replaceAll(/[ -]/g, "");
   return digits.length === pairing.codeLength && /^[0-9]+$/.test(digits) ? digits : null;
 }
+function sentDigits(digits) {
+  return digits.slice(0, pairing.sentLength);
+}
 async function numberOf(digits, key) {
   const code = new TextEncoder().encode(digits);
-  const hash = await crypto.subtle.digest("SHA-256", numberBytes(code, bytesFromBase64Url(key)));
-  const number = new DataView(hash).getBigUint64(0) % 10n ** BigInt(pairing.numberLength);
+  const under = await crypto.subtle.importKey("raw", code, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", under, numberBytes(bytesFromBase64Url(key)));
+  const number = new DataView(mac).getBigUint64(0) % 10n ** BigInt(pairing.numberLength);
   const all = number.toString().padStart(pairing.numberLength, "0");
   const groups = Array.from({ length: pairing.numberLength / GROUP2 }, (_2, at) => all.slice(at * GROUP2, (at + 1) * GROUP2));
   return groups.join(" ");
@@ -5251,13 +5260,13 @@ var Pair = class extends Component {
     if (refused !== null) {
       return pairErrorKey(refused);
     }
-    const isSame = this.last?.digits === digits;
-    const made = isSame && this.last !== null ? this.last : { digits, device: await newDevice(new TextEncoder().encode(digits)) };
+    const sent = sentDigits(digits);
+    const made = this.last?.sent === sent ? this.last : { sent, device: await newDevice(new TextEncoder().encode(sent)) };
     this.last = made;
     const { key, proof } = made.device;
     const brought = await change(
       routes.openPairing,
-      { code: digits, device_key: key, device_proof: proof },
+      { code: sent, device_key: key, device_proof: proof },
       isPendingDevice
     );
     if (brought.kind !== "answered") {
@@ -5320,6 +5329,7 @@ var Pair = class extends Component {
   code() {
     return b2`
       <p><strong>${text("pair.never_here")}</strong></p>
+      <p>${text("pair.keeps")}</p>
       ${this.isPairedAlready ? b2`<p>${text("pair.paired_already")}</p>` : A}
       <h2>${text("pair.passkey")}</h2>
       <p>${text("pair.passkey.needed")}</p>

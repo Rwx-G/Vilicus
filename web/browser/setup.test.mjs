@@ -790,6 +790,12 @@ async function pairFurtherBrowser(where) {
   assert.equal(new URL(where.url()).pathname, "/");
   assert.match((await where.evaluate(memberKey)).id, /^\w{8}-/);
   await shootThere("paired");
+  // Nobody signs in here before root goes on at the server, and then with no need to load the page again.
+  await pressed("action.sign_in").click();
+  await where.getByText(text("error.login.unchecked"), { exact: true }).waitFor();
+  await shootThere("unchecked");
+  assert.equal(await host({ pair_signed_in: {} }), false);
+  assert.equal(await host({ pair_sign_out: {} }), "done");
   await pressed("action.sign_in").click();
   const spoken = language === "fr" ? "en" : "fr";
   await where.getByRole("heading", { level: 1, name: textIn(spoken, "member.locked"), exact: true }).waitFor();

@@ -753,6 +753,8 @@ export const en = {
   "error.passkey.changed":
     "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.login.unchecked":
+    "Nobody signs in here before the check at the server. Go on there, and sign in when it says so. If the command there was ended, the operator has to run it again. “sudo vilicus status” names it.",
   "error.check.of_member":
     "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
   "error.check.passkey_copied":

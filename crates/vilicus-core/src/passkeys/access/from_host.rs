@@ -250,10 +250,11 @@ impl Access {
     }
 
     /// Ends every session of the first member, whom nobody checked yet: root had the Gateway started again, and they sign
-    /// in once more. False when there is no such member.
+    /// in from now on ([`unchecked`]). False when there is no such member.
     pub(crate) async fn sign_first_member_out(&self) -> Result<bool, NotDue> {
         let first = self.unchecked_member().await?;
-        Ok(first.map(|member| self.end_sessions_of(member)).is_some())
+        let first = first.map(|member| self.sign_out_unchecked(Unchecked::Member(member)));
+        Ok(first.is_some())
     }
 
     /// Whether the first member, whom nobody checked yet, has a session; `None` when there is no such member.
@@ -269,19 +270,20 @@ impl Access {
         let mut known = self.known().await?;
         let checked = self.core_db()?.passkeys(move |tables| {
             let own = tables.administrator()?;
-            if own.and_then(|own| own.unchecked_member).is_none() {
+            let Some(first) = own.and_then(|own| own.unchecked_member) else {
                 return Ok(None);
-            }
+            };
             tables.set_unchecked_member(None)?;
             keep_entry(tables, &owed)?;
-            tables.administrator()
+            Ok(Some((first, tables.administrator()?)))
         });
         let checked = checked.await.map_err(|_| NotDue::Unavailable)?;
-        let is_checked = checked.is_some();
-        if is_checked {
-            known.administrator = checked;
-        }
-        Ok(is_checked)
+        let Some((first, administrator)) = checked else {
+            return Ok(false);
+        };
+        known.administrator = administrator;
+        self.state().signed_out.forget(Unchecked::Member(first));
+        Ok(true)
     }
 
     /// Has the browser that brings `code`, which is spent by it, make the passkey of whoever root named.

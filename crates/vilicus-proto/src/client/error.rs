@@ -211,6 +211,8 @@ client_errors! {
         PasskeyChanged: "passkey.changed", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
+        /// Root has yet to see who signs in there, and that check did not come so far.
+        LoginUnchecked: "login.unchecked", NotRetryable;
         /// The passkey is that of the administrator, and no command at the host waits for its number.
         CheckNotAwaited: "check.not_awaited", NotRetryable;
         /// The passkey given to the check signed, and is that of a member, not of the administrator.

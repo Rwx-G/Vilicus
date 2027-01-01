@@ -71,6 +71,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::RequestUnsigned
         | ApiError::RequestRefused
         | ApiError::DeviceNotPaired
+        | ApiError::LoginUnchecked
         | ApiError::DeviceOtherMember
         | ApiError::DeviceRefused
         | ApiError::CheckOfMember

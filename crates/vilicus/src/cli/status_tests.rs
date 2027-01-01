@@ -912,11 +912,13 @@ fn the_members_are_named_at_a_terminal_alone() {
                 name: first,
                 is_unlocked: true,
                 is_suspended: false,
+                has_unchecked_browser: false,
             },
             MemberHealth {
                 name: second,
                 is_unlocked: false,
                 is_suspended: true,
+                has_unchecked_browser: false,
             },
         ]
     };
@@ -990,4 +992,30 @@ fn every_status_is_in_the_usage_and_in_the_readme() {
         assert!(usage.contains(&format!("\n  {status}  ")), "{status}");
         assert!(readme.contains(&format!("\n| {status} | ")), "{status}");
     }
+}
+
+/// Story 9.7: a browser that was paired and not checked is told before all else, with whose it is where names are shown.
+#[test]
+fn a_browser_that_nobody_checked_is_told() {
+    let waits = |name: Option<&str>, has_unchecked_browser| {
+        kept_but(|on| {
+            on.members = vec![MemberHealth {
+                name: name.map(str::to_owned),
+                is_unlocked: true,
+                is_suspended: false,
+                has_unchecked_browser,
+            }];
+        })
+    };
+    let (said, status) = waits(Some("Ella"), true);
+    assert_eq!(status, 5, "{said}");
+    assert!(
+        said.contains("NOBODY CHECKED THE BROWSER THAT WAS PAIRED LAST, for Ella:"),
+        "{said}"
+    );
+    assert!(said.contains("`sudo vilicus device pair`"), "{said}");
+    let (said, _) = waits(None, true);
+    assert!(said.contains("LAST, for a member:"), "{said}");
+    let (said, status) = waits(Some("Ella"), false);
+    assert_eq!(status, 0, "{said}");
 }

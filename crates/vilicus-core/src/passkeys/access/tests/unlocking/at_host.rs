@@ -251,7 +251,9 @@ fn every_run_at_the_host_is_recorded() {
         entries.iter().map(|entry| entry.outcome.clone()).collect()
     };
     let refused = |of: AdminRefused| AuditOutcome::Refused(of.code());
-    let commands = done("member.unlock_at_host", None);
+    // The entries of the command are about them, and nobody else is shown them (D209).
+    assert_eq!(done("member.unlock_at_host", None), []);
+    let commands = done("member.unlock_at_host", Some(member));
     let expected = [refused(AdminRefused::WrongPassphrase), AuditOutcome::Done];
     assert_eq!(outcomes(&commands), expected);
     let wrong = AuditOutcome::Refused(ErrorCode::from_static("unlock.wrong_passphrase"));
@@ -260,9 +262,11 @@ fn every_run_at_the_host_is_recorded() {
     // The member can tell them from what they did in a browser.
     assert_eq!(done("member.unlock", Some(member)), []);
     // The hash of a name, or of a passphrase that stands in its place, could be tried against.
-    let searches = done("member.find", None);
-    let expected = [refused(AdminRefused::NoSuchMember), AuditOutcome::Done];
-    assert_eq!(outcomes(&searches), expected);
+    let mut searches = done("member.find", None);
+    assert_eq!(outcomes(&searches), [refused(AdminRefused::NoSuchMember)]);
+    let found = done("member.find", Some(member));
+    assert_eq!(outcomes(&found), [AuditOutcome::Done]);
+    searches.extend(found);
     for entry in &searches {
         assert_eq!(entry.parameters, hash_of(entry.id, &AdminRequest::Status));
     }
@@ -316,14 +320,15 @@ fn another_end_says_where_it_was_chosen() {
     home.at_host(PASSPHRASE, 30).expect("another end");
     home.unlock(PASSPHRASE, HOUR).expect("another end");
     let is_unlock = |action: &str| action.contains("unlock") && !action.ends_with("ended");
-    let mut entries = home.wizard.entries_like(member, is_unlock, 4);
+    let mut entries = home.wizard.entries_like(member, is_unlock, 5);
     entries.sort_unstable();
-    // The first is that of the enrollment.
+    // The first unlock is that of the enrollment, and the last entry that of the command itself.
     let expected = [
         "member.extend_unlock",
         "member.extend_unlock_from_host",
         "member.unlock",
         "member.unlock",
+        "member.unlock_at_host",
     ];
     assert_eq!(entries, expected);
 }

@@ -68,7 +68,7 @@ export const ALLOWED = {
   elements: [
     "a", "bdi", "button", "code", "details", "div", "fieldset", "form", "h1", "h2", "header", "iframe", "img",
     "input", "label", "legend", "li", "main", "ol", "p", "picture", "section", "source", "span", "strong", "summary",
-    "ul", "vilicus-admin-recovery", "vilicus-audit-sink", "vilicus-clock-notice", "vilicus-confirm-audit-sink",
+    "ul", "vilicus-admin-recovery", "vilicus-audit-log", "vilicus-audit-sink", "vilicus-clock-notice", "vilicus-confirm-audit-sink",
     "vilicus-confirm-audit-sink-removal", "vilicus-confirm-clock", "vilicus-confirm-destination",
     "vilicus-confirm-enrolling", "vilicus-confirm-private-destination",
     "vilicus-confirm-private-destination-removal", "vilicus-confirm-replacing", "vilicus-enroll", "vilicus-enroll-from-host",

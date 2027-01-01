@@ -109,7 +109,7 @@ fn the_state_of_a_household_plugin_is_under_the_instance_key() {
     ));
     let stores = std::fs::read_dir(home.core.data.join(DIRECTORY)).expect("read");
     let names: Vec<_> = stores.map(|one| one.expect("read").file_name()).collect();
-    assert_eq!(names, [plugin.id.to_string().as_str()]);
+    assert_eq!(names, [format!("{}.home", plugin.id).as_str()]);
 }
 
 /// AC2: no other key opens the store of a plugin of a member.

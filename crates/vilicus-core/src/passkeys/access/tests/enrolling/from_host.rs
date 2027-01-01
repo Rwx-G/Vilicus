@@ -552,3 +552,33 @@ fn status_says_when_it_does_not_know_of_the_first_member() {
     let unchecked = Some(FirstMember::Unchecked);
     assert_eq!(wizard.status(false).first_member, unchecked);
 }
+
+/// Story 11.10: what root asks of the first member is in the log as of them, done or not, and of nobody when there is none.
+#[test]
+fn what_root_asks_of_the_first_member_is_recorded_as_about_them() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-about");
+    let asked = |request: AdminRequest| {
+        let service = wizard.admin_service();
+        wizard.core().wait(service.answer(request))
+    };
+    let recorded = |action: &str| -> Vec<Option<Id>> {
+        let entries = wizard.core().writer.entries();
+        let of_it = entries.iter().filter(|one| one.action.as_str() == action);
+        of_it.map(|one| one.member).collect()
+    };
+    asked(AdminRequest::FirstMemberSignedIn).expect_err("nobody");
+    assert_eq!(recorded("member.first_signed_in"), [None]);
+
+    let ella = wizard.newcomer_on(&wizard.brought(), 2);
+    wizard.goes_on(&ella);
+    wizard.ends(&ella);
+    let first = wizard.core().wait(wizard.core().access.unchecked_member());
+    let first = first.expect("read");
+    assert!(first.is_some());
+    let signed_in = asked(AdminRequest::FirstMemberSignedIn);
+    assert!(matches!(signed_in, Ok(AdminReply::SignedIn(_))));
+    assert_eq!(recorded("member.first_signed_in"), [None, first]);
+    asked(AdminRequest::FirstMemberSignOut).ok();
+    assert_eq!(recorded("member.sign_first_out").len(), 1);
+}

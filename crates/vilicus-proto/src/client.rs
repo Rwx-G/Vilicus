@@ -35,7 +35,9 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, DeadlineKind, Id, Language, SuspensionCause, UtcMillis};
+use vilicus_types::{
+    CertificateSource, DeadlineKind, Id, Language, Principal, SuspensionCause, Tier, UtcMillis,
+};
 
 use crate::wire::ByteString;
 
@@ -939,6 +941,102 @@ client_type! {
     SinkStatus {
         /// The one it has.
         sink: Option<SinkInForce>,
+    }
+}
+
+client_type! {
+    /// Whom an entry of the audit log is of, for the member who reads it.
+    AuditedFor [
+        /// The member who reads it did it, or it was done for them, or somebody tried it in their name.
+        Own => "own",
+        /// Somebody at the host did it, or tried to, and typed a passphrase as that of the member who reads it. Whether it
+        /// was them nobody knows.
+        AtHost => "at_host",
+        /// Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
+        /// showed no account.
+        Nobody => "nobody",
+        /// The instance admin did it, for the whole household.
+        Administrator => "administrator",
+    ]
+}
+
+client_type! {
+    /// How an action of the audit log ended.
+    AuditedOutcome [
+        /// It was carried out.
+        Done => "done",
+        /// It was refused, for the reason of this code, and had no effect.
+        Refused(String) => "refused",
+        /// It failed, for the reason of this code.
+        Failed(String) => "failed",
+        /// Nobody knows whether it had its effect.
+        Unknown => "unknown",
+    ]
+}
+
+client_type! {
+    /// The server of a private destination, which the instance admin named or took back. They wrote it, and not the
+    /// member who reads it.
+    AuditedServer {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// The private range its addresses must fall in; absent for one that was taken back.
+        range: Option<String>,
+    }
+}
+
+client_type! {
+    /// An entry of the audit log, as a member reads it. What the action was given is there as a hash alone.
+    AuditedAction {
+        /// When, on the clock of the server.
+        at: UtcMillis,
+        /// The kind of principal that acted.
+        principal: Principal,
+        /// Whom it is of.
+        whose: AuditedFor,
+        /// The name of the action, which may be of a tool that this client has no words for.
+        name: String,
+        /// Its tier.
+        tier: Tier,
+        /// How it ended.
+        outcome: AuditedOutcome,
+        /// What stands for its parameters: a hash under a key of the Core, which nobody else can compare with
+        /// anything. Absent when the Core had no key then.
+        parameters_hash: Option<ByteString>,
+        /// The private destination it named or took back, for these two actions alone.
+        server: Option<AuditedServer>,
+    }
+}
+
+client_type! {
+    /// Whether a remote audit sink takes copies of the log. Where it is is told to the instance admin alone.
+    SinkTaking [
+        /// There is none.
+        Absent => "absent",
+        /// There is one, and it has not taken anything yet.
+        NotYet => "not_yet",
+        /// It takes them, and did last at this time.
+        Takes(UtcMillis) => "takes",
+        /// It has taken nothing since this time.
+        TakesNothing(UtcMillis) => "takes_nothing",
+    ]
+}
+
+client_type! {
+    /// Some of the entries of the audit log that a member may read: their own, and those of the whole instance.
+    AuditView {
+        /// The entries, in the order the log took them, the last one first. One can be of an earlier time than the one
+        /// after it: it had waited. There can be none, and more with `before`: they are looked for a while at a time.
+        entries: Vec<AuditedAction>,
+        /// What the entries before these are asked for with. Absent when there are none.
+        before: Option<Id>,
+        /// The hash of the last record of the whole log as this was read. It changes with each entry, also with those
+        /// this member is not shown.
+        head_hash: ByteString,
+        /// Whether copies of the log go to another server.
+        sink: SinkTaking,
     }
 }
 

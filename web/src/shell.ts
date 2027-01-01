@@ -27,6 +27,7 @@ import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
+import "./audit-log.ts";
 import "./audit-sink.ts";
 import "./pair.ts";
 import "./passkey-check.ts";
@@ -531,7 +532,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink");
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log");
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -541,8 +542,11 @@ class Shell extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
-    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
       return this.page;
+    }
+    if (this.page === "audit_log") {
+      return this.isOfMember ? this.page : "home";
     }
     return this.isOfMember ? "not_found" : "home";
   }
@@ -588,6 +592,8 @@ class Shell extends Component {
         return "check.title";
       case "not_found":
         return "page.not_found";
+      case "audit_log":
+        return "audit.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -701,7 +707,19 @@ class Shell extends Component {
           <vilicus-audit-sink></vilicus-audit-sink>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
+      case "audit_log":
+        return this.auditLog();
     }
+  }
+
+  /** What a member did is locked with their data, and leaves the page with it. */
+  private auditLog(): TemplateResult {
+    return html`
+      ${this.instance.offer === "unlock"
+        ? html`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>`
+        : html`<vilicus-audit-log .member=${this.instance.own}></vilicus-audit-log>`}
+      <p>${this.linkTo("/", "not_found.home")}</p>
+    `;
   }
 
   private linkTo(path: keyof typeof pages, words: TextKey): TemplateResult {
@@ -744,6 +762,7 @@ class Shell extends Component {
       <ul>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+        <li>${this.linkTo("/audit-log", "audit.title")}</li>
       </ul>
     `;
   }
@@ -832,6 +851,7 @@ class Shell extends Component {
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;

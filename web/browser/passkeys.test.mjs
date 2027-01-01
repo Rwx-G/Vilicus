@@ -12,7 +12,7 @@ import { byItself, routes } from "../src/api/client-api.generated.ts";
 import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
-import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
+import { CHOSEN, launchForPasskeys } from "./browsers.mjs";
 import { witness } from "./server.mjs";
 
 /** Some of what a test asks of a browser has no end of its own, as `evaluate`. No test takes a quarter of this. */
@@ -150,12 +150,14 @@ before(async () => {
 });
 after(() => {
   const file = { rp_id: NAME, origin: ORIGIN, cases: ceremonies };
-  writeFileSync("/tmp/shots/browsers.json", `${JSON.stringify(file, null, 1)}\n`);
+  // Of one browser alone it is not the whole file that is replayed.
+  const name = process.env.BROWSER ? `browsers-${process.env.BROWSER}` : "browsers";
+  writeFileSync(`/tmp/shots/${name}.json`, `${JSON.stringify(file, null, 1)}\n`);
   // The server would keep the process.
   setTimeout(() => process.exit(), 1000).unref();
 });
 
-for (const browser of BROWSERS) {
+for (const browser of CHOSEN) {
   describe(browser.name, () => {
     let launched;
     let context;
@@ -382,10 +384,15 @@ for (const browser of BROWSERS) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "audit_log"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
+      // What they did is locked with their data (Story 11.10).
+      await page.goto(`${ORIGIN}/audit-log`);
+      await title("audit.title").waitFor();
+      await page.getByText(textIn("en", "audit.locked"), { exact: true }).waitFor();
+      assert.equal(await page.getByRole("listitem").count(), 0);
       await page.goto(`${ORIGIN}/`);
       await title("member.locked").waitFor();
       await button("action.sign_out").click();

@@ -98,6 +98,8 @@ pub struct Audited {
     tier: Tier,
     parameters: Digest,
     says: Said,
+    /// Whom a command of root is about.
+    about: Option<Id>,
 }
 
 /// What the entry of an action that a person confirmed, or root, says of its parameters, beside their hash.
@@ -135,6 +137,7 @@ impl Audited {
             tier,
             parameters: Digest(vilicus_crypto::sha256(canonical.as_bytes())),
             says: Said::default(),
+            about: None,
         })
     }
 
@@ -152,6 +155,16 @@ impl Audited {
             tier: Tier::HumanOnly,
             parameters: Digest(vilicus_crypto::sha256(canonical)),
             says,
+            about: None,
+        }
+    }
+
+    /// The same of a command of root, which is about `member`: they alone are shown its entry. One that is about
+    /// somebody and does not say whom is shown to nobody ([`AuditEntry::concerns`]).
+    pub(crate) fn about(self, member: Option<Id>) -> Self {
+        Self {
+            about: member,
+            ..self
         }
     }
 
@@ -322,6 +335,39 @@ impl Authentication {
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
+    }
+
+    /// Whether it is a passphrase typed at the host as that of the member. It may have been anybody there, so nobody is
+    /// told that they did it.
+    const fn is_typed_at_host(self) -> bool {
+        match self {
+            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => true,
+            Self::Unlock
+            | Self::Extended
+            | Self::Lock
+            | Self::WindowEnded
+            | Self::Recovery
+            | Self::Login
+            | Self::Logout
+            | Self::StepUp
+            | Self::PasskeyAdded
+            | Self::Setup
+            | Self::AdminRecovery
+            | Self::PasskeyCheck
+            | Self::Request
+            | Self::SessionProof
+            | Self::Enrolled
+            | Self::EnrolledFromHost
+            | Self::EnrollmentOpened
+            | Self::DeviceAdded
+            | Self::DeviceRemoved => false,
+        }
+    }
+
+    /// The same, of the action of an entry.
+    pub(crate) fn names_one_typed_at_host(action: &ActionName) -> bool {
+        let mut typed = Self::ALL.iter().filter(|how| how.is_typed_at_host());
+        typed.any(|how| how.action() == *action)
     }
 
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
@@ -505,7 +551,10 @@ impl Event<'_> {
             },
             Self::Command {
                 audited, outcome, ..
-            } => plain(id, at, audited, outcome, hashes)?,
+            } => AuditEntry {
+                member: audited.about,
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::CommandAbout {
                 about,
                 by,

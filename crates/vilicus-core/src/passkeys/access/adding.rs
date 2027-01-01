@@ -673,6 +673,22 @@ impl Access {
         forgotten.map_err(|_| CannotAdd::Unavailable)
     }
 
+    /// Whose passphrase the addition that is under way was begun with.
+    pub(crate) fn adder_under_way(&self) -> Option<Id> {
+        self.state().adding.now.as_ref().map(|one| one.by)
+    }
+
+    /// Whose passphrase had `member` added, who is enrolled.
+    pub(crate) async fn adder_of(&self, member: Id) -> Option<Id> {
+        let known = self.known().await.ok()?;
+        let is_theirs = |row: &&AdditionRow| row.member == member && row.enrolled.is_some();
+        known
+            .additions
+            .iter()
+            .find(is_theirs)
+            .map(|row| row.added_by)
+    }
+
     /// Holds the token `code`, which the browser brought, against what was prepared for `member`, and keeps it for the
     /// write of their keys. Nothing is asked of them before. It is nothing to the first member, for whom none was
     /// prepared.

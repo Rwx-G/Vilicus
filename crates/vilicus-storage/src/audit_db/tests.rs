@@ -1309,3 +1309,65 @@ fn the_connection_of_a_check_cannot_write() {
     let code = changed.expect_err("refused").sqlite_error_code();
     assert_eq!(code, Some(rusqlite::ErrorCode::ReadOnly));
 }
+
+/// Story 11.10: the records come back from the last one to the first, without the opening, in steps that go on where
+/// the last one ended, also when others are added between two.
+#[test]
+fn records_are_read_back_in_steps_while_the_log_grows() {
+    let (dir, places) = closed_log("read-back", 1300);
+    let mut log = reopened(&dir).expect("opened");
+    let mut all = Vec::new();
+    log.read_back(&KEY, None, LONG, &mut |entry| {
+        all.push(entry.to_vec());
+        Ok(ControlFlow::Continue(()))
+    })
+    .expect("read");
+    assert_eq!(all.len(), places.len() - 1);
+    assert!(!all.contains(&b"opening".to_vec()));
+
+    let (mut before, mut read, mut steps) = (None, Vec::new(), 0);
+    loop {
+        let mut left = 7;
+        let reached = log.read_back(&KEY, before, LONG, &mut |entry| {
+            read.push(entry.to_vec());
+            left -= 1;
+            Ok(if left == 0 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        });
+        let reached = reached.expect("read");
+        steps += 1;
+        if steps < 50 {
+            log.append(id(150 + steps), b"meanwhile").expect("added");
+        }
+        if reached == 0 {
+            break;
+        }
+        assert!(before.is_none_or(|before| reached < before));
+        before = Some(reached);
+    }
+    assert_eq!(read, all);
+}
+
+/// Without time a step reads one record, and says 0 with the first one: nothing is before it.
+#[test]
+fn a_step_back_reads_one_record_at_least() {
+    let (dir, _) = closed_log("read-back-one", 3);
+    let mut log = reopened(&dir).expect("opened");
+    let mut step = |before| {
+        let mut count = 0;
+        let reached = log.read_back(&KEY, before, Duration::ZERO, &mut |_| {
+            count += 1;
+            Ok(ControlFlow::Continue(()))
+        });
+        (reached.expect("read"), count)
+    };
+    assert_eq!(step(None), (3, 1));
+    assert_eq!(step(Some(3)), (2, 1));
+    assert_eq!(step(Some(2)), (0, 1));
+    for past in [0, 1] {
+        assert_eq!(step(Some(past)), (0, 0));
+    }
+}

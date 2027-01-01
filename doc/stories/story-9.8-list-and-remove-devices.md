@@ -2,7 +2,7 @@
 title: 'List and remove devices'
 epic: 9
 story: 8
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-16, FR-50, D52, D59]
@@ -47,4 +47,29 @@ So that a lost or retired browser loses its access at once.
 - `doc/prd.md` FR-16, FR-50
 - `doc/capability-matrix.md` section 1
 - `doc/architecture.md` section 17
-- `doc/decisions.md` D52, D59, D184 (`remove_device` of the Core ends the session of that device)
+- `doc/decisions.md` D52, D59, D206, D220, D184 (`remove_device` of the Core ends the session of that device)
+
+## Not in this story
+
+- Passkeys: Story 9.9. A passkey that was made in a browser that is removed stays, and the page says so.
+- The WireGuard peer of a device, which ends with it (D60): there is none yet.
+- The one browser of the administrator, whom `vilicus admin recover` gives another one. The list does not exist for them.
+
+## Implementation Notes
+
+- `crates/vilicus-core/src/passkeys/access/devices.rs` has the list and the removal. Its module text says what ends with a device and what stays.
+- `core.db` has one more column, `devices.signed_in_at`, which the transaction of a sign-in writes. Its schema is not released, so there is no migration.
+- The page is `web/src/devices.ts`, at `/devices`, with a link on the home page whether or not the data of the member is unlocked.
+- A browser that removed itself forgets the key and the session of the member, and not what the administrator has in the same browser. One that was removed from elsewhere keeps its key, as decided before this story: a refusal that somebody puts in its way must not take a good key from it.
+- A browser from `vilicus device pair` that waits for its check is in the list too. Removed there, the command finds nothing to check any more and says so.
+
+## Result
+
+Tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/unlocking/suspending/own_devices.rs` unless another file is named. The one in real browsers is `removeDevices` in `web/browser/setup.test.mjs`.
+
+| Criterion | Shown by |
+|---|---|
+| AC1 | `a_member_sees_their_own_devices_and_when_they_were_used`, `the_administrator_has_no_list_of_devices`; the browser test |
+| AC2 | `a_device_that_is_removed_from_another_one_is_out`, `a_member_removes_no_device_of_another`, `of_two_browsers_that_remove_each_other_one_is_left`, `an_unlock_on_a_device_that_is_removed_meanwhile_opens_nothing`, `a_session_that_waits_for_a_passkey_removes_no_device` (`tests/requests.rs`), `a_browser_that_waits_for_its_check_is_removed_by_its_member` (`tests/unlocking/pairing.rs`); the browser test |
+| AC3 | `a_device_is_removed_while_the_audit_log_takes_nothing` (`tests/devices.rs`) |
+| AC4 | `a_member_removes_the_browser_they_use_and_the_last_one`; the browser test, in which the page then shows that the browser is not paired |

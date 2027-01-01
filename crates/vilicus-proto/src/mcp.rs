@@ -417,10 +417,40 @@ pub struct Shown<'a> {
     pub id: Id,
     /// Its revision, if the tool was told.
     pub revision: Option<i64>,
-    /// Each field that was read, with its value; `None` for one that holds none.
-    pub fields: Vec<(&'a str, Option<Scalar>)>,
+    /// Each field that was read.
+    pub fields: Vec<ShownField<'a>>,
     /// The fields that were read and do not fit in an answer.
     pub left_out: Vec<&'a str>,
+    /// The fields whose text the caller may not have.
+    pub withheld: Vec<&'a str>,
+}
+
+/// A field that a tool read.
+pub struct ShownField<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// Its value; `None` for one that holds none.
+    pub value: Option<Scalar>,
+    /// The name of its taint for the caller, unless it is `trusted`: the value is then data that somebody else wrote, and
+    /// is quoted.
+    pub taint: Option<&'static str>,
+}
+
+impl ShownField<'_> {
+    /// Its value, or an object that has it as `quoted`, beside its `taint`. Which of both it is says the type alone: a text
+    /// stays a text, whatever it says.
+    fn json(self) -> (String, Value) {
+        let value = match self.value {
+            Some(Scalar::Integer(number)) => json!(number),
+            Some(Scalar::Text(text)) => Value::String(text),
+            None => return (self.name.to_owned(), Value::Null),
+        };
+        let value = match self.taint {
+            Some(taint) => json!({ "quoted": value, "taint": taint }),
+            None => value,
+        };
+        (self.name.to_owned(), value)
+    }
 }
 
 /// The bytes that `text` takes in the answer of a call, which has it twice: as JSON, and as JSON in a text.
@@ -443,14 +473,7 @@ pub fn has_read<'a>(
     after: Option<Id>,
 ) -> Object {
     let shown = shown.into_iter().map(|one| {
-        let fields = one.fields.into_iter().map(|(name, value)| {
-            let value = match value {
-                Some(Scalar::Integer(number)) => json!(number),
-                Some(Scalar::Text(text)) => Value::String(text),
-                None => Value::Null,
-            };
-            (name.to_owned(), value)
-        });
+        let fields = one.fields.into_iter().map(ShownField::json);
         let mut record = json!({
             "kind": one.kind,
             "id": one.id.to_string(),
@@ -459,6 +482,9 @@ pub fn has_read<'a>(
         });
         if !one.left_out.is_empty() {
             record["left_out"] = json!(one.left_out);
+        }
+        if !one.withheld.is_empty() {
+            record["withheld"] = json!(one.withheld);
         }
         record
     });

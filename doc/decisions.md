@@ -214,6 +214,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
 | D216 | The state of a plugin: the Core keeps it, under a key of its owner | Proposed |
 | D217 | What a tool gives of what it read, and in which partitions a call reads | Proposed |
+| D219 | What an assistant is given of what somebody else wrote, and what that does to its process | Proposed |
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 | D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 | D206 | A further browser, paired from the host | Proposed; that pairing goes through the host alone for now is decided |
@@ -1901,7 +1902,7 @@ Made by Story 10.13. **Proposed**, the choice of the author on every point. D95 
 
 **5. A value keeps its origin, and a process all it was given.** The data types and the taint of all that the process had been given go with each value and its name. They count as read by each of its next tasks as well, stored or not, until the process starts again. The alternative, no mark, lets a plugin carry what it read in one task into the next as content from nowhere. What this costs: a plugin that once stored something external reads it at each start and is tainted again, for good, unless the value is deleted or the plugin starts without reading it. Until the queue of Story 10.6 exists, all writes of its tasks that need an approval are refused then (R258). Whether a name is there, and whether the store is full, has no origin.
 
-**A plugin of the household stores nothing personal.** Once its process called a tool with a token for the own partition of a member, it may store nothing until it starts again (`state.personal`). Its store opens while that member is locked, and its next task may be for somebody else. The alternative, a column with the members each value came from, needs a rule for each reader, and no plugin needs it yet. This can be relaxed later, and a plugin of a member is not touched by it.
+**A plugin of the household stores nothing personal.** Once its process called a tool with a token for the own partition of a member, it may store nothing and delete nothing until it starts again (`state.personal`; the deleting since D219). Its store opens while that member is locked, and its next task may be for somebody else. The alternative, a column with the members each value came from, needs a rule for each reader, and no plugin needs it yet. This can be relaxed later, and a plugin of a member is not touched by it.
 
 **6. The limits** (`PLUGIN_STATE_*` in `vilicus-types`, `[ASSUMPTION]`): a name of 64 characters of a small set, a value of 64 KiB, 256 values, 1 MiB in all, 120 requests a minute. The store is for cursors, settings and tokens of a service; what a plugin brings in goes into records.
 
@@ -1934,6 +1935,36 @@ Made by Story 10.4. **Proposed**, the choice of the author on every point. Compl
 Not in this version: what a planner is not to see and what is quoted for it (Story 10.5), and a route of the client API that calls a tool, which comes with the first module that has a screen.
 
 Risks R272 and R273, threats T271 and T272.
+
+## D219. What an assistant is given of what somebody else wrote, and what that does to its process
+
+Made by Story 10.5. **Proposed**, the choice of the author on every point. Carries out D37, D70 and D104, completes D211 (points 4 and 8) and D217 (point 5), and closes R273.
+
+**1. Each field has its own label.** A structured field is given with the record's `taint` and a text with its `text_taint`, each as the member of the call sees it. The alternative, one label for the record, would withhold or quote the date that a member approved because of the draft beside it. It gives up that one look at a record says all.
+
+**2. A value that is not `trusted` is quoted by its type.** It is an object made by the Core, with the value as `quoted` and its `taint`; a `trusted` one is there as it is. So whoever reads the answer cannot take one for the other by the words in it. The alternative, a label beside the record, leaves it to the model to connect them. It gives up that a client can read every field the same way. The form is the same for a plugin and for a member, whose screen has to tell them too.
+
+**3. Free text that is stored `external` is given to no AI process**, whichever its role, and the answer names the field in `withheld`. D104 says so of the planner. The drafter is to have the one object it answers to, and no token names an object yet; the researcher has the web, where such a text must not go. The alternative, the planner alone, leaves both open until their stories. It gives up that a drafter can do its work before its own story. A plugin is given the text, quoted, and is tainted by it: it is what brings such texts in. A draft that a member approved is quoted (D104).
+
+**4. What is given is marked, before it is there.** What is withheld does not count, and the record around it does: its number, its dates and that it is there at all come from the stranger, unless a member made it and its structured values are `trusted`. What is withheld is taken out before the length of the answer is counted, so that it takes no room from the rest. A long one still ends the page that a module reads, which bounds what the Core holds at once: older records come with the next page. The alternative, to mark by what was read, taints a task with what it never had.
+
+**5. What a process was given counts for each of its tasks**, until it is started again: for those that begin later, and for those that run beside the one that read it. It is what D216 (point 5) has for plugins, and now AI processes as well. The alternative, that a tainted process is given no other task, is cleaner, and would leave an assistant out of service after one mail until something starts it again, which nothing does yet. It gives up that a later task is free: its writes are elevated for the life of the process (R279).
+
+**6. The marks of a task follow its id**, to another instance and for as long as the Core runs. D211 had them for each instance, so that a task passed from one role to the next began clean. It gives up nothing that is known: the Core makes the ids of tasks.
+
+**7. A process that was given anything of the own partition of one member is refused every call for another** (`process.other_member`), until it is started again, in tasks that did not read it. The Core looks when the call comes, and once more as it marks the answer: of two reads on their way at once the second is refused. The audit log has that read as done, since it was, though nobody was given it. The alternative, to take the place before the read, would let an empty or a failed read bar the other adult. It concerns the plugins of the household alone: an AI process is named after its member (AD-24, D175), and a token for another one is not issued to it (D210). The alternative, to count it as tainted, still lets what one adult keeps for themselves be written where the other reads it, after one tap of the other. It gives up that one plugin serves two adults from their own partitions without a start between them (R281). What an adult wrote in the household is no such thing: it is that of another member in the tasks of the other, as it would be had they read it themselves.
+
+**8. A write in the household is refused after a text from an own partition**, `trusted` or not (D104), with `approval.needed` until the queue of Story 10.6. It is a mark beside the taint, of the task and of the process alike. Structured values do not set it. The alternative, to compare what is written with what was read, misses each text that a model says in other words. It gives up that an assistant adds to the list of the household on its own after it read a note of its member.
+
+**9. A call is held to what its task had been given as it came.** One that waits for its turn while another task of the process is given something is done: whoever made it did not know. What is asked for after the answer is there finds the mark. The alternative, to look again when its turn comes, would refuse calls by the speed of others.
+
+**10. What else comes from a stranger** is in the table of the story, for each way to an AI process. None but the fields of a record can carry a text. That a record exists, is found or is refused can tell something, and is not marked when no record is given (R278).
+
+**11. The state of a plugin keeps no more marks than before (D216), and is read strictly.** It has the data types and the taint of a value, and neither its authors nor whether a text of an own partition is in it. So a plugin of the household stores as `external` all that it stores after it was given a record that a member wrote, and what a plugin of a member reads back counts as free text of their own partition. Without that, a start of the plugin would take those marks off. The alternative, two more columns in the store, tells them apart. A plugin of the household that may store nothing for what it has of one member (D216) may delete nothing either: which names are left would tell it something after a start. What the strict way gives up: a plugin of a member that reads as much as a cursor of its own has its writes in the household elevated, and one of the household that stored anything after it read a list has all its writes elevated once it reads that back. Whoever brings the first plugin that needs more adds the columns.
+
+Not in this version: the queue and the record kinds that are exempt from it (Story 10.6), the typed values of a reader, and the marks of a task over a restart of the Core (R259).
+
+Risks R278 to R281, threats T277 to T280.
 
 ## D215. SQLCipher 4.22.0, for the fixes of SQLite 3.55.0
 

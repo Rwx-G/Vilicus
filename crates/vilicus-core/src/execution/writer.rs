@@ -267,6 +267,13 @@ impl FileWriter {
         queued.await.map_err(|_| WriterError::Panicked)
     }
 
+    /// How many jobs wait for the thread.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        let queue = self.queue().expect("open");
+        queue.max_capacity() - queue.capacity()
+    }
+
     fn queue(&self) -> Option<mpsc::Sender<Job>> {
         self.queue
             .lock()
@@ -280,7 +287,7 @@ impl FileWriter {
     }
 
     /// The outbox of the file has something to deliver.
-    pub(super) fn has_mail(&self) {
+    pub(crate) fn has_mail(&self) {
         self.mail.notify_one();
     }
 

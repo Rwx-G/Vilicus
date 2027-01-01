@@ -6,6 +6,7 @@ use vilicus_types::EVENT_DELIVERY_ATTEMPTS;
 
 use super::super::postman::{Pauses, Postman};
 use super::*;
+use crate::record::tests::raw_connection;
 
 const PAST_THE_BUDGET: Duration = Duration::from_millis(HANDLER_TIME_BUDGET.as_millis() as u64 + 1);
 
@@ -28,7 +29,11 @@ impl Instance {
 
     /// Has a member announce `title`, as the pipeline does it.
     fn announce(&self, writers: &Arc<PartitionWriters>, title: &str) {
-        let job = asked_call(self.execution.handlers(), "announce", title);
+        self.call_notes(writers, "announce", title);
+    }
+
+    fn call_notes(&self, writers: &Arc<PartitionWriters>, tool: &'static str, title: &str) {
+        let job = asked_call(self.execution.handlers(), tool, title);
         let (notes, asked) = (name("notes"), (own_action(), invocation()));
         let acting = self
             .execution
@@ -46,6 +51,13 @@ impl Instance {
     /// Waits until `tasks` has `expected`, which are the events that its consumer took.
     fn wait_for_tasks(&self, writers: &PartitionWriters, expected: &[&str]) {
         until(|| self.titles(writers, "tasks") == expected);
+    }
+
+    /// How many rows of the outbox of `notes` wait.
+    fn pending(&self, writers: &PartitionWriters) -> usize {
+        let writer = writers.writer(&name("notes")).expect("open");
+        let read = writer.run(|file| file.handle.pending_outbox(0, 9).expect("read").len());
+        self.runtime.block_on(read).expect("ran").value
     }
 
     /// How the delivery of each event of the outbox stands, in their order.
@@ -190,6 +202,84 @@ fn a_consumer_that_never_returns_takes_its_module_alone() {
     let (writers, _) = instance.open();
     // Each once: what it did past its budget was rolled back, and the event came to it again.
     instance.wait_for_tasks(&writers, &["never returns", "another", "a third"]);
+}
+
+/// AC8: a module that is asked for something by the delivery of another one, and whose thread is held, takes the file of
+/// the other with it neither past its fault nor past the end of the partition: that one opens again.
+#[test]
+fn a_file_waits_for_no_answer_of_a_module_that_hangs() {
+    for (label, is_faulted) in [("faulted", true), ("closed", false)] {
+        let instance = Instance::new(&format!("link-to-a-hanging-module-{label}"));
+        let (writers, _) = instance.open();
+        let title = format!("holds its thread until {label}");
+        let (started, gate) = gate(&title);
+        let blocking = instance.act(&writers, "block", &title);
+        let blocking = instance.runtime.spawn(blocking);
+        started.recv_timeout(LONG).expect("the handler runs");
+        instance.call_notes(&writers, "link", "linked");
+        // It is asked whether it has the record of the link.
+        until(|| writers.writer(&name("tasks")).expect("open").waiting() > 0);
+        if is_faulted {
+            instance.time_out_the_consumer();
+            until(|| instance.state("tasks") == AvailabilityState::Faulted);
+        }
+        let report = instance.close(Duration::from_millis(1));
+        let hangs = |(module, file): &(ModuleName, ClosedFile)| {
+            *module == name("tasks") && matches!(file, ClosedFile::Abandoned)
+        };
+        assert!(report.files.iter().any(hangs), "{report:?}");
+        until(|| {
+            let begun = instance
+                .execution
+                .open_partition(opening(&instance.files[1..]));
+            let begun = begun.expect("begun").finished();
+            let (_, report) = instance.runtime.block_on(begun).expect("opened");
+            let is_served = |(module, file): &(ModuleName, FileOutcome)| {
+                *module == name("notes") && matches!(file, FileOutcome::Ready)
+            };
+            let serves = report.files.iter().any(is_served);
+            if !serves {
+                instance.close(LONG);
+            }
+            serves
+        });
+        gate.send(()).expect("the handler waits");
+        let _ = instance.runtime.block_on(blocking).expect("joined");
+    }
+}
+
+/// A file that cannot be read holds up what is for it, and not the rest of the outbox.
+#[test]
+fn a_damaged_file_holds_up_nothing_but_what_is_for_it() {
+    let instance = Instance::new("damaged-target");
+    let (writers, _) = instance.open();
+    let damaged = raw_connection(&instance.files[0].file).execute_batch("DROP TABLE tasks");
+    damaged.expect("damaged");
+    instance.call_notes(&writers, "link", "linked");
+    instance.announce(&writers, "comes after it");
+    until(|| instance.delivery(&writers) == Some((DeliveryState::Failing, 1)));
+    assert_eq!(instance.pending(&writers), 2);
+}
+
+/// The instance admin is told of a module that is out of use, also when whoever called it left before it panicked.
+#[test]
+fn a_fault_raises_its_alert_when_nobody_waits_for_the_call() {
+    const TITLE: &str = "panics once its caller left";
+    let instance = Instance::new("fault-without-a-caller");
+    let (writers, _) = instance.open();
+    let (started, gate) = gate(TITLE);
+    let acting = instance.act(&writers, "crash", TITLE);
+    let acting = instance.runtime.spawn(acting);
+    started.recv_timeout(LONG).expect("the handler runs");
+    acting.abort();
+    assert!(instance.runtime.block_on(acting).is_err());
+    gate.send(()).expect("the handler waits");
+    let faulted = Alert::from(InstanceAdminAlert::ModuleFaulted {
+        module: name("tasks"),
+        partition: Partition::Household,
+        fault: Fault::Panicked,
+    });
+    until(|| instance.faults() == std::slice::from_ref(&faulted));
 }
 
 /// AC8: the consumer of a member reads a file of the household, which closes and opens again meanwhile.

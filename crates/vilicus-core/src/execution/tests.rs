@@ -151,6 +151,13 @@ const DERIVE: Tool = Tool {
     ..ADD_NOTE
 };
 
+/// Adds a note and asks to link it to a task that is not there.
+const LINK: Tool = Tool {
+    name: "link",
+    ..ADD_NOTE
+};
+
+/// Writes, waits at the gate of its title if the test made one, and panics.
 const CRASH: Tool = Tool {
     name: "crash",
     ..ADD
@@ -173,6 +180,9 @@ fn add_task(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteE
 
 fn crash(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     add_task(call, records)?;
+    if let Value::Text(title) = title_of(call) {
+        wait_at_gate(&title);
+    }
     panic!("the module's code fails");
 }
 
@@ -266,6 +276,12 @@ fn announce(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteE
     Ok(())
 }
 
+fn link(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let note = records.insert("notes", &[("title", title_of(call))], &[])?;
+    records.request_link(note.id, "tasks", ella())?;
+    Ok(())
+}
+
 fn derive(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     let Some(Value::Blob(of)) = call.argument("of") else {
         return Err(WriteError::Failed);
@@ -290,6 +306,10 @@ const NOTE_CODE: ModuleCode = ModuleCode {
         ToolHandler {
             tool: "derive",
             run: derive,
+        },
+        ToolHandler {
+            tool: "link",
+            run: link,
         },
     ],
     undo_handlers: &[],
@@ -325,7 +345,7 @@ pub(crate) fn handlers() -> Handlers {
     let notes = ModuleDeclaration {
         topics: TOPICS,
         queries: TITLES,
-        ..declare("notes", NOTES, &["3"], &[ADD_NOTE, ANNOUNCE, DERIVE])
+        ..declare("notes", NOTES, &["3"], &[ADD_NOTE, ANNOUNCE, DERIVE, LINK])
     };
     let modules: Vec<&'static ModuleDeclaration> =
         vec![Box::leak(Box::new(tasks)), Box::leak(Box::new(notes))];

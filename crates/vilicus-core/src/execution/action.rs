@@ -21,6 +21,7 @@ use super::partition::Partitions;
 use super::{
     ActionLatencies, ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, WriterError,
 };
+use crate::alert::Alerts;
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
 use crate::availability::{ModuleStates, ModuleUnavailable};
 use crate::boundary::HandlerError;
@@ -170,6 +171,7 @@ pub(crate) struct Actions {
     pub(super) states: Arc<ModuleStates>,
     pub(super) latencies: Arc<ActionLatencies>,
     pub(super) trail: Trail,
+    pub(super) alerts: Arc<Alerts>,
 }
 
 impl Execution {
@@ -181,6 +183,7 @@ impl Execution {
             states: Arc::clone(&self.states),
             latencies: Arc::clone(&self.latencies),
             trail: self.trail.clone(),
+            alerts: Arc::clone(&self.alerts),
         }
     }
 
@@ -236,8 +239,10 @@ impl Actions {
     /// the module cannot serve, and nothing ran then. The end of the process waits for the entry, not for
     /// the answer to reach a client, who asks again with the same call id.
     ///
-    /// The tier is the word of whoever makes the invocation: `job` can write under [`Tier::Read`], and is then
-    /// begun without the audit log.
+    /// A module that the action faulted has its alert raised, whether or not anybody waits for the answer.
+    ///
+    /// The tier is the word of whoever makes the invocation, and `job` is held to it by what it calls
+    /// ([`Handlers::call_tool`](crate::handlers::Handlers::call_tool)).
     pub(crate) async fn act<T: Send + 'static>(
         &self,
         action: ActionTimer,
@@ -259,6 +264,7 @@ impl Actions {
                 .map(Refusal::Unavailable)
         };
         let (latencies, trail) = (Arc::clone(&self.latencies), self.trail.clone());
+        let alerts = Arc::clone(&self.alerts);
         let (writers, module) = (Arc::clone(writers), module.clone());
         let acting = async move {
             let _running = running;
@@ -298,7 +304,15 @@ impl Actions {
                     writer.has_mail();
                     return Err(ActionError::Unknown);
                 }
-                Err(error) => return Err(refuse(&trail, &asked, Refusal::Call(error)).await),
+                Err(mut error) => {
+                    // Here and not where the answer is given: nobody may wait for that any more.
+                    if let HandlerError::Faulted { alert, .. } = &mut error
+                        && let Some(alert) = alert.take()
+                    {
+                        alerts.raise(*alert);
+                    }
+                    return Err(refuse(&trail, &asked, Refusal::Call(error)).await);
+                }
             };
             if matches!(&result, CallResult::Committed(outcome) if outcome.left_mail) {
                 writer.has_mail();

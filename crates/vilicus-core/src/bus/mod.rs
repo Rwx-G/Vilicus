@@ -946,12 +946,15 @@ impl<'a> Pass<'a> {
             }
             Due::Event(id, event, due) => self.deliver_event(id, event.as_deref(), due, code),
             Due::Link(link, target) => {
-                let outcome = match self.ready_file(target)? {
-                    Readiness::NotReady(_) => LinkOutcome::TargetNotReady,
-                    Readiness::Ready(handle) if holds(handle, target, link.target)? => {
-                        self.source.register_link(&link, target, links)?
-                    }
-                    Readiness::Ready(_) => self.source.refuse_link(link.id, &link.target_module)?,
+                let is_there = match self.ready_file(target)? {
+                    Readiness::NotReady(_) => None,
+                    // A file that cannot be read holds up what is for it, and nothing else.
+                    Readiness::Ready(handle) => holds(handle, target, link.target).ok(),
+                };
+                let outcome = match is_there {
+                    None => LinkOutcome::TargetNotReady,
+                    Some(true) => self.source.register_link(&link, target, links)?,
+                    Some(false) => self.source.refuse_link(link.id, &link.target_module)?,
                 };
                 self.report.links.push((link.id, outcome));
                 Ok(())
@@ -1019,7 +1022,12 @@ impl<'a> Pass<'a> {
                 None => attempting.malformed(handle, module, consumer, id, None),
             }
         } else {
-            interrupted(handle.is_consumed(id, consumer.name)?)
+            let Ok(is_consumed) = handle.is_consumed(id, consumer.name) else {
+                // It stays begun, and its file is asked again the next time.
+                let state = AvailabilityState::Opening;
+                return Ok(DeliveryOutcome::NotReady { state });
+            };
+            interrupted(is_consumed)
         };
         self.source.settle(id, receiver, attempt)
     }

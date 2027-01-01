@@ -19,7 +19,8 @@
 //!
 //! A consumer that does not return holds the thread of its own module's file. Once the main loop found that it ran past
 //! its budget, its module is faulted, the attempt has failed, and the events for others go on. What the consumer does
-//! after that is rolled back as it returns.
+//! after that is rolled back as it returns. Nothing else that is asked of the file of another module is waited for past
+//! its fault either, and a file that cannot be read is one that is not ready: what fails one module holds no other up.
 //!
 //! The pauses between two attempts are counted on the monotonic clock, which no setting of the time changes (D194), and
 //! begin anew with each opening of the partition.
@@ -336,11 +337,9 @@ impl Postman {
                 let is_there = match self.ready(&name) {
                     Err(_) => None,
                     Ok(writer) => {
-                        let found = writer.run(move |file| holds(file.handle, target, link.target));
-                        match found.await {
-                            Ok(found) => Some(found.value.map_err(|error| self.failed(&error))?),
-                            Err(_) => None,
-                        }
+                        let holds =
+                            move |file: &OpenFile<'_>| holds(file.handle, target, link.target);
+                        self.at_target(writer, &name, holds).await
                     }
                 };
                 let mut links = self.links.clone();
@@ -437,7 +436,7 @@ impl Postman {
         event: Option<&Arc<EventRow>>,
         receiver: Receiver,
     ) -> Result<DeliveryOutcome, Halt> {
-        let (module, consumer) = receiver;
+        let (module, _) = receiver;
         let writer = match self.ready(&ModuleName::from_static(module.name)) {
             Ok(writer) => writer,
             Err(state) => {
@@ -447,11 +446,17 @@ impl Postman {
                 return self.at_source(lease, step).await;
             }
         };
+        // What began stays so, and the file of the consumer is asked about it the next time.
+        let unsettled = DeliveryOutcome::NotReady {
+            state: AvailabilityState::Faulted,
+        };
         let is_begun = self
             .at_source(lease, move |source| source.start(id, receiver))
             .await?;
         let attempt = if is_begun {
-            let attempt = self.attempt(writer, id, event, receiver).await;
+            let Some(attempt) = self.attempt(writer, id, event, receiver).await else {
+                return Ok(unsettled);
+            };
             // The end of the partition may be why.
             if matches!(attempt, Attempt::Failed(_)) && self.writers.is_closing() {
                 Attempt::NotReady(AvailabilityState::Locked)
@@ -459,35 +464,81 @@ impl Postman {
                 attempt
             }
         } else {
-            let found = writer.run(move |file| file.handle.is_consumed(id, consumer.name));
-            match found.await {
-                Ok(found) => interrupted(found.value.map_err(|error| self.failed(&error.into()))?),
-                Err(_) => return Err(Halt::Later),
+            match self.has_consumed(writer, id, receiver).await {
+                Some(is_consumed) => interrupted(is_consumed),
+                None => return Ok(unsettled),
             }
         };
         self.at_source(lease, move |source| source.settle(id, receiver, attempt))
             .await
     }
 
-    /// Has `receiver` take the event, and returns how that ended, or that it is over all the same.
+    /// Returns once `module` is faulted while `is_waited_for`, which is looked at each time code ran past its budget.
+    async fn faulted(&self, module: &ModuleName, is_waited_for: impl Fn() -> bool) {
+        let mut overran = self.writers.overran();
+        let is_faulted = || {
+            let states = &self.actions.states;
+            states.fault(module, self.writers.partition()).is_some()
+        };
+        while !(is_waited_for() && is_faulted()) {
+            if overran.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// What `job` finds in the file of another module, `module`, on its thread. `None` when it cannot be known now: the
+    /// file failed, or its thread is held by code that ran past its budget, or the partition closes. The file that the
+    /// postman is for does not wait for either.
+    async fn at_target<T: Send + 'static, E>(
+        &self,
+        writer: &FileWriter,
+        module: &ModuleName,
+        job: impl FnOnce(&OpenFile<'_>) -> Result<T, E> + Send + 'static,
+    ) -> Option<T>
+    where
+        E: Into<DeliveryError> + Send + 'static,
+    {
+        let given_up = first(self.faulted(module, || true), self.writers.closing());
+        let First::A(Ok(found)) = first(writer.run(job), given_up).await else {
+            return None;
+        };
+        let found = found.value.map_err(|error| self.failed(&error.into()));
+        found.ok()
+    }
+
+    /// Whether the consumer's file says that `receiver` took the event `id`, if it can be asked.
+    async fn has_consumed(
+        &self,
+        writer: &FileWriter,
+        id: Id,
+        (module, consumer): Receiver,
+    ) -> Option<bool> {
+        let name = ModuleName::from_static(module.name);
+        let is_consumed = move |file: &OpenFile<'_>| file.handle.is_consumed(id, consumer.name);
+        self.at_target(writer, &name, is_consumed).await
+    }
+
+    /// Has `receiver` take the event, and returns how that ended, or that it is over all the same. `None` when nobody can
+    /// tell now.
     async fn attempt(
         &self,
         writer: &FileWriter,
         id: Id,
         event: Option<&Arc<EventRow>>,
         receiver: Receiver,
-    ) -> Attempt {
+    ) -> Option<Attempt> {
         let (module, consumer) = receiver;
         let asked = event.map(|event| (event, asked_by(module, consumer, event)));
         let (event, asked) = match asked {
             Some((event, Ok(asked))) => (Arc::clone(event), asked),
             Some((_, Err(FailureCause::Malformed))) | None => {
-                return self.malformed(writer, id, event.cloned(), receiver).await;
+                let event = event.cloned();
+                return Some(self.malformed(writer, id, event, receiver).await);
             }
-            Some((_, Err(cause))) => return Attempt::Failed(cause),
+            Some((_, Err(cause))) => return Some(Attempt::Failed(cause)),
         };
         let phase = Phase::default();
-        let mut overran = self.writers.overran();
         let mut code = Watched {
             code: self.handlers,
             phase: phase.clone(),
@@ -509,31 +560,15 @@ impl Postman {
         let acting = self
             .actions
             .act(ActionTimer::start(), &self.writers, &name, asked, job);
-        let is_faulted = async {
-            loop {
-                let is_over = !phase.is(Phase::ENDED)
-                    && self
-                        .actions
-                        .states
-                        .fault(&name, self.writers.partition())
-                        .is_some();
-                if is_over {
-                    return;
-                }
-                if overran.changed().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
+        let is_faulted = self.faulted(&name, || !phase.is(Phase::ENDED));
         // The action goes on when it is not waited for any longer: what it does in time stands, and the consumer's file
         // says so to the next attempt.
-        match first(acting, first(is_faulted, self.writers.closing())).await {
+        let attempt = match first(acting, first(is_faulted, self.writers.closing())).await {
             First::A(Ok((done, _))) => Attempt::Done(done),
             First::A(Err(ActionError::Unknown)) => {
-                let found = writer.run(move |file| file.handle.is_consumed(id, consumer.name));
-                match found.await.map(|found| found.value) {
-                    Ok(Ok(true)) => Attempt::Done(CallResult::AlreadyConsumed),
-                    _ => Attempt::Failed(FailureCause::Unknown),
+                match self.has_consumed(writer, id, receiver).await? {
+                    true => Attempt::Done(CallResult::AlreadyConsumed),
+                    false => Attempt::Failed(FailureCause::Unknown),
                 }
             }
             First::A(Err(error)) => self.unacted(error),
@@ -547,7 +582,8 @@ impl Postman {
             }
             First::B(First::A(())) => Attempt::NotReady(AvailabilityState::Faulted),
             First::B(First::B(())) => Attempt::NotReady(AvailabilityState::Locked),
-        }
+        };
+        Some(attempt)
     }
 
     /// What an attempt became whose action was not answered with what its call gave.
@@ -593,20 +629,22 @@ impl Postman {
     ) -> Attempt {
         let emitter = self.emitter;
         let mut stamper = self.stamper.clone();
-        let refused = writer.run(move |file| {
+        let refuse = move |file: &OpenFile<'_>| {
             let mut attempting = Attempting {
                 emitter,
                 boundary: &file.boundary,
                 stamper: &mut stamper,
                 alerts: &mut Vec::new(),
             };
-            attempting.malformed(file.handle, module, consumer, id, event.as_deref())
-        });
-        let Ok(refused) = refused.await else {
+            let event = event.as_deref();
+            Ok::<_, DeliveryError>(attempting.malformed(file.handle, module, consumer, id, event))
+        };
+        let name = ModuleName::from_static(module.name);
+        let Some(refused) = self.at_target(writer, &name, refuse).await else {
             return Attempt::NotReady(AvailabilityState::Locked);
         };
         self.writers.owe_entries();
-        refused.value
+        refused
     }
 }
 

@@ -297,7 +297,7 @@ impl Core {
         self.runtime.block_on(run).expect("ran").value
     }
 
-    /// Adds a note on its writer alone, so that its event waits for the next opening.
+    /// Adds a note, whose event is delivered as that of any call.
     fn announce(&self, title: &str) {
         let mut stamper = self.service.names.access.household().stamper();
         let title = Value::Text(title.into());
@@ -324,6 +324,7 @@ impl Core {
         });
         let announced = self.runtime.block_on(run).expect("ran").value;
         assert!(matches!(announced, Ok(CallResult::Committed(_))));
+        writer.has_mail();
     }
 
     /// Has `tasks` fail on the event of `title` until it is a dead letter, whose id it gives. The partition is open.
@@ -331,7 +332,7 @@ impl Core {
         set_broken(title, true);
         self.open();
         self.announce(title);
-        // Each opening makes one attempt, and the next one would come long after.
+        // The note makes one attempt, and each opening another. The next one would come long after.
         let read = || self.on("notes", |file| file.waiting_dead_letters(9).expect("read"));
         let attempts = || {
             self.on("notes", |file| {
@@ -344,6 +345,7 @@ impl Core {
                 })
             })
         };
+        until(|| attempts() == 1);
         while read().1 == 0 {
             let before = attempts();
             self.close();
@@ -518,8 +520,6 @@ fn an_event_is_delivered_after_the_later_ones() {
     let core = Core::new("order");
     let letter = core.dead_letter("the first");
     core.announce("the second");
-    core.close();
-    core.open();
     until(|| core.tasks() == ["the second"]);
     set_broken("the first", false);
     assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));

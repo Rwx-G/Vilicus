@@ -790,7 +790,7 @@ to as well. A version of systemd that nobody tried has a section of its own and 
 what it means.
 
 - **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
-  a code waits, and how many members there are. A script that needs a code makes one: `vilicus bootstrap token`.
+  a code waits, how many members there are, and how many events wait for each module. A script that needs a code makes one: `vilicus bootstrap token`.
 - **For a monitor** the status it ends with says whether there is something to see to (the table below): run it every 15 minutes.
   Each call has its entry in the audit log, so a shorter time fills that log for nothing. **Keep the text beside a 5, and look at
   each one:** 5 says that there is something, not what or how bad it is, so a grave fault that joins a small one that you know of
@@ -807,13 +807,15 @@ and brings the administrator back.
 
 `vilicus events replay <id>` has a module take an event that it failed on. Modules tell one another what changed; when one of
 them fails on such an event each time, Vilicus gives up, tells the instance admin, and goes on with the later ones, so what the
-event said is missing in that module. `vilicus status` shows the ids of those that wait, with the module that lacks the event, whose
-data it is about in general ("a member"), and when it failed last. Nothing of the event is shown.
+event said is missing in that module. At a terminal `sudo vilicus status` shows the ids of those that wait, with the module that lacks
+the event, whose data it is about in general ("a member"), and when it failed last, which is about when that partition was unlocked.
+Anywhere else, in the mail of a monitor for example, it shows how many there are for each module, and neither ids nor times.
+Nothing of the event is shown.
 
 - Run it once the cause is gone, after an upgrade that mended the module for instance. If the module fails again nothing is lost:
   the event stays, and the command can be run again, as often as you like. An event never has its effect twice, also when the
-  command is cut or runs in two terminals. A module that crashes or does not end is out of use from then on, for everything, until
-  `systemctl restart vilicus.target`, which locks every member: `vilicus status` says so.
+  command is cut or runs in two terminals. A module that crashes or does not end is out of use from then on in that
+  partition, the household's or that member's, until `systemctl restart vilicus.target`, which locks every member. `vilicus status` says so.
 - Only what is unlocked can be looked at. When a member is locked, the status does not show what waits there, and the command says
   that the id may be theirs. Have them unlock, and run it again. An unlock by itself does not deliver such an event.
 - The effect comes late: the module acts now on what was true then. After a long time, ask the household first.

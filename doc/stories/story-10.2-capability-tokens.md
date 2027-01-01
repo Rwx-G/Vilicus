@@ -2,7 +2,7 @@
 title: 'Capability tokens'
 epic: 10
 story: 2
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-27, AD-11, D113, I5, I18, FR-107, FR-108, FR-14, D125]

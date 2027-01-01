@@ -22,6 +22,12 @@
 //! passphrase is looked at ([`Household::asked`]), and it opens nothing when they were locked since, by whatever way. Another
 //! end for a window is refused as well once that window ended by itself.
 //!
+//! # A module that is left out
+//!
+//! A module whose file cannot be had is left out, and the others open. Another end for a window looks for such a file
+//! again, whatever was wrong with it, and opens the partition anew once it is there. That ends the calls that wait there,
+//! as a lock does. The household's partition opens anew only while nobody else is unlocked, since their files read it.
+//!
 //! # What is locked, and when
 //!
 //! A window is in memory for as long as its partition is unlocked. Whoever takes it out of the table locks the partition
@@ -120,6 +126,9 @@ struct Windows {
     closing: usize,
     /// The ends that `core.db` did not take, for the unlock that replaces their window there.
     not_stored: HashMap<Id, (DeadlineId, OwedEntry)>,
+    /// The modules that each open partition is without, as their file could not be had. Whoever tries them again takes
+    /// them out, so that nobody else does meanwhile.
+    left_out: HashMap<Partition, Vec<ModuleName>>,
 }
 
 impl Windows {
@@ -134,6 +143,17 @@ impl Windows {
 
     fn locks_of(&self, member: Id) -> u64 {
         self.locks.get(&member).copied().unwrap_or(0)
+    }
+
+    /// Whether `member` alone needs the partition of the household.
+    fn is_alone(&self, member: Id) -> bool {
+        self.of.len() == 1 && self.of.contains_key(&member) && self.closing == 0
+    }
+
+    fn is_without(&self, partition: Partition) -> bool {
+        self.left_out
+            .get(&partition)
+            .is_some_and(|modules| !modules.is_empty())
     }
 }
 
@@ -174,8 +194,32 @@ struct Shared {
 pub(crate) struct Openings {
     member: Id,
     opening: u64,
-    household: Vec<ScopeFile>,
-    own: Vec<ScopeFile>,
+    household: Files,
+    own: Files,
+    /// What another end for the window found, whose partitions are open.
+    found: Option<Found>,
+}
+
+/// The files of a partition that could be had.
+struct Files {
+    files: Vec<ScopeFile>,
+    left_out: Vec<ModuleName>,
+}
+
+impl Files {
+    fn have_any_of(&self, modules: &[ModuleName]) -> bool {
+        let mut files = self.files.iter();
+        files.any(|one| modules.contains(one.file.module()))
+    }
+}
+
+/// Which partitions have a module again that they are open without.
+struct Found {
+    in_household: bool,
+    in_own: bool,
+    /// The modules that each is without until it opens anew.
+    household_lacks: Vec<ModuleName>,
+    own_lacks: Vec<ModuleName>,
 }
 
 /// A member who is locked, whose files close still.
@@ -230,12 +274,13 @@ impl Stamper for Stamps {
 
 /// The file of each of `modules` in the partition of `root`, each with its key, which are made where they are not there.
 /// One whose file is damaged or cannot be made is left out, so that the others open: the opening of the partition tells
-/// the instance admin that it is not served. The last such error comes with them.
+/// the instance admin that it is not served. The last such error comes with them. Nothing here says whether it passes: the
+/// member who sets another end has the file looked for again, and one that is damaged is left out again.
 fn files_of(
     root: &impl PartitionRoot,
     data: &Path,
     modules: &[ModuleName],
-) -> Result<(Vec<ScopeFile>, Option<KeyError>), KeyError> {
+) -> Result<(Files, Option<KeyError>), KeyError> {
     let file_of = |module: &ModuleName| -> Result<ScopeFile, KeyError> {
         let file = ModuleFile::new(data, module.clone(), root.partition());
         // It has its name once it is whole.
@@ -255,7 +300,7 @@ fn files_of(
         let key = Arc::new(HeldFileKey::for_file(key, &file)?);
         Ok(ScopeFile { file, key })
     };
-    let (mut files, mut left_out) = (Vec::new(), None);
+    let (mut files, mut left_out, mut why) = (Vec::new(), Vec::new(), None);
     for module in modules {
         match file_of(module) {
             Ok(file) => files.push(file),
@@ -268,12 +313,13 @@ fn files_of(
                     "module {module} is left out of {}: {error}",
                     root.partition()
                 ));
-                left_out = Some(error);
+                left_out.push(module.clone());
+                why = Some(error);
             }
             Err(error) => return Err(error),
         }
     }
-    Ok((files, left_out))
+    Ok((Files { files, left_out }, why))
 }
 
 impl Household {
@@ -365,7 +411,7 @@ impl Household {
 
     /// Unlocks the member of `dek`, whose household is that of `household_key`, for `length` from now on, unless they
     /// were locked since they `asked` for it. The keys go as this returns, but for those of the files. Of a member who
-    /// is unlocked it sets the end alone, and gives nothing to open.
+    /// is unlocked it sets the end, and gives something to open only when a module that was left out has its file again.
     pub(crate) async fn unlock(
         &self,
         dek: Arc<MemberDek>,
@@ -380,9 +426,9 @@ impl Household {
             return Err(StaysLocked::LockedMeanwhile);
         }
         if self.left(member).is_some() {
-            drop((dek, household_key));
-            let extended = self.extend(core_db, member, length, asked).await;
-            return extended.map(|()| None);
+            let again = self.look_for_left_out(dek, household_key).await;
+            self.extend(core_db, member, length, asked).await?;
+            return Ok(again.and_then(|(household, own)| self.found(member, household, own)));
         }
         // One whose time is over, and that no turn found yet, has its end before the next one begins.
         if let Some(former) = self.begin_to_lock_if(member, |window| window.left(now).is_none()) {
@@ -422,7 +468,52 @@ impl Household {
             opening,
             household,
             own,
+            found: None,
         }))
+    }
+
+    /// The files of the household and of the member of `dek`, looked for once more if a module of theirs was left out.
+    async fn look_for_left_out(
+        &self,
+        dek: Arc<MemberDek>,
+        household_key: HouseholdKey,
+    ) -> Option<(Files, Files)> {
+        let own = Partition::Member(dek.member());
+        let is_without = {
+            let windows = self.windows();
+            windows.is_without(Partition::Household) || windows.is_without(own)
+        };
+        if !is_without {
+            return None;
+        }
+        self.files(dek, household_key).await.ok()
+    }
+
+    /// What there is to open anew for `member`, who is unlocked, if a module that was left out has its file again.
+    fn found(&self, member: Id, household: Files, own: Files) -> Option<Openings> {
+        let mut windows = self.windows();
+        let opening = windows.of.get(&member)?.opening;
+        let lacks = |partition| windows.left_out.get(&partition).cloned();
+        let household_lacks = lacks(Partition::Household).unwrap_or_default();
+        let own_lacks = lacks(Partition::Member(member)).unwrap_or_default();
+        let found = Found {
+            in_household: household.have_any_of(&household_lacks),
+            in_own: own.have_any_of(&own_lacks),
+            household_lacks,
+            own_lacks,
+        };
+        if !(found.in_household || found.in_own) {
+            return None;
+        }
+        windows.left_out.remove(&Partition::Household);
+        windows.left_out.remove(&Partition::Member(member));
+        Some(Openings {
+            member,
+            opening,
+            household,
+            own,
+            found: Some(found),
+        })
     }
 
     /// Stores the window of `member` with its entry `owed`, and with the end of the one before when `core.db` lacks it.
@@ -493,7 +584,7 @@ impl Household {
         &self,
         dek: Arc<MemberDek>,
         household_key: HouseholdKey,
-    ) -> Result<(Vec<ScopeFile>, Vec<ScopeFile>), StaysLocked> {
+    ) -> Result<(Files, Files), StaysLocked> {
         let _alone = self.0.making.lock().await;
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
         let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
@@ -508,7 +599,7 @@ impl Household {
             let (own, of_own) = files_of(&*dek, &data, &modules)?;
             match of_household.or(of_own) {
                 // It is no fault of a module when there is not one file.
-                Some(error) if household.is_empty() && own.is_empty() => Err(error),
+                Some(error) if household.files.is_empty() && own.files.is_empty() => Err(error),
                 _ => Ok((household, own)),
             }
         });
@@ -523,17 +614,11 @@ impl Household {
     /// Opens the files of an unlock, and returns once they serve. False when they do not and their member is locked
     /// again for it; one who locked meanwhile, or whose time is over, is so by themselves.
     pub(crate) async fn open(&self, openings: Openings) -> bool {
-        let Openings {
-            member,
-            opening,
-            household,
-            own,
-        } = openings;
+        let (member, opening) = (openings.member, openings.opening);
         let Some(execution) = self.execution() else {
             return true;
         };
-        let is_open = self.open_files(&execution, member, opening, household, own);
-        if is_open.await.is_ok() {
+        if self.open_files(&execution, openings).await.is_ok() {
             return true;
         }
         let closing = self.begin_to_lock_if(member, |window| window.opening == opening);
@@ -549,19 +634,15 @@ impl Household {
     async fn open_files(
         &self,
         execution: &Execution,
-        member: Id,
-        opening: u64,
-        household: Vec<ScopeFile>,
-        own: Vec<ScopeFile>,
+        openings: Openings,
     ) -> Result<(), StaysLocked> {
-        {
-            // One that another member unlocked is open already.
-            let _alone = self.0.shared.lock().await;
-            if execution.writers(Partition::Household).is_none() {
-                let files = self.opening(Partition::Household, household.clone(), Vec::new());
-                opened(files.partition, execution.open_partition(files)).await?;
-            }
-        }
+        let Openings {
+            member,
+            opening,
+            household,
+            own,
+            found,
+        } = openings;
         let partition = Partition::Member(member);
         // Whoever locks the member takes the window away under the same lock: nothing is done for it after that, and
         // what another unlock opened since is left alone.
@@ -571,18 +652,55 @@ impl Household {
             let is_there = windows.of.get(&member).is_some_and(is_ours);
             is_there.then_some(windows).ok_or(StaysLocked::Unavailable)
         };
-        // What the member had open before closes still, perhaps.
-        let former = {
+        let close = || {
             let _ours = ours()?;
-            execution.close_partition(partition, CLOSE_BOUND)
+            Ok::<_, StaysLocked>(execution.close_partition(partition, CLOSE_BOUND))
         };
-        former.finished().await;
-        let files = self.opening(partition, own, household);
+        {
+            // One that another member unlocked is open already.
+            let _alone = self.0.shared.lock().await;
+            if let Some(found) = found {
+                let mut is_closed = false;
+                // The files of the others read those of the household.
+                if found.in_household && self.windows().is_alone(member) {
+                    close()?.finished().await;
+                    let closing = {
+                        let windows = ours()?;
+                        let close = || execution.close_partition(Partition::Household, CLOSE_BOUND);
+                        windows.is_alone(member).then(close)
+                    };
+                    if let Some(closing) = closing {
+                        closing.finished().await;
+                        is_closed = true;
+                    }
+                }
+                if !is_closed {
+                    let lacks = found.household_lacks;
+                    ours()?.left_out.insert(Partition::Household, lacks);
+                    if !found.in_own && execution.writers(partition).is_some() {
+                        ours()?.left_out.insert(partition, found.own_lacks);
+                        return Ok(());
+                    }
+                }
+            }
+            if execution.writers(Partition::Household).is_none() {
+                let files = household.files.clone();
+                let files = self.opening(Partition::Household, files, Vec::new());
+                opened(files.partition, execution.open_partition(files)).await?;
+                let lacks = household.left_out;
+                self.windows().left_out.insert(Partition::Household, lacks);
+            }
+        }
+        // What the member had open before closes still, perhaps.
+        close()?.finished().await;
+        let files = self.opening(partition, own.files, household.files);
         let begun = {
             let _ours = ours()?;
             execution.open_partition(files)
         };
-        opened(partition, begun).await
+        opened(partition, begun).await?;
+        ours()?.left_out.insert(partition, own.left_out);
+        Ok(())
     }
 
     fn opening(
@@ -614,6 +732,7 @@ impl Household {
         let mut windows = self.windows();
         let window = windows.of.get(&member).copied().filter(is_it)?;
         windows.of.remove(&member);
+        windows.left_out.remove(&Partition::Member(member));
         windows.closing += 1;
         let needs_household = ClosingFiles(self.clone());
         let files = execution.close_partition(Partition::Member(member), CLOSE_BOUND);
@@ -725,6 +844,7 @@ impl Household {
             windows.of.is_empty() && windows.closing == 0
         };
         if is_unused && execution.writers(Partition::Household).is_some() {
+            self.windows().left_out.remove(&Partition::Household);
             let closing = execution.close_partition(Partition::Household, CLOSE_BOUND);
             closing.finished().await;
         }

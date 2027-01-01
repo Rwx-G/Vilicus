@@ -238,7 +238,7 @@ fn an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not() {
         std::slice::from_ref(&module),
     );
     let (there, _) = there.expect("made");
-    let path = there[0].file.path();
+    let path = there.files[0].file.path();
     let before = std::fs::read(&path).expect("read");
     home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
     assert_eq!(home.rooms.are_open(ella()), [true, true]);
@@ -461,7 +461,7 @@ pub(crate) async fn openings_that_fail(household: &Household, member: Id) -> Ope
     let asked = household.asked(member);
     let unlocked = household.unlock(dek, key, length(UNLOCK_WINDOW_DEFAULT), asked);
     let mut openings = unlocked.await.expect("unlocked").expect("to open");
-    openings.own.clone_from(&openings.household);
+    openings.own.files.clone_from(&openings.household.files);
     openings
 }
 
@@ -472,7 +472,7 @@ fn the_household_closes_when_the_member_s_own_files_do_not_open() {
     let openings = home.begin(&home.dek, UNLOCK_WINDOW_DEFAULT);
     let mut openings = openings.expect("unlocked").expect("to open");
     // Files of another partition: this one refuses them, and that of the household is open by then.
-    openings.own.clone_from(&openings.household);
+    openings.own.files.clone_from(&openings.household.files);
     assert!(!home.core.wait(home.household.open(openings)));
     assert_eq!(home.household.left(ella()), None);
     assert_eq!(home.rooms.are_open(ella()), [false, false]);
@@ -765,6 +765,78 @@ fn a_damaged_file_keeps_its_module_alone_closed() {
             home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
             assert!(is_open(partition, "tasks"));
         }
+    }
+}
+
+/// A file that could not be had for a moment is open again once its member sets another end, and one that is still damaged
+/// interrupts nothing. The household's is so as soon as nobody else is unlocked.
+#[test]
+fn another_end_opens_a_module_that_was_left_out() {
+    let home = Home::new("left-out");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let writers = |partition| home.rooms.execution.writers(partition).expect("open");
+    let has_tasks = |partition| {
+        writers(partition)
+            .writer(&ModuleName::from_static("tasks"))
+            .is_some()
+    };
+    let (own, shared) = (Partition::Member(ella()), Partition::Household);
+    let of_noe = Arc::new(MemberDek::generate(noe(), 1).expect("a key"));
+    for partition in [own, shared] {
+        home.lock(ella());
+        let tasks = ModuleName::from_static("tasks");
+        let epoch = ModuleFile::new(&home.core.data, tasks, partition).epoch_path();
+        let away = epoch.with_extension("away");
+        std::fs::rename(&epoch, &away).expect("moved");
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        assert!(!has_tasks(partition));
+
+        let before = [writers(own), writers(shared)];
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        for (before, partition) in before.iter().zip([own, shared]) {
+            assert!(Arc::ptr_eq(before, &writers(partition)));
+        }
+        std::fs::rename(&away, &epoch).expect("moved back");
+        if partition == shared {
+            home.unlock(&of_noe, UNLOCK_WINDOW_DEFAULT);
+            home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+            assert!(!has_tasks(shared));
+            for (before, partition) in before.iter().zip([own, shared]) {
+                assert!(Arc::ptr_eq(before, &writers(partition)));
+            }
+            assert_eq!(home.rooms.are_open(noe()), [false, true]);
+            assert!(home.lock(noe()));
+        }
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        assert!(has_tasks(partition));
+        assert_eq!(home.rooms.are_open(ella()), [true, true]);
+
+        // Nothing is left to try.
+        let before = writers(own);
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        assert!(Arc::ptr_eq(&before, &writers(own)));
+    }
+}
+
+/// Whoever locks before a module that was found is opened stays locked.
+#[test]
+fn a_lock_wins_over_a_module_that_was_found() {
+    let home = Home::new("left-out-lock");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    home.lock(ella());
+    let tasks = ModuleName::from_static("tasks");
+    for partition in [Partition::Member(ella()), Partition::Household] {
+        let epoch = ModuleFile::new(&home.core.data, tasks.clone(), partition).epoch_path();
+        let away = epoch.with_extension("away");
+        std::fs::rename(&epoch, &away).expect("moved");
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        std::fs::rename(&away, &epoch).expect("moved back");
+        let openings = home.begin(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        let openings = openings.expect("extended").expect("found");
+        assert!(home.lock(ella()));
+        assert!(home.core.wait(home.household.open(openings)));
+        assert_eq!(home.household.left(ella()), None);
+        assert_eq!(home.rooms.are_open(ella()), [false, false]);
     }
 }
 

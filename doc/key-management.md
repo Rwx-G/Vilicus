@@ -133,7 +133,7 @@ Later addition, not in V0.1. The design below is kept for when PRF unlock lands.
 
 After unlock the Core holds the DEK (and the HK for adults) in locked memory. Opening a module database for a partition derives its key at that moment. Unlock completes, for the member, when the keys are derived and the session is usable; each file then goes through re-key, migration, inbox ingestion (section 2) and outbox delivery in the background, in that order, and HK wraps for an adult run last (section 5, spine AD-54). Ingestion continues while the partition stays unlocked (D93).
 
-**Unlock window.** At unlock the member chooses a duration up to a maximum (see D36; values in PRD FR-12). The window starts at unlock and ends at the unlock time plus that duration, whatever the web sessions do; a web session that outlives it keeps working without partition access until the member unlocks again; extending sets a new end no later than now plus the maximum and needs the passphrase (D113). The web session and the unlock window are distinct: logging out ends the web session, not the window. Locking on demand and the kill switch end the window immediately; when it ends, the member's keys are dropped from memory. A lock needs no passphrase and no passkey, and works from any session of the member (D198). Choosing, extending or ending a window is audited, and the member sees the remaining time. Each member is unlocked independently. Cost, stated plainly: a member's keys stay in memory without an active web session for up to the window maximum, which aggravates R1.
+**Unlock window.** At unlock the member chooses a duration up to a maximum (see D36; values in PRD FR-12). The window starts at unlock and ends at the unlock time plus that duration, whatever the web sessions do; a web session that outlives it keeps working without partition access until the member unlocks again; extending sets a new end no later than now plus the maximum and needs the passphrase (D113). The web session and the unlock window are distinct: logging out ends the web session, not the window. Locking on demand and the kill switch end the window immediately; the kill switch ends it for every member, each of whom may unlock again while it holds (D218); when it ends, the member's keys are dropped from memory. A lock needs no passphrase and no passkey, and works from any session of the member (D198). Choosing, extending or ending a window is audited, and the member sees the remaining time. Each member is unlocked independently. Cost, stated plainly: a member's keys stay in memory without an active web session for up to the window maximum, which aggravates R1.
 
 An instance restart locks every member. There is no auto-unlock: member and household keys are never on disk in usable form. The cost is that unattended restarts leave personal and household partitions locked until a member unlocks; the design pays that cost deliberately, with background tasks waiting (section 7). The home partition is the exception: its keys derive from the instance key, so it opens at start and the house runs with every member locked (section 2, see D53).
 
@@ -174,7 +174,7 @@ A TPM with PCR binding is recommended, and required, with unified kernel images,
 
 | Key | Trigger | Procedure |
 |-----|---------|-----------|
-| Passphrase | User request, suspected exposure | New Argon2id wrapper, old one deleted; older backups keep the old wrapper, so a change declared as a suspected exposure offers a DEK rotation (D106); any DEK rotation rewrites the DEK-keyed commitment to HK of section 2 in the same transaction (D121) |
+| Passphrase | User request, suspected exposure | New Argon2id wrapper, old one deleted; older backups keep the old wrapper, so a change declared as a suspected exposure offers a DEK rotation (D106); any DEK rotation rewrites the DEK-keyed commitment to HK of section 2 in the same transaction (D121). The member is unlocked and types the passphrase there is; what is left after a crash is below |
 | Passkey | New authenticator, lost authenticator, instance rename | V0.1: register or remove the credential with a step-up, no wrapper involved; after a rename or a restore, or when every passkey is lost, re-enroll with an enrollment token from `vilicus member reenroll` and the member's own passphrase (see D51, D77, section 3). With PRF unlock: add wrapper (unlocked session), delete wrapper of a lost one |
 | Recovery secret | After use, or on request | Generate new, show once, delete old wrapper |
 | Member DEK | Completed recovery; suspected key exposure | Generate new DEK, rekey every member database file and the state stores of their plugins, re-wrap the member key pair and inbox key pair, and re-issue or revoke every delegation of that member when delegations exist; heavy, offered as a maintenance task |
@@ -187,6 +187,20 @@ A TPM with PCR binding is recommended, and required, with unified kernel images,
 | Security adapter secrets | TPM change, restore on another host, vendor credential change, change of the boot signing key | Entered again at the host CLI and sealed to the current TPM under the signed boot policy; never restored from a backup (D78, D108) |
 | Audit key | Admin request | New chain segment, old head hash anchored |
 | Algorithms | Deprecation of a primitive | Wrapper header carries an algorithm identifier; new wrappers use the new one; old ones are rewritten at the next unlock |
+
+### A change of the passphrase
+
+One write of `wrappers.db` has all of it (D207): the wrapper that the next passphrase opens in the place of the very wrapper that the former one opened, and with other keys the next DEK under both the passphrase and a new recovery secret, the private keys of the member and the commitment to HK under that DEK. `core.db` has an intent with the id of the new wrapper before it. Whether `wrappers.db` has that wrapper decides, whoever looks:
+
+| The Core ends | The member unlocks with | What happens at the next start |
+|---|---|---|
+| before the intent | the former passphrase | nothing |
+| after the intent, before the write | the former one | the intent goes; the counter finds a write that never came, which is told as after any crash at that point |
+| after the write | the next one | the adults are told and the audit log has it, once |
+
+With other keys the member is locked first, and each of their module files and each state store of their plugins (D216) is copied and re-keyed in a directory beside it, before the intent. From that lock until the change is over nothing opens a file of theirs, whoever asks, and nothing is written unless each file has its whole copy and is as it was copied. After the write the copies take the place of the files, each with its epoch. A crash in between leaves copies whose epoch names the version of the DEK they are for: the next unlock puts them in place when it is the version it opened, and removes them otherwise. No file is ever half under one key and half under another. What a connection left in the log of a file goes with the former key, once the copy counts. The keys of the household and its files stay as they are: the member holds the same household key under a new wrapper. A member who was added and is not admitted yet has no household key, and so nothing to seal `wrappers.db` with: they change neither their passphrase nor their keys before they are admitted (D207).
+
+What is outside of the host stays as it was: a copy or a backup of `wrappers.db` from before is opened by the former passphrase and the former recovery secret (R242).
 
 ### Migrations and keys
 

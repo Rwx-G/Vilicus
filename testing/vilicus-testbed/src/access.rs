@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use vilicus_core::alert::{AdultsAlert, InstanceAdminAlert};
 use vilicus_core::passkeys::Readers;
 use vilicus_core::passkeys::access::Access;
 use vilicus_core::passkeys::step_up::{Done, NotDone, StepUpAction};
@@ -132,6 +133,10 @@ enum Asked {
         change: Id,
         by: Id,
         millis: i64,
+    },
+    /// The adults are alerted that the audit sink is on `host`, and the instance admin of something else.
+    RaiseAlerts {
+        host: String,
     },
     /// Each member who is signed in has to show their passkey again.
     EndProofs {},
@@ -386,6 +391,15 @@ impl Test {
             }
             Asked::MoveClock { change, by, millis } => {
                 self.access.move_clock_for_tests(change, by, millis).await?;
+                Value::Null
+            }
+            Asked::RaiseAlerts { host } => {
+                let host = InstanceName::new(&host).expect("a name");
+                let (port, at) = (443, UtcMillis::UNIX_EPOCH);
+                self.access
+                    .raise_for_tests(AdultsAlert::AuditSinkSet { host, port, at });
+                self.access
+                    .raise_for_tests(InstanceAdminAlert::EgressProxyAway);
                 Value::Null
             }
             Asked::EndProofs {} => {

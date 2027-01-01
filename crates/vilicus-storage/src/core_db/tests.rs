@@ -4,17 +4,21 @@
 
 use std::fs;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::*;
 use crate::tests::{KEY, TestKey, key_text, raw_connection, scratch_dir};
 
-/// Stands for the Core's MAC: its stored form is what it covers.
+/// Stands for the Core's MAC: it covers each row, whatever their order, and is as short, so that its table is one page.
 struct PlainSeal;
 
 impl RowSeal for PlainSeal {
     fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>> {
         let mut rows = rows.to_vec();
         rows.sort_unstable();
-        Ok([b"sealed", rows.concat().as_slice()].concat())
+        let mut hasher = DefaultHasher::new();
+        rows.hash(&mut hasher);
+        Ok(hasher.finish().to_be_bytes().to_vec())
     }
 
     fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool> {
@@ -406,6 +410,64 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     });
 }
 
+/// Story 9.16: what an account marked as seen is kept with the file, is its own, and never goes back.
+#[test]
+fn who_saw_an_alert_is_kept_for_each_recipient() {
+    let (dir, mut store) = created("core-alerts-seen");
+    let alert = NewAlert {
+        audience: AlertAudience::EveryAdult,
+        kind: "a_kind",
+        parameters: "",
+        cause: "a",
+        is_security: true,
+    };
+    let of_subject = member(1);
+    let (admin, member) = (
+        AlertRecipient::InstanceAdmin,
+        AlertRecipient::Member(subject(1)),
+    );
+    let (id, mark) = within(&mut store, |tables| {
+        let mut marks = vec![tables.alerts_mark()?];
+        let id = tables.insert_alert(&alert, 1, at(10))?;
+        marks.push(tables.alerts_mark()?);
+        tables.repeat_alert(id, "", 2, at(20))?;
+        marks.push(tables.alerts_mark()?);
+        for times in [1, 3, 2] {
+            tables.set_alert_seen(id, member, times)?;
+        }
+        marks.push(tables.alerts_mark()?);
+        tables.set_alert_seen(id, admin, 1)?;
+        marks.push(tables.alerts_mark()?);
+        // Who is told of it may change with what is known of the members.
+        assert!(tables.insert_member(&of_subject)?);
+        assert!(tables.suspend_member(subject(1), at(21))?);
+        marks.push(tables.alerts_mark()?);
+        assert!(tables.insert_addition(subject(2), subject(1), at(22))?);
+        marks.push(tables.alerts_mark()?);
+        for (place, mark) in marks.iter().enumerate() {
+            assert!(!marks[..place].contains(mark), "{place} is told");
+        }
+        Ok((id, tables.alerts_mark()?))
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let before = store.changes();
+    within(&mut store, |tables| {
+        assert_eq!(tables.alerts_mark()?, mark);
+        assert_eq!(tables.alerts_seen(member)?, [(id, 3)]);
+        assert_eq!(tables.alerts_seen(admin)?, [(id, 1)]);
+        Ok(())
+    });
+    assert_eq!(store.changes(), before, "nothing was written");
+    within(&mut store, |tables| {
+        tables.remove_alert(id)?;
+        assert_eq!(tables.alerts_seen(member)?, []);
+        assert_eq!(tables.alerts_seen(admin)?, []);
+        Ok(())
+    });
+    assert_ne!(store.changes(), before);
+}
+
 #[test]
 fn an_alert_keeps_its_count_and_its_deliveries() {
     let (dir, mut store) = created("core-alerts");
@@ -671,10 +733,13 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_administrator(&administrator(1))?);
         assert!(tables.insert_member(&member(1))?);
         assert!(tables.insert_enrollment_intent(&enrollment_intent(2))?);
+        assert!(tables.insert_passphrase_intent(&passphrase_intent(1))?);
+        tables.insert_former_destination(&push_destination(1), moment(1))?;
         assert!(tables.insert_addition(subject(2), subject(1), at(9))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         assert!(tables.suspend_member(member(1).id, at(9))?);
+        tables.set_kill_switch(&kill_switch(2))?;
         tables.set_push_destination(&push_destination(2))?;
         tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
         tables.set_audit_sink(&audit_sink("two.example.org"))?;
@@ -1174,6 +1239,21 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         for row in [device_of(1, 1), device_of(1, 2), device_of(2, 3)] {
             assert!(tables.insert_device(&row)?);
         }
+        let alert = NewAlert {
+            audience: AlertAudience::InstanceAdmin,
+            kind: "a_kind",
+            parameters: "",
+            cause: "a",
+            is_security: true,
+        };
+        let alert = tables.insert_alert(&alert, 1, at(13))?;
+        let recipients = [
+            AlertRecipient::InstanceAdmin,
+            AlertRecipient::Member(subject(2)),
+        ];
+        for recipient in recipients {
+            tables.set_alert_seen(alert, recipient, 1)?;
+        }
         // Neither may be there before.
         for (passkey, device) in [
             (of(1, passkey(3)), device_of(1, 4)),
@@ -1185,6 +1265,9 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         assert!(tables.recover_administrator(&of(1, passkey(4)), &device_of(1, 4), at(20))?);
         assert_eq!(tables.passkeys()?, [of(2, passkey(3)), of(1, passkey(4))]);
         assert_eq!(tables.devices()?, [device_of(2, 3), device_of(1, 4)]);
+        // Story 9.16: whoever had the account may have marked what tells of it.
+        let seen = recipients.map(|one| tables.alerts_seen(one).expect("read"));
+        assert_eq!(seen, [vec![], vec![(alert, 1)]]);
         let row = tables.administrator()?.expect("there is one");
         assert_eq!(row.recovered_at, Some(at(20)));
         assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
@@ -1324,6 +1407,33 @@ fn a_suspended_member_loses_their_devices_and_nothing_else() {
         assert_eq!(tables.devices()?, []);
         assert_eq!(tables.passkeys()?, [passkey(1), passkey(2)]);
         assert_eq!(tables.household_key_version(subject(1))?, Some(3));
+        Ok(())
+    });
+}
+
+fn kill_switch(number: u8) -> KillSwitchRow {
+    KillSwitchRow {
+        id: subject(number),
+        triggered_at: at(number.into()),
+    }
+}
+
+/// Story 10.9: the kill switch holds until it is lifted, over a restart, and names the last time it was triggered.
+#[test]
+fn the_kill_switch_is_kept_until_it_is_lifted() {
+    let (dir, mut store) = created("core-kill-switch");
+    within(&mut store, |tables| {
+        assert_eq!(tables.kill_switch()?, None);
+        tables.lift_kill_switch()?;
+        tables.set_kill_switch(&kill_switch(1))?;
+        tables.set_kill_switch(&kill_switch(2))
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.kill_switch()?, Some(kill_switch(2)));
+        tables.lift_kill_switch()?;
+        assert_eq!(tables.kill_switch()?, None);
         Ok(())
     });
 }
@@ -1806,6 +1916,111 @@ fn the_devices_are_kept_until_they_are_removed() {
     });
 }
 
+/// Story 9.9: a passkey is removed by its credential id, and the others stay.
+#[test]
+fn a_passkey_is_removed_alone() {
+    let (_, mut store) = created("core-passkey-removed");
+    within(&mut store, |tables| {
+        for number in [1, 2, 3] {
+            assert!(tables.insert_passkey(&passkey(number))?);
+        }
+        assert!(tables.remove_passkey(&passkey(2).credential_id)?);
+        assert!(!tables.remove_passkey(&passkey(2).credential_id)?);
+        assert_eq!(tables.passkeys()?, [passkey(1), passkey(3)]);
+        Ok(())
+    });
+}
+
+/// Story 9.9: the language of one member changes, and nothing else of them or of another.
+#[test]
+fn a_member_changes_their_language_alone() {
+    let (_, mut store) = created("core-language");
+    let other = |of: Language| match of {
+        Language::French => Language::English,
+        Language::English => Language::French,
+    };
+    within(&mut store, |tables| {
+        for number in [1, 2] {
+            assert!(tables.insert_member(&member(number))?);
+        }
+        let changed = MemberRow {
+            language: other(member(1).language),
+            ..member(1)
+        };
+        assert!(tables.set_member_language(changed.id, changed.language)?);
+        assert!(!tables.set_member_language(member(3).id, changed.language)?);
+        assert_eq!(tables.members()?, [changed, member(2)]);
+        Ok(())
+    });
+}
+
+fn passphrase_intent(number: u8) -> PassphraseIntentRow {
+    PassphraseIntentRow {
+        member: subject(number),
+        wrapper: subject(number + 100),
+        with_keys: number.is_multiple_of(2),
+        intended_at: at(i64::from(number)),
+    }
+}
+
+/// Story 9.9: what is intended for a passphrase is read back as it was given, once for each member, until it is removed.
+#[test]
+fn an_intent_of_a_passphrase_is_one_of_each_member() {
+    let (dir, mut store) = created("core-passphrase-intent");
+    let both = [passphrase_intent(1), passphrase_intent(2)];
+    within(&mut store, |tables| {
+        for one in &both {
+            assert!(tables.insert_passphrase_intent(one)?);
+        }
+        let again = PassphraseIntentRow {
+            wrapper: subject(9),
+            ..both[0]
+        };
+        assert!(!tables.insert_passphrase_intent(&again)?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.passphrase_intents()?, both);
+        tables.remove_passphrase_intent(both[0].member)?;
+        assert_eq!(tables.passphrase_intents()?, both[1..]);
+        Ok(())
+    });
+}
+
+/// Story 9.9: a former destination is read back as it was given until it is removed, and one that has the id of another
+/// that is gone is not removed in its place.
+#[test]
+fn a_former_destination_is_kept_until_it_is_told() {
+    let (_, mut store) = created("core-former-destination");
+    within(&mut store, |tables| {
+        tables.insert_former_destination(&push_destination(1), moment(1))?;
+        let [first] = &tables.former_destinations()?[..] else {
+            panic!("one");
+        };
+        let given = push_destination(1);
+        assert_eq!(
+            (first.recipient, &first.host, first.port, &first.topic),
+            (given.recipient, &given.host, given.port, &given.topic)
+        );
+        assert!(first.token == given.token, "the token");
+        assert_eq!(
+            (first.language, first.replaced_at),
+            (given.language, moment(1))
+        );
+        assert!(!format!("{first:?}").contains(&given.topic));
+        assert!(tables.remove_former_destination(first)?);
+        assert!(!tables.remove_former_destination(first)?);
+        tables.insert_former_destination(&push_destination(2), moment(2))?;
+        let second = tables.former_destinations()?;
+        assert_eq!(second[0].id, first.id, "the id of the one that is gone");
+        assert!(!tables.remove_former_destination(first)?);
+        assert_eq!(tables.former_destinations()?, second);
+        Ok(())
+    });
+}
+
 /// Who acknowledged a suspension is read back as it was given, for both of those who may.
 #[test]
 fn who_acknowledged_a_suspension_is_kept() {
@@ -1824,11 +2039,13 @@ fn who_acknowledged_a_suspension_is_kept() {
 /// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
 #[test]
 fn a_table_the_mac_does_not_cover_is_named_here() {
-    const NOT_COVERED: [&str; 8] = [
+    const NOT_COVERED: [&str; 10] = [
         "_meta",
         "alert_deliveries",
         "alert_pushes",
         "alerts",
+        "alerts_seen",
+        "alerts_withheld",
         "household",
         "push_times",
         "rows_mac",

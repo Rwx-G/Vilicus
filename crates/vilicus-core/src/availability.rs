@@ -352,6 +352,25 @@ impl Files {
     }
 }
 
+/// The files of a locked partition that nothing opens or calls until this is dropped.
+#[derive(Debug)]
+pub(crate) struct HeldFiles {
+    states: Arc<ModuleStates>,
+    generation: Generation,
+    modules: Vec<ModuleName>,
+}
+
+impl Drop for HeldFiles {
+    fn drop(&mut self) {
+        for module in &self.modules {
+            // One whose partition was locked since gives the writer back all the same.
+            let _ = self
+                .states
+                .set_stage(self.generation, module, Stage::Locked);
+        }
+    }
+}
+
 /// The availability state of every module file of the instance, shared by the threads of the
 /// Core: the writer threads, the event bus, unlock and the supervisor that expires overdue calls;
 /// with the Core's monotonic clock, which every deadline and its expiry read.
@@ -476,8 +495,29 @@ impl ModuleStates {
             .is_some_and(|number| *number == generation.number)
     }
 
+    /// Takes the writer of the file of each of `modules` in `partition`, which is locked, as a re-key of an open partition
+    /// takes it ([`set_stage`](Self::set_stage)): refused, with the file, while a call runs on one or a connection of any
+    /// unlock before is open still.
+    pub(crate) fn hold_locked(
+        self: &Arc<Self>,
+        partition: Partition,
+        modules: impl IntoIterator<Item = ModuleName>,
+    ) -> Result<HeldFiles, (ModuleName, StageRefused)> {
+        let mut held = HeldFiles {
+            states: Arc::clone(self),
+            generation: self.generation(partition),
+            modules: Vec::new(),
+        };
+        for module in modules {
+            match self.set_stage(held.generation, &module, Stage::ReKeying) {
+                Ok(()) => held.modules.push(module),
+                Err(refused) => return Err((module, refused)),
+            }
+        }
+        Ok(held)
+    }
+
     /// The current generation of `partition`.
-    #[cfg(test)]
     pub(crate) fn generation(&self, partition: Partition) -> Generation {
         Generation {
             partition,

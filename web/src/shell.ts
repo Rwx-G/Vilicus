@@ -15,6 +15,7 @@ import {
 } from "./api/request.ts";
 import { followChanges, whenChanged } from "./changes.ts";
 import "./clock-notice.ts";
+import "./account-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import "./devices.ts";
@@ -28,12 +29,17 @@ import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
+import "./alerts.ts";
 import "./audit-log.ts";
 import "./audit-sink.ts";
+import type { KillSwitchNotice } from "./kill-switch.ts";
+import "./kill-switch.ts";
 import "./member-list.ts";
 import "./pair.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
+import type { OwnAccount } from "./profile.ts";
+import "./profile.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
@@ -41,6 +47,8 @@ import "./setup-code.ts";
 import "./setup-destination.ts";
 import "./setup-name.ts";
 import "./setup-secret.ts";
+import type { Told } from "./stop-everything.ts";
+import "./stop-everything.ts";
 import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
 import "./time-left.ts";
@@ -54,6 +62,11 @@ const OFFERS = { sign_out: "action.sign_out", prove: "action.prove" } as const;
 /** What the page shows of somebody who is signed in and has nothing to finish: it follows what changes. */
 const FOLLOWING: ReadonlyArray<InstanceView["offer"]> = [
   "unlock", "unlocked", "finished", "administers", "destination_again",
+];
+
+/** Where the kill switch is offered: to whoever is signed in, also while their session waits for a passkey. */
+const STOPPING: ReadonlyArray<InstanceView["offer"]> = [
+  "unlock", "unlocked", "finished", "administers", "destination_again", "prove",
 ];
 
 /** The accounts a browser may have, the one it signs in with first. */
@@ -84,6 +97,7 @@ class Shell extends Component {
     windowEnd: { state: true },
     isLockedHere: { state: true },
     isChanging: { state: true },
+    told: { state: true },
     isOvertaken: { state: true },
   };
 
@@ -99,6 +113,10 @@ class Shell extends Component {
         margin-top: 2.5rem;
       }
       header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
         border-top: 0.25rem solid var(--accent);
         border-bottom: 1px solid var(--line);
         background: var(--surface);
@@ -113,6 +131,9 @@ class Shell extends Component {
         font-size: 1.25rem;
         font-weight: 600;
         text-decoration: none;
+      }
+      header vilicus-alert-count {
+        margin-inline: var(--margin);
       }
       img {
         display: block;
@@ -168,6 +189,8 @@ class Shell extends Component {
   declare private isLockedHere: boolean;
   /** The member sets another end to it. */
   declare private isChanging: boolean;
+  /** What the notice of the kill switch heard last, as long as it is there. */
+  declare private told: Told | undefined;
   /** A lock came before what the member asked for last. The form that says so may be another one than they used. */
   declare private isOvertaken: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
@@ -193,8 +216,16 @@ class Shell extends Component {
     this.windowEnd = undefined;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.told = undefined;
     this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
+  }
+
+  /** What was said of the kill switch goes with the notice that heard it. */
+  protected override willUpdate(): void {
+    if (!this.isSignedIn) {
+      this.told = undefined;
+    }
   }
 
   override connectedCallback(): void {
@@ -274,7 +305,7 @@ class Shell extends Component {
     const { signings } = this;
     const view = await this.viewNow(isByItself);
     // What the member did meanwhile says more than an answer from before it.
-    if (signings === this.signings) {
+    if (signings === this.signings && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
     this.endSilence();
@@ -290,6 +321,15 @@ class Shell extends Component {
         await this.focusTitle();
       }
     }
+  }
+
+  /**
+   * Whether `view` would take a change of the account from the screen, with what is typed or half on paper, although nobody
+   * said that it is over: Vilicus is away for a moment, or asks for a passkey. What the member does next is told either.
+   */
+  private wouldInterrupt({ again, offer }: InstanceView): boolean {
+    const isUnderWay = this.renderRoot.querySelector<OwnAccount>("vilicus-profile")?.isUnderWay === true;
+    return isUnderWay && (again !== "when_seen" || offer === "prove");
   }
 
   /**
@@ -323,7 +363,7 @@ class Shell extends Component {
     const { signings } = this;
     const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
     const view = sessionView(await readAgain(signal, routes.session, isSessionState));
-    if (signings === this.signings && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen" && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
   };
@@ -342,6 +382,24 @@ class Shell extends Component {
     this.isLockedHere = true;
     this.windowEnd = this.instance.offer === "prove" ? null : undefined;
     this.timeIsOver();
+  };
+
+  private readonly hearStopped = async (told: Told): Promise<void> => {
+    const button = this.renderRoot.querySelector("vilicus-stop-everything");
+    const isAtButton = button !== null && this.shadowRoot?.activeElement === button;
+    this.told = told;
+    if (told.isStopped && isAtButton) {
+      // What had the focus gives place to the notice.
+      await this.updateComplete;
+      await this.renderRoot.querySelector<KillSwitchNotice>("vilicus-kill-switch-notice")?.focusTitle();
+    }
+  };
+
+  /** Everything was stopped here, and what the member unlocked is locked with it. */
+  private readonly hasStopped = (): void => {
+    if (this.windowEnd !== undefined) {
+      this.hasLocked();
+    }
   };
 
   /** What was asked for is refused, as the member was locked meanwhile. */
@@ -536,7 +594,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-devices";
+    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts, vilicus-profile, vilicus-devices";
     const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
@@ -549,6 +607,12 @@ class Shell extends Component {
   private get shown(): Page {
     if (this.page === "devices") {
       return this.isAdmin ? "not_found" : this.isOfMember ? this.page : "home";
+    }
+    if (this.page === "profile") {
+      return this.isSignedIn ? "profile" : "home";
+    }
+    if (this.page === "alerts") {
+      return this.isAdmin || this.isOfMember ? "alerts" : "home";
     }
     if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
       return this.page;
@@ -580,6 +644,19 @@ class Shell extends Component {
     return this.isOfInstance && (this.isAdmin || this.isOfMember);
   }
 
+  /**
+   * Whether the page says how many alerts there are: on every one of somebody who is signed in, also on the one that is
+   * not there, which knows of them what is unlocked.
+   */
+  private get hasAlerts(): boolean {
+    return this.isSignedIn || (this.page === "not_found" && this.isOfMember);
+  }
+
+  /** Whose session it is. The administrator is no member. */
+  private get account(): string {
+    return this.instance.own ?? "administrator";
+  }
+
   /** Whether the page knows of a member what is unlocked. */
   private get isOfMember(): boolean {
     const { offer } = this.instance;
@@ -598,8 +675,12 @@ class Shell extends Component {
         return "pair.title";
       case "check":
         return "check.title";
+      case "profile":
+        return "profile.title";
       case "not_found":
         return "page.not_found";
+      case "alerts":
+        return "alerts.list.title";
       case "audit_log":
         return "audit.title";
       case "devices":
@@ -624,6 +705,17 @@ class Shell extends Component {
     void this.arrive();
   };
 
+  private readonly goToProfile = (): void => {
+    history.pushState(null, "", "/profile");
+    void this.arrive();
+  };
+
+  /** What the Core said of the session as the language changed. Whoever chose it stays at their choice. */
+  private readonly hasTold = async (answer: SessionState): Promise<void> => {
+    this.signings += 1;
+    await this.present(sessionView({ kind: "answered", answer }));
+  };
+
   protected override updated(): void {
     const { offer } = this.instance;
     const isFollowing = this.isOfInstance ? FOLLOWING.includes(offer) : this.page === "not_found" && this.isOfMember;
@@ -641,6 +733,7 @@ class Shell extends Component {
           </picture>
           ${text("name")}
         </a>
+        ${this.hasAlerts ? html`<vilicus-alert-count .account=${this.account} .follow=${this.follow}></vilicus-alert-count>` : nothing}
       </header>
       ${this.windowEnd === undefined
         ? nothing
@@ -651,7 +744,20 @@ class Shell extends Component {
             @over=${this.timeIsOver}
           ></vilicus-unlocked>`}
       <main>
-        ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
+        ${this.isSignedIn
+          ? html`<vilicus-kill-switch-notice
+                .isAdmin=${this.isAdmin}
+                .whenTold=${this.hearStopped}
+              ></vilicus-kill-switch-notice>
+              <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>`
+          : nothing}
+        ${this.isSignedIn && this.shown !== "profile"
+          ? html`<vilicus-account-notice
+              .notices=${this.instance.notices ?? []}
+              .isAdmin=${this.isAdmin}
+              @going=${this.goToProfile}
+            ></vilicus-account-notice>`
+          : nothing}
         ${this.pageShown()}
       </main>
     `;
@@ -707,14 +813,34 @@ class Shell extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "profile":
+        return html`
+          <vilicus-profile
+            .member=${this.instance.member}
+            .own=${this.instance.own}
+            .whenTold=${this.hasTold}
+            @changed=${this.timeIsOver}
+            @unproven=${this.passkeyIsDue}
+            @exhausted=${this.triesAreUsed}
+            @over=${this.timeIsOver}
+          ></vilicus-profile>
+          ${this.isAdmin ? nothing : html`<p>${this.linkTo("/devices", "devices.title")}</p>`}
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "members":
         return html`
           <vilicus-member-list></vilicus-member-list>
+          ${this.stopping()}
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "private_destinations":
         return html`
           <vilicus-private-destinations></vilicus-private-destinations>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "alerts":
+        return html`
+          <vilicus-alerts .account=${this.account} .isAdmin=${this.isAdmin} .follow=${this.follow}></vilicus-alerts>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "audit_sink":
@@ -726,7 +852,7 @@ class Shell extends Component {
         return this.auditLog();
       case "devices":
         return html`
-          <vilicus-devices @removed=${this.startAgain}></vilicus-devices>
+          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue}></vilicus-devices>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
     }
@@ -767,6 +893,7 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
+      ${offer !== undefined && STOPPING.includes(offer) ? this.stopping() : nothing}
       ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
@@ -777,9 +904,17 @@ class Shell extends Component {
     `;
   }
 
+  private stopping(): TemplateResult {
+    return html`<vilicus-stop-everything
+      .told=${this.isSignedIn ? this.told : undefined}
+      @locked=${this.hasStopped}
+    ></vilicus-stop-everything>`;
+  }
+
   private linksOfAdmin(): TemplateResult {
     return html`
       <ul>
+        <li>${this.linkTo("/profile", "profile.title")}</li>
         <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
@@ -865,19 +1000,15 @@ class Shell extends Component {
       case "administers":
         return this.administering();
       case "unlock":
-        return html`
-          ${this.unlocking(false)}
-          <p>${this.linkTo("/devices", "devices.title")}</p>
-          ${this.leavingSession()}
-        `;
+        return html`${this.unlocking(false)}<p>${this.linkTo("/profile", "profile.title")}</p>${this.leavingSession()}`;
       case "unlocked":
         return html`
           ${this.isChanging ? html`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : nothing}
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/profile", "profile.title")}</p>
           <p>${this.linkTo("/audit-log", "audit.title")}</p>
-          <p>${this.linkTo("/devices", "devices.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;

@@ -121,7 +121,7 @@ So that I learn of recoveries, additions and new ways in even when the app is cl
 ## Open points
 
 - **No page and no command sets a destination yet**, so no household gets a push before Stories 8.4 and 9.1. They use `Stage::test` and `Stage::confirm`, and have to keep the stage that `process.rs` starts for their service.
-- **What the client shows**, each in the story where a member first needs it: the list of alerts, with how many times each was raised, the number of passkeys and devices, in the language of the member (AC2, AC8, AC10): Story 9.1. The page that acknowledges an alert (AC3): Story 9.13. The banner (AC7): Story 9.9, and the waits at their maximum in Stories 9.6, 9.11 and 9.13. The state of the destinations in `vilicus status` (AC5): Story 11.1.
+- **What the client shows**, each in the story where a member first needs it: the list of alerts, with how many times each was raised, the number of passkeys and devices, in the language of the member (AC2, AC8, AC10): Story 9.16. The page that acknowledges an alert (AC3): Story 9.13. The banner (AC7): Story 9.9, and the waits at their maximum in Stories 9.6, 9.11 and 9.13. The state of the destinations in `vilicus status` (AC5): Story 11.1.
 - **The shipped Core, the shipped proxy and a real server together** were not run: nothing sets a destination in the package. The first story that does needs a gate for it.
 - **A member without a passkey for a moment** loses what waits for them. Nothing in the code removes a passkey yet; Stories 9.12 and 9.14 have a criterion for it.
 - **Two tests at once** that name one server as private and as public exclude each other until one ends: the private one is let through. What somebody has confirmed is never touched. Story 11.7 takes the range out of a destination, and this with it.
@@ -139,7 +139,7 @@ So that I learn of recoveries, additions and new ways in even when the app is cl
 | AC4 | **Pass** in the Core | `a_destination_is_kept_once_its_test_was_seen`, `a_test_ends_after_its_time`, `a_test_ends_after_too_many_wrong_references`, `a_new_test_ends_the_one_before`, `a_test_that_fails_late_does_not_end_the_next_one` |
 | AC5 | **Partly**: failures are stored and can be asked for, and the second destination is tried; nothing shows them yet | `a_push_that_fails_is_sent_again`, `a_push_that_the_second_destination_took_arrived`, `a_server_that_is_down_is_tried_again` |
 | AC6 | **Pass** | `a_flood_never_passes_the_cap_in_any_hour`, `what_the_cap_holds_is_told_and_recorded_once` |
-| AC7 | **Partly**: whether it has been a day; the banner is of Story 9.9 | `a_day_without_a_working_destination_is_too_long`, `the_state_of_each_destination_is_told` |
+| AC7 | Whether it has been a day; the banner is that of Story 9.9 | `a_day_without_a_working_destination_is_too_long`, `the_state_of_each_destination_is_told` |
 | AC8 | **Partly**: the numbers; the page is of Story 9.1 | `a_member_sees_their_alerts_and_their_ways_in` |
 | AC9 | **Pass**, the reading back by hand | `a_push_sets_nothing_beside_its_text` |
 | AC10 | **Partly**: each destination has its language; Stories 9.1 and 9.9 set it | `a_body_is_the_text_of_its_severity_and_a_reference` |

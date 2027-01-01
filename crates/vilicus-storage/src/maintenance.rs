@@ -75,14 +75,14 @@ fn publish(partial: &Path, destination: &Path, epoch: KeyEpoch) -> Result<()> {
 }
 
 /// What a copy compares before and after, to notice a connection that wrote meanwhile.
-#[derive(PartialEq, Eq)]
-struct Snapshot {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
     length: u64,
     modified: SystemTime,
     wal_empty: bool,
 }
 
-fn snapshot(file: &ModuleFile) -> Result<Snapshot> {
+pub(crate) fn snapshot(file: &ModuleFile) -> Result<Snapshot> {
     let metadata = fs::metadata(file.path())?;
     Ok(Snapshot {
         length: metadata.len(),

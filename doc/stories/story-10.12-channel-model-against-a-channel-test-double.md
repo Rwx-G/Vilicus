@@ -67,6 +67,7 @@ So that a messaging account, even taken over, can reach only low-risk actions an
 
 **Dependencies:**
 - Story 10.10 (data type routing at token issuance)
+- Story 9.9: a plugin that keeps a token of an outside service in its state has that state copied under the next key as its owner gets other keys (D207, point 5). The token stays good at that service, whoever read it under the former key. No plugin of the product keeps one yet: the story that ships the first one, this one or a later one, has the page say, where a member says that somebody may know their passphrase, that the token has to be revoked at the service too (`passphrase.done.keys` and what comes before it)
 - Story 9.10 (suspension)
 - Story 9.12 (re-enrollment)
 - Story 9.14 (recovery completion)

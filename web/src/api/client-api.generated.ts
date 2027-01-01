@@ -90,6 +90,8 @@ export type ErrorCode =
   | "passphrase.too_long"
   | "passphrase.character"
   | "passphrase.too_guessable"
+  | "passphrase.unchanged"
+  | "unlock.needed"
   | "unlock.passphrase"
   | "unlock.tries_used"
   | "unlock.too_soon"
@@ -107,11 +109,16 @@ export type ErrorCode =
   | "push.reference"
   | "login.refused"
   | "passkey.changed"
+  | "passkey.last"
+  | "passkey.confirms_itself"
+  | "account.being_checked"
   | "login.expired"
   | "login.unchecked"
   | "check.not_awaited"
   | "check.of_member"
   | "check.passkey_copied"
+  | "passphrase.not_admitted"
+  | "passphrase.no_room"
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
@@ -146,6 +153,9 @@ export type ErrorCode =
   | "clock.not_suspended"
   | "clock.moved_again"
   | "clock.not_theirs"
+  | "kill_switch.not_kept"
+  | "kill_switch.changed"
+  | "kill_switch.not_theirs"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -190,6 +200,8 @@ export type ErrorMessageKey =
   | "error.passphrase.too_long"
   | "error.passphrase.character"
   | "error.passphrase.too_guessable"
+  | "error.passphrase.unchanged"
+  | "error.unlock.needed"
   | "error.unlock.passphrase"
   | "error.unlock.tries_used"
   | "error.unlock.too_soon"
@@ -207,11 +219,16 @@ export type ErrorMessageKey =
   | "error.push.reference"
   | "error.login.refused"
   | "error.passkey.changed"
+  | "error.passkey.last"
+  | "error.passkey.confirms_itself"
+  | "error.account.being_checked"
   | "error.login.expired"
   | "error.login.unchecked"
   | "error.check.not_awaited"
   | "error.check.of_member"
   | "error.check.passkey_copied"
+  | "error.passphrase.not_admitted"
+  | "error.passphrase.no_room"
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
@@ -246,6 +263,9 @@ export type ErrorMessageKey =
   | "error.clock.not_suspended"
   | "error.clock.moved_again"
   | "error.clock.not_theirs"
+  | "error.kill_switch.not_kept"
+  | "error.kill_switch.changed"
+  | "error.kill_switch.not_theirs"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -542,6 +562,16 @@ export type EnrollmentStep =
   /** Where Vilicus alerts them when no page is open. */
   | { readonly kind: "destination"; readonly value: DestinationStep };
 
+/** Something about their own account that a member has to know. It keeps them from nothing. */
+export type AccountNotice =
+  /**
+   * They have one passkey: without it, or once it is refused, they have to be enrolled again or to use their
+   * recovery secret.
+   */
+  | { readonly kind: "one_passkey" }
+  /** Nothing told to them out of the browser has arrived for a day. */
+  | { readonly kind: "no_destination" };
+
 /** Who is logged in. */
 export interface SessionState {
   /** Their id. The administrator has one of their own, whoever they are as a member. */
@@ -559,6 +589,8 @@ export interface SessionState {
    * all. Absent when the times of the session alone count.
    */
   readonly enrollment_seconds_left?: Uint16;
+  /** What every page says to them until they did something about it. */
+  readonly notices: ReadonlyArray<AccountNotice>;
 }
 
 /** A session that was just opened. */
@@ -790,6 +822,102 @@ export type LockScope =
   /** Their own data, in every browser of theirs and for what works for them. */
   | { readonly kind: "own_data" };
 
+/** A passkey, to the member it is of. */
+export interface OwnPasskey {
+  /** Its credential id. */
+  readonly credential: Base64Url;
+  /** When it was registered. */
+  readonly registered_at: Timestamp;
+  /** When it last opened a session. Absent when it never did. */
+  readonly signed_in_at?: Timestamp;
+  /** Whether whoever keeps it may copy it to other devices. */
+  readonly is_synced: boolean;
+}
+
+/** Where somebody is alerted, to themselves. The topic and the token are told to nobody again. */
+export interface OwnDestination {
+  /** The host name of the server. */
+  readonly host: string;
+  /** Its port. */
+  readonly port: Uint16;
+  /** The language of what is sent there. */
+  readonly language: Language;
+  /** Since when it is this one: when what a test showed there was typed. */
+  readonly confirmed_at: Timestamp;
+  /** Whether the last notification did not arrive. */
+  readonly is_failing: boolean;
+}
+
+/** What somebody sees of their own account, beside who they are. */
+export interface Profile {
+  /** Their passkeys, in the order they were registered. */
+  readonly passkeys: ReadonlyArray<OwnPasskey>;
+  /** How many browsers and devices are paired with them. */
+  readonly devices: Uint16;
+  /** Where they are alerted when no page is open. Absent when it is nowhere. */
+  readonly destination?: OwnDestination;
+}
+
+/** The language a member wants to read. */
+export interface ChosenLanguage {
+  /** It. */
+  readonly language: Language;
+}
+
+/** What a browser gives an authenticator, to make another passkey for whoever is logged in. */
+export interface AnotherPasskey {
+  /** Comes back with the passkey. */
+  readonly registration: Base64Url;
+  /** What the passkey is made for. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** What the passkey keeps, to say whose it is: the same as the others of its member. */
+  readonly user_handle: Base64Url;
+  /** The algorithms its key may have, the preferred one first. */
+  readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
+  /** The passkeys there are. An authenticator that has one of them makes no other. */
+  readonly held: ReadonlyArray<Base64Url>;
+  /** How long the browser may ask the person, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** Another passkey, as an authenticator made it. It is good for nothing before its member confirmed it. */
+export interface PasskeyToAdd {
+  /** The id of the registration. */
+  readonly registration: Base64Url;
+  /** `clientDataJSON`. */
+  readonly client_data: Base64Url;
+  /** `attestationObject`. */
+  readonly attestation_object: Base64Url;
+}
+
+/** A passkey that its member wants to remove. */
+export interface PasskeyToRemove {
+  /** Its credential id. */
+  readonly credential: Base64Url;
+}
+
+/** What comes next for a passphrase that was taken. Nothing changed yet. */
+export type PassphraseNext =
+  /** The next recovery secret, which is written down first. */
+  | { readonly kind: "recovery_secret"; readonly value: ShownSecret }
+  /** The member confirms the change. */
+  | { readonly kind: "confirmed"; readonly value: StepUpPrompt };
+
+/** Another passphrase in the place of the one there is. Both are in this request alone, and nothing stores them. */
+export interface PassphraseChange {
+  /** The one there is. */
+  readonly current: string;
+  /** The next one. */
+  readonly chosen: string;
+  /**
+   * Whether somebody else may know the one there is. The key of the member is another then too, and so is their
+   * recovery secret.
+   */
+  readonly with_keys: boolean;
+}
+
 /** What a logout ends. */
 export type LogoutScope =
   /** The session of this browser. What the member unlocked stays unlocked until its own end. */
@@ -964,7 +1092,9 @@ export type AuditedFor =
    */
   | { readonly kind: "nobody" }
   /** The instance admin did it, for the whole household. */
-  | { readonly kind: "administrator" };
+  | { readonly kind: "administrator" }
+  /** Somebody else who has an account did it, to everybody. Who it was is not said. */
+  | { readonly kind: "somebody_else" };
 
 export type Tier =
   | "0"
@@ -1103,6 +1233,538 @@ export interface ClockToAcknowledge {
   readonly last_doubt: Uint64;
 }
 
+/** A member, as an alert names them. */
+export interface ShownMember {
+  /** The name they chose. Absent for somebody who is no member now. */
+  readonly name?: string;
+  /** Whether it is whoever reads the alert. */
+  readonly is_you: boolean;
+}
+
+/** An alert about a member. */
+export interface AboutMember {
+  /** The member. */
+  readonly member: ShownMember;
+}
+
+/** An alert about the clocks. */
+export interface AboutClocks {
+  /** What was found. */
+  readonly cause: SuspensionCause;
+}
+
+/** Who did something, or whom something is for. */
+export type ShownActor =
+  /** The instance admin. */
+  | { readonly kind: "administrator" }
+  /** Root, with a command at the host. */
+  | { readonly kind: "host" }
+  /** A member. */
+  | { readonly kind: "member"; readonly value: ShownMember };
+
+/** An alert about an acknowledged clock jump. */
+export interface AboutAcknowledgement {
+  /** Who acknowledged it. */
+  readonly by: ShownActor;
+  /** Whether one of the delays is for a change of their own. */
+  readonly is_own: boolean;
+}
+
+/** An alert about something that ends. */
+export interface AboutEnd {
+  /** When it ends. */
+  readonly ends_at: Timestamp;
+}
+
+/** An alert about a private destination that was named. */
+export interface AboutNamedServer {
+  /** Its DNS name, as the instance admin typed it. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** The private range its addresses must fall in. */
+  readonly range: string;
+  /** The one it had until then. */
+  readonly replaced?: string;
+  /** When it was named. */
+  readonly at: Timestamp;
+}
+
+/** An alert about a new member, for the other members. */
+export interface AboutNewMember {
+  /** The member. */
+  readonly member: ShownMember;
+  /** How many passkeys they had then. */
+  readonly passkeys: Uint64;
+  /** How many devices they were paired with then. */
+  readonly devices: Uint64;
+  /** Whether root had it begun at the host, and not the administrator in a browser. */
+  readonly from_host: boolean;
+}
+
+/** An alert about a private destination that was taken back. */
+export interface AboutRemovedServer {
+  /** Its DNS name, as the instance admin typed it. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** Whether the remote audit sink is on that server. */
+  readonly has_sink: boolean;
+  /** When it was taken back. */
+  readonly at: Timestamp;
+}
+
+/** An alert about a server. */
+export interface AboutServer {
+  /** Its DNS name, as the instance admin typed it. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** When that was done to it which the alert is about. Absent for something that lasts. */
+  readonly at?: Timestamp;
+}
+
+/** An alert about a moment. */
+export interface AboutMoment {
+  /** When it was. */
+  readonly at: Timestamp;
+}
+
+/** An alert about an adult who was added at the host and waits to be admitted. */
+export interface AboutAddedAdult {
+  /** The new member. */
+  readonly member: ShownMember;
+  /** The adult who authorised it there. */
+  readonly in_name_of: ShownMember;
+  /** How many passkeys the new member had then. */
+  readonly passkeys: Uint64;
+  /** How many devices they were paired with then. */
+  readonly devices: Uint64;
+}
+
+/** An alert about an addition that ended before its time. */
+export interface AboutEndedAddition {
+  /** Who was to be added. */
+  readonly member: ShownMember;
+  /** The adult who authorised it at the host. */
+  readonly in_name_of: ShownMember;
+}
+
+/** An alert about a member who was suspended at the host. */
+export interface AboutSuspension {
+  /** The member. */
+  readonly member: ShownMember;
+  /** The adult who authorised it there, who can be the member. */
+  readonly in_name_of: ShownMember;
+  /** How many passkeys they keep, which open nothing until the suspension is lifted. */
+  readonly kept_passkeys: Uint64;
+  /** How many devices they were paired with, none of which is any more. */
+  readonly unpaired_devices: Uint64;
+  /** When it was done. */
+  readonly at: Timestamp;
+}
+
+/** An alert about where root asked that Vilicus listen. */
+export interface AboutExposureAsked {
+  /** Whether one of the addresses is public, or stands for every address of the host. */
+  readonly is_public: boolean;
+  /** Whether there is an overlay network. */
+  readonly has_overlay: boolean;
+  /** When it was asked. */
+  readonly at: Timestamp;
+}
+
+/** An alert about where Vilicus listens since a change at the host. */
+export interface AboutExposure {
+  /** Whether it is what was asked for, and nothing else. */
+  readonly is_as_asked: boolean;
+  /** Whether one of the addresses is public, or stands for every address of the host. */
+  readonly is_public: boolean;
+  /** Whether it is reached through an overlay network too. */
+  readonly has_overlay: boolean;
+  /** When the change ended. */
+  readonly at: Timestamp;
+}
+
+/** An alert about a further browser of a member, paired from the host. */
+export interface AboutPairedDevice {
+  /** The member. */
+  readonly member: ShownMember;
+  /** How many passkeys they had then. */
+  readonly passkeys_then: Uint64;
+  /** How many devices they were paired with then, that one included. */
+  readonly devices_then: Uint64;
+  /** When. */
+  readonly at: Timestamp;
+}
+
+/** An alert about the kill switch, triggered or lifted. */
+export interface AboutKillSwitch {
+  /** Who did it. */
+  readonly by: ShownActor;
+  /** When. */
+  readonly at: Timestamp;
+}
+
+/** What somebody changed of how they come in, or of where they are alerted. */
+export type ShownAccountChange =
+  /** They have one passkey more. */
+  | { readonly kind: "passkey_added" }
+  /** They have one less. */
+  | { readonly kind: "passkey_removed" }
+  /** They are paired with one browser less. */
+  | { readonly kind: "device_removed" }
+  /** Another passphrase opens their data. */
+  | { readonly kind: "passphrase" }
+  /** So does another, and their keys and their recovery secret are others too. */
+  | { readonly kind: "passphrase_and_keys" }
+  /** They are alerted somewhere else. */
+  | { readonly kind: "destination" };
+
+/** An alert about a change of an account. */
+export interface AboutAccountChange {
+  /** Whose account it is, the instance admin or a member. */
+  readonly whose: ShownActor;
+  /** What changed. */
+  readonly change: ShownAccountChange;
+  /** How many passkeys they had then. */
+  readonly passkeys_then: Uint64;
+  /** How many devices they were paired with then. */
+  readonly devices_then: Uint64;
+  /** When. */
+  readonly at: Timestamp;
+}
+
+/** What an alert to every adult is about. */
+export type AlertToAdults =
+  /** What is stored of the keys of a member is not what the Core wrote. */
+  | { readonly kind: "member_key_refused"; readonly value: AboutMember }
+  /** The file of the keys is not what the Core wrote. */
+  | { readonly kind: "wrappers_refused" }
+  /** The clocks cannot be trusted, and the security delays are suspended. */
+  | { readonly kind: "security_delays_suspended"; readonly value: AboutClocks }
+  /** Somebody ended that suspension. */
+  | { readonly kind: "suspension_acknowledged"; readonly value: AboutAcknowledgement }
+  /** The file of the keys is gone. */
+  | { readonly kind: "wrappers_missing" }
+  /** The counter of a passkey did not go up. */
+  | { readonly kind: "passkey_counter"; readonly value: AboutMember }
+  /** Nothing says whether the file of the keys is an older one. */
+  | { readonly kind: "wrappers_unchecked" }
+  /** The file of the keys has not the last write. */
+  | { readonly kind: "wrapper_write_missing" }
+  /** The file of the Core is an older copy. */
+  | { readonly kind: "core_db_behind" }
+  /** The certificate of the instance ends soon. */
+  | { readonly kind: "certificate_expiring"; readonly value: AboutEnd }
+  /** The chain of the audit log is broken. */
+  | { readonly kind: "audit_chain_broken" }
+  /** The Core may reach a server of the household's network. */
+  | { readonly kind: "private_destination_named"; readonly value: AboutNamedServer }
+  /** Somebody is a member now. */
+  | { readonly kind: "member_enrolled"; readonly value: AboutNewMember }
+  /** The Core may not reach a server any more. */
+  | { readonly kind: "private_destination_removed"; readonly value: AboutRemovedServer }
+  /** The remote audit sink was set. */
+  | { readonly kind: "audit_sink_set"; readonly value: AboutServer }
+  /** It was removed. */
+  | { readonly kind: "audit_sink_removed"; readonly value: AboutServer }
+  /** It takes nothing. */
+  | { readonly kind: "audit_sink_unreached"; readonly value: AboutServer }
+  /** The instance admin came back with the admin recovery code. */
+  | { readonly kind: "administrator_recovered"; readonly value: AboutMoment }
+  /** Another admin recovery code was asked for. */
+  | { readonly kind: "admin_code_replacing"; readonly value: AboutMoment }
+  /** The passkey of the instance admin was not checked. */
+  | { readonly kind: "administrator_unchecked"; readonly value: AboutMoment }
+  /** Somebody failed several times in a row to authorise something for a member at the host. */
+  | { readonly kind: "wrong_passphrases_at_host"; readonly value: AboutMember }
+  /** Another adult was added at the host. */
+  | { readonly kind: "adult_added"; readonly value: AboutAddedAdult }
+  /** An adult was being added, and is not. */
+  | { readonly kind: "addition_ended"; readonly value: AboutEndedAddition }
+  /** A member was suspended. */
+  | { readonly kind: "member_suspended"; readonly value: AboutSuspension }
+  /** Root is about to change where Vilicus listens. */
+  | { readonly kind: "exposure_changing"; readonly value: AboutExposureAsked }
+  /** Root changed it. */
+  | { readonly kind: "exposure_changed"; readonly value: AboutExposure }
+  /** Root changed it, and nobody knows to what. */
+  | { readonly kind: "exposure_unknown"; readonly value: AboutMoment }
+  /** A further browser was paired with a member at the host. */
+  | { readonly kind: "device_paired"; readonly value: AboutPairedDevice }
+  /** The kill switch was triggered. */
+  | { readonly kind: "kill_switch_triggered"; readonly value: AboutKillSwitch }
+  /** An adult lifted it. */
+  | { readonly kind: "kill_switch_lifted"; readonly value: AboutKillSwitch }
+  /** Somebody changed how they come in, or where they are alerted. */
+  | { readonly kind: "account_changed"; readonly value: AboutAccountChange };
+
+/** Whose data a file holds. */
+export type ShownPartition =
+  /** That of the household. */
+  | { readonly kind: "household" }
+  /** That of the home. */
+  | { readonly kind: "home" }
+  /** That of a member. */
+  | { readonly kind: "member"; readonly value: ShownMember };
+
+/** An alert about a file of a module. */
+export interface AboutFile {
+  /** The module. */
+  readonly module: string;
+  /** Whose data it holds. */
+  readonly partition: ShownPartition;
+}
+
+/** An alert about an event that did not reach a consumer. */
+export interface AboutDeadLetter {
+  /** The module that sent it. */
+  readonly module: string;
+  /** Whose data its file holds. */
+  readonly partition: ShownPartition;
+  /** The consumer, `<module>.<consumer>`. */
+  readonly consumer: string;
+  /** The dead letter that the event is now. */
+  readonly dead_letter: Id;
+}
+
+/** An alert about a file that had no space for its migration. */
+export interface AboutSpace {
+  /** The module. */
+  readonly module: string;
+  /** Whose data the file holds. */
+  readonly partition: ShownPartition;
+  /** The bytes that were free. */
+  readonly available: Uint64;
+  /** The bytes that were needed. */
+  readonly required: Uint64;
+}
+
+/** An alert about a consumer of events. */
+export interface AboutConsumer {
+  /** The module. */
+  readonly module: string;
+  /** Whose data its file holds. */
+  readonly partition: ShownPartition;
+  /** The consumer, `<module>.<consumer>`. */
+  readonly consumer: string;
+}
+
+/** An alert about a socket of the Core. */
+export interface AboutSocket {
+  /** The socket, as the log names it. */
+  readonly socket: string;
+}
+
+/** An alert about an audit log in the place of another. */
+export interface AboutReplacedLog {
+  /** How many entries the one before had at least, when that is known. */
+  readonly entries_before?: Uint64;
+  /** How many were replaced. */
+  readonly logs: Uint64;
+}
+
+/** An alert about an audit log whose end is missing. */
+export interface AboutCutLog {
+  /** How many entries it had. */
+  readonly entries_before: Uint64;
+  /** How many it has. */
+  readonly entries_now: Uint64;
+}
+
+/** The same, for the instance admin. */
+export interface AboutEnrollment {
+  /** The member. */
+  readonly member: ShownMember;
+  /** Whether root had it begun at the host, and not the administrator in a browser. */
+  readonly from_host: boolean;
+}
+
+/** An alert about somebody, the instance admin or a member. */
+export interface AboutRecipient {
+  /** Whom it is about. */
+  readonly recipient: ShownActor;
+}
+
+/** The same, for whose account it is. */
+export interface AboutOwnAccountChange {
+  /** What changed. */
+  readonly change: ShownAccountChange;
+  /** How many passkeys they had then. */
+  readonly passkeys_then: Uint64;
+  /** How many devices they were paired with then. */
+  readonly devices_then: Uint64;
+  /** When. */
+  readonly at: Timestamp;
+}
+
+/** What an alert to the instance admin is about. */
+export type AlertToAdministrator =
+  /** A migration of a file failed. */
+  | { readonly kind: "migration_failed"; readonly value: AboutFile }
+  /** A file is newer than the code. */
+  | { readonly kind: "newer_than_code"; readonly value: AboutFile }
+  /** An event failed each delivery. */
+  | { readonly kind: "dead_letter"; readonly value: AboutDeadLetter }
+  /** The code of a module failed. */
+  | { readonly kind: "module_faulted"; readonly value: AboutFile }
+  /** An event waited too long. */
+  | { readonly kind: "event_expired"; readonly value: AboutDeadLetter }
+  /** There was no space for a migration. */
+  | { readonly kind: "no_space_to_migrate"; readonly value: AboutSpace }
+  /** A file is not served. */
+  | { readonly kind: "file_not_served"; readonly value: AboutFile }
+  /** A row of an outbox cannot be read. */
+  | { readonly kind: "malformed_outbox_row"; readonly value: AboutFile }
+  /** A link was refused. */
+  | { readonly kind: "link_refused"; readonly value: AboutFile }
+  /** A consumer does not end. */
+  | { readonly kind: "consumer_stuck"; readonly value: AboutConsumer }
+  /** The clocks moved while no delay was pending. */
+  | { readonly kind: "clocks_moved"; readonly value: AboutClocks }
+  /** The file of the Core was opened late. */
+  | { readonly kind: "core_db_opened_late" }
+  /** A socket refused a process that had no business there. */
+  | { readonly kind: "intruder_refused"; readonly value: AboutSocket }
+  /** A client keeps a socket busy. */
+  | { readonly kind: "socket_stuck"; readonly value: AboutSocket }
+  /** The egress proxy does not work. */
+  | { readonly kind: "egress_proxy_away" }
+  /** The audit writer does not record. */
+  | { readonly kind: "audit_writer_away" }
+  /** The audit spool is full. */
+  | { readonly kind: "audit_spool_full" }
+  /** An entry of the audit spool was changed. */
+  | { readonly kind: "audit_spool_altered" }
+  /** An entry may be missing in the audit log. */
+  | { readonly kind: "audit_entry_lost" }
+  /** An entry is not recorded. */
+  | { readonly kind: "audit_entry_refused" }
+  /** Another audit log took the place of the last one. */
+  | { readonly kind: "audit_log_replaced"; readonly value: AboutReplacedLog }
+  /** The audit log lost its end. */
+  | { readonly kind: "audit_end_lost"; readonly value: AboutCutLog }
+  /** Nothing says whether the audit log has its end. */
+  | { readonly kind: "audit_end_unchecked" }
+  /** The chain of the audit log is broken. */
+  | { readonly kind: "audit_chain_broken" }
+  /** The chain of the audit log was not checked for long. */
+  | { readonly kind: "audit_chain_unchecked" }
+  /** Somebody is the first member now. */
+  | { readonly kind: "member_enrolled"; readonly value: AboutEnrollment }
+  /** The files have a household that this instance does not know. */
+  | { readonly kind: "household_unknown" }
+  /** The Gateway has no socket of the Core. */
+  | { readonly kind: "gateway_socket_missing" }
+  /** The certificate of the instance ends soon. */
+  | { readonly kind: "certificate_expiring"; readonly value: AboutEnd }
+  /** There were too many notifications. */
+  | { readonly kind: "notifications_held"; readonly value: AboutRecipient }
+  /** The passkey of the instance admin was not checked. */
+  | { readonly kind: "administrator_unchecked"; readonly value: AboutMoment }
+  /** How the instance admin comes in, or where they are alerted, was changed. */
+  | { readonly kind: "account_changed"; readonly value: AboutOwnAccountChange }
+  /** Alerts were dropped. */
+  | { readonly kind: "alerts_dropped" };
+
+/** What an alert is about, and for whom it was raised. */
+export type AlertSubject =
+  /** It is for every adult. The instance admin has it too while there is none. */
+  | { readonly kind: "adults"; readonly value: AlertToAdults }
+  /** It is for the instance admin. */
+  | { readonly kind: "administrator"; readonly value: AlertToAdministrator };
+
+/** An alert. */
+export interface ShownAlert {
+  /** What names it, to mark it as seen. */
+  readonly id: Uint64;
+  /** What it is about. */
+  readonly subject: AlertSubject;
+  /** Whether it is about security. */
+  readonly is_security: boolean;
+  /** When it was first raised. */
+  readonly raised_at: Timestamp;
+  /** When it was last raised. */
+  readonly last_raised_at: Timestamp;
+  /** How many times it was raised. */
+  readonly times: Uint64;
+  /** Since when what it is about is over. Absent while it lasts, and where the server cannot know. */
+  readonly over_at?: Timestamp;
+  /** Whether whoever reads it marked it as seen since it was last raised. */
+  readonly is_seen: boolean;
+}
+
+/** The alerts of an account that somebody did not mark as seen. */
+export interface UnseenAlerts {
+  /** How many there are. */
+  readonly all: Uint64;
+  /** How many of them are about security. */
+  readonly security: Uint64;
+}
+
+/** The alerts for the account of a session. */
+export interface AlertList {
+  /** They are in the order they were last raised, the last one first. */
+  readonly alerts: ReadonlyArray<ShownAlert>;
+  /**
+   * How many are left out, for want of room. Those that are not seen come before the others, and those about
+   * security first.
+   */
+  readonly left_out: UnseenAlerts;
+  /** How many are left out that were marked as seen. */
+  readonly left_out_seen: Uint64;
+  /** Whether the account waits to be admitted to the household, and has the alerts about itself alone. */
+  readonly is_waiting: boolean;
+  /** How many passkeys the account has now. */
+  readonly passkeys: Uint64;
+  /** How many devices it is paired with now. */
+  readonly devices: Uint64;
+}
+
+/** An alert that was read. */
+export interface SeenAlert {
+  /** What names it. */
+  readonly id: Uint64;
+  /** How many times it had been raised then. One that was raised again since is not seen. */
+  readonly times: Uint64;
+}
+
+/** The alerts that somebody marks as seen. */
+export interface SeenAlerts {
+  /** They. */
+  readonly alerts: ReadonlyArray<SeenAlert>;
+}
+
+/** The kill switch, while it holds. */
+export interface KillSwitchInForce {
+  /** Names the last time it was triggered, for the one who lifts it. */
+  readonly switch: Id;
+  /** When that was. Absent when it is not stored. */
+  readonly since?: Timestamp;
+  /** Whether it is stored. If not, it holds until the server restarts, and no longer. */
+  readonly is_kept: boolean;
+  /** Whether the member may lift it: an adult whose account is not being recovered. */
+  readonly may_lift: boolean;
+}
+
+/** Whether the kill switch holds. */
+export interface KillSwitchStatus {
+  /** The one that holds. */
+  readonly in_force?: KillSwitchInForce;
+}
+
+/** What the kill switch stops. */
+export type KillSwitchScope =
+  /** Every assistant, every plugin, and what every member unlocked. */
+  | { readonly kind: "everything" };
+
+/** The kill switch that an adult lifts, as they were shown it. */
+export interface KillSwitchToLift {
+  /** Names the last time it was triggered. */
+  readonly switch: Id;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -1224,17 +1886,17 @@ export const routes = {
   /** Proves it, and the session goes on. */
   prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
-  testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  testDestination: { method: "POST", path: "/api/v1/destination", takesId: false, changesState: true, inSession: true },
   /**
    * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
    * still theirs. Nothing is confirmed first, since nothing would change.
    */
   testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
-  confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
+  confirmDestination: { method: "POST", path: "/api/v1/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
    * before and not confirmed is over.
@@ -1276,6 +1938,20 @@ export const routes = {
   unlock: { method: "POST", path: "/api/v1/unlock", takesId: false, changesState: true, inSession: true },
   /** Locks it at once, wherever it was unlocked. */
   lock: { method: "POST", path: "/api/v1/lock", takesId: false, changesState: true, inSession: true },
+  /** What somebody sees of their own account: their passkeys, their devices and where they are alerted. */
+  profile: { method: "GET", path: "/api/v1/profile", takesId: false, changesState: false, inSession: true },
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  setLanguage: { method: "POST", path: "/api/v1/profile/language", takesId: false, changesState: true, inSession: true },
+  /** Begins another passkey for whoever is logged in. */
+  beginPasskey: { method: "POST", path: "/api/v1/profile/passkeys/begin", takesId: false, changesState: false, inSession: true },
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  addPasskey: { method: "POST", path: "/api/v1/profile/passkeys/add", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove a passkey. The last one is not removed. */
+  removePasskey: { method: "POST", path: "/api/v1/profile/passkeys/remove", takesId: false, changesState: true, inSession: true },
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  changePassphrase: { method: "POST", path: "/api/v1/profile/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  confirmNewRecoverySecret: { method: "POST", path: "/api/v1/profile/passphrase/recovery-secret", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1312,6 +1988,18 @@ export const routes = {
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
+  /** The alerts for the account of the session. */
+  alerts: { method: "GET", path: "/api/v1/alerts", takesId: false, changesState: false, inSession: true },
+  /** How many of them it did not mark as seen. */
+  unseenAlerts: { method: "GET", path: "/api/v1/alerts/unseen", takesId: false, changesState: false, inSession: true },
+  /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
+  markAlertsSeen: { method: "POST", path: "/api/v1/alerts/seen", takesId: false, changesState: true, inSession: true },
+  /** Whether the kill switch holds. */
+  killSwitch: { method: "GET", path: "/api/v1/kill-switch", takesId: false, changesState: false, inSession: true },
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  triggerKillSwitch: { method: "POST", path: "/api/v1/kill-switch/trigger", takesId: false, changesState: true, inSession: true },
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  resume: { method: "POST", path: "/api/v1/kill-switch/resume", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -1371,11 +2059,11 @@ export interface Calls {
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: Call<PushDestination>;
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
   readonly confirmDestination: Call<TypedReference>;
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: Call<RetypedGroups>;
@@ -1401,6 +2089,16 @@ export interface Calls {
   readonly unlock: Call<UnlockRequest>;
   /** Locks it at once, wherever it was unlocked. */
   readonly lock: Call<LockScope>;
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  readonly setLanguage: Call<ChosenLanguage>;
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  readonly addPasskey: Call<PasskeyToAdd>;
+  /** Asks to remove a passkey. The last one is not removed. */
+  readonly removePasskey: Call<PasskeyToRemove>;
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  readonly changePassphrase: Call<PassphraseChange>;
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  readonly confirmNewRecoverySecret: Call<RetypedGroups>;
   /** Logs out. */
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1423,6 +2121,12 @@ export interface Calls {
   readonly removeAuditSink: Call<SinkToRemove>;
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   readonly acknowledgeClock: Call<ClockToAcknowledge>;
+  /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
+  readonly markAlertsSeen: Call<SeenAlerts>;
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  readonly triggerKillSwitch: Call<KillSwitchScope>;
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  readonly resume: Call<KillSwitchToLift>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -1514,8 +2218,8 @@ export interface Answers {
   /** Proves it, and the session goes on. */
   readonly prove: SessionState;
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: DestinationNext;
   /**
@@ -1523,7 +2227,7 @@ export interface Answers {
    * still theirs. Nothing is confirmed first, since nothing would change.
    */
   readonly testDestinationAgain: DestinationNext;
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
   readonly confirmDestination: SessionState;
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
@@ -1566,6 +2270,20 @@ export interface Answers {
   readonly unlock: SessionState;
   /** Locks it at once, wherever it was unlocked. */
   readonly lock: LockScope;
+  /** What somebody sees of their own account: their passkeys, their devices and where they are alerted. */
+  readonly profile: Profile;
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  readonly setLanguage: SessionState;
+  /** Begins another passkey for whoever is logged in. */
+  readonly beginPasskey: AnotherPasskey;
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  readonly addPasskey: StepUpPrompt;
+  /** Asks to remove a passkey. The last one is not removed. */
+  readonly removePasskey: StepUpPrompt;
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  readonly changePassphrase: PassphraseNext;
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  readonly confirmNewRecoverySecret: StepUpPrompt;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1602,6 +2320,18 @@ export interface Answers {
   readonly clock: ClockStatus;
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   readonly acknowledgeClock: StepUpPrompt;
+  /** The alerts for the account of the session. */
+  readonly alerts: AlertList;
+  /** How many of them it did not mark as seen. */
+  readonly unseenAlerts: UnseenAlerts;
+  /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
+  readonly markAlertsSeen: AlertList;
+  /** Whether the kill switch holds. */
+  readonly killSwitch: KillSwitchStatus;
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  readonly triggerKillSwitch: KillSwitchScope;
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  readonly resume: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.

@@ -344,6 +344,27 @@ cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus st
 | The audit log takes nothing | Nobody is suspended without a record. Bring `vilicus-audit` back first, or stop `vilicus.target` |
 | An alert says that a member was suspended, and none of you did it | Somebody is root on this host and knows the passphrase of an adult; the audit log has which one. Stop `vilicus.target` and find out who |
 
+### Stopping every assistant and plugin
+
+If an assistant or a plugin does what it should not, anybody who is signed in stops all of them on the first page of Vilicus, with
+"Stop all assistants". Where no page is at hand, or the page does not answer, root does the same:
+
+```
+sudo vilicus killswitch
+```
+
+It asks nothing and works at once. No assistant and no plugin may do anything from then on, their processes are stopped, and what
+every member unlocked is locked. Members can sign in, unlock and pair a browser as before. Every adult is told.
+
+- **An adult has them act again**, in Vilicus, with their passkey. Neither root nor the administrator can: whoever stops them by
+  mistake asks an adult. What they were doing is not taken up again.
+- **It holds over a restart**, unless the command says that it could not be stored: then it holds until Vilicus is started again.
+  Settle what keeps the Core from its data directory, a full disk for instance, and run the command once more before any restart.
+- **When no adult can sign in any more**, the assistants stay stopped until one has a passkey again.
+- **What they already sent or changed stays as it is.** A change that was being made at that moment may still be made.
+- When the command gets no answer, run it again, which does no harm. If no answer comes again, stop `vilicus.target`: that stops
+  everything, the members included.
+
 ### Another admin recovery code
 
 If the paper is lost, or somebody may have read it, sign in as the administrator, choose "Replace the admin recovery code", and
@@ -481,7 +502,7 @@ The terminal says how many passkeys and paired devices the member has now, and s
 | The page was closed or loaded again before the number was typed | Type `stop` and run the command again: the key went with the page |
 | The command says that it is not known whether the number had an effect | The page goes on by itself if it did. Run the command again: it begins with the check then |
 | The member cannot sign in at the end | Type `no` twice: the browser is taken away. If the page said that Vilicus does not know this browser, take it that somebody is between it and Vilicus, and do not use it. If the member typed their passphrase into it, they change it |
-| The member has more passkeys or devices than they know of | One is of somebody else, or of a browser that lost its key. The member signs in and opens "Your browsers and devices" on the home page: it shows when each was paired and last used, and removes any of them. They remove what they do not know. If a passkey is not theirs either, removing the browser is not enough, since that passkey is good in any browser that is paired with them. `sudo vilicus member suspend` takes all browsers of the member away at once and keeps them out, and no command lifts that yet |
+| The member has more passkeys or devices than they know of | One is of somebody else, or of a browser that lost its key. The member signs in and opens "Your browsers and devices" from "Your account": it shows when each was paired and last used, and removes any of them. They remove what they do not know. If a passkey is not theirs either, they remove it in "Your account" too: it is good in any browser that is paired with them. `sudo vilicus member suspend` takes all browsers of the member away at once and keeps them out, and no command lifts that yet |
 | The page says that the browser is paired with a member already | Two members who share a computer each take a browser profile of their own |
 | More than one member has the name | The command does not guess, and pairs nothing |
 | The command says that the member is suspended | Nobody pairs a browser with them until another adult lifts that |

@@ -5,11 +5,13 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
-    Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
-    DestinationToRemove, DeviceProof, DeviceToPair, DeviceToRemove, Login, MadePasskey, NewMember,
-    NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
-    PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
-    ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
+    AnotherPasskey, Call, CertificateFinding, ChosenLanguage, ChosenName, ClockToAcknowledge,
+    DestinationToName, DestinationToRemove, DeviceProof, DeviceToPair, DeviceToRemove,
+    KillSwitchToLift, Login, MadePasskey, NewMember, NewName, NewPasskey, NewPassphrase,
+    OwnDestination, OwnPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, Profile, PushDestination, ReachedName, ReadyCertificate,
+    RetypedGroups, SeenAlert, SeenAlerts, SessionProof, SetupCode, ShownSecret, SinkToRemove,
+    SinkToSet, StepUp, TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -149,6 +151,71 @@ pub fn new_member() -> NewMember {
 pub fn new_passphrase() -> NewPassphrase {
     NewPassphrase {
         passphrase: "not a passphrase of anybody".to_owned(),
+    }
+}
+
+/// Another passphrase in the place of one, by its form alone.
+pub fn passphrase_change() -> PassphraseChange {
+    PassphraseChange {
+        current: "a passphrase".to_owned(),
+        chosen: "another passphrase".to_owned(),
+        with_keys: false,
+    }
+}
+
+/// Another passkey.
+pub fn passkey_to_add() -> PasskeyToAdd {
+    PasskeyToAdd {
+        registration: ByteString(vec![1; 16]),
+        client_data: ByteString(b"{}".to_vec()),
+        attestation_object: ByteString(vec![2; 8]),
+    }
+}
+
+/// One to remove.
+pub fn passkey_to_remove() -> PasskeyToRemove {
+    PasskeyToRemove {
+        credential: ByteString(vec![1; 16]),
+    }
+}
+
+/// A language.
+pub fn chosen_language() -> ChosenLanguage {
+    ChosenLanguage {
+        language: Language::French,
+    }
+}
+
+/// An account.
+pub fn profile() -> Profile {
+    Profile {
+        passkeys: vec![OwnPasskey {
+            credential: ByteString(vec![1; 16]),
+            registered_at: UtcMillis::UNIX_EPOCH,
+            signed_in_at: None,
+            is_synced: true,
+        }],
+        devices: 1,
+        destination: Some(OwnDestination {
+            host: "push.example.org".to_owned(),
+            port: 443,
+            language: Language::French,
+            confirmed_at: UtcMillis::UNIX_EPOCH,
+            is_failing: false,
+        }),
+    }
+}
+
+/// What another passkey is made for.
+pub fn another_passkey() -> AnotherPasskey {
+    AnotherPasskey {
+        registration: ByteString(vec![1; 16]),
+        challenge: ByteString(vec![2; 32]),
+        rp_id: "home.example.org".to_owned(),
+        user_handle: ByteString(vec![3; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256],
+        held: vec![ByteString(vec![4; 16])],
+        timeout_seconds: 300,
     }
 }
 
@@ -367,6 +434,21 @@ pub fn clock_to_acknowledge() -> ClockToAcknowledge {
         suspension: (1 << 53) + 1,
         last_doubt: (1 << 62) + 1,
     }
+}
+
+/// Alerts that were read, by their form alone.
+pub fn seen_alerts() -> SeenAlerts {
+    SeenAlerts {
+        alerts: vec![SeenAlert {
+            id: (1 << 53) + 1,
+            times: 2,
+        }],
+    }
+}
+
+/// The kill switch that is to be lifted.
+pub fn kill_switch_to_lift() -> KillSwitchToLift {
+    KillSwitchToLift { switch: id() }
 }
 
 /// A call of a sample.

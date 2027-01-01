@@ -23,6 +23,8 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
 | `src/member-list.ts` | The members and how their accounts stand, for the instance admin. It reads the list again with each notice |
+| `src/stop-everything.ts`, `src/stopping.ts`, `src/kill-switch.ts` | The kill switch: the button at the top of the first page, and the notice above the page of whoever is signed in while it holds, from which an adult lifts it |
+| `src/devices.ts` | The browsers a member is paired with, any of which they remove |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/audit-log.ts` | What the audit log says of a member, page by page, with the words for each action. An action that is added to the Core gets its words here, which a test of `vilicus-core` asks for |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
@@ -30,6 +32,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/language.ts` | The languages there are, and the one the page is in |
 | `src/set-language.ts` | Sets it, for the setting of a member. The shell calls it with each answer that says who the member is, before it shows anything of that answer |
 | `src/text.ts` | `text`, which gives a text by its key, in the language of the page |
+| `src/alerts.ts`, `src/alert-words.ts` | The alerts of whoever is signed in, how many are new, and what each kind says |
 | `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
 | `src/text/message.ts` | What the compiler asks of a catalog |
 | `src/client.css`, `src/index.html` | The colours and the document |
@@ -79,6 +82,8 @@ A new text goes into both catalogs, under the same key; English is written first
 A place is a `text`, a `number` or an `instant`, and the browser's `Intl` writes the last two as the language does. The forms of a number are those of the language: French has a third, `many`, for whole millions. `text("list.lines", { count: 3 })` picks one. A place that is forgotten, in a catalog or in a call, does not compile, and `catalogs.mjs` names it.
 
 An error of the API has its text under its message key. `web/check.sh`, which CI runs, fails as soon as `vilicus-proto` declares one that a catalog does not have.
+
+A kind of alert has two texts in each language: what happened, under `alert.<audience>.<kind>`, and what the reader can do, under the same key with `.do`. Neither has a place, since a name stands apart as `Foreign`, and neither speaks of a password or a code. The types and `catalogs.mjs` name each kind of `vilicus-proto` that lacks one.
 
 A component extends `Component`, which writes it again when the language changes. `setLanguage` alone sets the language: `setLanguage("fr")` for the setting of a member, once `isLanguage` holds for what the API gave and before anything of the same answer is shown, and `setLanguage()` for the browser's, once the member signs out. The page says nothing from the moment it asks until its first answer, or for half a second when that takes longer, so that a member whose setting is not the browser's language does not see the other one flash. Whichever answer brings the language ends that silence, with `endSilence` of the shell, and the answers before it do not.
 

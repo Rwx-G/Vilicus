@@ -3,7 +3,7 @@
 
 use tokio::runtime::Runtime;
 use vilicus_proto::audit::{AuditEntry, AuditOutcome};
-use vilicus_types::{Principal, Taint};
+use vilicus_types::{DataType, Principal, Taint};
 
 use super::*;
 use crate::audit::tests::{PATIENT, Writer, instance_key, trail_to};
@@ -40,11 +40,19 @@ pub(crate) fn grant(member: Id) -> Grant {
     }
 }
 
+/// What taints a task, and nothing more.
+pub(crate) fn tainted() -> HasRead {
+    HasRead {
+        taint: Taint::External,
+        ..HasRead::NOTHING
+    }
+}
+
 /// A plugin that has a token of `tokens` for `member`, for as long as this lasts.
 pub(crate) fn acting_for(tokens: &Tokens, member: Id) -> impl Sized + use<> {
     let instance = Arc::new(Instance::plugin("double", id(90)).expect("a plugin"));
     let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
-    let (held, to_give) = tokens.hold(&instance, &connection);
+    let (held, to_give) = tokens.hold(&instance, &connection, &Process::default());
     held.issue(grant(member)).expect("issued");
     (connection, held, to_give)
 }
@@ -84,9 +92,14 @@ impl Host {
     }
 
     fn open(&self, instance: Instance) -> Open {
+        self.open_in(&Process::default(), instance)
+    }
+
+    /// Another connection of `process`, or its first.
+    fn open_in(&self, process: &Process, instance: Instance) -> Open {
         let instance = Arc::new(instance);
         let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
-        let (held, to_give) = self.tokens.hold(&instance, &connection);
+        let (held, to_give) = self.tokens.hold(&instance, &connection, process);
         Open {
             instance,
             connection,
@@ -551,24 +564,115 @@ fn a_task_keeps_its_taint_over_its_tokens() {
     let token = planner.to_give.try_recv().expect("given");
     let caller = host.call(&planner, &token).expect("admitted");
     assert_eq!(caller.session().taint(), Taint::Trusted);
-    task.is_given(Taint::External, &Consumed::NOTHING);
+    task.is_given(&tainted());
     assert_eq!(caller.session().taint(), Taint::External, "at once");
-    task.is_given(Taint::Trusted, &Consumed::NOTHING);
+    task.is_given(&HasRead::NOTHING);
     host.tokens.revoke(first);
     planner.held.issue_for(&task).expect("issued");
     let token = planner.to_give.try_recv().expect("given");
     let caller = host.call(&planner, &token).expect("admitted");
     assert_eq!(caller.session().taint(), Taint::External);
-    // It does not lose it by beginning again, and another task begins with nothing read.
+    // It does not lose it by beginning again, and another task of another process begins with nothing read.
     drop((task, caller));
     host.tokens.revoke_all_of(id(MEMBER));
     for (number, taint) in [(TASK, Taint::External), (TASK + 1, Taint::Trusted)] {
+        let mut planner = host.planner(MEMBER);
         let (_, token) = planner.issue(Grant {
             task: id(number),
             ..grant(id(MEMBER))
         });
         let caller = host.call(&planner, &token).expect("admitted");
         assert_eq!(caller.session().taint(), taint);
+    }
+}
+
+fn task(number: u8) -> Grant {
+    Grant {
+        task: id(number),
+        ..grant(id(MEMBER))
+    }
+}
+
+/// Story 10.5: a process counts all that it was given for each of its tasks: one that runs already, on another connection,
+/// one that begins after, and each of them still when it goes on in another process.
+#[test]
+fn what_a_process_was_given_is_with_each_of_its_tasks() {
+    let host = Host::new();
+    let (process, planner) = (Process::default(), || ai(AiRole::Planner, id(MEMBER)));
+    let first = host.open_in(&process, planner());
+    let second = host.open_in(&process, planner());
+    let reads = first.held.begin(task(10)).expect("begun");
+    let beside = second.held.begin(task(11)).expect("begun");
+    let elsewhere = host.open(planner());
+    let other = elsewhere.held.begin(task(12)).expect("begun");
+    reads.is_given(&tainted());
+    let after = second.held.begin(task(13)).expect("begun");
+    for session in [&beside, &after] {
+        assert_eq!(session.taint(), Taint::External);
+    }
+    assert_eq!(other.taint(), Taint::Trusted);
+
+    drop((reads, beside, after, first, second, process));
+    for number in [10, 11, 13] {
+        let started_again = host.open(planner());
+        let again = started_again.held.begin(task(number)).expect("begun");
+        assert_eq!(again.taint(), Taint::External, "{number}");
+    }
+}
+
+/// Story 10.5: a task goes to another instance with what it read, which that process has from then on.
+#[test]
+fn a_task_brings_what_it_read_to_another_process() {
+    let host = Host::new();
+    let planner = host.planner(MEMBER);
+    let drafter = host.open(ai(AiRole::Drafter, id(MEMBER)));
+    let beside = drafter.held.begin(task(11)).expect("begun");
+    let here = planner.held.begin(task(10)).expect("begun");
+    here.is_given(&tainted());
+    assert_eq!(beside.taint(), Taint::Trusted);
+    let there = drafter.held.begin(task(10)).expect("begun");
+    assert_eq!(there.taint(), Taint::External);
+    assert_eq!(beside.taint(), Taint::External);
+
+    // What it is given in the one while it runs in both is with the other process as it makes a call there.
+    let personal = HasRead {
+        has_personal_text: true,
+        ..HasRead::NOTHING
+    };
+    here.is_given(&personal);
+    assert!(there.has_read().has_personal_text);
+    assert!(beside.has_read().has_personal_text);
+}
+
+/// Story 10.5: nothing that a task was given is forgotten once it is over, whichever mark is the only one.
+#[test]
+fn each_mark_of_a_task_outlives_it() {
+    let host = Host::new();
+    let mut of_a_type = HasRead::NOTHING;
+    of_a_type.consumed.data_types = vec![DataType::Meals];
+    let marks = [
+        tainted(),
+        of_a_type,
+        HasRead {
+            own_of: vec![id(MEMBER)],
+            ..HasRead::NOTHING
+        },
+        HasRead {
+            has_personal_text: true,
+            ..HasRead::NOTHING
+        },
+    ];
+    for (number, mark) in (10..).zip(&marks) {
+        let planner = host.planner(MEMBER);
+        let marked = planner.held.begin(task(number)).expect("begun");
+        marked.is_given(mark);
+    }
+    host.tokens.revoke_all_of(id(MEMBER));
+    let _another = host.planner(MEMBER).held.begin(task(20));
+    for (number, mark) in (10..).zip(&marks) {
+        let planner = host.planner(MEMBER);
+        let again = planner.held.begin(task(number)).expect("begun");
+        assert_eq!(again.has_read(), *mark);
     }
 }
 
@@ -646,4 +750,101 @@ fn the_entries_of_refusals_are_spaced_for_each_instance() {
     let expected = ENTRIES_AT_ONCE as usize + 2;
     // `admit` returned once each was where it stays.
     assert_eq!(host.writer.wait_for(expected).len(), expected);
+}
+
+/// Story 10.9, AC3: no token is good and no task goes on once it is triggered, and nobody has another until it is lifted.
+/// What was begun before is over for good.
+#[test]
+fn the_kill_switch_ends_every_token_and_bars_the_next() {
+    let host = Host::new();
+    let (mut one, mut two) = (host.planner(MEMBER), host.planner(OTHER_MEMBER));
+    let (_, of_one) = one.issue(grant(id(MEMBER)));
+    let (_, of_two) = two.issue(grant(id(OTHER_MEMBER)));
+    let begun = one.held.begin(grant(id(MEMBER))).expect("begun");
+    let run = host.tokens.run().expect("nothing was stopped");
+    let mut stops = host.tokens.stops();
+    assert_eq!(host.tokens.goes_on(&begun), Ok(()));
+
+    assert_eq!(host.tokens.stop_all(id(20)), 2);
+    assert!(run.has_begun() && stops.has_changed().expect("there"));
+    stops.mark_unchanged();
+    for (open, token) in [(&one, &of_one), (&two, &of_two)] {
+        let refused = host.call(open, token);
+        assert_eq!(refused.expect_err("revoked"), TokenRefused::Unknown);
+    }
+    assert!(host.tokens.run().is_none());
+    assert_eq!(host.tokens.goes_on(&begun), Err(NotIssued::KillSwitch));
+    assert_eq!(one.held.issue_for(&begun), Err(NotIssued::KillSwitch));
+    let meanwhile = one.held.begin(grant(id(MEMBER))).expect("begun");
+    let asked = two.held.issue(grant(id(OTHER_MEMBER)));
+    assert_eq!(asked, Err(NotIssued::KillSwitch));
+
+    // That of an earlier time lifts nothing.
+    host.tokens.stop_all(id(21));
+    assert!(!host.tokens.lift(id(20)));
+    assert_eq!(host.tokens.stopped(), Some(id(21)));
+    assert!(host.tokens.lift(id(21)) && !host.tokens.lift(id(21)));
+    assert_eq!(host.tokens.stopped(), None);
+    for over in [&begun, &meanwhile] {
+        assert_eq!(host.tokens.goes_on(over), Err(NotIssued::TaskOver));
+        assert_eq!(one.held.issue_for(over), Err(NotIssued::TaskOver));
+    }
+    assert!(run.has_begun() && !host.tokens.run().expect("lifted").has_begun());
+    let (_, token) = one.issue(grant(id(MEMBER)));
+    host.call(&one, &token).expect("a task that began after");
+}
+
+/// Story 10.9: what `core.db` kept of an earlier run holds from before the first token, and undoes nothing newer.
+#[test]
+fn a_kill_switch_that_was_kept_holds_from_the_start() {
+    let host = Host::new();
+    let fresh = || {
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&host.clocks);
+        let trail = trail_to(host.runtime.handle(), &host.writer, Arc::default(), PATIENT).0;
+        Tokens::new(on, trail)
+    };
+    let kept = fresh();
+    assert!(kept.run().is_none(), "nobody knows yet");
+    kept.was_stopped(id(20));
+    kept.suspended_are([]);
+    assert_eq!(kept.stopped(), Some(id(20)));
+    assert!(kept.run().is_none() && kept.lift(id(20)) && kept.run().is_some());
+    // Read again later, the file may be older than what happened since.
+    kept.was_stopped(id(20));
+    assert_eq!(kept.stopped(), None);
+
+    let triggered = fresh();
+    triggered.stop_all(id(21));
+    triggered.was_stopped(id(20));
+    triggered.suspended_are([]);
+    assert_eq!(triggered.stopped(), Some(id(21)));
+}
+
+/// Story 10.9: whichever comes first, a token that is issued as it is triggered does not outlive it.
+#[test]
+fn a_token_issued_as_everything_stops_does_not_outlive_it() {
+    let host = Host::new();
+    for _ in 0..200 {
+        let open = host.planner(MEMBER);
+        std::thread::scope(|threads| {
+            threads.spawn(|| host.tokens.stop_all(id(20)));
+            threads.spawn(|| {
+                let _ = open.held.issue(grant(id(MEMBER)));
+            });
+        });
+        assert!(host.tokens.table().issued.is_empty());
+        assert!(host.tokens.lift(id(20)));
+    }
+}
+
+/// A resume that failed has everything stopped again, and never in the place of a later time.
+#[test]
+fn what_is_stopped_again_takes_the_place_of_no_later_time() {
+    let host = Host::new();
+    let tokens = &host.tokens;
+    tokens.stop_all_again(id(1));
+    assert_eq!(tokens.stopped(), Some(id(1)));
+    tokens.stop_all(id(2));
+    tokens.stop_all_again(id(1));
+    assert_eq!(tokens.stopped(), Some(id(2)));
 }

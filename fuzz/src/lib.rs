@@ -38,19 +38,28 @@ use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call,
-    CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus,
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer,
+    AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
+    AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
+    AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient, AboutRemovedServer,
+    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, Account,
+    AccountNotice, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, AnotherPasskey,
+    AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call, CertificateFinding,
+    Changed, ChangedRecord, CheckNumber, ChosenLanguage, ChosenName, ClientType, ClockStatus,
     ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
     DestinationToRemove, DeviceList, DeviceNonce, DeviceProof, DeviceToPair, DeviceToRemove,
-    EnrollmentStep, ExternalLink, ExternalLinks, InstanceState, ListedDevice, ListedMember,
-    LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberAccount,
-    MemberList, Method, NamedDestination, NamedDestinations, NamedMember, NewMember, NewName,
-    NewPasskey, NewPassphrase, PairedDevice, PairingState, PasskeyAlgorithm, PasskeyAssertion,
-    PasskeyCheck, PendingDevice, PushDestination, PushServer, ROUTES, ReachedName,
-    ReadyCertificate, RecoveryStep, RemovedDevice, RetypedGroups, ServerStep, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
-    ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
-    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
+    EnrollmentStep, ExternalLink, ExternalLinks, InstanceState, KillSwitchInForce, KillSwitchScope,
+    KillSwitchStatus, KillSwitchToLift, ListedDevice, ListedMember, LockScope, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, MemberAccount, MemberList, Method, NamedDestination,
+    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, OwnDestination,
+    OwnPasskey, PairedDevice, PairingState, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
+    PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext, PendingDevice, Profile,
+    PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
+    RemovedDevice, RetypedGroups, SeenAlert, SeenAlerts, ServerStep, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownAccountChange, ShownActor, ShownAlert, ShownMember, ShownPartition, ShownSecret,
+    SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1113,9 +1122,11 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(LogoutScope::ThisSession)),
             to_json(&call_of(sample::destination_to_name())),
             to_json(&call_of(sample::destination_to_remove())),
+            to_json(&call_of(sample::device_to_remove())),
             to_json(&call_of(sample::sink_to_set())),
             to_json(&call_of(sample::sink_to_remove())),
             to_json(&call_of(sample::clock_to_acknowledge())),
+            to_json(&call_of(sample::seen_alerts())),
             to_json(&call_of(sample::session_proof())),
             to_json(&call_of(sample::retyped_groups())),
             to_json(&call_of(sample::push_destination())),
@@ -1123,7 +1134,13 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::new_member())),
             to_json(&call_of(sample::new_passphrase())),
             to_json(&call_of(sample::unlock_request())),
+            to_json(&call_of(sample::chosen_language())),
+            to_json(&call_of(sample::passkey_to_add())),
+            to_json(&call_of(sample::passkey_to_remove())),
+            to_json(&call_of(sample::passphrase_change())),
             to_json(&call_of(LockScope::OwnData)),
+            to_json(&call_of(sample::kill_switch_to_lift())),
+            to_json(&call_of(KillSwitchScope::Everything)),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1172,12 +1189,19 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<SeenAlerts>>(data);
+    json_as::<Call<KillSwitchToLift>>(data);
+    json_as::<Call<KillSwitchScope>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
     json_as::<Call<NewMember>>(data);
     json_as::<Call<NewPassphrase>>(data);
     json_as::<Call<UnlockRequest>>(data);
+    json_as::<Call<ChosenLanguage>>(data);
+    json_as::<Call<PasskeyToAdd>>(data);
+    json_as::<Call<PasskeyToRemove>>(data);
+    json_as::<Call<PassphraseChange>>(data);
     json_as::<Call<LockScope>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
@@ -1571,6 +1595,59 @@ closed_types!(
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,
+    AccountNotice,
+    AnotherPasskey,
+    ChosenLanguage,
+    OwnDestination,
+    OwnPasskey,
+    PasskeyToAdd,
+    PasskeyToRemove,
+    PassphraseChange,
+    PassphraseNext,
+    Profile,
+    AboutMember,
+    AboutNamedServer,
+    AboutDeadLetter,
+    AboutReplacedLog,
+    AboutAcknowledgement,
+    AboutAddedAdult,
+    AboutClocks,
+    AboutConsumer,
+    AboutCutLog,
+    AboutEnd,
+    AboutEndedAddition,
+    AboutEnrollment,
+    AboutExposure,
+    AboutExposureAsked,
+    AboutFile,
+    AboutMoment,
+    AboutNewMember,
+    AboutRecipient,
+    AboutRemovedServer,
+    AboutServer,
+    AboutSocket,
+    AboutSpace,
+    AboutSuspension,
+    AboutPairedDevice,
+    AboutKillSwitch,
+    AboutAccountChange,
+    AboutOwnAccountChange,
+    ShownAccountChange,
+    ShownActor,
+    ShownMember,
+    ShownPartition,
+    AlertToAdults,
+    AlertToAdministrator,
+    AlertSubject,
+    ShownAlert,
+    AlertList,
+    UnseenAlerts,
+    SeenAlert,
+    SeenAlerts,
+    KillSwitchScope,
+    KillSwitchInForce,
+    KillSwitchStatus,
+    KillSwitchToLift,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1709,12 +1786,19 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<SeenAlerts>>(&seeds),
+            read::<Call<KillSwitchToLift>>(&seeds),
+            read::<Call<KillSwitchScope>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),
             read::<Call<NewMember>>(&seeds),
             read::<Call<NewPassphrase>>(&seeds),
             read::<Call<UnlockRequest>>(&seeds),
+            read::<Call<ChosenLanguage>>(&seeds),
+            read::<Call<PasskeyToAdd>>(&seeds),
+            read::<Call<PasskeyToRemove>>(&seeds),
+            read::<Call<PassphraseChange>>(&seeds),
             read::<Call<LockScope>>(&seeds),
         ];
         assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");

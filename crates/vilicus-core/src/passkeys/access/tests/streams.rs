@@ -13,6 +13,7 @@ use super::*;
 use crate::passkeys::changes::{Readers, STREAMS_OF_ONE_MEMBER, UNASKED};
 
 const CHANGES: &str = "/api/v1/changes";
+const ALERTS: &str = "/api/v1/alerts";
 
 /// Whether whoever waits was woken.
 #[derive(Default)]
@@ -48,7 +49,7 @@ impl Question<'_> {
 }
 
 impl Core {
-    fn stream(&self, page: &mut Page) -> Result<StreamId, ApiError> {
+    pub(super) fn stream(&self, page: &mut Page) -> Result<StreamId, ApiError> {
         let by = self.admit(&page.get(CHANGES))?;
         let opened = self.access.open_stream(&by)?;
         assert!(opened.first.everything && opened.first.records.is_empty());
@@ -110,7 +111,7 @@ fn news(stream: StreamId, number: u64, records: &[(Id, u64)]) -> StreamNews {
     }
 }
 
-fn everything(stream: StreamId, number: u64) -> StreamNews {
+pub(super) fn everything(stream: StreamId, number: u64) -> StreamNews {
     StreamNews {
         stream,
         number,
@@ -368,6 +369,9 @@ fn what_a_page_asks_by_itself_is_no_use_of_the_session() {
         (by_itself(STATE), false),
         (CLOCK.to_owned(), false),
         (by_itself(CLOCK), false),
+        (ALERTS.to_owned(), true),
+        (by_itself(ALERTS), false),
+        (format!("{ALERTS}/unseen"), false),
         (by_itself(RECORD), false),
         (RECORD.to_owned(), true),
     ] {
@@ -494,21 +498,29 @@ fn every_page_is_told_of_a_clock_jump() {
     let veto = crate::deadlines::StartDeadline::AdultVeto { change: by, by };
     core.wait(db.start_deadline(veto)).expect("started");
     let holding = |told| streams.map(|stream| held(stream, told));
+    // The jump and its alert may be told together or one after the other.
+    let told_since = |before: u64| {
+        let number = core.told(&holding(before))[0].number;
+        let news = streams.map(|stream| everything(stream, number));
+        assert!(number > before);
+        assert_eq!(core.told(&holding(before)), news);
+        drop(core.wait_for_news(&holding(number)));
+        number
+    };
     drop(core.wait_for_news(&holding(0)));
-    for number in 1..=2 {
+    let mut told = 0;
+    for _ in 1..=2 {
         core.clocks.move_wall(60 * 60 * 1000);
         core.wait(db.clock_state()).expect("read");
-        let news = streams.map(|stream| everything(stream, number));
-        assert_eq!(core.told(&holding(number - 1)), news);
-        drop(core.wait_for_news(&holding(number)));
+        told = told_since(told);
     }
     let shown = core.wait(db.clock_state()).expect("read");
     let id = shown.suspension.expect("it lasts").id;
     let done = core.wait(db.acknowledge_as_adult(id, shown.last_doubt, ella(), false));
     done.expect("acknowledged");
-    let news = streams.map(|stream| everything(stream, 3));
-    assert_eq!(core.told(&holding(2)), news);
-    drop(core.wait_for_news(&holding(3)));
+    // Who acknowledged it is an alert, which is stored at the next look.
+    core.wait(db.clock_state()).expect("read");
+    told_since(told);
 
     // A stream that is opened after a jump begins with everything, and hears nothing of it again.
     core.clocks.move_wall(60 * 60 * 1000);

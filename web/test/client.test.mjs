@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { routes } from "../src/api/client-api.generated.ts";
 import {
   change,
+  isAnotherPasskey,
   isDeviceNonce,
   isInstanceState,
   isLoggedIn,
@@ -14,6 +15,8 @@ import {
   isDeviceList,
   isRemovedDevice,
   isNamedDestinations,
+  isPassphraseNext,
+  isProfile,
   isRecoveryStep,
   isSessionState,
   isSetupMark,
@@ -97,9 +100,9 @@ test("an answer is taken for one only when it is of its type", () => {
 test("the answers of a login are taken for ones only when they are of their types", () => {
   const cases = [
     [isLoginChallenge, { token: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
-    [isSessionState, { member: "a", account: MEMBER, proof_minutes: 15 }],
+    [isSessionState, { member: "a", account: MEMBER, proof_minutes: 15, notices: [] }],
     [isDeviceNonce, { token: "a", nonce: "a" }],
-    [isLoggedIn, { session: "a", state: { member: "a", account: MEMBER, proof_minutes: 15 } }],
+    [isLoggedIn, { session: "a", state: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }],
     [isLogoutScope, { kind: "this_session" }],
     [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
     [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
@@ -116,6 +119,40 @@ test("the answers of a login are taken for ones only when they are of their type
       assert.ok(!isAnswer({ ...answer, [field]: undefined }), field);
     }
   }
+});
+
+test("Story 9.9: the profile, another passkey and what comes next of a passphrase are taken when they are of their types", () => {
+  const passkey = { credential: "AA", registered_at: "2026-12-31T00:00:00.000Z", is_synced: false };
+  const profile = { passkeys: [passkey], devices: 1 };
+  const destination = { host: "push.example.org", port: 443, language: "fr", confirmed_at: passkey.registered_at, is_failing: false };
+  for (const good of [profile, { ...profile, destination }, { ...profile, passkeys: [{ ...passkey, signed_in_at: passkey.registered_at }] }]) {
+    assert.ok(isProfile(good), JSON.stringify(good));
+  }
+  for (const [each, whole] of [[passkey, (one) => ({ ...profile, passkeys: [one] })], [destination, (one) => ({ ...profile, destination: one })], [profile, (one) => one]]) {
+    for (const field of Object.keys(each)) {
+      assert.ok(!isProfile(whole({ ...each, [field]: null })), field);
+    }
+  }
+  const another = {
+    registration: "AA", challenge: "AA", rp_id: "a", user_handle: "AA", algorithms: [{ kind: "es256" }], held: ["AA"], timeout_seconds: 300,
+  };
+  assert.ok(isAnotherPasskey(another));
+  for (const field of Object.keys(another)) {
+    assert.ok(!isAnotherPasskey({ ...another, [field]: null }), field);
+  }
+  assert.ok(!isAnotherPasskey({ ...another, held: [1] }));
+  const prompt = { request_id: "AA", request: "AA", challenge: "AA", rp_id: "a", timeout_seconds: 300 };
+  const shown = { secret: "R0000-11111", groups: [2] };
+  assert.ok(isPassphraseNext({ kind: "confirmed", value: prompt }) && isPassphraseNext({ kind: "recovery_secret", value: shown }));
+  for (const other of [null, {}, { kind: "confirmed", value: shown }, { kind: "recovery_secret", value: prompt }, { kind: "newer", value: prompt }]) {
+    assert.ok(!isPassphraseNext(other), JSON.stringify(other));
+  }
+  const state = { member: "AAAA", account: MEMBER, proof_minutes: 240 };
+  for (const kind of ["one_passkey", "no_destination"]) {
+    assert.ok(isSessionState({ ...state, notices: [{ kind }] }), kind);
+    assert.deepEqual(sessionView({ kind: "answered", answer: { ...state, notices: [{ kind }] } }).notices, [{ kind }]);
+  }
+  assert.ok(!isSessionState({ ...state, notices: [{ kind: "newer" }] }));
 });
 
 test("a member list is taken for one only when each member is whole", () => {
@@ -158,7 +195,7 @@ test("a change is sent once, as a call in JSON, and its id is another each time"
 const ended = { kind: "refused", error: { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" } };
 
 test("who is signed in is told, and what a member can do about it", () => {
-  assert.equal(sessionView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }).offer, "unlock");
+  assert.equal(sessionView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }).offer, "unlock");
   assert.equal(sessionView(ended), signedOut);
   assert.equal(signedOut.offer, "sign_in");
   // What does not say that the session is over is not taken for that.
@@ -201,7 +238,7 @@ test("a browser that has nothing to sign with, or whose session is of no use to 
 });
 
 test("a member who is asked whether it is still them may try again, until the session is over", () => {
-  assert.equal(proofView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }).proofMinutes, 15);
+  assert.equal(proofView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }).proofMinutes, 15);
   for (const [outcome, explanation] of [
     [{ kind: "not_given" }, "passkey.not_given"],
     [coded("login.refused"), "error.login.refused"],
@@ -223,7 +260,7 @@ test("without a store nothing of a session is sent", async (context) => {
 
 test("each end of a sign-in has its text, and another try where one can help", () => {
   const cases = [
-    [{ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }, "member.locked.explanation", "unlock"],
+    [{ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }, "member.locked.explanation", "unlock"],
     [refused("error.login.refused", "not_retryable"), "error.login.refused", "sign_in"],
     [refused("error.login.expired", "not_retryable"), "error.login.expired", "sign_in"],
     [{ kind: "not_given" }, "passkey.not_given", "sign_in"],
@@ -288,7 +325,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
     [undefined, "session.signed_in", "administers", "when_seen"],
   ];
   for (const [setup, title, offer, again] of cases) {
-    const answer = { member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, ...(setup && { setup }) };
+    const answer = { member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, notices: [], ...(setup && { setup }) };
     assert.ok(isSessionState(answer), title);
     for (const view of [sessionView({ kind: "answered", answer }), signInView({ kind: "answered", answer })]) {
       assert.deepEqual([view.title, view.offer, view.again], [title, offer, again]);
@@ -301,7 +338,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
   for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }]) {
-    assert.ok(!isSessionState({ member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, setup }), JSON.stringify(setup));
+    assert.ok(!isSessionState({ member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup }), JSON.stringify(setup));
   }
   assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
   for (const other of [null, {}, { secret: "K0000" }, { secret: "K0000", groups: ["2"] }, { secret: 1, groups: [] }]) {
@@ -321,7 +358,7 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
     kind: "member",
     value: { name: "Ella", language: "fr", window_minutes: 720, has_household: true, ...more },
   });
-  const viewOfIt = (answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, ...answer } });
+  const viewOfIt = (answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, notices: [], ...answer } });
   const server = { host: "push.example.org", port: 443 };
   for (const [enrollment, title, offer] of [
     [{ kind: "passphrase" }, "enroll.passphrase", "enroll_passphrase"],
@@ -329,7 +366,7 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
     [{ kind: "destination", value: { server } }, "enroll.destination", "enroll_destination"],
     [{ kind: "destination", value: {} }, "enroll.destination", "enroll_destination"],
   ]) {
-    const answer = { member: "AAAA", account: account(), proof_minutes: 240, enrollment };
+    const answer = { member: "AAAA", account: account(), proof_minutes: 240, notices: [], enrollment };
     assert.ok(isSessionState(answer), title);
     const view = viewOfIt(answer);
     assert.deepEqual([view.title, view.offer, view.again, view.language], [title, offer, "never", "fr"]);
@@ -368,7 +405,7 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
     { enrollment: { kind: "destination" } },
     { enrollment: { kind: "destination", value: { server: { host: "push.example.org" } } } },
   ]) {
-    assert.ok(!isSessionState({ member: "AAAA", account: account(), proof_minutes: 240, ...other }), JSON.stringify(other));
+    assert.ok(!isSessionState({ member: "AAAA", account: account(), proof_minutes: 240, notices: [], ...other }), JSON.stringify(other));
   }
 });
 
@@ -397,7 +434,7 @@ test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone",
 
 test("Story 8.5: whoever has a code is told that it works until the server has made the next one", () => {
   const explained = (has_code) =>
-    sessionView({ kind: "answered", answer: { member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, setup: { kind: "server", value: { has_code } } } }).explanation;
+    sessionView({ kind: "answered", answer: { member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup: { kind: "server", value: { has_code } } } }).explanation;
   assert.equal(explained(true), "recovery.server.explanation");
   assert.equal(explained(false), "setup.server.explanation");
 });
@@ -717,6 +754,7 @@ test("Story 11.10: an entry is said to be the doing of its reader only where it 
     assert.equal(who(principal, "at_host"), "audit.by.at_host");
   }
   assert.equal(who("Member", "administrator"), "audit.by.administrator");
+  assert.equal(who("Member", "somebody_else"), "audit.by.somebody_else");
   // A suspension, for the one it was about, and a command of root about the one who reads.
   for (const kind of ["nobody", "own"]) {
     assert.equal(who("Cli", kind), "audit.by.Cli");

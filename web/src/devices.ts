@@ -23,7 +23,7 @@ function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextK
 
 /**
  * The browsers and devices a member is paired with, any of which they remove (Story 9.8). It dispatches `removed` when it was
- * this one: nobody is signed in here any more, and its key is gone.
+ * this one: nobody is signed in here any more, and its key is gone. It sends `unproven` when a passkey is due first.
  */
 class Devices extends Component {
   static override properties = {
@@ -115,6 +115,8 @@ class Devices extends Component {
     }
     if (outcome.kind === "answered") {
       this.devices = outcome.answer.devices;
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
+      this.dispatchEvent(new Event("unproven"));
     } else {
       this.say(reasonOf(outcome));
     }

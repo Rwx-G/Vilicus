@@ -3,7 +3,7 @@
 use vilicus_proto::client::{DeviceList, DeviceToRemove, RemovedDevice, to_json};
 
 use super::*;
-use crate::alert::queue;
+use crate::alert::{AccountChange, queue};
 
 impl Home {
     fn lists(&self, session: &SessionSecret) -> Result<DeviceList, ApiError> {
@@ -126,6 +126,8 @@ fn a_device_that_is_removed_from_another_one_is_out() {
     home.unlock(PASSPHRASE, HOUR).expect("unlocked");
     let core = home.core();
     let before = core.writer.entries().len();
+    let tokens = core.access.tokens();
+    let _acting = [member, noe()].map(|one| acting_for(tokens, one));
     let by = core.admitted(&home.session).expect("let in");
     let pages = held(core.access.open_stream(&by).expect("opened").stream, 0);
     let pages = [pages];
@@ -139,12 +141,16 @@ fn a_device_that_is_removed_from_another_one_is_out() {
     let refused = Err(ApiError::DeviceNotPaired);
     assert_eq!(home.is_known(&second, &home.ella.soft), refused);
     assert_eq!(home.devices_of(member), [home.ella.device.id]);
+    // What acted for them may have been begun there. Nobody else's is revoked.
+    assert_eq!(tokens.revoke_all_of(member), 0);
+    assert_eq!(tokens.revoke_all_of(noe()), 1);
     // The other pages of the member read their list again.
     assert!(question.is_woken());
     drop(question);
 
-    let told = AdultsAlert::DeviceRemoved {
-        member,
+    let told = AdultsAlert::AccountChanged {
+        change: AccountChange::DeviceRemoved,
+        member: Some(member),
         passkeys: 1,
         devices: 1,
         at,

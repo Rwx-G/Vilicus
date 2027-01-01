@@ -7,8 +7,9 @@
 //!    token itself, and here the call is held to the modules, the partitions and the actions it is good for;
 //! 3. the deterministic rules: the tier and the confirmation that the tool declares, which are those of the capability
 //!    matrix, and a `call_id` for what writes;
-//! 4. the taint, for an AI process or a plugin: a write of a task that read something of a stranger is elevated, unless
-//!    the same call was done before, which is then answered with its outcome.
+//! 4. the taint, for an AI process or a plugin: a write of a task that read something of a stranger is elevated, and one
+//!    in the household of a task that read a text of a member's own partition, unless the same call was done before, which
+//!    is then answered with its outcome. Nothing is done for a member by a process that has something of another one.
 //!
 //! Nothing is done for a member who is locked, in the household either, which others may keep open (D36): that is looked
 //! at before the call waits for its file, and again on the thread of the file.
@@ -16,7 +17,9 @@
 //! A call reaches one file, in a partition of its scope, and what it reads of other modules is in that scope too: for a
 //! member, their own partition and that of the household, and for a token no more than it is good for (I5, Story 10.4).
 //! No argument names another member's partition. What a tool gives of what it read is made here from the records of the
-//! Core, once the entry of the call is in the audit log, and a task is marked with its taint before it has it.
+//! Core, once the entry of the call is in the audit log, and a task is marked with its taint before it has it. A value
+//! that is not `trusted` for the member is quoted, with its taint, and an AI process is given no free text of a stranger
+//! (D219).
 //!
 //! What has to be approved by a human is refused, since nothing asks one yet (Story 10.6). What is left is done by
 //! `Actions::act` of [`crate::execution`], which has the module at the other end, the entry in the audit log and the first outcome of a call
@@ -65,14 +68,14 @@ use vilicus_module_api::{
     Confirmation, Field, FieldKind, ModuleDeclaration, PARTITION_ARGUMENT, Structured, Tool, Value,
 };
 use vilicus_proto::canonical::CanonicalBytes;
-use vilicus_proto::mcp::{self, Arguments, Fault, Object, Property, Scalar, Shown};
+use vilicus_proto::mcp::{self, Arguments, Fault, Object, Property, Scalar, Shown, ShownField};
 use vilicus_proto::plugin_state::{StateReply, StateRequest};
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Wire};
 use vilicus_storage::Partition;
 use vilicus_types::{
-    ActionName, AvailabilityState, CallId, ClientError, ClientFacingError, ErrorCode, Id,
-    MessageKey, ModuleName, Principal, RetryClass, Rev, Source, Taint, Tier,
+    ActionName, AvailabilityState, CallId, ClientError, ClientFacingError, EffectiveTaint,
+    ErrorCode, Id, MessageKey, ModuleName, Principal, RetryClass, Rev, Source, Taint, Tier,
 };
 
 use crate::api::{Apis, OwnPartition};
@@ -85,11 +88,11 @@ use crate::passkeys::access::{Access, Admitted};
 use crate::plugin_state::{OwnedPlugin, PluginStates, StateRefused};
 use crate::record::{
     Authority, Call, CallResult, Consumed, Given, GivenRecord, Invocation, RecordChange,
-    RecordError, repeated_call,
+    RecordError, RecordProvenance, repeated_call,
 };
 use crate::registry::{Registry, action_name, read_call};
 use crate::sockets::{Sealed, Tools};
-use crate::tokens::{Caller, Held, Reach};
+use crate::tokens::{Caller, HasRead, Held, Reach, Tokens};
 
 /// Whoever gives the instances their tokens as they connect.
 pub trait Issuer: Send + Sync + 'static {
@@ -100,6 +103,7 @@ pub trait Issuer: Send + Sync + 'static {
 /// The tools of the registered modules, for whoever may call them.
 pub struct Pipeline<I> {
     household: Household,
+    tokens: Tokens,
     states: PluginStates,
     issuer: I,
 }
@@ -188,29 +192,53 @@ impl By<'_> {
         }
     }
 
-    /// Notes in the task that it is given `given`, before it has it.
-    fn is_given(&self, given: &Given) {
+    /// Notes what is in `given` in the task and its process, before it has it. `false` if it is not to have it
+    /// ([`Session::is_given`](crate::tokens::Session::is_given)).
+    fn is_given(&self, given: &Given) -> bool {
         let Self::Token(caller) = self else {
-            return;
+            return true;
         };
+        let mut all = HasRead::NOTHING;
         for record in &given.records {
-            let (seen, task) = record.taint_for(self.member());
-            let data_types = record.provenance.data_types.clone();
-            let consumed = Consumed {
-                data_types,
-                taint: seen,
+            let (seen, taint) = record.taint_for(self.member());
+            let own_of = match record.partition {
+                Partition::Member(member) => vec![member],
+                Partition::Household | Partition::Home => Vec::new(),
             };
-            caller.session().is_given(task, &consumed);
+            let RecordProvenance { labels, author, .. } = &record.provenance;
+            let is_trusted = |label| label == Taint::Trusted;
+            let author = || author.iter().copied();
+            let written_by = author().filter(|_| is_trusted(labels.taint()));
+            let texts_by = author().filter(|_| record.has_text() && is_trusted(labels.overall()));
+            all.join(&HasRead {
+                written_by: written_by.collect(),
+                texts_by: texts_by.collect(),
+                taint,
+                consumed: Consumed {
+                    data_types: record.provenance.data_types.clone(),
+                    taint: seen,
+                },
+                has_personal_text: !own_of.is_empty() && record.has_text(),
+                own_of,
+            });
+        }
+        caller.session().is_given(&all)
+    }
+
+    /// What it was given until now. Taint holds back an AI process and a plugin alone (I21).
+    fn has_read(&self) -> HasRead {
+        match self {
+            Self::Token(caller) => caller.session().has_read(),
+            Self::Member(_) => HasRead::NOTHING,
         }
     }
 
-    /// The call it makes.
-    fn call(&self) -> Call {
-        let (principal, source, (session, consumed), authority) = match self {
+    /// The call it makes, having read `read`.
+    fn call(&self, read: HasRead) -> Call {
+        let (principal, source, authority) = match self {
             Self::Member(member) => (
                 Principal::Member,
                 Source::Member(*member),
-                (Taint::Trusted, Consumed::NOTHING),
                 Authority::OwnAction { member: *member },
             ),
             Self::Token(caller) => {
@@ -223,14 +251,14 @@ impl By<'_> {
                     author,
                     acting_for: member,
                 };
-                (principal, source, caller.session().consumed(), authority)
+                (principal, source, authority)
             }
         };
         Call {
             principal,
             source,
-            session,
-            consumed,
+            session: read.taint,
+            consumed: read.consumed,
             authority,
             read: Vec::new(),
             implicit_inputs: Vec::new(),
@@ -253,17 +281,20 @@ pub(crate) enum Denied {
     NeedsApproval,
     /// It writes, and has no `call_id`.
     NoCallId,
+    /// The process has something from the own partition of another member.
+    OtherMember,
 }
 
 impl Denied {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Module,
         Self::Partition,
         Self::Action,
         Self::HumanOnly,
         Self::NeedsApproval,
         Self::NoCallId,
+        Self::OtherMember,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -274,6 +305,7 @@ impl Denied {
             Self::HumanOnly => "action.human_only",
             Self::NeedsApproval => "approval.needed",
             Self::NoCallId => "call.no_id",
+            Self::OtherMember => "process.other_member",
         }
     }
 }
@@ -291,6 +323,7 @@ impl ClientFacingError for Denied {
             Self::HumanOnly => "error.action.human_only",
             Self::NeedsApproval => "error.approval.needed",
             Self::NoCallId => "error.call.no_id",
+            Self::OtherMember => "error.process.other_member",
         })
     }
 
@@ -324,11 +357,17 @@ fn check_rules(tool: &Tool, call_id: Option<CallId>) -> Result<(), Denied> {
     }
 }
 
-/// Step 4: whether a call of `tier` by a task of taint `session` is let through as it is.
-fn check_taint(tier: Tier, session: Taint) -> Result<(), Denied> {
-    match (tier, session) {
-        (Tier::Read, _) | (_, Taint::Trusted) => Ok(()),
-        (_, Taint::External) => Err(Denied::NeedsApproval),
+/// Step 4: whether a call of `tier` in the partition `reach` is let through as it is, by a task that read `read`.
+fn check_taint(tier: Tier, reach: Reach, read: &HasRead) -> Result<(), Denied> {
+    let is_elevated = match reach {
+        Reach::Household => read.taint == Taint::External || read.has_personal_text,
+        Reach::Own => read.taint == Taint::External,
+    };
+    match tier {
+        Tier::ReversibleWrite | Tier::Irreversible | Tier::HumanOnly if is_elevated => {
+            Err(Denied::NeedsApproval)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -337,7 +376,8 @@ impl<I> Pipeline<I> {
     pub fn new(access: &Access, issuer: I) -> Self {
         let household = access.household().clone();
         Self {
-            states: PluginStates::new(household.clone()),
+            tokens: access.tokens().clone(),
+            states: PluginStates::new(household.clone(), access.tokens().clone()),
             household,
             issuer,
         }
@@ -399,21 +439,24 @@ impl<I> Pipeline<I> {
             CanonicalBytes::encode(&meant).map_err(|_| InvalidCall.to_client_error())?;
         let audited = Audited::new(asked.action.clone(), asked.tool.tier, &meant);
         let mut audited = audited.map_err(|_| not_made())?;
-        let call = by.call();
+        let read = by.has_read();
+        let is_elevated = check_taint(asked.tool.tier, asked.reach, &read).is_err();
+        let is_of_another = read.is_of_another(member);
+        let call = by.call(read);
         let mut checked = Ok(());
         if let By::Token(caller) = &by {
             audited = audited.under_token(caller.token());
             checked = check_scope(caller, &asked);
         }
         checked = checked.and_then(|()| check_rules(asked.tool, call_id));
+        if is_of_another {
+            checked = checked.and(Err(Denied::OtherMember));
+        }
         if let Err(denied) = checked {
             // Said by the log when it fails: the call did nothing.
             execution.record_refusal(call, audited, &denied).await;
             return Err(denied.to_client_error());
         }
-        // What was done before the task was tainted is told all the same: that does nothing anew.
-        let is_elevated =
-            matches!(by, By::Token(_)) && check_taint(asked.tool.tier, call.session).is_err();
         let mut stamper = self.household.stamper();
         let call_id = match call_id {
             Some(call_id) => call_id,
@@ -451,6 +494,10 @@ impl<I> Pipeline<I> {
         let (handlers, tool) = (execution.handlers(), asked.tool);
         let is_for_household = by.reaches(Reach::Household);
         let (household, of) = (self.household.clone(), module.clone());
+        let task = match &by {
+            By::Token(caller) => Some((self.tokens.clone(), caller.session().clone())),
+            By::Member(_) => None,
+        };
         let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
             // They may have locked while it waited for its turn, and others keep the household open.
             if !household.serves(member, partition)
@@ -459,6 +506,14 @@ impl<I> Pipeline<I> {
             {
                 return Err(HandlerError::Unavailable(locked));
             }
+            // Or everything was stopped, or they were suspended, and they unlocked again since. From here on the call
+            // ends within its time, whatever is triggered.
+            if let Some((tokens, session)) = &task
+                && tokens.goes_on(session).is_err()
+            {
+                return Err(HandlerError::Refused(RecordError::TaskOver));
+            }
+            // What was done before the task was tainted is told all the same: that does nothing anew.
             if is_elevated {
                 let earlier = repeated_call(file.handle, call, invocation);
                 return match earlier.map_err(HandlerError::Refused)? {
@@ -498,10 +553,13 @@ impl<I> Pipeline<I> {
             job,
         );
         let given = acted.await.map(|(done, _)| done);
-        if let Ok(CallResult::Committed(outcome)) = &given {
-            by.is_given(&outcome.given);
+        // What a tool that writes gives is in no answer.
+        if let (Tier::Read, Ok(CallResult::Committed(outcome))) = (tool.tier, &given)
+            && !by.is_given(&outcome.given)
+        {
+            return Err(Denied::OtherMember.to_client_error());
         }
-        answer(tool.tier, given)
+        answer(tool.tier, member, given)
     }
 }
 
@@ -519,12 +577,13 @@ fn tools(
 /// What the caller is told of how its call ended. A call that is asked again is told what it changed the first time.
 fn answer(
     tier: Tier,
+    member: Id,
     acted: Result<CallResult<()>, ActionError<()>>,
 ) -> Result<Object, ClientError> {
     let refusal = match acted {
         Ok(CallResult::Committed(outcome)) => {
             return Ok(match tier {
-                Tier::Read => shown(outcome.given),
+                Tier::Read => shown(outcome.given, member),
                 _ => changed(&outcome.changes),
             });
         }
@@ -545,27 +604,37 @@ fn answer(
     Err(told(&refusal))
 }
 
-/// What the caller of a tool that reads is given.
-pub(crate) fn shown(given: Given) -> Object {
+/// What the caller of a tool that reads is given for `member`: each value as it is if it is `trusted` for them, and quoted
+/// otherwise (D37, D219).
+pub(crate) fn shown(given: Given, member: Id) -> Object {
     let (has_more, after) = (given.has_more, given.after);
-    let records = given.records.into_iter().map(|record| {
+    let records = given.records.into_iter().map(|mut record| {
+        let fields = std::mem::take(&mut record.fields).into_iter();
+        let fields = fields.map(|(field, value)| ShownField {
+            name: field.name,
+            value: scalar(value),
+            taint: match record.taint_of(field, member) {
+                EffectiveTaint::Trusted => None,
+                seen => Some(seen.as_str()),
+            },
+        });
+        let fields = fields.collect();
         let GivenRecord {
             module,
             table,
             rev,
-            fields,
             left_out,
+            withheld,
             provenance,
+            ..
         } = record;
-        let fields = fields.into_iter();
         Shown {
             kind: format!("{module}.{table}"),
             id: provenance.id,
             revision: rev.map(Rev::get),
-            fields: fields
-                .map(|(field, value)| (field.name, scalar(value)))
-                .collect(),
+            fields,
             left_out,
+            withheld,
         }
     });
     mcp::has_read(records, has_more, after)

@@ -59,7 +59,7 @@ use crate::unlock::{FirstFactor, UnlockRefused, UnlockTicket, prepare};
 
 /// How often the household key is looked at while others write `wrappers.db`, which has it read again. `[ASSUMPTION]`:
 /// a write of that file is rare, and takes a moment.
-const LOOKS: usize = 4;
+pub(super) const LOOKS: usize = 4;
 
 /// From how many wrong passphrases in a row at the host on there is an alert. `[ASSUMPTION]`: as many as a browser takes
 /// before it asks for the passkey.
@@ -172,33 +172,7 @@ impl Access {
         length: UnlockWindowLength,
         since: Asked,
     ) -> Result<(), Failed> {
-        let now = self.now();
-        let factor = self.state().sessions.take_try(by.handle, now);
-        let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
-        let opened = self.open_dek(by.member, factor, passphrase).await;
-        let ended = match &opened {
-            Ok(_) => Tried::Right,
-            Err(refused) => tried(refused),
-        };
-        let is_last = {
-            let now = self.now();
-            let mut state = self.state();
-            let is_last = state.sessions.tried(by.handle, ended, now);
-            if is_last {
-                // The streams of the session end with its proof, and its pages ask for the passkey.
-                state.streams.wake();
-            }
-            is_last
-        };
-        let opened = opened.map_err(|refused| {
-            let failed = self.not_opened(refused);
-            let told = if is_last {
-                ApiError::PassphraseTriesUsed
-            } else {
-                failed.told
-            };
-            Failed { told, ..failed }
-        })?;
+        let opened = self.open_with_a_try(by, passphrase).await?;
         let lasts = || {
             let now = self.now();
             self.state().sessions.look(by.handle, now).is_some()
@@ -265,7 +239,10 @@ impl Access {
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| {
+        let unlocked = unlocked.await;
+        // The window there was may have been over, and ended for this one.
+        self.forget_change_of_ended(member);
+        let openings = unlocked.map_err(|refused| {
             // One whose time was over ended for the unlock that failed after it.
             if had_window && !self.household().has_window(member) {
                 self.window_changed(member);
@@ -282,11 +259,46 @@ impl Access {
         }
         // Another end to a window may open files too, and changes nothing in the list.
         if was_unlocked {
-            self.end_of_window_changed(member);
+            self.account_changed(member);
         } else {
             self.window_changed(member);
         }
         Ok(())
+    }
+
+    /// Steps 1 to 3, up to the key of the member. Whatever asks for the passphrase spends one of the same tries.
+    pub(super) async fn open_with_a_try(
+        &self,
+        by: &Admitted,
+        passphrase: SecretText,
+    ) -> Result<OpenedKey, Failed> {
+        let now = self.now();
+        let factor = self.state().sessions.take_try(by.handle, now);
+        let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
+        let opened = self.open_dek(by.member, factor, passphrase).await;
+        let ended = match &opened {
+            Ok(_) => Tried::Right,
+            Err(refused) => tried(refused),
+        };
+        let is_last = {
+            let now = self.now();
+            let mut state = self.state();
+            let is_last = state.sessions.tried(by.handle, ended, now);
+            if is_last {
+                // The streams of the session end with its proof, and its pages ask for the passkey.
+                state.streams.wake();
+            }
+            is_last
+        };
+        opened.map_err(|refused| {
+            let failed = self.not_opened(refused);
+            let told = if is_last {
+                ApiError::PassphraseTriesUsed
+            } else {
+                failed.told
+            };
+            Failed { told, ..failed }
+        })
     }
 
     /// How long a window is that nobody chose the length of, in minutes: the same at the host as in a browser.
@@ -459,7 +471,7 @@ impl Access {
 
     /// What there is to say of a household key that was not received. Every adult is told of what only a change behind
     /// the back of the Core explains, a member without access to the household among it.
-    fn not_received(&self, member: Id, refused: MemberKeyRefused) -> Failed {
+    pub(super) fn not_received(&self, member: Id, refused: MemberKeyRefused) -> Failed {
         log::line(format_args!(
             "member {member} stays locked: the key of the household: {refused}"
         ));
@@ -489,6 +501,7 @@ impl Access {
         let access = self.clone();
         tokio::spawn(async move {
             if !access.household().open(openings).await {
+                access.forget_change_of_ended(member);
                 access.window_changed(member);
             }
         });
@@ -501,8 +514,17 @@ impl Access {
         }
     }
 
+    /// A change of their passphrase that waits to be confirmed holds keys of `member`: it goes if the window it was asked in
+    /// ended by itself (D207).
+    fn forget_change_of_ended(&self, member: Id) {
+        let is_as_asked = |since| self.household().is_as_asked(member, since);
+        self.state().changing.forget_unless(member, is_as_asked);
+    }
+
     /// Tells the pages of a member who was just locked, and closes what they had open.
     pub(super) fn end_window(&self, closing: Closing, how: Authentication) {
+        // A passphrase that waits to be confirmed holds keys of the member.
+        self.state().changing.forget(closing.member());
         self.window_changed(closing.member());
         let (household, running) = (self.household().clone(), self.0.trail.begin());
         tokio::spawn(async move {
@@ -524,13 +546,14 @@ impl Access {
     }
 
     /// The window of `member` began or ended.
-    fn window_changed(&self, member: Id) {
-        self.end_of_window_changed(member);
+    pub(super) fn window_changed(&self, member: Id) {
+        self.account_changed(member);
         self.member_list_changed();
     }
 
-    /// The window of `member` ends at another time, which the member list does not say.
-    fn end_of_window_changed(&self, member: Id) {
+    /// What the pages of `member` say of them is not what it was, which the member list does not say: they ask again who
+    /// they are.
+    pub(super) fn account_changed(&self, member: Id) {
         let own: Readers = Arc::new(move |reader| reader == member);
         self.announce(member, &own);
     }

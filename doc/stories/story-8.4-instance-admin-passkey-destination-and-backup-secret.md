@@ -149,7 +149,7 @@ Code, name and check (Stories 8.2 and 8.3); passkey; `vilicus bootstrap finish`,
 ## Deviations
 
 - **AC6:** the enrollment of the first member is Story 9.1. The page says that the instance is set up and what comes next, and has no button for it.
-- **AC8:** the second passkey is proposed and cannot be added before Story 9.9. It says so.
+- **AC8:** the second passkey is proposed here and added on the page of the account (Story 9.9).
 - **AC5, "on the host console":** it is the terminal of root. Over SSH that is a window of the device the operator sits at (R158).
 - **AC7:** the old destination is not told that it is over: Story 9.9, AC5 asks that for a member, and it is to do it for both.
 - **AC11:** no right is new. The command, which is root, has systemd start the Gateway again. The Core and the units helper have no part in it.

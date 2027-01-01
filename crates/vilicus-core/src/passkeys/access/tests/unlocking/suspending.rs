@@ -20,7 +20,7 @@ use crate::record::Consumed;
 use crate::sockets::admin::{AdminRefused, AdminService};
 use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
-use crate::tokens::{Ask, NotIssued};
+use crate::tokens::{Ask, NotIssued, Process};
 
 mod listing;
 mod own_devices;
@@ -235,7 +235,7 @@ fn the_plugins_of_a_suspended_member_end() {
     let household = core.access.household().clone();
     let (host, states) = (
         Host::for_members_of(household.clone()),
-        PluginStates::new(household),
+        PluginStates::new(household, core.access.tokens().clone()),
     );
     let id = crate::tokens::tests::id;
     let own = Instance::plugin_of("of-ella", id(91), member).expect("a name");
@@ -294,7 +294,8 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
     let read: Vec<_> = entries.iter().map(readers).collect();
     assert_eq!(read, [[false, true], [false, true], [true, false]]);
 
-    home.core().access.pass_delays_for_tests(LONG * 60);
+    // The delay of the wrong one too, which a fast host has yet to wait for.
+    home.core().access.pass_delays_for_tests(LONG * 61);
     assert_eq!(home.suspend(by(noe(), member), PASSPHRASE), Ok(()));
     assert_eq!(home.suspended(), [noe()]);
     assert!(home.core().session(&noe_in).is_err());
@@ -562,7 +563,7 @@ fn nothing_acts_for_a_suspended_member() {
     {
         let (core, tokens) = (home.core(), home.core().access.tokens().clone());
         let (instance, connection) = plugin_peer();
-        let (held, mut to_give) = tokens.hold(&instance, &connection);
+        let (held, mut to_give) = tokens.hold(&instance, &connection, &Process::default());
         held.issue(grant(suspended)).expect("issued");
         let token = to_give.try_recv().expect("given to the peer");
         let admitted = tokens.admit(&instance, &connection, Some(&token), Ask::Call);
@@ -580,7 +581,7 @@ fn nothing_acts_for_a_suspended_member() {
     home.starts_again();
     let tokens = home.core().access.tokens();
     let (instance, connection) = plugin_peer();
-    let (held, _to_give) = tokens.hold(&instance, &connection);
+    let (held, _to_give) = tokens.hold(&instance, &connection, &Process::default());
     let refused = held.issue(grant(suspended));
     assert_eq!(refused, Err(NotIssued::Suspended));
     held.issue(grant(ella)).expect("for the other");

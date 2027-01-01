@@ -708,9 +708,8 @@ fn a_call_gives_no_more_than_an_answer_holds() {
     assert_eq!((given.has_more, given.after), (true, None));
 }
 
-/// Story 10.4: whatever the texts of a list are, each of its answers can be sent, and nothing on it hides what is older.
-#[test]
-fn a_long_record_ends_no_list() {
+/// A module whose records have a text that may fill more than an answer.
+fn letters_module() -> &'static ModuleDeclaration {
     const LETTER: &[Field] = &[
         NOTE_FIELDS[0],
         Field {
@@ -728,7 +727,13 @@ fn a_long_record_ends_no_list() {
         fields: LETTER,
         elevation_exempt: false,
     };
-    let module = module("letters", vec![letters], None);
+    module("letters", vec![letters], None)
+}
+
+/// Story 10.4: whatever the texts of a list are, each of its answers can be sent, and nothing on it hides what is older.
+#[test]
+fn a_long_record_ends_no_list() {
+    let module = letters_module();
     let (_, handle) = open_new(module, "give-long");
     let mut stamper = TestStamper::at(noon());
     let by = own_action(ella());
@@ -756,7 +761,7 @@ fn a_long_record_ends_no_list() {
         assert!(answers <= letters.len(), "the list does not go on");
         let (has_more, next) = (given.has_more, given.after);
         read.extend(given.records.iter().cloned());
-        let answer = Ok(McpAnswer::Called(Ok(shown(given))));
+        let answer = Ok(McpAnswer::Called(Ok(shown(given, noe()))));
         let answer = write_answer(&RequestId::Number(i64::MAX), &answer);
         assert!(answer.len() <= SocketKind::Control.max_message_len() as usize);
         if !has_more {
@@ -828,6 +833,144 @@ fn structured_fields_of_another_member_taint_no_task() {
     let of_noe = (EffectiveTaint::Member, Taint::Trusted);
     let of_a_stranger = (EffectiveTaint::External, Taint::External);
     assert_eq!(taints, [of_a_stranger, of_noe]);
+}
+
+/// Story 10.5, AC3 and AC4: each field has its own label. The text of a stranger is taken out, and what is left of a record
+/// whose structured fields a member approved taints no task of theirs; a draft that they approved stays, and does.
+#[test]
+fn a_text_is_withheld_or_quoted_by_its_own_label() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "withheld-text");
+    let labels = [
+        TextTaint::Trusted,
+        TextTaint::ApprovedDraft,
+        TextTaint::External,
+    ];
+    for (number, text_taint) in (40..).zip(labels) {
+        let record = RecordProvenance {
+            id: member_id(number),
+            labels: RecordLabels::of(Taint::Trusted, text_taint),
+            author: Some(ella()),
+            data_types: vec![DataType::Meals],
+            free_text: Vec::new(),
+        };
+        let fields = [
+            ("title", text("Cerises")),
+            ("status", text("open")),
+            ("quantity", Value::Integer(7)),
+        ];
+        seed(&handle, module, "notes", &record, &fields);
+    }
+    let mut stamper = TestStamper::at(noon());
+    let mut given = |by: &Call| {
+        let outcome = call(&handle, module, by, &mut stamper, |records| {
+            let found = records.find("notes", &[], None)?.records;
+            found.iter().rev().try_for_each(|one| records.give(one.id))
+        });
+        outcome.expect("the call commits").given
+    };
+    let given_to_ai = given(&of_an_assistant());
+    let tasks = given_to_ai
+        .records
+        .iter()
+        .map(|one| one.taint_for(ella()).1);
+    let tasks: Vec<_> = tasks.collect();
+    assert_eq!(tasks, [Taint::Trusted, Taint::External, Taint::Trusted]);
+    let shown_to = |viewer, given| {
+        let read = shown(given, viewer)["read"].clone();
+        let of = |number: usize| read[number].clone();
+        [0, 1, 2].map(of)
+    };
+    let quoted = |value: &str, taint: &str| format!(r#"{{"quoted":{value},"taint":"{taint}"}}"#);
+    let [own, draft, stranger] = shown_to(ella(), given_to_ai.clone());
+    assert_eq!(own["fields"]["title"], "Cerises");
+    let title = quoted(r#""Cerises""#, "external");
+    assert_eq!(draft["fields"]["title"].to_string(), title);
+    assert!(stranger["fields"].get("title").is_none());
+    assert_eq!(stranger["withheld"].to_string(), r#"["title"]"#);
+    for one in [&own, &draft, &stranger] {
+        assert_eq!(one["fields"]["status"], "open");
+        assert_eq!(one["fields"]["quantity"], 7);
+    }
+    // The structured fields of another adult are quoted too, and a draft of theirs is no better than for themselves.
+    let [own, draft, _] = shown_to(noe(), given_to_ai);
+    assert_eq!(
+        own["fields"]["title"].to_string(),
+        quoted(r#""Cerises""#, "member")
+    );
+    assert_eq!(
+        own["fields"]["status"].to_string(),
+        quoted(r#""open""#, "member")
+    );
+    assert_eq!(own["fields"]["quantity"].to_string(), quoted("7", "member"));
+    assert_eq!(draft["fields"]["title"].to_string(), title);
+    // Whoever is given everything has the stranger's text quoted.
+    let [.., stranger] = shown_to(ella(), given(&own_action(ella())));
+    assert_eq!(stranger["fields"]["title"].to_string(), title);
+}
+
+/// A call of an assistant of Ella.
+fn of_an_assistant() -> Call {
+    let authority = Authority::Unapproved {
+        author: Some(ella()),
+        acting_for: Some(ella()),
+    };
+    Call {
+        authority,
+        ..unapproved(Principal::AiTask, source_for(Principal::AiTask, ella()))
+    }
+}
+
+/// Story 10.5: a long text that an assistant is not given takes the room of nothing else in the answer. Whoever is given it
+/// has less beside it. The page that is read ends after it all the same: that bounds what the Core holds.
+#[test]
+fn a_withheld_text_takes_no_room() {
+    let module = letters_module();
+    let (_, handle) = open_new(module, "withheld-long");
+    let mut stamper = TestStamper::at(noon());
+    let long = "m".repeat(FREE_TEXT_MAX_LEN as usize);
+    for (number, labels, body) in [
+        (40, RecordLabels::TRUSTED, "short"),
+        (
+            41,
+            RecordLabels::of(Taint::External, TextTaint::External),
+            &long,
+        ),
+        (42, RecordLabels::TRUSTED, "short"),
+    ] {
+        let record = RecordProvenance {
+            id: member_id(number),
+            labels,
+            author: Some(ella()),
+            data_types: vec![DataType::Meals],
+            free_text: Vec::new(),
+        };
+        let fields = [
+            ("title", text("Cerises")),
+            ("body", text(body)),
+            ("quantity", Value::Integer(7)),
+        ];
+        seed(&handle, module, "letters", &record, &fields);
+    }
+    let mut given = |by: &Call| {
+        let outcome = call(&handle, module, by, &mut stamper, |records| {
+            let first = records.find("letters", &[], None)?;
+            assert!(first.has_more);
+            let after = first.records.last().map(|last| last.id);
+            let rest = records.find("letters", &[], after)?;
+            let mut found = first.records.iter().chain(&rest.records);
+            found.try_for_each(|one| records.give(one.id))
+        });
+        outcome.expect("the call commits").given
+    };
+    let to_ai = given(&of_an_assistant());
+    assert_eq!((to_ai.records.len(), to_ai.has_more), (3, false));
+    let of_a_stranger = &to_ai.records[1];
+    assert_eq!(of_a_stranger.withheld, ["title", "body"]);
+    assert!(of_a_stranger.left_out.is_empty());
+    assert_eq!(of_a_stranger.fields.len(), 1);
+    let to_ella = given(&own_action(ella()));
+    assert_eq!((to_ella.records.len(), to_ella.has_more), (1, true));
 }
 
 /// AC1 (FR-18, AD-6): the Core stamps the id, `source`, `author`, both times and `rev` of an

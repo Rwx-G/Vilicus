@@ -146,6 +146,33 @@ const kept = {
   forgetDevice: (owner: Owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
   keepSession: (session: OwnSession) => inStore("readwrite", (store) => store.put(session, "session")),
   forgetSession: () => inStore("readwrite", (store) => store.delete("session")),
+  /** The session with its next counter, which nobody else is given: {@link atOnce} waits for no turn. */
+  countUp: async (): Promise<OwnSession | undefined> => {
+    const next = (session: OwnSession): OwnSession => ({ ...session, counter: session.counter + 1n });
+    const before = await inStore<OwnSession | undefined>("readwrite", (store) => {
+      const reading = store.get("session");
+      reading.addEventListener("success", () => {
+        const session: OwnSession | undefined = reading.result;
+        if (session !== undefined) {
+          store.put(next(session), "session");
+        }
+      });
+      return reading;
+    });
+    return before === undefined ? undefined : next(before);
+  },
+  /** Gives the session its id `id`, unless it has it already: its counter began again when it was given. */
+  renewSession: (id: Base64Url) =>
+    inStore<OwnSession>("readwrite", (store) => {
+      const reading = store.get("session");
+      reading.addEventListener("success", () => {
+        const session: OwnSession = reading.result;
+        if (session.id !== id) {
+          store.put({ id, counter: 0n, owner: session.owner } satisfies OwnSession, "session");
+        }
+      });
+      return reading;
+    }),
 };
 
 const digestOf = async (bytes: Uint8Array<ArrayBuffer>) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -178,7 +205,8 @@ async function alone<Result>(act: () => Promise<Result>): Promise<Unsigned | Res
 
 async function sign(method: string, path: string, body: string): Promise<Unsigned | Signed> {
   try {
-    const session = await kept.session();
+    // Kept first: a counter that was sent and is not kept would be sent twice.
+    const session = await kept.countUp();
     if (session === undefined) {
       const devices = [await kept.device("member"), await kept.device("administrator")];
       return { kind: "unsigned", why: devices.some((device) => device !== undefined) ? "no_session" : "not_paired" };
@@ -187,9 +215,7 @@ async function sign(method: string, path: string, body: string): Promise<Unsigne
     if (device === undefined) {
       return { kind: "unsigned", why: "not_paired" };
     }
-    const counter = session.counter + 1n;
-    // Kept first: a counter that was sent and is not kept would be sent twice.
-    await kept.keepSession({ ...session, counter });
+    const { counter } = session;
     const bodyHash = await digestOf(new TextEncoder().encode(body));
     const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
     return {
@@ -204,19 +230,31 @@ async function sign(method: string, path: string, body: string): Promise<Unsigne
   }
 }
 
+const turn: Turn = {
+  sign,
+  renew: async (id) => {
+    await kept.renewSession(id);
+  },
+  open: async (id, owner) => {
+    await kept.keepSession({ id, counter: 0n, owner });
+  },
+};
+
 /**
  * Has `act` send requests of the session, one after the other, while no other tab sends any. It ends when the head of
  * the last answer is there, by which the Core has counted that request, and not with the body, which may be long.
  */
 export function inTurn<Result>(act: (turn: Turn) => Promise<Result>): Promise<Unsigned | Result> {
-  const openAs = async (id: Base64Url, owner: Owner) => {
-    await kept.keepSession({ id, counter: 0n, owner });
-  };
-  const renew = async (id: Base64Url) => {
-    const { owner } = (await kept.session()) as OwnSession;
-    await openAs(id, owner);
-  };
-  return alone(() => act({ sign, renew, open: openAs }));
+  return alone(() => act(turn));
+}
+
+/**
+ * The same at once, whatever another tab or this one sends: for what cannot wait. Each request has a counter of its own,
+ * and two that are under way may arrive the other way round. The Core then refuses the one that came too late, as it
+ * does one that was sent twice, and did nothing of it.
+ */
+export function atOnce<Result>(act: (turn: Turn) => Promise<Result>): Promise<Result> {
+  return act(turn);
 }
 
 /** What this browser is of an account: its id as a device, and whose passkey goes with it. */

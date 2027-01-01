@@ -246,10 +246,7 @@ fn unchecked_of(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<
 }
 
 /// How many ways in `member` has, as the file says.
-pub(super) fn ways_in(
-    tables: &CoreTables<'_>,
-    member: Id,
-) -> vilicus_storage::Result<PairedCounts> {
+fn ways_in(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<PairedCounts> {
     let count = |of: usize| u32::try_from(of).unwrap_or(u32::MAX);
     let passkeys = tables.passkeys()?;
     let devices = tables.devices()?;

@@ -35,7 +35,7 @@ impl Home {
         })
     }
 
-    pub(super) fn at_host(
+    pub(in super::super) fn at_host(
         &self,
         passphrase: &str,
         minutes: u16,

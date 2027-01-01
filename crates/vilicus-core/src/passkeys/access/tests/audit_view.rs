@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use tokio::time::timeout;
 use vilicus_proto::audit::{
-    AuditDestination, AuditEntry, AuditIdentifiers, OF_THE_HOUSEHOLD, OF_THE_INSTANCE,
-    ParametersHash,
+    AuditDestination, AuditEntry, AuditIdentifiers, DONE_TO_EVERYBODY, OF_THE_HOUSEHOLD,
+    OF_THE_INSTANCE, ParametersHash,
 };
 use vilicus_proto::client::{
     AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, LockScope, SinkTaking,
@@ -635,15 +635,67 @@ fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
             ..entry(action, Some(ella()))
         });
     }
-    log.plant("member.unlock", Some(ella()));
+    // What only a session of theirs does (Story 9.9).
+    let here = [
+        "member.unlock",
+        "member.add_passkey",
+        "member.remove_passkey",
+        "member.change_passphrase",
+        "member.change_destination",
+        "member.destination",
+    ];
+    for action in here {
+        log.plant(action, Some(ella()));
+    }
     let view = log.read(None).expect("read");
     for action in at_host {
         let told = view.entries.iter().filter(|one| one.name == action);
         let whose: Vec<_> = told.map(|one| &one.whose).collect();
         assert_eq!(whose, [&AuditedFor::AtHost; 2], "{action}");
     }
-    let here = view.entries.iter().find(|one| one.name == "member.unlock");
-    assert_eq!(here.expect("there").whose, AuditedFor::Own);
+    for action in here {
+        let one = view.entries.iter().find(|one| one.name == action);
+        assert_eq!(one.expect("there").whose, AuditedFor::Own, "{action}");
+    }
+}
+
+/// Story 10.9: every member reads that the kill switch was triggered and that it was lifted, and not by whom, nor anything
+/// else of whoever did it.
+#[test]
+fn everybody_reads_that_everything_was_stopped() {
+    let log = Log::new("audit-view-kill-switch");
+    let [resume, trigger] = DONE_TO_EVERYBODY;
+    let plant = |action: &str, member| {
+        log.home.core.writer.plant(AuditEntry {
+            identifiers: AuditIdentifiers::new(vec![noe()]).expect("one"),
+            ..entry(action, member)
+        });
+    };
+    plant(trigger, Some(noe()));
+    plant(resume, Some(noe()));
+    plant(trigger, Some(ella()));
+    log.home.core.writer.plant(AuditEntry {
+        principal: Principal::Cli,
+        ..entry(trigger, None)
+    });
+    let view = log.read(None).expect("read");
+    let told: Vec<_> = view
+        .entries
+        .iter()
+        .filter(|one| DONE_TO_EVERYBODY.contains(&one.name.as_str()))
+        .map(|one| (one.name.as_str(), one.principal, &one.whose))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (trigger, Principal::Cli, &AuditedFor::Nobody),
+            (trigger, Principal::Member, &AuditedFor::Own),
+            (resume, Principal::Member, &AuditedFor::SomebodyElse),
+            (trigger, Principal::Member, &AuditedFor::SomebodyElse),
+        ]
+    );
+    let json = vilicus_proto::client::to_json(&view);
+    assert!(!json.as_str().contains(&noe().to_string()));
 }
 
 /// What the Core locked by itself, as the time was over or somebody was suspended, is not said to be the member's doing.
@@ -757,7 +809,8 @@ fn every_action_of_the_core_has_its_words() {
         assert!(named.contains(known), "{known} is not found any more");
     }
     // What is of everybody is an action that there is.
-    for known in OF_THE_INSTANCE.iter().chain(&OF_THE_HOUSEHOLD) {
+    let of_everybody = OF_THE_INSTANCE.iter().chain(&OF_THE_HOUSEHOLD);
+    for known in of_everybody.chain(&DONE_TO_EVERYBODY) {
         assert!(named.contains(*known), "{known}");
     }
     let without: Vec<_> = named

@@ -140,6 +140,8 @@ pub enum AdminRequest {
     Members,
     /// Suspend a member (Story 9.10). The passphrase of the member `by` comes with this as its secret.
     SuspendMember(MemberToSuspend),
+    /// Trigger the kill switch (Story 10.9).
+    KillSwitch,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -249,6 +251,7 @@ impl RequestBody for AdminRequest {
             | Self::Unlock { .. }
             | Self::EnrollFirst(_)
             | Self::SuspendMember(_)
+            | Self::KillSwitch
             | Self::FirstMemberSignOut
             | Self::FirstMemberSignedIn
             | Self::BeginPairing { .. }
@@ -357,6 +360,7 @@ impl Wire for AdminRequest {
             ),
             Self::Members => Cbor::from("members"),
             Self::SuspendMember(asked) => wire::tagged("suspend_member", asked.to_cbor()),
+            Self::KillSwitch => Cbor::from("kill_switch"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -526,6 +530,7 @@ impl Wire for AdminRequest {
                 Ok(Self::AddedMemberSignedIn { member })
             }
             "members" => read.no_payload(TYPE).map(|()| Self::Members),
+            "kill_switch" => read.no_payload(TYPE).map(|()| Self::KillSwitch),
             "suspend_member" => {
                 MemberToSuspend::from_cbor(read.payload(TYPE)?).map(Self::SuspendMember)
             }
@@ -686,6 +691,8 @@ pub enum AdminReply {
     Members(Vec<HostMember>),
     /// To [`AdminRequest::SuspendMember`]: they are, and nothing of theirs is unlocked.
     MemberSuspended,
+    /// To [`AdminRequest::KillSwitch`]: no assistant may do anything any more, and nobody has anything unlocked.
+    KillSwitchTriggered,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -893,6 +900,7 @@ impl Wire for AdminReply {
             Self::AddedMemberSignedOut => Cbor::from("added_member_signed_out"),
             Self::Members(members) => wire::tagged("members", members.to_cbor()),
             Self::MemberSuspended => Cbor::from("member_suspended"),
+            Self::KillSwitchTriggered => Cbor::from("kill_switch_triggered"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -1000,6 +1008,7 @@ impl Wire for AdminReply {
             "added_member_signed_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedOut),
             "members" => Vec::from_cbor(read.payload(TYPE)?).map(Self::Members),
             "member_suspended" => read.no_payload(TYPE).map(|()| Self::MemberSuspended),
+            "kill_switch_triggered" => read.no_payload(TYPE).map(|()| Self::KillSwitchTriggered),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -2062,6 +2071,7 @@ mod tests {
                 true,
             ),
             (AdminRequest::Members, false),
+            (AdminRequest::KillSwitch, true),
             (
                 AdminRequest::SuspendMember(MemberToSuspend {
                     member: difference().log,
@@ -2434,6 +2444,7 @@ mod tests {
                     is_adult: true,
                 }]),
                 AdminReply::MemberSuspended,
+                AdminReply::KillSwitchTriggered,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

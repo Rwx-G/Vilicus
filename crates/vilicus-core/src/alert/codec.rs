@@ -11,7 +11,10 @@ use vilicus_types::{
     UtcMillis,
 };
 
-use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck, SocketName};
+use super::{
+    AccountChange, AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck,
+    SocketName,
+};
 use crate::availability::Fault;
 use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
@@ -92,6 +95,14 @@ named! {
         OtherUnit => "other_unit",
         OtherUnitDeclared => "other_unit_declared",
         NotRoot => "not_root",
+    }
+    AccountChange {
+        PasskeyAdded => "passkey_added",
+        PasskeyRemoved => "passkey_removed",
+        DeviceRemoved => "device_removed",
+        Passphrase => "passphrase",
+        PassphraseAndKeys => "passphrase_and_keys",
+        Destination => "destination",
     }
     MemberKeyCheck {
         RecordSet => "record_set",
@@ -239,10 +250,11 @@ stored! {
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
         MemberEnrolled = "member_enrolled" { member, passkeys, devices, from_host },
         DevicePaired = "device_paired" { member, passkeys, devices, at },
-        DeviceRemoved = "device_removed" { member, passkeys, devices, at },
         AdultAdded = "adult_added" { member, by, passkeys, devices },
         AdditionEnded = "addition_ended" { member, by },
         MemberSuspended = "member_suspended" { member, by, passkeys, devices, at },
+        KillSwitchTriggered = "kill_switch_triggered" { member, from_host, at },
+        KillSwitchLifted = "kill_switch_lifted" { by, at },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },
@@ -250,6 +262,7 @@ stored! {
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        AccountChanged = "account_changed" { change, member, passkeys, devices, at },
         ExposureChanged = "exposure_changed" { is_as_asked, is_public, has_overlay, at },
         ExposureChanging = "exposure_changing" { is_public, has_overlay, at },
         ExposureUnknown = "exposure_unknown" { at },
@@ -291,6 +304,7 @@ stored! {
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        AccountChanged = "account_changed" { change, passkeys, devices, at },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -342,9 +356,36 @@ impl Alert {
         }
     }
 
+    /// Whether it is about `member`. Whoever waits to be admitted to the household is shown these alone, so a kind that is
+    /// not named here is withheld from them.
+    pub(crate) fn is_about(&self, member: Id) -> bool {
+        let Self::EveryAdult(alert) = self else {
+            return false;
+        };
+        match alert {
+            AdultsAlert::MemberKeyRefused { member: about, .. }
+            | AdultsAlert::PasskeyCounter { member: about }
+            | AdultsAlert::MemberEnrolled { member: about, .. }
+            | AdultsAlert::WrongPassphrasesAtHost { member: about }
+            | AdultsAlert::AdultAdded { member: about, .. }
+            | AdultsAlert::AdditionEnded { member: about, .. }
+            | AdultsAlert::DevicePaired { member: about, .. }
+            | AdultsAlert::AccountChanged {
+                member: Some(about),
+                ..
+            }
+            | AdultsAlert::KillSwitchTriggered {
+                member: Some(about),
+                ..
+            }
+            | AdultsAlert::MemberSuspended { member: about, .. } => *about == member,
+            _ => false,
+        }
+    }
+
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
     /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance,
-    /// the passkey of the administrator that nobody checked, and the loss of other alerts.
+    /// the account of the administrator, and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -367,6 +408,7 @@ impl Alert {
                     | InstanceAdminAlert::MemberEnrolled { .. }
                     | InstanceAdminAlert::HouseholdUnknown
                     | InstanceAdminAlert::AdministratorUnchecked { .. }
+                    | InstanceAdminAlert::AccountChanged { .. }
             ),
         }
     }

@@ -2,7 +2,8 @@
 //! what the frame of external content is asked for with.
 
 use vilicus_proto::client::{
-    Call, LockScope, Method, ROUTES, Route, SessionProof, read_signed, sample, to_json,
+    Call, KillSwitchScope, LockScope, Method, ROUTES, Route, SessionProof, read_signed, sample,
+    to_json,
 };
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
@@ -158,6 +159,7 @@ impl Page {
                 | "replaceRecoveryCode"
                 | "beginMemberPasskey"
                 | "testDestinationAgain"
+                | "beginPasskey"
                 | "beginRecoverySecret",
             ) => self.next("POST", path, b""),
             (Method::Post, "logout") => self.logout(),
@@ -172,20 +174,29 @@ impl Page {
             (Method::Post, "setAuditSink") => self.post(path, &sample::sink_to_set()),
             (Method::Post, "removeAuditSink") => self.post(path, &sample::sink_to_remove()),
             (Method::Post, "acknowledgeClock") => self.post(path, &sample::clock_to_acknowledge()),
+            (Method::Post, "markAlertsSeen") => self.post(path, &sample::seen_alerts()),
             (Method::Post, "testDestination" | "testMemberDestination") => {
                 self.post(path, &sample::push_destination())
             }
             (Method::Post, "confirmDestination" | "finishEnrollment") => {
                 self.post(path, &sample::typed_reference())
             }
-            (Method::Post, "confirmBackupSecret" | "confirmRecoverySecret") => {
-                self.post(path, &sample::retyped_groups())
-            }
+            (
+                Method::Post,
+                "confirmBackupSecret" | "confirmRecoverySecret" | "confirmNewRecoverySecret",
+            ) => self.post(path, &sample::retyped_groups()),
+            (Method::Post, "setLanguage") => self.post(path, &sample::chosen_language()),
+            (Method::Post, "addPasskey") => self.post(path, &sample::passkey_to_add()),
+            (Method::Post, "removePasskey") => self.post(path, &sample::passkey_to_remove()),
+            (Method::Post, "removeDevice") => self.post(path, &sample::device_to_remove()),
+            (Method::Post, "changePassphrase") => self.post(path, &sample::passphrase_change()),
             (Method::Post, "beginEnrollment") => self.post(path, &sample::new_member()),
             (Method::Post, "openEnrollment") => self.post(path, &sample::made_passkey()),
             (Method::Post, "setPassphrase") => self.post(path, &sample::new_passphrase()),
             (Method::Post, "unlock") => self.post(path, &sample::unlock_request()),
             (Method::Post, "lock") => self.post(path, &LockScope::OwnData),
+            (Method::Post, "triggerKillSwitch") => self.post(path, &KillSwitchScope::Everything),
+            (Method::Post, "resume") => self.post(path, &sample::kill_switch_to_lift()),
             (Method::Post, name) => panic!("a request of this test for {name}"),
         }
     }
@@ -941,6 +952,8 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
         "lock",
         "logout",
         "stepUp",
+        // Story 10.9: whoever is in a hurry is asked for nothing.
+        "triggerKillSwitch",
     ];
     assert_eq!(taken, free);
 }

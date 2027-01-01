@@ -6,17 +6,20 @@
 //! what goes with it. The command that pairs one from the host removes it again when its member cannot sign in with it.
 //!
 //! A member lists their own devices and removes any of them, the one they use and the last one too (D220; Story 9.8). A
-//! session is enough for it, and the device signs which one is meant as it signs each request. What removes one is one
-//! transaction: the row, the alert and the audit entry. The sessions of the device end before whoever asked has an answer,
-//! with their streams, what waits for a passkey in them and the logins that are under way. It goes on while the audit log
-//! takes nothing. What it leaves alone is of the member and not of the device: their passkeys, their unlock window, where
-//! they are alerted and the capability tokens that act for them.
+//! session is enough for it, and the device signs which one is meant as it signs each request. A browser that root has yet to
+//! check removes none: the no of root takes that browser away, and those it removed would stay so (D207, 9). What removes
+//! one is one transaction: the row, the alert and the audit entry. The sessions of the device end before whoever asked has
+//! an answer, with their streams, what waits for a passkey in them and the logins that are under way. So do the capability
+//! tokens that act for the member, as when a passkey is removed: whoever has a lost browser may have begun what they act
+//! for. It goes on while the audit log takes nothing. What it leaves alone is of the member and not of the device: their
+//! passkeys, their unlock window and where they are alerted.
 //!
 //! The administrator has one browser, which their recovery replaces ([`super::recovery`]), and no list.
 
 use vilicus_storage::DeviceRow;
 
 use super::*;
+use crate::alert::account::{self, AccountChange};
 
 impl Access {
     /// Pairs a device with `member`, and gives its id. `key` is its public key, and `proof` its signature over it and
@@ -128,9 +131,8 @@ impl Access {
         asked: &DeviceToRemove,
     ) -> Result<RemovedDevice, ApiError> {
         let own = self.own_device(by).await?;
-        // Of two browsers that remove each other at once, the second one is out.
-        let lasts = || self.lasting(by).map(drop);
-        if !self.remove_while(by.member, asked.device, lasts).await? {
+        let removed = self.remove_in(by.member, asked.device, Some(by.handle));
+        if !removed.await? {
             return Err(ApiError::NotFound);
         }
         Ok(RemovedDevice {
@@ -141,19 +143,19 @@ impl Access {
     /// Removes the device `id` of `member`, as they do in a session. False when they have none of that id.
     #[cfg(any(test, feature = "testing"))]
     pub async fn remove_device(&self, member: Id, id: Id) -> Result<bool, ApiError> {
-        self.remove_while(member, id, || Ok(())).await
+        self.remove_in(member, id, None).await
     }
 
-    /// Removes the device `id` of `member` if `lasts` holds once it is their turn, ends its sessions and the logins that
-    /// are under way, and has every adult told. False when they have none of that id.
-    async fn remove_while(
+    /// Removes the device `id` of `member`, ends its sessions, the logins that are under way and the tokens that act for
+    /// the member, and has every adult told. False when they have none of that id. In the transaction the session `by`
+    /// has to go on still: of two browsers that remove each other at once, the second one is out.
+    async fn remove_in(
         &self,
         member: Id,
         id: Id,
-        lasts: impl FnOnce() -> Result<(), ApiError>,
+        by: Option<SessionHandle>,
     ) -> Result<bool, ApiError> {
         let mut known = self.known().await?;
-        lasts()?;
         let is_it = |device: &Device| device.id == id && device.member == member;
         let Some(place) = known.devices.iter().position(is_it) else {
             return Ok(false);
@@ -168,21 +170,22 @@ impl Access {
         let owed = self.0.trail.made(removed).ok();
         let kept = owed.clone();
         let at = self.0.clocks.read().wall;
+        let access = self.clone();
         let stored = core_db.passkeys(move |tables| {
+            if let Some(by) = by
+                && let Err(refused) = access.may_change_account(tables, member, by)?
+            {
+                return Ok(Err(refused));
+            }
             tables.remove_device(id)?;
-            let left = pairing::ways_in(tables, member)?;
-            let told = AdultsAlert::DeviceRemoved {
-                member,
-                passkeys: left.passkeys,
-                devices: left.devices,
-                at,
-            };
-            queue::raise(tables, &told.into(), 1, at)?;
-            kept.map_or(Ok(()), |entry| keep_entry(tables, &entry))
+            account::tell(tables, member, AccountChange::DeviceRemoved, at)?;
+            kept.map_or(Ok(()), |entry| keep_entry(tables, &entry))?;
+            Ok(Ok(()))
         });
-        stored.await.map_err(|_| ApiError::StorageUnavailable)?;
+        stored.await.map_err(|_| ApiError::StorageUnavailable)??;
         known.devices.remove(place);
         self.end_sessions_on(id);
+        self.0.tokens.revoke_all_of(member);
         drop(known);
         // The list that another browser of theirs shows is not what it was.
         self.rights_changed(member);
@@ -208,6 +211,7 @@ impl Access {
         let device = known.devices.remove(place);
         drop(known);
         self.end_sessions_on(id);
+        self.0.tokens.revoke_all_of(device.member);
         Ok(Some(device.member))
     }
 

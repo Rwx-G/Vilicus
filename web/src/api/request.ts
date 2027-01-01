@@ -1,5 +1,7 @@
 import type {
   Account,
+  AccountNotice,
+  AnotherPasskey,
   ApiError,
   AuditedAction,
   AuditedFor,
@@ -13,6 +15,8 @@ import type {
   EnrollmentStep,
   Id,
   InstanceState,
+  KillSwitchScope,
+  KillSwitchStatus,
   LockScope,
   LoggedIn,
   LoginChallenge,
@@ -24,10 +28,14 @@ import type {
   DeviceList,
   RemovedDevice,
   NamedDestinations,
+  AlertList,
+  UnseenAlerts,
   NamedMember,
   PairingState,
   PendingDevice,
   ClockStatus,
+  PassphraseNext,
+  Profile,
   PushServer,
   RecoveryStep,
   SinkStatus,
@@ -43,7 +51,7 @@ import type {
   StepUpResult,
 } from "./client-api.generated.ts";
 import { byItself, routes } from "./client-api.generated.ts";
-import { type Header, inTurn, type Owner, type Turn, type Unsigned } from "../device.ts";
+import { atOnce, type Header, inTurn, type Owner, type Turn, type Unsigned } from "../device.ts";
 import { newCallId } from "./values.ts";
 
 /** What came of a request. */
@@ -226,6 +234,39 @@ export async function change<Body, Answer>(
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
 
+/** How long the answer to {@link changeAtOnce} may take. `[ASSUMPTION]`: whoever waits is in a hurry, and may ask again. */
+const AT_ONCE_MS = 15_000;
+/** How often it is sent where another request overtook it. `[ASSUMPTION]` */
+const AT_ONCE_TIMES = 3;
+
+/**
+ * The same for what cannot wait for the other requests of this browser, and does no harm when it is done twice: it is
+ * sent again where another request overtook it, which looks like one that the browser sent twice.
+ */
+export async function changeAtOnce<Body, Answer>(
+  { method, path }: ChangingRoute,
+  body: Body,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  const late = AbortSignal.timeout(AT_ONCE_MS);
+  try {
+    for (let time = 1; time <= AT_ONCE_TIMES; time += 1) {
+      const call: Call<Body> = { call_id: newCallId(), body };
+      const sent = await atOnce((turn) => sendInTurn(turn, method, path, JSON.stringify(call), () => late));
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind !== "refused" || outcome.error.code !== "request.replayed") {
+        return outcome;
+      }
+    }
+  } catch {
+    // No answer.
+  }
+  return { kind: "no_answer" };
+}
+
 /**
  * The same for a route that opens a session of `owner` in the place of the one it is asked in. No tab sends a request
  * between the moment the cookie changes and the moment the id of the new session is kept.
@@ -401,9 +442,20 @@ export function isSessionState(value: unknown): value is SessionState {
     isAccount(value["account"]) &&
     (value["setup"] === undefined || isSetupStep(value["setup"])) &&
     (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"])) &&
-    isOptionalNumber(value["enrollment_seconds_left"])
+    isOptionalNumber(value["enrollment_seconds_left"]) &&
+    Array.isArray(value["notices"]) &&
+    value["notices"].every(isAccountNotice)
   );
 }
+
+/** Each kind of an `AccountNotice`, or this does not compile. */
+const NOTICE_KINDS = {
+  one_passkey: null,
+  no_destination: null,
+} satisfies Record<AccountNotice["kind"], null>;
+
+const isAccountNotice = (value: unknown): value is AccountNotice =>
+  hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(NOTICE_KINDS, value["kind"]);
 
 function isAccount(value: unknown): value is Account {
   if (!hasFields(value)) {
@@ -519,14 +571,25 @@ export function isNamedMember(value: unknown): value is NamedMember {
 
 export function isNewPasskey(value: unknown): value is NewPasskey {
   return (
+    isToMake(value) &&
+    typeof value["device"] === "string" &&
+    isOptionalText(value["name"]) &&
+    isOptionalNumber(value["seconds_left"])
+  );
+}
+
+export function isAnotherPasskey(value: unknown): value is AnotherPasskey {
+  return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one: unknown) => typeof one === "string");
+}
+
+/** What every passkey that is to be made has. */
+function isToMake(value: unknown): value is Record<string, unknown> {
+  return (
     hasFields(value) &&
     typeof value["registration"] === "string" &&
     typeof value["challenge"] === "string" &&
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
-    typeof value["device"] === "string" &&
-    isOptionalText(value["name"]) &&
-    isOptionalNumber(value["seconds_left"]) &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(
@@ -590,6 +653,37 @@ export function isDestinationNext(value: unknown): value is DestinationNext {
   return hasFields(value) && (value["kind"] === "typed" || (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])));
 }
 
+export function isPassphraseNext(value: unknown): value is PassphraseNext {
+  return (
+    hasFields(value) &&
+    ((value["kind"] === "recovery_secret" && isShownSecret(value["value"])) ||
+      (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])))
+  );
+}
+
+export function isProfile(value: unknown): value is Profile {
+  const isPasskey = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["credential"] === "string" &&
+    typeof one["registered_at"] === "string" &&
+    ["string", "undefined"].includes(typeof one["signed_in_at"]) &&
+    typeof one["is_synced"] === "boolean";
+  const isDestination = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["host"] === "string" &&
+    typeof one["port"] === "number" &&
+    typeof one["language"] === "string" &&
+    typeof one["confirmed_at"] === "string" &&
+    typeof one["is_failing"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["passkeys"]) &&
+    value["passkeys"].every(isPasskey) &&
+    typeof value["devices"] === "number" &&
+    (value["destination"] === undefined || isDestination(value["destination"]))
+  );
+}
+
 export function isNamedDestinations(value: unknown): value is NamedDestinations {
   const isOne = (one: unknown): boolean =>
     hasFields(one) &&
@@ -637,7 +731,7 @@ export function isSinkStatus(value: unknown): value is SinkStatus {
 }
 
 /** Each kind of whom an entry is of, of an outcome and of what a sink does, or this does not compile. */
-const AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null } satisfies Record<AuditedFor["kind"], null>;
+const AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null, somebody_else: null } satisfies Record<AuditedFor["kind"], null>;
 const OUTCOMES = { done: null, refused: null, failed: null, unknown: null } satisfies Record<AuditedOutcome["kind"], null>;
 const TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null } satisfies Record<SinkTaking["kind"], null>;
 
@@ -697,12 +791,62 @@ export function isClockStatus(value: unknown): value is ClockStatus {
   );
 }
 
+const isUint64 = (value: unknown): boolean => typeof value === "string" && /^\d{1,20}$/.test(value);
+
+export function isUnseenAlerts(value: unknown): value is UnseenAlerts {
+  return hasFields(value) && isUint64(value["all"]) && isUint64(value["security"]);
+}
+
+/** What an alert is about is of a kind that this page may not know, if the server is newer. */
+export function isAlertList(value: unknown): value is AlertList {
+  const isSubject = (subject: unknown): boolean =>
+    hasFields(subject) &&
+    typeof subject["kind"] === "string" &&
+    hasFields(subject["value"]) &&
+    typeof subject["value"]["kind"] === "string" &&
+    (subject["value"]["value"] === undefined || hasFields(subject["value"]["value"]));
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    isUint64(one["id"]) &&
+    isSubject(one["subject"]) &&
+    typeof one["is_security"] === "boolean" &&
+    typeof one["raised_at"] === "string" &&
+    typeof one["last_raised_at"] === "string" &&
+    isUint64(one["times"]) &&
+    ["undefined", "string"].includes(typeof one["over_at"]) &&
+    typeof one["is_seen"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["alerts"]) &&
+    value["alerts"].every(isOne) &&
+    isUnseenAlerts(value["left_out"]) &&
+    isUint64(value["left_out_seen"]) &&
+    typeof value["is_waiting"] === "boolean" &&
+    isUint64(value["passkeys"]) &&
+    isUint64(value["devices"])
+  );
+}
+
 export function isLogoutScope(value: unknown): value is LogoutScope {
   return hasFields(value) && value["kind"] === "this_session";
 }
 
 export function isLockScope(value: unknown): value is LockScope {
   return hasFields(value) && value["kind"] === "own_data";
+}
+
+export function isKillSwitchScope(value: unknown): value is KillSwitchScope {
+  return hasFields(value) && value["kind"] === "everything";
+}
+
+export function isKillSwitchStatus(value: unknown): value is KillSwitchStatus {
+  const isOne = (held: unknown): boolean =>
+    hasFields(held) &&
+    typeof held["switch"] === "string" &&
+    ["undefined", "string"].includes(typeof held["since"]) &&
+    typeof held["is_kept"] === "boolean" &&
+    typeof held["may_lift"] === "boolean";
+  return hasFields(value) && (value["in_force"] === undefined || isOne(value["in_force"]));
 }
 
 export function isStepUpResult(value: unknown): value is StepUpResult {

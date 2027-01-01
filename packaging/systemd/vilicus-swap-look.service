@@ -10,9 +10,9 @@ StartLimitIntervalSec=0
 Type=oneshot
 ExecStart=/usr/bin/vilicus swap-look
 TimeoutStartSec=30
-# What it says is an error; that systemd starts it is not kept.
-SyslogLevel=warning
-LogLevelMax=notice
+# What it says is a warning (4); that systemd starts it is information (6), which is not kept.
+SyslogLevel=4
+LogLevelMax=5
 # It reads the lists of the kernel: the swap areas, the devices and the mounts. Of a swap file, wherever it is, it asks the
 # kernel alone which file system it is on.
 RuntimeDirectory=vilicus/swap

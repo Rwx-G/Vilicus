@@ -134,7 +134,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160, D163 and D198 |
 | D129 | Exception to D28 for the `argon2` crate, without its `parallel` feature | Accepted, amended by D153 and D156 |
 | D130 | Canonical CBOR profile and libraries | Accepted, amended by D161 |
-| D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156, D165 and D170 |
+| D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156, D165, D170 and D202 |
 | D132 | Deletion is `secure_delete` ON plus a TRUNCATE checkpoint | Accepted, amended by D148 |
 | D133 | Egress proxy budgets in tunnels, ranged private destinations, allowlist before lookup | Accepted, amended by D168 |
 | D134 | Domain fronting: SNI check, IP-range fallback not adopted, Host-header fronting a named risk | Accepted, amended by D168 |
@@ -201,6 +201,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D195 | What `vilicus status` says, and the weekly check of the audit chain | Accepted; points 14, 19 and 21 and the changes after the review to points 1 to 13 proposed |
 | D196 | The passkey of the administrator is checked in a clean window, and the destination again | Accepted |
 | D197 | A second copy of the secret of the host, and the way back | Accepted |
+| D204 | Another adult from the host, up to their enrollment | Proposed |
 | D198 | The unlock in the web client, its tries, and what ends a window | Accepted on points 1, 2 and 6, and in point 3 that a clock jump ends a window; the rest is proposed |
 | D200 | The first member from the host | Proposed |
 | D201 | Where Vilicus listens, as root says it | Point 8 accepted; the others proposed |
@@ -209,7 +210,9 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D208 | A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
+| D217 | What a tool gives of what it read, and in which partitions a call reads | Proposed |
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
+| D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1593,6 +1596,32 @@ Context: without a TPM both keys are sealed under `/var/lib/systemd/credential.s
 
 Alternatives. Putting the file of systemd back: it breaks whatever other services sealed since, and needs the first machine id. A hard link in place of a copy: systemd refuses a secret with two names. A key of our own under which the two keys are sealed as well: a second way to open them on the same disk, with a format of ours. Only telling the operator to keep a copy, as before: whoever did not is the one who loses the keys.
 
+## D204. Another adult from the host, up to their enrollment
+
+Made by Story 9.5. **Proposed**, the choice of the author. Completes D34, D74, D88, D162 and D200. The delay, the veto and the wrap of the household key are Story 9.6 and are not decided here.
+
+**1. Who adds.** Decision: root runs `vilicus member add` and says who is added and by whom, and that adult types their own passphrase at the prompt. It is checked as at an unlock in the browser, one at a time, with the delay that grows after each wrong one. That delay is the own one of the host (D198), and no number of tries ends it: there is no session to end. It opens their key for the time of the command alone: nothing is unlocked by it, and no window begins. A name that another member has is refused, in whatever form its letters are typed and without regard to case: a command that takes a name would otherwise find neither of the two. It is looked at as the command begins, and again in the transaction that stores the account; the browser is told then that its enrollment is over, and not that there is somebody of that name, which root is told at the prompt. The first member from the host meets no second one: that transaction refuses as soon as there is a member. An adult who has no household key yet adds nobody. One passphrase is looked at for each run of the command. What it gives up: the passphrase is typed at a terminal that is root's (R231), which FR-8 has already. Alternative: to ask for an adult who is unlocked in the browser; the Gateway would then have a part in who is added.
+
+**2. The enrollment is the one there is.** Decision: the token goes to the page, the routes and the steps of D193 and D200, which are not written twice. Two things differ. The Core holds the token against what was prepared for it (D162) before it asks for anything, so a wrong one costs no derivation. The last step writes into `wrappers.db` with that preparation, and not as the founder of the household.
+
+**3. Fifteen minutes for all of it.** Context: the token has to be good still when the keys are written (D162). Decision: the time runs from the command to that write, on the clock that nobody sets, and the page shows what is left at each step. It counts on the clock of the device, which does not know what was stored: at the end it says that the time should be over, asks the Core, and shows what that says. What it gives up: who has no paper or phone at hand starts again; what they wrote down opens nothing then, and the page says so. Alternative: to begin the time anew as the token is brought; what came of the household key would be held for longer than FR-8 says.
+
+**4. What ends it.** Decision: its time; a lock of the adult who added them, or the end of their window; `stop` in the command, or `end` in another one; a browser that lost its session; another enrollment token, a recovery of the administrator and the end of the setup; and a new start of the Core. D162 names a lock of the household key. It is read as that of the adult who gave their word: with several adults unlocked, the household stays open after one locks, and the word of the one who left would go on. An adult who was locked from the beginning ends it by the next lock they ask for. One addition runs at a time, and the command refuses a second one unless the operator ends the first.
+
+**5. What is stored.** Decision: `core.db` has the addition before `wrappers.db` has its row, and forgets it as soon as it is read without somebody who holds it. After the enrollment it has since when the member waits, and whether they were checked. The account, the version of the household key that the member is committed to (D121, D162) and the counter of `wrappers.db` go into one transaction before the keys are written, and what `wrappers.db` has decides after a crash.
+
+**6. Who the member is.** Context: a Gateway that was taken over sees the token as it is typed. It can enroll somebody else with it under the name root typed, with a passkey, a passphrase and a browser key of its own, and show the person that all went well (R230). Unless somebody vetoes, that member would have the household key after the delay. Decision: the end of the command is that of D200, point 9. The Gateway is started again, the Core ends the sessions of the new member, the person signs in once more with the passkey they made, and a typed yes says that the operator saw it on their device. `core.db` has the addition as unchecked until then, and **Story 9.6 is to admit nobody who is unchecked**. While one is, nobody else is added, and the command goes straight to that check. The Core gives the id of whom it checks and answers for that id alone, and the command shows the name. After a no it says that somebody else may be the member, that they have nothing of the household, to suspend them, and to take the host off the network. What it does not find is what D200 does not find: a page that the browser keeps over a reload, a Gateway that is taken over again in between, and one that had the person's own passkey stored and kept their secrets. What it gives up: after a no nothing removes that member in this version, which can only suspend them (R232).
+
+**7. Until they are admitted.** Decision: the new member opens their own partition alone, and their page says that what the household shares is not open to them yet. They count for nothing that an adult does: they neither add, nor suspend, nor lift, nor object, nor acknowledge a clock jump (D194), and are not an adult who is left (D208). They are told what the adults are told (R234).
+
+**8. Who is told.** Decision: every adult is alerted, the new one too, when somebody was added, and when an addition ended by itself. The alert that the Core keeps has who was added and with whose passphrase. What reaches a phone says that there is something and not what, as every notification does, so until the page of a member shows the alerts (Story 9.16) only the log of the Core says it, which root reads. Nobody can veto what they do not know of: Story 9.6 needs that page. The one who ends it at the terminal is told there, and nobody else. The administrator gets no alert of an adult who is added: they are not of the household by that role. The audit log has each try with the id of whose passphrase it was to be, the token, its use, the enrollment and the check; no entry has a name. Alternative: to tell the end to the adult who added them alone, as the criterion says; an alert goes to every adult or to the administrator, and there is no narrower one.
+
+**9. A browser is of one member.** Decision: the page takes no token in a browser that has the key of a member who was enrolled, and says to take another one. The token is not spent by it, nor where the browser cannot say what it has. A key of which the browser does not know whether its member was enrolled is given up only after a warning. The page does not advise to delete the data of the site: that takes the keys of everybody who uses this browser, the administrator among them. What it gives up: two adults who share a device use two browsers or two profiles (R235). Alternative: to put the new key in the place of the old one, as before the household had a second member; the other one would have lost their only way to sign in.
+
+**10. A suspension on the way.** Context: the account of somebody who was added may be in other hands, and the one who added them may be suspended too (D208). Decision: a suspension of who adds ends an addition that is under way, as a lock does, and the transaction that stores the account asks for it again. A suspension of who was added leaves the addition in `core.db`: it is what says that they are not admitted, and without it the end of the suspension would make an adult of them. It takes back the word of root in its own transaction, also where it was given, and no yes is stored about somebody who is suspended. It ends the delay of the member, and of all whom a suspended adult added; an account that is stored after the one who added them was suspended does not begin to wait either. The lift has to begin it anew: as a lift takes effect, every enrolled addition whose member or adder is the one it lifts waits from that moment on, whatever is there, if neither of the two is suspended then. Story 9.6 admits nobody for whom it does not run. Somebody who is suspended holds up no other addition, so two may be unchecked after a lift, and they are checked one after the other. Their name stays taken, or the lift would bring two members of one name. What it gives up: until the veto of Story 9.6 removes them, the person whose token was used is added under another name. Alternative: to remove the addition with the suspension; the member would count as an adult after the lift, without a check, a delay or a veto.
+
+Alternatives not taken: an invitation from the web client, which D34 refused; a page of its own for the second adult, with a second copy of every step to keep the same.
+
 ## D198. The unlock in the web client, its tries, and what ends a window
 
 Made by Story 9.3. **Accepted** by the owner on 2026-12-31: points 1, 2 and 6, and in point 3 that a clock jump ends a window. The rest of point 3 and points 4, 5, 7 and 8 are **Proposed**. Amends D128 and D156, builds on D36, D113, D121, D162, D165, D184, D187, D193 and D194.
@@ -1729,6 +1758,26 @@ Not in this version: the call is not yet held to the modules, partitions and act
 
 Risks R251 to R254 and threats T250 to T253.
 
+## D202. Swap that is not encrypted, and hibernation
+
+Made by Story 11.4. Amends D131, which has swap disabled or encrypted and hibernation disabled. Point 5 is decided by the owner on 2026-12-31; the others are proposed.
+
+Context, measured on Debian 13 (systemd 257, a swap file that is not encrypted, too little memory). With `MemorySwapMax=0`, nothing of a unit was in swap or on the disk, that of its tmpfs neither. With `cgroup_disable=memory` the line did nothing, and systemd showed it all the same. A hibernation image had every page, locked ones and those of a tmpfs included, and they were still in the swap file after the host was back; a host with a swap file can hibernate by default. Not measured: a disk with swap that is encrypted, and zram in use.
+
+**1. The kernel is asked, and what is not known counts as not encrypted.** Decision: each area of `/proc/swaps`, a file too, is followed through partitions, volumes, loop devices and btrfs to what is below. It is encrypted if every way down passes a mapping of cryptsetup that encrypts. Alternative: to read `/etc/fstab` and `/etc/crypttab`. It gives up what was turned on by hand.
+
+**2. zram is no disk** unless it has a backing device, which is then judged as any other. Alternative: to count each zram as not encrypted. It gives up starting without a question on hosts where nothing leaves the memory.
+
+**3. Two risks, each acknowledged by name.** Hibernation, if the kernel can; and the memory of the units, if the kernel does not hold it back. What a command of root has in memory is told in the guide and holds nothing back (R227). An acknowledgement is of the areas and risks that root was shown: with another area, or another risk, it does not hold, and with less it does. An area is told by the identity of its mapping, or by its disk and partition number, and a file by its path and what that is on, since the kernel may name a device otherwise after a restart; where there is no such name, the acknowledgement is for every device without one, or for the path alone, and says so. It stands until root removes its file, and `vilicus status` shows it as long. The entry in the audit log has the risks and the number of areas, and no path, which can have the name of a person in it. Alternative: one acknowledgement for everything, for good. It gives up that root knows what they accepted. Alternative: to drop it once the swap is encrypted. It gives up a check that writes nothing of root's.
+
+**4. The check is a unit of its own before the Core, and the one view.** `vilicus-swap.service`, by the pattern of D197: it fails only to hold the start back. `ProcSubset=all` and `ProtectHome=read-only` are what the look differs in from the profile. Alternative: the Core looks by itself. It gives up that the Core sees no more than processes of `/proc`. What it judges was found by a second unit, `vilicus-swap-look.service`, which refuses nothing: the command and `vilicus status` have systemd run it too and take what it left in `/run/vilicus/swap`, without a failed unit or a line in the journal. A shell of root sees more than a unit, and could say that all is well where the start is held back. Alternative: capabilities for the unit, so that it sees what root sees. It gives up its sandbox, and the limit it looks at would still be another one than that of a shell.
+
+**5. The Core refuses to start only when its memory can reach the disk in the clear.** Decision of the owner: swap that is not encrypted is active, and the host can hibernate or its kernel does not enforce the limit of the units. Without those two nothing of a unit reached the swap. It amends NFR-5 (section 7 of the PRD, host hygiene) and AC1 of the story. Alternative: to refuse with any swap that is not encrypted, as the story first had it. It gives up starting without a question on a host where that swap is no risk to the Core; what is given up here is the memory of a command of root at a terminal (R227).
+
+**6. The acknowledgement is a file of root,** `/var/lib/vilicus-host/swap-acknowledged`, since the Core cannot be asked before it starts. The command writes it after a question at a terminal, starts Vilicus, and has the Core put it in the audit log. If that fails, the command and `vilicus status` say so, and the command run again does the rest. Alternative: a flag in place of the question. It gives up that the one who acknowledges was shown the risks. The check leaves an empty file for the Core while the acknowledgement is in force, by which the setup page tells of it; the areas and the risks go no further than root, so the page sends to `vilicus status` for them. Alternative: to tell them there. It gives up that the Gateway knows nothing of the disks of the host.
+
+**7. What becomes possible after the start is not seen while the Core runs:** swap that is turned on, or hibernation. `vilicus status` looks again each time and has it as something to see to (R225); the Core is not ended. Alternative: to end it. It gives up the open partitions of the household for a risk that root just made.
+
 ## D208. A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in
 
 Made by Story 9.10. **Proposed.** Carries out D77 and D101, builds on D87, D162, D165, D183, D184, D188, D189, D193 to D195, D198, D203 and D210.
@@ -1786,6 +1835,28 @@ Made by Story 10.3. **Proposed**, the choice of the author on every point. Compl
 Not in this version: the queue (Story 10.6), the results of tools that read (Story 10.4), the taint they bring (Story 10.5), the caps (Story 10.8).
 
 Risks R255 to R259 and threats T254 to T258.
+
+## D217. What a tool gives of what it read, and in which partitions a call reads
+
+Made by Story 10.4. **Proposed**, the choice of the author on every point. Completes AD-5, D152, D172 and D211 (points 2 and 6).
+
+**1. A module gives records, and the Core says what is in them.** The code of a tool names which of the records its call read are given, and the Core makes the answer from what it read itself, with the module, the table, the id, the revision and the fields of each. A module that changes its copy changes nothing of the answer. The alternative, an object that the module makes, is more free, and then nobody knows which value came from where: the taint of Story 10.5 would rest on the word of each module. It gives up, for now, a tool that answers with a total or a text it put together.
+
+**2. A module finds the records of its own file by the values of its declared fields**, the newest first, with a cursor. There was no way to read its own file so far. The alternative, SQL of the module, is what AD-9 keeps out of writes, and would read the envelope and the tables of the Core. It gives up ranges, other orders and the search in texts, which come with the module that needs them. What was found is an input of every later write of the call, as what was read through a typed API is (D152): a module cannot forget to say so.
+
+**3. One call gives at most 100 records and 512 KiB** (`[ASSUMPTION]`), counted over all it read and as the answer has them, each value twice and escaped. The Core says `more` from what the call read, whatever the module gave of it: a page that was cut and not read on from, or a record that did not fit. `after` is the record to go on after, which may be one that the module did not give; it is in the scope of the caller. An answer that is cut without saying so reads as the whole. A record that is too long for any answer is given without the fields that do not fit, and names them: otherwise one long text of a stranger would hide everything older. The alternative, a bound for each page alone, lets a tool that reads several give an answer that cannot be sent. It gives up that a tool gives a very long text at all.
+
+**4. Only a tool of tier 0 gives records.** A write that is asked again is answered with its first outcome, from the journal, which has nothing of what it read (D211). The alternative, to keep the answer, would put the content of records in the journal. It gives up that one call changes something and shows it.
+
+**5. The task is marked before it has the answer, and nobody has it without its entry.** Once the entry of the read is in the audit log or its spool (D172), the pipeline tells the task the taint and the data types of each record as its member sees it: free text of another adult taints it, a structured field of theirs does not (D70). A read whose entry is not recorded gives nothing and marks nothing. The alternative, to leave the mark to Story 10.5, would have a task read a stranger's text and go on untainted until then.
+
+**6. A call of a tool under a token that is not good for the household reads nothing there.** A call in the member's own partition is served from the household's too (D152), for a token as well, whose partitions were only held to the one that the call names. Now they bound what the call reads as well. What is there is answered as a record that does not exist. The same goes for a member who is not admitted to the household yet (D204), by a token and in their own session. The consumer of an event of such a call still reads the household (R272), which is to end with the first consumer that reads through a typed API.
+
+**7. A record of another member is answered as one that does not exist**, and the refusal is in the log as `record.not_found`, without the id. The alternative, a refusal of its own, tells whoever tries ids which of them are real. It gives up that the log tells an attempt at a record of somebody else from a wrong id.
+
+Not in this version: what a planner is not to see and what is quoted for it (Story 10.5), and a route of the client API that calls a tool, which comes with the first module that has a screen.
+
+Risks R272 and R273, threats T271 and T272.
 
 ## D215. SQLCipher 4.22.0, for the fixes of SQLite 3.55.0
 

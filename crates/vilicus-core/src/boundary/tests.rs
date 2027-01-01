@@ -136,6 +136,20 @@ fn peek(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError
     Ok(())
 }
 
+/// A tool that changes what there is, and gives what it found.
+const TELL: Tool = Tool {
+    name: "tell",
+    ..ADD_TASK
+};
+
+fn tell(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    add_task(call, records)?;
+    let found = records.find("tasks", &[], None)?;
+    let given = records.give(found.records[0].id);
+    assert_eq!(given, Err(WriteError::NotDeclared));
+    Ok(())
+}
+
 fn leak(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     add_task(call, records)?;
     let asked = records.request_effect("cart_add", b"apples", b"");
@@ -187,6 +201,10 @@ const TASK_CODE: ModuleCode = ModuleCode {
             tool: "leak",
             run: leak,
         },
+        ToolHandler {
+            tool: "tell",
+            run: tell,
+        },
     ],
     undo_handlers: &[UndoHandler {
         name: "empty_cart",
@@ -215,7 +233,11 @@ fn declare(
 }
 
 fn tasks() -> &'static ModuleDeclaration {
-    declare("tasks", TASKS, &[ADD_TASK, CRASH, PREPARE_CART, PEEK, LEAK])
+    declare(
+        "tasks",
+        TASKS,
+        &[ADD_TASK, CRASH, PREPARE_CART, PEEK, LEAK, TELL],
+    )
 }
 
 fn notes() -> &'static ModuleDeclaration {
@@ -493,7 +515,7 @@ fn a_file_the_core_does_not_know_is_locked() {
 fn a_tool_changes_nothing_that_it_does_not_declare() {
     let fixture = Fixture::new("not-declared");
     let tasks = &fixture.tasks;
-    for tool in ["peek", "leak"] {
+    for tool in ["peek", "leak", "tell"] {
         let called = fixture.call_tool(tasks, tool, &title("Pommes"));
         let Err(HandlerError::Refused(error)) = called else {
             panic!("{tool}: {called:?}");

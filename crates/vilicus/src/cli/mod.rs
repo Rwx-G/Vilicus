@@ -25,11 +25,13 @@ pub(crate) mod host;
 pub(crate) mod host_secret;
 mod instance;
 mod listen;
+mod member_add;
 mod member_suspend;
 mod open_sockets;
 mod program;
 mod sealer;
 mod status;
+pub(crate) mod swap;
 mod systemctl;
 mod unlock;
 
@@ -53,6 +55,10 @@ pub(crate) enum Command<'a> {
     Egress,
     /// What a unit runs before those that take a key: the check of the secret of the host.
     HostSecretCheck,
+    /// What a unit runs before that check and for `vilicus status`: the look at the swap of the host.
+    SwapLook,
+    /// What a unit runs before the Core: the check of the swap of the host.
+    SwapCheck,
     /// What a unit that takes a key runs once its process ended.
     Ended(KeyHolder, End),
     Help,
@@ -149,11 +155,13 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     admin_recover::RECOVER,
     unlock::UNLOCK,
     enroll_first::ENROLL_FIRST,
+    member_add::ADD,
     member_suspend::SUSPEND,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     listen::LISTEN,
     host_secret::RESTORE,
+    swap::ACKNOWLEDGE,
     audit::VERIFY,
     audit::COMPARE,
     audit_sink::COMPARE,
@@ -278,6 +286,8 @@ pub(crate) fn parse(
         // For the unit files alone, so the usage does not name them.
         "gateway-addresses" => Command::GatewayAddresses,
         "host-secret-check" => Command::HostSecretCheck,
+        "swap-look" => Command::SwapLook,
+        "swap-check" => Command::SwapCheck,
         "core-ended" => Command::Ended(KeyHolder::Core, end(&arguments.next()?)),
         "audit-ended" => Command::Ended(KeyHolder::Audit, end(&arguments.next()?)),
         "--help" => Command::Help,
@@ -416,6 +426,8 @@ mod tests {
         for (word, command) in [
             ("gateway-addresses", Command::GatewayAddresses),
             ("host-secret-check", Command::HostSecretCheck),
+            ("swap-look", Command::SwapLook),
+            ("swap-check", Command::SwapCheck),
         ] {
             assert_eq!(parsed(&[word]), Some(command));
             assert_eq!(parsed(&[word, "more"]), None);

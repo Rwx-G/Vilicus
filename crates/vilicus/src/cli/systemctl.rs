@@ -249,6 +249,26 @@ pub(super) fn restart_gateway() -> io::Result<()> {
     order(Path::new(PROGRAM), &arguments, RESTART_BOUND)
 }
 
+/// Has systemd run `unit` once, a service without its kind that ends by itself. Whether it ended well is not told: what it left
+/// says more.
+pub(super) fn run_once(unit: &str) -> io::Result<()> {
+    let program = Program {
+        path: Path::new(PROGRAM),
+        bound: BOUND,
+        words: Words::Dropped,
+        variables: &[],
+    };
+    let unit = format!("{unit}.service");
+    let run = program.run(&["start", "--", &unit], &mut |_| Ok(()), &mut |_| Ok(()));
+    run.map(drop)
+}
+
+/// Has systemd start what of Vilicus does not run, and waits for the Core, whose start is none of the target's.
+pub(super) fn start_vilicus() -> io::Result<()> {
+    let arguments = ["start", "--", "vilicus.target", "vilicus-core.service"];
+    order(Path::new(PROGRAM), &arguments, RESTART_BOUND)
+}
+
 /// Has systemd read its units again, stop `stopped`, start `again` anew in one job, and waits until all of `needed` run
 /// and none of `stopped` does. One of `again` that is not needed may fail.
 pub(super) fn serve_anew(stopped: &[&str], again: &[&str], needed: &[&str]) -> io::Result<()> {

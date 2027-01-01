@@ -492,20 +492,20 @@ pub fn run_with_peers(
     })
 }
 
-/// [`run`], which starts `instances` once what `prepare` does is done, has `issuer` give them their tokens, and stops them
-/// once the file `until` exists, for the release gate of Story 10.1. The log says how each went.
+/// [`run`], which starts `instances`, has `issuer` give them their tokens, unlocks the member `unlocked.0` once the file
+/// `unlocked.1` exists, and stops the instances once the file `until` exists, for the release gate of Story 10.1. The log
+/// says how each went.
 #[cfg(feature = "testing")]
-pub fn run_with_instances<F: Future<Output = ()> + Send + 'static>(
+pub fn run_with_instances(
     handlers: Handlers,
     instances: Vec<crate::instances::Instance>,
     issuer: impl crate::pipeline::Issuer,
-    prepare: impl FnOnce(Arc<Execution>) -> F,
+    unlocked: (vilicus_types::Id, PathBuf),
     until: PathBuf,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |execution, sockets, access| {
-        let prepared = prepare(execution);
+    run_with_sockets(handlers, |_, sockets, access| {
         async move {
-            prepared.await;
+            let mut unlocked = Some(unlocked);
             let helper = Arc::new(crate::sockets::units_helper());
             let tools = Arc::new(crate::pipeline::Pipeline::new(&access, issuer));
             let tokens = access.tokens().clone();
@@ -519,6 +519,9 @@ pub fn run_with_instances<F: Future<Output = ()> + Send + 'static>(
                 let _ = running.start(one).await;
             }
             while !until.exists() {
+                if let Some((member, _)) = unlocked.take_if(|(_, file)| file.exists()) {
+                    crate::testing::unlock_anew(&access, member).await;
+                }
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
             for one in &instances {

@@ -91,7 +91,7 @@ let markGiven;
 /** What it answers to each step of the first administrator, by the path. */
 let ofAdministrator = {};
 /** A member who is signed in. */
-const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720 } };
+const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720, has_household: true } };
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
@@ -386,8 +386,11 @@ for (const browser of BROWSERS) {
         await page.waitForTimeout(AGAIN_MS + 1000);
         assert.equal(asked, before + 1, "on a page nobody sees any more");
         await show(false);
-        await page.waitForTimeout(500);
-        assert.equal(asked, before + 2);
+        const until = Date.now() + 30_000;
+        while (asked < before + 2) {
+          assert.ok(Date.now() < until, "it asks as soon as somebody sees it");
+          await page.waitForTimeout(10);
+        }
       });
 
       test("each state of the instance is told, and none breaks a rule", async () => {
@@ -537,6 +540,13 @@ for (const browser of BROWSERS) {
         setup = json(200, { kind: "named", value: { name: NAME } });
         await page.goto(`${GATEWAY}/`);
         await title("setup.admin_needed").waitFor();
+        // Story 11.4, AC4: what was accepted of the swap of the host is told.
+        const swap = page.getByText(text("setup.swap_accepted"), { exact: true });
+        assert.equal(await swap.count(), 0);
+        setup = json(200, { kind: "named", value: { name: NAME, is_swap_accepted: true } });
+        await page.reload();
+        await swap.waitFor();
+        await assertClean();
         const make = page.getByRole("button", { name: text("setup.admin.make"), exact: true });
         const said = page.getByRole("status").nth(1);
         const { path } = routes.beginAdministrator;
@@ -615,16 +625,24 @@ for (const browser of BROWSERS) {
             }));
           });
           resolve();
+          const until = Date.now() + 30_000;
+          const isSo = async (what, why) => {
+            while (!(await page.evaluate(what))) {
+              assert.ok(Date.now() < until, why);
+              await page.waitForTimeout(10);
+            }
+          };
           const isWaiting = async () => (await navigator.locks.query()).pending.length > 0 && globalThis.letGo !== undefined;
-          await page.waitForFunction(isWaiting);
+          await isSo(isWaiting, "the page waits for the lock that is held here");
           await page.getByRole("button", { name: text("enroll.start"), exact: true }).click();
           await title("enroll.begin").waitFor();
           await page.getByRole("textbox").fill("Ella");
           await page.evaluate(() => globalThis.letGo());
-          await page.waitForFunction(async () => {
+          const isFree = async () => {
             const { pending, held } = await navigator.locks.query();
             return pending.length + held.length === 0;
-          });
+          };
+          await isSo(isFree, "the page had the lock, and is done with it");
           await page.waitForTimeout(200);
           assert.equal(await page.getByRole("textbox").inputValue(), "Ella");
         } finally {
@@ -683,6 +701,8 @@ for (const browser of BROWSERS) {
       const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
       const lookAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
       const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
+      /** The next answer to a request of `route`. */
+      const answerOf = (route) => page.waitForResponse((response) => new URL(response.url()).pathname === route.path);
 
       test("Story 9.3: a page whose session waits for a passkey says no more of the data than it knows", async () => {
         answer = json(200, { bootstrap_complete: true });
@@ -720,13 +740,27 @@ for (const browser of BROWSERS) {
         ofAdministrator[routes.lock.path] = json(200, { kind: "own_data" });
         await press("window.lock");
         await says("window.locked_here").waitFor();
+        const read = answerOf(routes.session);
         await lookAgain();
+        await read;
         await page.waitForTimeout(500);
         assert.equal(await says("window.locked_here").count(), 1);
         assert.equal(await says("window.unknown").count(), 0);
         session = ofElla(60);
         await page.goto(`${ANSWERED}/`);
         await says(...hour).waitFor();
+        await assertClean();
+      });
+
+      test("Story 9.3: a page whose time is over asks the Core until it is locked, though no stream tells it", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = ofElla(0);
+        await page.goto(`${ANSWERED}/`);
+        await says("window.over").waitFor();
+        // The Core ends the window a moment later than the page thinks.
+        await page.waitForTimeout(500);
+        session = ofElla();
+        await title("member.locked").waitFor();
         await assertClean();
       });
 
@@ -745,9 +779,17 @@ for (const browser of BROWSERS) {
           await title("session.unproven").waitFor();
           await says(said).waitFor();
           assert.equal(await says(unsaid).count(), 0);
+          // The Core says only that a passkey is due, and the page keeps why.
+          session = passkeyIsDue;
+          const read = answerOf(routes.session);
+          await lookAgain();
+          await read;
+          await page.waitForTimeout(500);
+          assert.equal(await says(said).count(), 1);
         }
 
         // A wrong one stays to be corrected, and is hidden again. The browser is not asked to fill it in or to keep it.
+        session = ofElla();
         ofAdministrator[routes.unlock.path] = refusal("unlock.passphrase", "not_retryable");
         await page.goto(`${ANSWERED}/`);
         assert.equal(await field.getAttribute("autocomplete"), "off");
@@ -788,15 +830,17 @@ for (const browser of BROWSERS) {
         session = ofElla();
         await give("unlock.change");
         await title("member.locked").waitFor();
+        await says("error.unlock.locked_meanwhile").waitFor();
         assert.equal(await page.getByRole("button", { name: text("window.lock"), exact: true }).count(), 0);
 
         // An answer from before the lock is not what stays.
         ofAdministrator[routes.unlock.path] = ofElla(60);
-        const answered = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+        // The page shows that answer first, and then asks what is so now.
+        const askedAgain = answerOf(routes.session);
         await give("unlock.give");
-        await answered;
-        await page.waitForTimeout(500);
-        assert.equal(await title("member.locked").count(), 1);
+        await askedAgain;
+        await title("member.locked").waitFor();
+        assert.equal(await page.getByRole("button", { name: text("window.lock"), exact: true }).count(), 0);
         await assertClean();
       });
 
@@ -1216,7 +1260,8 @@ for (const browser of BROWSERS) {
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
         answer = json(200, { bootstrap_complete: true });
         const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
-        const account = { kind: "member", value: { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720 } };
+        const value = { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720, has_household: true };
+        const account = { kind: "member", value };
         session = json(200, { member: "a", account, proof_minutes: 240 });
         try {
           await page.evaluate(() => {
@@ -1295,10 +1340,11 @@ for (const browser of BROWSERS) {
         const server = { host: "push.example.org", port: 443 };
         const ofMember = new Map(
           [
-            { enrollment: { kind: "passphrase" } },
-            { enrollment: { kind: "recovery_secret" } },
+            { enrollment: { kind: "passphrase" }, enrollment_seconds_left: 840 },
+            { enrollment: { kind: "recovery_secret" }, enrollment_seconds_left: 0 },
             { enrollment: { kind: "destination", value: { server } } },
             { unlocked_minutes: 720 },
+            { unlocked_minutes: 720, has_household: false },
             {},
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );
@@ -1326,9 +1372,10 @@ for (const browser of BROWSERS) {
               const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: ofSession.get(state) };
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
               if (ofMember.has(state)) {
-                const { enrollment, ...unlocked } = ofMember.get(state);
-                const account = { kind: "member", value: { name: "Ella", language, window_minutes: 720, ...unlocked } };
-                session = json(200, { member: "a", account, proof_minutes: 240, enrollment });
+                const { enrollment, enrollment_seconds_left, ...more } = ofMember.get(state);
+                const value = { name: "Ella", language, window_minutes: 720, has_household: true, ...more };
+                const account = { kind: "member", value };
+                session = json(200, { member: "a", account, proof_minutes: 240, enrollment, enrollment_seconds_left });
               }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");

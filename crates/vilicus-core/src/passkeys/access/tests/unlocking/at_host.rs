@@ -124,7 +124,8 @@ impl Home {
             member: self.ella.member,
             minutes: HOUR,
         };
-        let unlocked = begun(&self.wizard.rooms.runtime, async move {
+        let (runtime, member) = (&self.wizard.rooms.runtime, self.ella.member);
+        let unlocked = in_flight(runtime, &core.access, member, async move {
             let typed = Some(secret_text(PASSPHRASE));
             service.answer_to(asked, typed).await
         });

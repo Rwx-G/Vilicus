@@ -61,7 +61,7 @@ use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
 use vilicus_storage::{
-    AdministratorRow, AlertRecipient, CoreTables, DeviceRow, MemberRow, PasskeyRow,
+    AdditionRow, AdministratorRow, AlertRecipient, CoreTables, DeviceRow, MemberRow, PasskeyRow,
 };
 use vilicus_types::{
     ActionName, CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName,
@@ -92,11 +92,13 @@ use crate::push::destinations::Destinations;
 use crate::tokens::Tokens;
 use crate::unlock::UnlockGate;
 
+use adding::Adding;
 use enrolling::Enrolling;
 use finishing::Finishing;
 use from_host::{FromHost, Word};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
+pub(crate) mod adding;
 mod checking;
 mod devices;
 pub(crate) mod enrolling;
@@ -161,6 +163,9 @@ struct Known {
     devices: Vec<Device>,
     administrator: Option<AdministratorRow>,
     members: Vec<MemberRow>,
+    /// Those who were added and have no key of the household yet ([`adding`]).
+    additions: Vec<AdditionRow>,
+    suspended: Vec<Id>,
     /// Whether an account waits to be stored still: `wrappers.db` could not be read ([`enrolling`]).
     is_unsettled: bool,
     /// Whether the data directory has a household all the same, while there is no member ([`enrolling`]).
@@ -177,6 +182,8 @@ impl Known {
             devices: tables.devices()?.iter().filter_map(Device::of).collect(),
             administrator: tables.administrator()?,
             members: tables.members()?,
+            additions: tables.additions()?,
+            suspended: tables.suspended_members()?,
             is_unsettled: tables.enrollment_intent()?.is_some(),
             has_other_household: false,
         })
@@ -349,6 +356,7 @@ struct State {
     wrong_codes: WrongInARow,
     enrolling: Enrolling,
     from_host: FromHost,
+    adding: Adding,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -618,6 +626,7 @@ impl Access {
                 wrong_codes: WrongInARow::default(),
                 enrolling: Enrolling::default(),
                 from_host: FromHost::default(),
+                adding: Adding::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -677,11 +686,15 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
-            let read =
-                core_db.passkeys(|tables| Ok((Known::read(tables)?, tables.suspended_members()?)));
-            let (mut read, suspended) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            // Nobody begins to be added while this is locked.
+            let (held, at) = (self.state().adding.member(), self.0.clocks.read().wall);
+            let read = core_db.passkeys(move |tables| {
+                adding::forget_left(tables, held, at)?;
+                Known::read(tables)
+            });
+            let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
             // Whoever suspends somebody holds `known` too, so this is never the older word.
-            self.0.tokens.suspended_are(suspended);
+            self.0.tokens.suspended_are(read.suspended.iter().copied());
             if read.members.is_empty() && !read.is_unsettled {
                 read.has_other_household = self.has_other_household().await.unwrap_or(false);
                 if read.has_other_household {

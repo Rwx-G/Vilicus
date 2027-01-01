@@ -29,7 +29,7 @@ pub(crate) const ENROLL_FIRST: HostCommand = HostCommand {
 const TRIES: usize = 3;
 
 /// What the operator types to end the command before there is a member.
-const STOP: &str = "stop";
+pub(super) const STOP: &str = "stop";
 
 /// The refusal of the Core once there is a member who was enrolled with a token, until the check.
 const UNCHECKED: &str = "admin.first_unchecked";
@@ -38,7 +38,26 @@ const UNCHECKED: &str = "admin.first_unchecked";
 const DONE: [&str; 2] = ["admin.done_unrecorded", "admin.done_conflict"];
 
 /// How the command waits for the page.
-const WAIT: &str = "Press Enter then, or type stop to end this command before: ";
+pub(super) const WAIT: &str = "Press Enter then, or type stop to end this command before: ";
+
+/// Who signs in for the check at the end of a command that enrolled them.
+pub(super) struct ToCheck {
+    /// Who that is to the Core.
+    pub(super) called: &'static str,
+    /// What there is now.
+    pub(super) stands: &'static str,
+    pub(super) sign_out: AdminRequest,
+    pub(super) signed_out: AdminReply,
+    pub(super) signed_in: AdminRequest,
+}
+
+const FIRST: ToCheck = ToCheck {
+    called: "the first member",
+    stands: "This instance has its first member.",
+    sign_out: AdminRequest::FirstMemberSignOut,
+    signed_out: AdminReply::FirstMemberSignedOut,
+    signed_in: AdminRequest::FirstMemberSignedIn,
+};
 
 /// Whether the first member can be enrolled now. What keeps them from it is the refusal of the Core.
 fn is_due(host: &mut dyn Host) -> Result<HostEnrollment, Failure> {
@@ -67,7 +86,7 @@ fn enroll_first(host: &mut dyn Host) -> Result<(), Failure> {
         return check_again(host, &name, refused);
     }
     host.hold_finish()?;
-    let member = member(host)?;
+    let member = member(host, INTRODUCTION, "admin recovery code")?;
     let question = format!(
         "
 {} would be the first member, with the pages in {}. The household is founded with them: it cannot be undone,
@@ -123,7 +142,7 @@ fn check_again(host: &mut dyn Host, name: &InstanceName, refused: Failure) -> Re
 /// Has `who` sign in as the first member through a Gateway that is started again, and says what became of it. `data` is
 /// what to know of the data of this instance if they cannot.
 fn check(host: &mut dyn Host, who: &str, name: &InstanceName, data: &str) -> Result<(), Failure> {
-    let checked = signs_in(host, who, name).map_err(|failure| {
+    let checked = signs_in(host, &FIRST, who, name).map_err(|failure| {
         Failure::NotEnrolled(format!(
             "this instance has its first member, and nobody checked that it is {who}: {failure}\n\
              Run `sudo {ENROLL_FIRST_COMMAND}` again, which goes straight to that check. See \"The first member from the \
@@ -182,39 +201,41 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
     }
 }
 
-/// That `who` signed in with the passkey that is stored, with what to say of the entry of it, or `None` when they cannot: through a Gateway that is started again. The page they had
-/// cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and told them the
+/// That `who`, whom the Core knows as `member`, signed in with the passkey that is stored, with what to say of the entry of
+/// it, or `None` when they cannot: through a Gateway that is started again. The page they had cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and told them the
 /// same.
 ///
 /// The Core sees that somebody signed in as the member, and whoever took the token can do that too. So a typed yes alone
 /// ends it well, and what the Core sees is told to nobody who typed anything else.
-fn signs_in(
+pub(super) fn signs_in(
     host: &mut dyn Host,
+    member: &ToCheck,
     who: &str,
     name: &InstanceName,
 ) -> Result<Option<String>, Failure> {
     // Before the sessions end, so that the Gateway of before opens none after.
     host.restart_gateway()?;
-    let AdminReply::FirstMemberSignedOut = host.ask(AdminRequest::FirstMemberSignOut)? else {
+    if host.ask(member.sign_out.clone())? != member.signed_out {
         return Err(Failure::OtherAnswer(Server::Core));
-    };
+    }
     let ask = format!(
         "Does the page on the device of {who} say that they are signed in, after they used their passkey just now? Type \
          yes or no: "
     );
     let mut question = format!(
-        "\nThis instance has its first member. Now check that it is {who}: a false page could have used the token for \
+        "\n{} Now check that it is {who}: a false page could have used the token for \
          somebody else, and shown them the same. Vilicus restarted and signed them out.\n\n\
          In the same browser they made the passkey with, {who} closes every tab of Vilicus, opens {}/ in a new one, and \
          reloads it with the browser's own button, with the Shift key held if there is one. Then they sign in with the \
          passkey they made. Look at their page yourself.\n\n{ask}",
+        member.stands,
         name.origin()
     );
     let mut was_refused = false;
     loop {
         let typed = host.answer(&question)?.trim().to_lowercase();
         question = match typed.as_str() {
-            "yes" => match host.ask(AdminRequest::FirstMemberSignedIn) {
+            "yes" => match host.ask(member.signed_in.clone()) {
                 Ok(AdminReply::SignedIn(true)) => return Ok(Some(String::new())),
                 // It is stored, and only its entry is not there.
                 Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
@@ -222,8 +243,9 @@ fn signs_in(
                 }
                 Err(failure) => return Err(failure),
                 Ok(AdminReply::SignedIn(false)) => format!(
-                    "Vilicus does not know of it: nobody signed in as the first member since it restarted. Let {who} close \
-                     that page, and sign in from a new tab.\n{ask}"
+                    "Vilicus does not know of it: nobody signed in as {} since it restarted. Let {who} close that page, and \
+                     sign in from a new tab.\n{ask}",
+                    member.called
                 ),
                 Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
             },
@@ -241,23 +263,28 @@ fn signs_in(
     }
 }
 
-/// Whom the operator names.
-fn member(host: &mut dyn Host) -> Result<NewMember, Failure> {
-    let name = asked(
-        host,
-        "\
+/// What the operator needs, and the question for the name.
+const INTRODUCTION: &str = "\
 This lets the first member of the household enroll, where no browser can begin it. You need:
   - the paper with the admin recovery code;
   - the person, with the device they want to sign in with, on which a passkey can be made;
   - for them, pen and paper, and the phone that their notifications go to.
 If the administrator can sign in, you need none of this: the administration begins the enrollment.
 
-The name of the first member, as the household sees it: ",
+The name of the first member, as the household sees it: ";
+
+/// Whom the operator names, once `introduction` was shown. `secret` is what they are asked for next.
+pub(super) fn member(
+    host: &mut dyn Host,
+    introduction: &str,
+    secret: &str,
+) -> Result<NewMember, Failure> {
+    let again = format!(
         "No member can have that name: it is empty or too long, has a character that nobody could type back, or looks like \
-         a code. The admin recovery code is asked for after this, and not shown there.\n\
-         The name again: ",
-        member_name,
-    )?;
+         a code. The {secret} is asked for after this, and not shown there.\n\
+         The name again: "
+    );
+    let name = asked(host, introduction, &again, member_name)?;
     let tags: Vec<_> = Language::ALL.iter().map(|one| one.as_str()).collect();
     let tags = tags.join(" or ");
     let language = asked(
@@ -273,7 +300,7 @@ The name of the first member, as the household sees it: ",
 }
 
 /// What `reads` makes of the line that is typed after `question`, or after `again` when it makes nothing of it.
-fn asked<T>(
+pub(super) fn asked<T>(
     host: &mut dyn Host,
     question: &str,
     again: &str,
@@ -291,7 +318,7 @@ fn asked<T>(
     ))
 }
 
-fn language_name(language: Language) -> &'static str {
+pub(super) fn language_name(language: Language) -> &'static str {
     match language {
         Language::French => "French",
         Language::English => "English",

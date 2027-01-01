@@ -66,9 +66,18 @@ So that an event that failed delivery can be delivered once the fault is fixed.
 |---|---|
 | AC1 | `an_event_is_delivered_once_and_its_dead_letter_marked`, `a_crash_between_the_effect_and_the_mark_is_made_good_by_another_replay`, `two_replays_at_the_same_time_have_one_effect`; with the reference module `an_event_that_the_reference_module_kept_failing_is_replayed_once` |
 | AC2 | `an_event_is_delivered_after_the_later_ones`; the same test of the reference module |
-| AC3 | `what_no_open_file_has_is_refused_with_its_reason`, `a_consumer_that_fails_again_leaves_the_dead_letter`, `a_closed_partition_is_not_taken_for_one_that_has_nothing`, `a_module_that_panics_at_a_replay_is_out_of_use_and_its_event_stays`, `an_event_that_nobody_can_be_given_is_refused`, `a_refusal_is_told`; see "Deviations" |
+| AC3 | `what_no_open_file_has_is_refused_with_its_reason`, `a_consumer_that_fails_again_leaves_the_dead_letter`, `a_closed_partition_is_not_taken_for_one_that_has_nothing`, `a_module_that_panics_at_a_replay_is_out_of_use_and_its_event_stays`, `an_event_that_nobody_can_be_given_is_refused`, `a_replayed_dead_letter_is_told_as_such_while_its_consumer_is_out_of_use`, `a_refusal_is_told`; see "Deviations" |
 | AC4 | `an_event_is_delivered_once_and_its_dead_letter_marked`, which looks for the event in the entries and in the log too, `a_replay_has_its_entry_or_does_nothing`, `what_a_consumer_leaves_is_told_when_nobody_waits`, `a_mark_that_comes_late_has_its_entry_sent` |
 | The ids are found | `an_event_that_a_module_did_not_take_is_told_with_its_id`, `a_consumer_that_hangs_is_not_waited_for` |
+
+**Last round**, on `3647d055`, with the base up to Story 9.4 in it: format and workspace clippy clean; the workspace tests 2934 passed, 9 ignored and one failed, `an_entry_in_the_spool_outlives_the_core`, a test of Story 6.3 that read `core.db` while the Core held it and that the base has repaired; the checks of `ci/` passed.
+
+**Mutations.** 18, the first nine on `3647d055`, the others on the base with Story 10.3. Of these, 16 failed a test. Two passed at first:
+
+- A replay that does not see that the dead letter was replayed has no second effect, as `_consumed` and the mark both refuse it. But while the consumer is out of use it answered that the consumer is not ready, and root would have restarted the target for nothing. It got a test, and fails it.
+- A late mark whose entry nobody sends: what sends the entries of the files could still run from the delivery before, and sent that one too. The test waits for it to come to rest now. The mutation failed it 10 times of 10, and the code passed it 20 times of 20.
+
+**Not run:** `check_units.py --security`, which needs `systemd-analyze`; the VM gates, the key memory tests, the oracles, the audits of the dependencies and the fuzz targets, which are left to the CI of the merged branch. A process killed in the middle of a replay was not tried, and the workspace tests did not run again on the two tests added after the merge: workspace clippy and the tests of the replay did.
 
 **Dependencies:**
 - Story 11.1 (status lists dead letters)

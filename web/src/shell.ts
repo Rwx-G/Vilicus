@@ -39,6 +39,7 @@ import "./setup-name.ts";
 import "./setup-secret.ts";
 import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
+import "./time-left.ts";
 import "./unlock.ts";
 import "./unlocked.ts";
 import { leftUntil } from "./window.ts";
@@ -79,6 +80,7 @@ class Shell extends Component {
     windowEnd: { state: true },
     isLockedHere: { state: true },
     isChanging: { state: true },
+    isOvertaken: { state: true },
   };
 
   static override styles = [
@@ -162,6 +164,8 @@ class Shell extends Component {
   declare private isLockedHere: boolean;
   /** The member sets another end to it. */
   declare private isChanging: boolean;
+  /** A lock came before what the member asked for last. The form that says so may be another one than they used. */
+  declare private isOvertaken: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   /** Counts the views that were to be shown: one that comes late is not. */
@@ -185,6 +189,7 @@ class Shell extends Component {
     this.windowEnd = undefined;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
@@ -323,7 +328,7 @@ class Shell extends Component {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
 
-  /** What is unlocked is over, or may be, as far as the page knows. */
+  /** What is unlocked is over, or may be, as far as the page knows. The same for an enrollment, which stays when it is not. */
   private readonly timeIsOver = (): void => {
     void this.lookAgain({ everything: true, records: [] });
   };
@@ -332,6 +337,12 @@ class Shell extends Component {
   private readonly hasLocked = (): void => {
     this.isLockedHere = true;
     this.windowEnd = this.instance.offer === "prove" ? null : undefined;
+    this.timeIsOver();
+  };
+
+  /** What was asked for is refused, as the member was locked meanwhile. */
+  private readonly wasOvertaken = (): void => {
+    this.isOvertaken = true;
     this.timeIsOver();
   };
 
@@ -412,6 +423,9 @@ class Shell extends Component {
     if (view.offer !== "unlocked") {
       this.isChanging = false;
     }
+    if (view.offer !== "unlock") {
+      this.isOvertaken = false;
+    }
     if (view.language !== undefined) {
       setLanguage(view.language === "of_browser" ? undefined : view.language);
     }
@@ -470,7 +484,7 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of the first member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, and their session says what comes next. */
   private readonly memberIsHere = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -685,7 +699,7 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil, overAt } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
@@ -693,6 +707,7 @@ class Shell extends Component {
         ${number === undefined ? nothing : html`<p class="number">${text("setup.number.words", { number })}</p>`}
         ${unlockedUntil === undefined ? nothing : html`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === undefined ? nothing : html`<p>${text(advice)}</p>`}
+        ${this.instance.warning === undefined ? nothing : html`<p>${text(this.instance.warning)}</p>`}
         ${proofMinutes === undefined
           ? nothing
           : html`<p class="quiet">${proofMinutes % 60 === 0
@@ -700,6 +715,7 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
+      ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
         ? nothing
@@ -829,10 +845,11 @@ class Shell extends Component {
     return html`<vilicus-unlock
       .proposed=${this.instance.member?.window_minutes}
       .isUnlocked=${isUnlocked}
+      .isOvertaken=${this.isOvertaken}
       .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
       @exhausted=${this.triesAreUsed}
-      @over=${this.timeIsOver}
+      @overtaken=${this.wasOvertaken}
     ></vilicus-unlock>`;
   }
 

@@ -22,9 +22,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment, HostMember, MemberToSuspend,
-    OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
-    SinkDifference, Suspension, TokenStatus, WrongCodes,
+    Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment,
+    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
+    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -40,12 +40,13 @@ use vilicus_proto::client::{
     ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
     DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
     ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
-    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
-    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
+    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
+    PasskeyCheck, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
+    RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -76,6 +77,7 @@ use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::{RequestSignature, SignedRequest, read_counter};
 use vilicus_proto::step_up::StepUpRequest;
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
@@ -1360,6 +1362,7 @@ closed_types!(
     SuspensionCause,
     AdminRequest,
     AdminReply,
+    AcceptedSwap,
     Exposure,
     OverlayAddress,
     ListenEnd,
@@ -1369,6 +1372,8 @@ closed_types!(
     AdminTokenState,
     AdminTokenStatus,
     HostEnrollment,
+    AdultsWhoAdd,
+    Adult,
     FoundMember,
     HostMember,
     MemberToSuspend,
@@ -1486,6 +1491,7 @@ closed_types!(
     DestinationStep,
     PushServer,
     NewMember,
+    NamedMember,
     NewPassphrase,
     UnlockRequest,
     LockScope,

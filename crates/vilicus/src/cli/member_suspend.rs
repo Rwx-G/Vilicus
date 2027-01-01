@@ -44,10 +44,14 @@ fn suspend(host: &mut dyn Host) -> Result<(), Failure> {
         .copied()
         .filter(|one| one.is_adult && one.id != member.id);
     // Another adult first: they are who can lift it.
-    let may: Vec<_> = others.chain([member]).collect();
-    let leaves_nobody = may.len() == 1;
-    let by = if leaves_nobody {
-        member
+    let mut may: Vec<_> = others.collect();
+    let leaves_nobody = may.is_empty();
+    // Whoever was added and is not admitted to the household yet can do it for nobody, nor for themselves (D204).
+    if member.is_adult || leaves_nobody {
+        may.push(member);
+    }
+    let by = if let [only] = *may {
+        only
     } else {
         chosen(
             host,

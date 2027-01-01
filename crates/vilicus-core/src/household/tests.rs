@@ -309,6 +309,18 @@ fn a_member_without_the_household_key_opens_their_own_partition_alone() {
     assert_eq!(home.rooms.are_open(noe()), [false, false]);
 }
 
+/// The Core of the testbed starts again beside the files of its last run, whose keys went with it.
+#[test]
+fn the_testbed_unlocks_beside_the_files_of_an_earlier_run() {
+    let home = Home::new("anew");
+    for _ in 0..2 {
+        let unlocked = crate::testing::unlock_anew(&home.core.access, ella());
+        home.core.wait(unlocked);
+        assert_eq!(home.rooms.are_open(ella()), [true, true]);
+        assert!(home.lock(ella()));
+    }
+}
+
 /// Nothing is open when the files cannot be made, and nobody unlocked.
 #[test]
 fn an_unlock_that_fails_leaves_nothing_open() {

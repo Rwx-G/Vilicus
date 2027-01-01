@@ -352,7 +352,7 @@ pub(crate) trait Host {
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
 
-    /// Has no other process finish the setup, bring the administrator back, or enroll the first member beside this one, until this one ends however it does.
+    /// Has no other process finish the setup, bring the administrator back, or enroll a member beside this one, until this one ends however it does.
     fn hold_finish(&mut self) -> Result<(), Failure>;
 
     /// Starts the Gateway again, which is another process then.
@@ -423,7 +423,7 @@ fn has_uid_of_root(status: &str) -> bool {
 const FINISH_LOCK: &str = "/run/vilicus-finish.lock";
 
 /// What is said when somebody has [`FINISH_LOCK`].
-const FINISHING: &str = "the setup is being finished, the administrator brought back, or the first member enrolled, at another \
+const FINISHING: &str = "the setup is being finished, the administrator brought back, or a member enrolled, at another \
                          terminal. Go on there, or end the command there with Ctrl-C and run this one again.";
 
 /// The lock `path`, held; `busy` when another process has it.

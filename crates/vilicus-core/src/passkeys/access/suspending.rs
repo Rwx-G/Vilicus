@@ -28,7 +28,7 @@
 //! The passkeys, the wrappers, the data and the household key (D77). A suspended member is told of what the adults are
 //! told, and counts for nothing else that adults do ([`queue::active_adults`]).
 
-use vilicus_crypto::{HouseholdKey, MemberDek, SecretText};
+use vilicus_crypto::SecretText;
 use vilicus_proto::admin::{HostMember, MemberToSuspend};
 
 use super::*;
@@ -220,12 +220,12 @@ impl Access {
             CannotSuspend::from(&refused)
         })?;
         let received = self.receive_household_key(wrappers, opened).await;
-        // Both, by their types: the passphrase of somebody without the key of the household suspends nobody.
-        let _both: (MemberDek, HouseholdKey) = received.map_err(|failed| match failed.told {
+        let (_, household_key) = received.map_err(|failed| match failed.told {
             ApiError::KeysRefused => CannotSuspend::Keys,
             ApiError::Busy => CannotSuspend::Busy,
             _ => CannotSuspend::Unavailable,
         })?;
-        Ok(())
+        // The passphrase of somebody without the key of the household suspends nobody.
+        household_key.map(drop).ok_or(CannotSuspend::NoSuchMember)
     }
 }

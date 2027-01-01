@@ -1,5 +1,5 @@
-# Stories 8.4, 9.1, 9.3 and 9.4: the whole setup of an installed instance, from its code to its first member, who unlocks and
-# locks, in the browser and at the host, and Story 8.5: another
+# Stories 8.4, 9.1, 9.3, 9.4 and 9.5: the whole setup of an installed instance, from its code to its first member, who
+# unlocks and locks, in the browser and at the host, and adds another adult, and Story 8.5: another
 # admin recovery code, and the way back with it. On the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
@@ -446,7 +446,59 @@ browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 root_runs "root enrolls no first member beside one" 1 member enroll-first
 shows "has a member"
-for one in "$passphrase" "$recovery" "$token"; do
+
+# --- Story 9.5: they add another adult with their passphrase, in a browser that has nothing of the instance
+secrets=("$passphrase" "$recovery" "$token")
+root_runs "without a terminal" 1 member add
+shows "no terminal"
+adds() {
+  sudo python3 "$here/pty_driver.py" expect "The name of the new adult" expect ": " send 'Noe\n' \
+    expect "The language" expect ": " send 'fr\n' expect "It is not shown: " echo off answer "cat $work/typed" "$@" \
+    -- /usr/bin/vilicus member add
+}
+echo "quartz umbrella ninety candle" >"$work/typed"
+shown=$(adds 2>&1) || failed "member add, with another passphrase: $shown"
+echo "$shown" | grep -aq '^-- exited 1, echo on$' || failed "another passphrase does not end it: $shown"
+is "another passphrase gives no token" "$(echo "$shown" | grep -acE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' || true)" 0
+sleep 1
+by=$passphrase
+of_member=(python3 "$here/administrator_browser.py" "$work/added")
+passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
+topic=vilicus-gate-added-7c1m9x4d2p8s5w3j
+partitions=$(files_of_partitions)
+household_adds() {
+  echo "$by" >"$work/typed"
+  sudo find "$work" -maxdepth 1 \( -name begun -o -name asked -o -name screen \) -delete
+  adds expect "to end this command before: " \
+    answer "tee $work/screen | python3 $here/administrator_browser.py $work/added $setup $authority enroll-from-host && touch $work/begun" \
+    expect "They are not enrolled yet" expect ": " answer "cat $work/go" \
+    expect "restarted and signed them out" expect "yes or no: " answer "cat $work/go" \
+    expect "nobody signed in as the member who was added since" expect "yes or no: " answer "touch $work/asked && cat $work/go" \
+    expect "Noe is a member of the household" >"$work/shown" 2>&1 &
+  command_of_root=$!
+  wait_for "the token is brought" test -e "$work/begun"
+  token=$(sudo grep -aoE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' "$work/screen" | tail -1)
+  sudo chown -R "$(id -u)" "$work/added"
+  gets "the page is told how long it has" 200 '"enrollment_seconds_left":' signed GET /api/v1/session
+  gets "the token is good once" 409 setup.code_used ask /api/v1/enrollment/host/open "{\"code\":\"$token\"}"
+}
+enrolls 1 household_adds
+gets "the adult is added, without the household" 200 '"has_household":false' signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+is "they have a partition of their own" "$([ "$(files_of_partitions)" -gt "$partitions" ] && echo yes)" yes
+types ""
+wait_for "they are signed out" is_signed_out
+types yes
+wait_for "a yes before they signed in is not enough" test -e "$work/asked"
+gets "they sign in with the passkey that is stored" 200 '"name":"Noe"' sign-in
+types yes
+wait "$command_of_root" || failed "member add: $(cat "$work/shown")"
+grep -aq '^-- exited 0, echo on$' "$work/shown" || failed "member add: it did not end well: $(cat "$work/shown")"
+is "the passphrase is not on the terminal" "$(grep -caF -- "$by" "$work/shown" || true)" 0
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "they sign in after a crash" 200 '"name":"Noe"' sign-in
+gets "and unlock what is theirs alone" 200 '"has_household":false' signed POST /api/v1/unlock "{\"passphrase\":\"$passphrase\",\"minutes\":60}"
+for one in "${secrets[@]}" "$passphrase" "$recovery" "$token"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done

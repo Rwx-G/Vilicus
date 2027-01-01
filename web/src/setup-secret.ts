@@ -4,7 +4,7 @@ import { routes, type ShownSecret } from "./api/client-api.generated.ts";
 import { change, isSessionState, isShownSecret, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { isInDoubt, secretErrorKey } from "./setup.ts";
+import { enrollStepErrorKey, type Failure, isInDoubt, secretErrorKey } from "./setup.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -92,8 +92,12 @@ class SetupSecret extends Component {
       return;
     }
     // One that was made and never seen is replaced by the next.
-    this.error = isInDoubt(outcome) ? "error.retryable" : secretErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? "error.retryable" : this.errorKey(outcome);
   };
+
+  private errorKey(outcome: Failure): TextKey {
+    return this.member === undefined ? secretErrorKey(outcome) : enrollStepErrorKey(outcome);
+  }
 
   private readonly putOnPaper = (): Promise<void> => this.turn(true);
 
@@ -129,7 +133,7 @@ class SetupSecret extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
       this.shown = null;
     }
-    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : this.errorKey(outcome);
     await this.showFrom("input");
   };
 

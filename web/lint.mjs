@@ -72,7 +72,7 @@ export const ALLOWED = {
     "vilicus-confirm-audit-sink-removal", "vilicus-confirm-clock", "vilicus-confirm-destination",
     "vilicus-confirm-enrolling", "vilicus-confirm-private-destination",
     "vilicus-confirm-private-destination-removal", "vilicus-confirm-replacing", "vilicus-confirm-resume", "vilicus-enroll", "vilicus-enroll-from-host",
-    "vilicus-enroll-passphrase", "vilicus-foreign-text", "vilicus-kill-switch-notice", "vilicus-passkey-check", "vilicus-private-destinations",
+    "vilicus-enroll-passphrase", "vilicus-foreign-text", "vilicus-kill-switch-notice", "vilicus-member-list", "vilicus-passkey-check", "vilicus-private-destinations",
     "vilicus-private-place",
     "vilicus-replace-code", "vilicus-setup-admin", "vilicus-setup-check", "vilicus-setup-code",
     "vilicus-setup-destination", "vilicus-setup-name", "vilicus-setup-secret", "vilicus-stop-everything",

@@ -14,9 +14,9 @@ use crate::client::{
     AuditView, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
     DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, KillSwitchScope,
     KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase,
-    PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
     SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
     UnlockRequest, base64url, from_base64url,
 };
@@ -199,6 +199,8 @@ pub enum SessionRequest {
     ExternalContent(Id),
     /// The private destinations, for the instance admin.
     PrivateDestinations,
+    /// The members and how their accounts stand, for the instance admin.
+    Members,
     /// The naming of a private destination, which waits for its confirmation then.
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
@@ -237,6 +239,7 @@ impl RequestBody for SessionRequest {
             | Self::TestDestinationAgain
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
+            | Self::Members
             | Self::Clock
             | Self::KillSwitch
             | Self::AuditLog(_)
@@ -302,6 +305,7 @@ impl Wire for SessionRequest {
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
             Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
+            Self::Members => Cbor::from("members"),
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
@@ -370,6 +374,7 @@ impl Wire for SessionRequest {
             "remove_destination" => {
                 DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
             }
+            "members" => read.no_payload(TYPE).map(|()| Self::Members),
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
             "audit_log" => {
@@ -844,6 +849,8 @@ pub enum GatewayReply {
     ExternalContent(ExternalContent),
     /// To [`SessionRequest::PrivateDestinations`].
     PrivateDestinations(NamedDestinations),
+    /// To [`SessionRequest::Members`].
+    Members(MemberList),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
     /// To [`SessionRequest::AuditLog`].
@@ -997,6 +1004,7 @@ impl GatewayReply {
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
+            | Self::Members(_)
             | Self::AuditSink(_)
             | Self::AuditLog(_)
             | Self::Clock(_)
@@ -1054,6 +1062,7 @@ impl Wire for GatewayReply {
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
             }
+            Self::Members(list) => wire::tagged("members", list.to_cbor()),
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::AuditLog(view) => wire::tagged("audit_log", view.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
@@ -1112,6 +1121,7 @@ impl Wire for GatewayReply {
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
+            "members" => MemberList::from_cbor(payload).map(Self::Members),
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "audit_log" => AuditView::from_cbor(payload).map(Self::AuditLog),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
@@ -1316,9 +1326,9 @@ mod tests {
 
     use crate::client::{
         Account, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Changed, ChangedRecord,
-        DelaysSuspended, DestinationStep, EnrollmentStep, KillSwitchInForce, MemberAccount,
-        NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce, SinkTaking,
-        sample,
+        DelaysSuspended, DestinationStep, EnrollmentStep, KillSwitchInForce, ListedMember,
+        MemberAccount, NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce,
+        SinkTaking, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1468,6 +1478,7 @@ mod tests {
             SessionRequest::Lock(LockScope::OwnData),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
+            SessionRequest::Members,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::AuditSink,
@@ -1526,6 +1537,7 @@ mod tests {
                     | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
+                    | SessionRequest::Members
                     | SessionRequest::Clock
                     | SessionRequest::KillSwitch
                     | SessionRequest::AuditLog(_)
@@ -1830,6 +1842,14 @@ mod tests {
                     port: 8443,
                     range: "10.0.0.0/24".to_owned(),
                     named_at: UtcMillis::UNIX_EPOCH,
+                }],
+            }),
+            GatewayReply::Members(MemberList {
+                members: vec![ListedMember {
+                    name: "Ella".to_owned(),
+                    is_unlocked: true,
+                    is_suspended: false,
+                    is_waiting: true,
                 }],
             }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),

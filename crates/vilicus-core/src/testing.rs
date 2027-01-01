@@ -16,7 +16,7 @@ use std::time::Duration;
 use vilicus_crypto::{
     FoundedHousehold, HouseholdKey, MemberDek, MemberKeyPairs, PartitionRoot, SecretText,
 };
-use vilicus_proto::admin::{AdminReply, AdminRequest};
+use vilicus_proto::admin::{AdminReply, AdminRequest, MemberToSuspend};
 use vilicus_proto::client::NewMember;
 use vilicus_types::{
     ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName, UNLOCK_WINDOW_DEFAULT,
@@ -136,6 +136,25 @@ impl Host {
     /// Without room in the key memory.
     pub async fn enroll_first(&self, new: NewMember, code: &str) -> Result<AdminReply, ErrorCode> {
         self.ask_with(AdminRequest::EnrollFirst(new), code).await
+    }
+
+    /// Has the member who was enrolled first suspend themselves with `passphrase`, which root types at `vilicus member suspend`.
+    ///
+    /// # Panics
+    ///
+    /// Without a member, or without room in the key memory.
+    pub async fn suspend_first_member(&self, passphrase: &str) -> Result<AdminReply, ErrorCode> {
+        let AdminReply::Members(members) = self.ask(AdminRequest::Members).await? else {
+            panic!("no list of the members");
+        };
+        let first = members.first().expect("a member");
+        let asked = MemberToSuspend {
+            member: first.id,
+            by: first.id,
+            leaves_nobody: true,
+        };
+        self.ask_with(AdminRequest::SuspendMember(asked), passphrase)
+            .await
     }
 
     /// Has the Core look at `passphrase`, which the adult `by` types at `vilicus member add` for `new`.

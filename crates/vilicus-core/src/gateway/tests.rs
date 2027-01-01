@@ -518,6 +518,7 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::TriggerKillSwitch(KillSwitchScope::Everything),
         SessionRequest::Resume(sample::kill_switch_to_lift()),
         SessionRequest::PrivateDestinations,
+        SessionRequest::Members,
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),
             port,

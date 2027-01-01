@@ -22,6 +22,8 @@ use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
 use crate::tokens::{Ask, NotIssued};
 
+mod listing;
+
 const OF_NOE: u8 = 7;
 
 impl Home {

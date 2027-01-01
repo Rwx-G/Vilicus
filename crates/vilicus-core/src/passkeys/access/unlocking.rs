@@ -33,7 +33,8 @@
 //! # What a page learns
 //!
 //! Each change of a window is announced to the pages of its member, as a change of the record that has their own id: no
-//! other member learns of it.
+//! other member learns of it. The instance admin learns that their list of the members changed, if they read it, and not of
+//! another end to a window (D214).
 //!
 //! A wrapper that was written at another cost than today's is not rewritten here: this version has one cost, and
 //! [`Unlocked::rewrap`](crate::unlock::Unlocked::rewrap) is for the one that changes it.
@@ -161,7 +162,6 @@ impl Access {
             };
             return Err(self.failed(Authentication::Unlock, failed));
         }
-        self.window_changed(member);
         self.state_in(by.handle, member).await
     }
 
@@ -230,7 +230,7 @@ impl Access {
     }
 
     /// Steps 3 to 5, with the key of the member, unless they were locked `since` or whom it is for is gone: `lasts`
-    /// says so once the keys are there.
+    /// says so once the keys are there. Whoever is to learn of it is told.
     async fn open_window(
         &self,
         (wrappers, opened, _in_flight): OpenedKey,
@@ -243,17 +243,34 @@ impl Access {
         if !lasts() {
             return Err(Failed::new(ApiError::SessionEnded));
         }
+        let household = self.household();
+        let (had_window, was_unlocked) = (
+            household.has_window(member),
+            household.left(member).is_some(),
+        );
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| match refused {
-            StaysLocked::Unavailable => Failed::new(ApiError::StorageUnavailable),
-            StaysLocked::LockedMeanwhile => Failed::new(ApiError::LockedMeanwhile),
-            // Their sessions are over.
-            StaysLocked::Suspended => Failed::suspended(ApiError::SessionEnded),
+        let openings = unlocked.await.map_err(|refused| {
+            // One whose time was over ended for the unlock that failed after it.
+            if had_window && !self.household().has_window(member) {
+                self.window_changed(member);
+            }
+            match refused {
+                StaysLocked::Unavailable => Failed::new(ApiError::StorageUnavailable),
+                StaysLocked::LockedMeanwhile => Failed::new(ApiError::LockedMeanwhile),
+                // Their sessions are over.
+                StaysLocked::Suspended => Failed::suspended(ApiError::SessionEnded),
+            }
         })?;
         if let Some(openings) = openings {
             self.open_in_the_background(member, openings);
+        }
+        // Another end to a window may open files too, and changes nothing in the list.
+        if was_unlocked {
+            self.end_of_window_changed(member);
+        } else {
+            self.window_changed(member);
         }
         Ok(())
     }
@@ -319,7 +336,6 @@ impl Access {
                 told.into()
             });
         }
-        self.window_changed(member);
         let until = self.unlocked_until(member);
         until.ok_or(NotUnlocked::Other(ApiError::LockedMeanwhile))
     }
@@ -491,8 +507,14 @@ impl Access {
         self.0.unlocks.put_off_for_tests(time);
     }
 
-    /// The window of `member` is not what it was.
+    /// The window of `member` began or ended.
     fn window_changed(&self, member: Id) {
+        self.end_of_window_changed(member);
+        self.member_list_changed();
+    }
+
+    /// The window of `member` ends at another time, which the member list does not say.
+    fn end_of_window_changed(&self, member: Id) {
         let own: Readers = Arc::new(move |reader| reader == member);
         self.announce(member, &own);
     }

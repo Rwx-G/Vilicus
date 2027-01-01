@@ -210,6 +210,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D208 | A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in | Proposed |
 | D209 | What a member reads of the audit log | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
+| D214 | What the instance admin sees of the members | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
 | D216 | The state of a plugin: the Core keeps it, under a key of its owner | Proposed |
 | D217 | What a tool gives of what it read, and in which partitions a call reads | Proposed |
@@ -1785,6 +1786,26 @@ Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11
 Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
 
 Risks R251 to R254 and threats T250 to T253.
+
+## D214. What the instance admin sees of the members
+
+Made by Story 11.8. **Proposed.** Carries out D5 and FR-50, builds on D187, D189, D190, D193, D195, D198, D204 and D208.
+
+**1. A name and three states.** Context: FR-50 gives the instance admin the members with their locked or suspended state, and D5 gives them no key and no data. Decision: the answer has for each member the name they chose for the others, whether their data is unlocked now, whether they are suspended, and whether they were added and wait to be admitted (D204), in the order they became members. It has no id, since nothing on the page acts on a member. It has no time: neither when somebody unlocked, nor until when, nor when they were last there, nor when they were suspended, nor since when they wait or who added them. A member who waits is unlocked with their own data alone, and the list says unlocked. It has nothing of devices and passkeys either. The instance admin is no member (D189) and is not in it: who is both keeps the administration while their member account is suspended, and reads that there. What it gives up: two members with the same name cannot be told apart there, and an operator who wants to know since when somebody is suspended has to look in the audit log. Alternative: the end of the window as well; it says more of how somebody lives than the system needs to be run.
+
+**2. A truth value for each state.** Decision: `is_unlocked`, `is_suspended` and `is_waiting` are fields of their own, since each goes with each of the others: who waits may be locked or suspended too. A later state gets a field of its own as well: a client that does not know it goes on, where another name in a closed set would need another version of the API. What it gives up: the type allows a member who is suspended and unlocked, which the Core does not make. Alternative: one state for each member, which hides that somebody who is suspended also waits.
+
+**3. One reading, in one transaction.** Decision: the Core asks who is there, who is suspended, who waits and who is unlocked in one transaction of `core.db`, after it looked there whether the account is that of the instance admin. A suspension is stored and locks its member in such a transaction too, so the list shows no half of one. Anybody else is refused with `instance.admin_only`, and an instance admin whom root has not checked finds no such page (D190).
+
+**4. The list follows what changes.** Decision: an unlock, a lock, the end of a window, a suspension and a new member are told on the change stream to the instance admin, as a change of one record that has the id of their own account. So their stream names no member. It is told from the first reading of the list on, until the Core starts again or the instance admin comes back with the recovery code: an instance admin who never opens the list has nothing on their stream. Another end to a window that runs is not told, since the list does not say it. What it gives up: a page of the administration that shows something else goes on to get these notices, and a Gateway that was taken over sees them (R267). Alternative: the id of the member who changed, which says who unlocks. Alternative: no notice, and a page that reads every few seconds.
+
+**5. Opening the list is a use of the session, and following it is none.** Decision: the first reading counts as something the instance admin does, and those after a notice have the mark of D187. So a list that is left open does not keep the session. With its end the list goes from the screen.
+
+**6. Not in the audit log.** Decision: a reading of the list has no entry, as the other readings of the instance admin have none. What it gives up: a member cannot find out that somebody watches the list (R268). Alternative: an entry for each opening; the readings that the page makes by itself would fill the log or be left out of it, and then it would say little.
+
+**7. No action on the page.** Context: AC3 wants the kill switch in the web of the instance admin, and nothing of it is built before Story 10.9. Decision: the page has no button that does nothing. Story 10.9 puts it there. Who may suspend is unchanged: an adult with their passphrase, at the host (D208).
+
+Risks R267 and R268 and threats T266 and T267.
 
 ## D202. Swap that is not encrypted, and hibernation
 

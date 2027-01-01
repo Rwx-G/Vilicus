@@ -10,10 +10,10 @@ use crate::client::{
     ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
     DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
     InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NamedMember, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep,
-    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName,
+    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
     StepUpResult, TypedReference, UnlockRequest, to_json,
 };
 use crate::gateway::{
@@ -1013,6 +1013,15 @@ client_routes! {
         changes: DestinationToRemove => SessionRequest::RemoveDestination,
         sample: crate::client::sample::destination_to_remove(),
         answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The members, for the instance admin.
+    members {
+        method: Get,
+        path: "members",
+        scope: in_session,
+        reads: SessionRequest::Members,
+        answer: Members(MemberList),
     }
 
     /// The remote audit sink, for the instance admin.

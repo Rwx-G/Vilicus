@@ -57,7 +57,7 @@ use crate::log;
 use crate::passkeys::access::Admitted;
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::sockets::{Connection, Service};
-use crate::{audit_sink, private_destinations, suspension};
+use crate::{audit_sink, member_list, private_destinations, suspension};
 
 mod external;
 
@@ -539,6 +539,7 @@ impl GatewayService {
             | SessionRequest::FinishEnrollment(_)
             | SessionRequest::Unlock(_)
             | SessionRequest::PrivateDestinations
+            | SessionRequest::Members
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink
@@ -624,6 +625,10 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::Members => member_list::list(&access, &by)
+                .await
+                .map(GatewayReply::Members)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::AuditSink => audit_sink::status(&access, &by)
                 .await
                 .map(GatewayReply::AuditSink)

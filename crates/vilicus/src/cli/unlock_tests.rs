@@ -95,7 +95,9 @@ fn only_a_whole_number_of_hours_is_a_length() {
             "{wrong}"
         );
         assert_eq!(host.asked().len(), 1);
-        assert!(!host.questions().contains("quartz"));
+        let questions = host.questions();
+        assert!(!questions.contains("quartz"));
+        assert!(questions.contains("it can be read above"), "{questions}");
     }
     let typed = [Some("25"), Some("24"), Some(PASSPHRASE)];
     let mut host = at_host("Ella", &typed, [found(None), unlocked()]);

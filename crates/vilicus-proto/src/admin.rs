@@ -170,7 +170,10 @@ impl RequestBody for AdminRequest {
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover | Self::EnrollFirst(_) | Self::Unlock { .. })
+        matches!(
+            self,
+            Self::Recover | Self::EnrollFirst(_) | Self::Unlock { .. }
+        )
     }
 }
 

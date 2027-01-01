@@ -196,6 +196,7 @@ Nothing was done: there is something after the name of the command that does not
 a recovery code, others can read it now: the history of your shell has it, and the journal too if you used sudo. Take it
 that it is known, and have it replaced. For an admin recovery code, run the command again and type the code where it asks,
 or replace it in the browser if you can sign in. Either way it is over once `sudo vilicus bootstrap finish` made the next.
+A passphrase is changed by its member, in their browser; `vilicus unlock` asks for it once it has found the member.
 A name with a blank in it stands in quotes.
 ";
 
@@ -259,7 +260,8 @@ pub(crate) fn refused(arguments: &[OsString], commands: &[HostCommand]) -> Strin
         read.take_while(|(typed, word)| typed == word).count()
     };
     let read = commands.iter().map(words_read).max().unwrap_or(0);
-    let has_more = read > 0 && read < arguments.len();
+    // `--help` after the name of a command is a question, and no secret.
+    let has_more = read > 0 && read < arguments.len() && arguments[read..] != ["--help"];
     let more = if has_more { IF_SECRET } else { "" };
     usage(commands) + more
 }
@@ -405,7 +407,7 @@ mod tests {
     fn a_member_is_named_by_one_word() {
         let command = &unlock::UNLOCK;
         let read = Some(Command::Host(command));
-        for name in ["Ella", "Ella Martin", "No\u{e9}", "status", "--help"] {
+        for name in ["Ella", "Ella Martin", "No\u{e9}", "status", "-h"] {
             let line = ["unlock", name];
             assert_eq!(parsed(&line), read, "{name}");
             let words = words_after(command, line.map(OsString::from).into());
@@ -418,6 +420,8 @@ mod tests {
             &["unlock", "Ella", ""],
             &["unlock", "Ella", "12"],
             &["Ella", "unlock"],
+            &["unlock", "--help"],
+            &["unlock", "--passphrase=quartz"],
         ] {
             assert_eq!(parsed(refused), None, "{refused:?}");
         }
@@ -441,6 +445,7 @@ mod tests {
             format!("admin {CODE}"),
             format!("status {CODE}"),
             format!("unlock Ella {CODE}"),
+            format!("unlock --passphrase={CODE}"),
             format!("admin recover {}", CODE.replace('-', " ")),
         ] {
             let told = told(&line);
@@ -450,11 +455,18 @@ mod tests {
                 "sudo",
                 "have it replaced",
                 FINISH_COMMAND,
+                "A passphrase is changed by its member",
             ] {
                 assert!(told.contains(words), "no {words} in {told}");
             }
         }
-        for line in ["admin", "nothing", "core more"] {
+        for line in [
+            "admin",
+            "nothing",
+            "core more",
+            "unlock --help",
+            "status --help",
+        ] {
             assert_eq!(told(line), usage(COMMANDS), "{line}");
         }
     }

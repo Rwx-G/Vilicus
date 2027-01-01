@@ -214,6 +214,7 @@ impl Access {
             if let Some(alert) = refused.alert() {
                 self.0.alerts.raise(alert);
             }
+            self.told_of_guesses(by, &refused);
             CannotSuspend::from(&refused)
         })?;
         let received = self.receive_household_key(wrappers, opened).await;

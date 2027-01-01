@@ -34,7 +34,9 @@ pub(super) fn member(words: &[OsString]) -> Option<&str> {
     let [name] = words else {
         return None;
     };
-    name.to_str().filter(|name| !name.trim().is_empty())
+    // Nobody is called like an option: `--help` asks for the usage.
+    let is_name = |name: &&str| !name.trim().is_empty() && !name.starts_with("--");
+    name.to_str().filter(is_name)
 }
 
 fn unlock(host: &mut dyn Host) -> Result<(), Failure> {
@@ -99,9 +101,10 @@ fn minutes(host: &mut dyn Host, member: &FoundMember, shown: &str) -> Result<u16
         if let Some(hours) = hours {
             return Ok(hours * MINUTES_PER_HOUR);
         }
-        // It may be the passphrase, which came too early: it is not repeated.
+        // It may be the passphrase, which came too early: it is not repeated, but the terminal showed it.
         question = format!(
-            "That is no number of hours from 1 to {}.\n{ask}",
+            "That is no number of hours from 1 to {}. If it was the passphrase, it can be read above: clear the \
+             terminal, with what it keeps of earlier lines, before somebody else sees it.\n{ask}",
             most_hours()
         );
     }

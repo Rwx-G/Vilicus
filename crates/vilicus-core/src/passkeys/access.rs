@@ -263,8 +263,11 @@ enum Counted {
     Checks,
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
-    /// The unlocks of a member that failed at the host. They take no room from what the member tries in a browser.
+    /// The passphrases for a member at the host that were not looked at, which whoever is there can have many of. They
+    /// take no room from what the member tries in a browser.
     AtHost(Id),
+    /// Those that were wrong: each has its entry, since the delay lets fewer through than there is room for.
+    WrongAtHost(Id),
     /// Everything else a member tries.
     Of(Id),
     /// The same of nobody that is known.

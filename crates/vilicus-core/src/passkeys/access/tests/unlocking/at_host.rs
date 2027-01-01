@@ -11,6 +11,7 @@ use crate::keys::tests::secret_text;
 use crate::member_keys::{
     HeldEnrollment, LastConfirmedVersion, add_member, admit_member, enroll, receive_household_key,
 };
+use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::sockets::admin::AdminRefused;
 use crate::strength::check_passphrase_strength;
 use crate::unlock::{FirstFactor, UnlockGate, current_cost, passphrase_wrapper_change, prepare};
@@ -253,8 +254,10 @@ fn every_run_at_the_host_is_recorded() {
     let expected = [refused(AdminRefused::WrongPassphrase), AuditOutcome::Done];
     assert_eq!(outcomes(&commands), expected);
     let wrong = AuditOutcome::Refused(ErrorCode::from_static("unlock.wrong_passphrase"));
-    let of_member = done("member.unlock", Some(member));
+    let of_member = done("member.unlock_from_host", Some(member));
     assert_eq!(outcomes(&of_member), [wrong, AuditOutcome::Done]);
+    // The member can tell them from what they did in a browser.
+    assert_eq!(done("member.unlock", Some(member)), []);
     // The hash of a name, or of a passphrase that stands in its place, could be tried against.
     let searches = done("member.find", None);
     let expected = [refused(AdminRefused::NoSuchMember), AuditOutcome::Done];
@@ -302,6 +305,60 @@ fn a_wrong_passphrase_at_the_host_holds_the_host_alone_back() {
     assert_eq!(home.at_host(PASSPHRASE, HOUR), Ok(home.end_of(HOUR)));
 }
 
+/// Another end for a window that lasts says whether it was chosen at the host, as an unlock does.
+#[test]
+fn another_end_says_where_it_was_chosen() {
+    let _alone = alone();
+    let home = Home::locked("host-extends");
+    let member = home.ella.member;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.at_host(PASSPHRASE, 30).expect("another end");
+    home.unlock(PASSPHRASE, HOUR).expect("another end");
+    let is_unlock = |action: &str| action.contains("unlock") && !action.ends_with("ended");
+    let mut entries = home.wizard.entries_like(member, is_unlock, 4);
+    entries.sort_unstable();
+    // The first is that of the enrollment.
+    let expected = [
+        "member.extend_unlock",
+        "member.extend_unlock_from_host",
+        "member.unlock",
+        "member.unlock",
+    ];
+    assert_eq!(entries, expected);
+}
+
+/// The adults are told of the member for whom several wrong passphrases in a row are typed at the host, and of no fewer.
+#[test]
+fn wrong_passphrases_in_a_row_at_the_host_are_told() {
+    let _alone = alone();
+    let home = Home::locked("host-alert");
+    let member = home.ella.member;
+    let alert = AdultsAlert::WrongPassphrasesAtHost { member }.into();
+    let told = || home.core().alerts.times_of(&alert);
+    let wrong = |times: u32| {
+        for _ in 0..times {
+            let access = &home.core().access;
+            access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+            home.at_host(WRONG, HOUR).expect_err("wrong");
+        }
+    };
+    wrong(TOLD_FROM - 1);
+    // What is not looked at is no wrong one, and neither is that of a browser.
+    home.holds_the_delays();
+    home.at_host(WRONG, HOUR).expect_err("too soon");
+    home.unlock(WRONG, HOUR).expect_err("wrong in the browser");
+    assert_eq!(told(), 0);
+    home.core()
+        .access
+        .pass_delays_for_tests(LONG * 60 + PASSPHRASE_BACKOFF_MAX);
+    // A right one begins the count anew.
+    home.at_host(PASSPHRASE, HOUR).expect("right");
+    wrong(TOLD_FROM - 1);
+    assert_eq!(told(), 0);
+    wrong(2);
+    assert_eq!(told(), 2);
+}
+
 /// D203: nothing but the delay counts the tries at the host, so they never cost a browser its passkey.
 #[test]
 fn tries_at_the_host_are_no_tries_of_a_session() {
@@ -335,6 +392,11 @@ fn failures_at_the_host_take_no_entry_from_the_browsers() {
     for _ in 0..=ENTRIES_AT_ONCE {
         home.at_host(WRONG, HOUR).expect_err("too soon");
     }
+    // A wrong one at the host has its entry all the same.
+    home.core()
+        .access
+        .pass_delays_for_tests(LONG * 60 + PASSPHRASE_BACKOFF_MAX);
+    home.at_host(WRONG, HOUR).expect_err("wrong");
     home.unlock(WRONG, HOUR).expect_err("wrong");
     let deadline = std::time::Instant::now() + LONG;
     let wrong = AuditOutcome::Refused(ErrorCode::from_static("unlock.wrong_passphrase"));
@@ -345,8 +407,8 @@ fn failures_at_the_host_take_no_entry_from_the_browsers() {
             .filter(|entry| entry.member == Some(home.ella.member) && entry.outcome == wrong);
         of_member.count()
     };
-    // That of the host, and that of the browser.
-    while looked_at() < 2 {
+    // Those of the host, and that of the browser.
+    while looked_at() < 3 {
         assert!(std::time::Instant::now() < deadline, "no entry");
         std::thread::sleep(MOMENT);
     }
@@ -467,8 +529,8 @@ fn a_member_unlocks_at_the_host_while_the_writer_is_away() {
     assert_eq!(home.at_host(PASSPHRASE, HOUR), Ok(home.end_of(HOUR)));
     assert_eq!(home.minutes(), Some(HOUR));
     home.core().writer.set(Mode::Records);
-    let is_unlock = |action: &str| action == "member.unlock";
-    home.wizard.entries_like(member, is_unlock, 2);
+    let is_unlock = |action: &str| action == "member.unlock_from_host";
+    home.wizard.entries_like(member, is_unlock, 1);
     let deadline = std::time::Instant::now() + LONG;
     let is_there = || {
         let entries = home.core().writer.entries();

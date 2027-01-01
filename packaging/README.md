@@ -337,8 +337,10 @@ devices of the household to this host, and comes from one of three places:
   through the DNS (DNS-01), so no port of the host has to be open to the internet.
 - **A private network** (an overlay such as Tailscale), which gives the host a name and its certificate. Every device of
   the household joins it. Android runs one VPN at a time, so its app and the tunnel of Vilicus exclude each other there.
-  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface; `vilicus
-  instance listen` is to do that in a later version.
+  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface: `sudo vilicus
+  instance listen --private-addresses tailscale0` ("Where Vilicus listens" below). The first steps of the setup are not on
+  that network: if you reach this host through it alone, run `ssh -L 8444:127.0.0.1:8444 <this host>` on your computer and
+  open `https://127.0.0.1:8444` there.
 - **An authority of your own**, which you install on every device of the household, for a name that the DNS at home knows.
 
 ### The check
@@ -881,13 +883,19 @@ and brings the administrator back.
 `vilicus unlock <member>` lets a member unlock their data at the host, so that their passphrase passes no browser and no
 Gateway. Root runs it, and the member types. It asks for how many hours, and Enter alone takes what the household proposes;
 then it asks for the passphrase of that member, the one they unlock with in the browser. No other one works, not even that
-of another adult. Their browser shows what is left of the time, and they can lock there before it is over.
+of another adult. Their browser shows what is left of the time, and they can lock there before it is over. The unlock is
+that of a browser otherwise: the data is open to every page where the member is signed in, through the Gateway as always.
 
 - The name is the one that `vilicus status` shows at a terminal, written the same way, with quotes when it has a blank in it.
   **Never type a passphrase on the command line:** the history of the shell keeps it, and the journal too with `sudo`. If it
-  happened, the member has to change it.
+  happened, the member has to change it, in their browser. The same when it was typed as the number of hours, which the
+  terminal shows: clear it first.
 - After a wrong passphrase the next try at the host waits, a second at first and five minutes at most. The browsers of the
-  member do not wait for it. A wait says nothing about the passphrase that was typed: it was not looked at.
+  member do not wait for it. A wait says nothing about the passphrase that was typed: it was not looked at. From the
+  fifth wrong one in a row on, the adults have an alert that names the member.
+- Every program of the account that you log in with can read what is typed in its terminals, with `sudo` too, and show a
+  prompt that looks like this one. Use a login of root at the console, or an account that does nothing else, rather than
+  the session where you browse and read mail.
 - Ctrl-C after the passphrase was typed does not take it back: the Core may have unlocked by then, and `vilicus status` says
   whether it did.
 - It works while the audit writer does not answer, as an unlock in a browser does: the entry comes later.
@@ -931,12 +939,48 @@ The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (po
 `vilicus-gateway-content.socket` (port 8443, for external content) and `vilicus-gateway-setup.socket` (port 8444, for the
 setup of a new instance) and hands them over; the Gateway does not run without the first.
 
-- **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
+- **Addresses, unless you say others.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
   host and has them listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
-  After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
+  After the host got another address: `sudo vilicus instance listen --private-addresses`, which looks for them again and
+  locks nobody. Add the interface of your overlay network if you named one: without it the command ends that. A fixed address, or
   one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **Addresses that you say.** Root says them at the host, and nobody can in the web client: a Gateway or a session that was
+  taken over cannot open the instance to the internet. `vilicus status` shows where Vilicus listens.
+
+```
+sudo vilicus instance listen 10.0.0.10 127.0.0.1
+sudo vilicus instance listen --private-addresses tailscale0
+sudo vilicus instance listen --private-addresses
+```
+
+  With your address in the place of 10.0.0.10. The last line is the way back to every private address. The Gateway starts
+  again at once, and the members stay unlocked. What a change ends is said before it does. Then the command looks at what
+  the kernel has open for Vilicus: you and every adult are told that, and not what was written. The audit log has each
+  change, a refused one too. If Vilicus cannot serve there, the setting from before is put back.
+  - *A public address* is refused without `--acknowledge-public-exposure`. With it, whoever is on the internet may reach the
+    sign-in page, unless a firewall keeps them out; until the instance has its administrator they are refused, and the
+    setup page is never at a public address. `0.0.0.0`, every IPv4 address, and `::`, every address, count as public.
+  - *A port that your router forwards* to a private address of this host brings the internet to it without Vilicus knowing.
+    While every address is private, the kernel drops what comes from a public one, unless the router puts its own address in
+    the place of it: do not count on it. With a public address in the list, nothing is dropped at the private ones either.
+  - *An overlay network*, such as Tailscale, is named by its interface, one at most, after the other addresses or after
+    `--private-addresses`. Only what comes through that interface reaches its address in 100.64.0.0/10. If this host has
+    several such addresses, the command asks for `<address>%<interface>`. An overlay with another private address needs no
+    interface: name that address. Open Vilicus once from a device of that network afterwards. A later change that does not
+    name the interface ends it.
+  - *When the overlay network starts again* its interface may be another one: Vilicus is then not reached there, `vilicus
+    status` says so, and `sudo systemctl restart vilicus-gateway` brings it back. Without the interface the Gateway starts all
+    the same, 30 seconds later at most. If this host got another address there, run the command again.
+  - *An address that this host does not have yet* is taken, and served once it has it. A link-local address of IPv6 (fe80::)
+    is not: it means nothing without an interface.
+  - *What it writes* is in `/etc/systemd/system`, by a first line that says so, and stays when the package is removed: an
+    installation after that listens there again. It does nothing beside a file of yours that says where Vilicus listens or
+    whom it lets in, such as those for a reverse proxy below or one of `systemctl edit`: move those away first. Root can
+    write such files by hand too, which nobody is told of; `vilicus status` shows what is open then.
+  - *When the Core does not run* the command changes nothing. To close Vilicus at once then: `sudo systemctl stop
+    vilicus.target`.
 - **Port 8443 is for external content**, such as the body of a message: browsers keep apart what they load from two
   ports, so that such content is never on the origin of the client (D139). Both ports are the instance's, under one
   name and one certificate, and no other number will do. When another program of the host has port 8443, the client is

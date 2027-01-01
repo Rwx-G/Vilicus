@@ -50,6 +50,7 @@ use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
     EgressRules, HostBudget, PrivateDestination, TunnelBudget,
 };
+use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
     CertificateReport, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -76,8 +77,9 @@ use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
     ActionName, AuditFlaw, AvailabilityState, CallId, CertificateSource, ClientError, DataType,
-    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName,
-    OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
+    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, InterfaceName, Language, MessageKey,
+    ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier,
+    UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -1323,6 +1325,10 @@ closed_types!(
     SuspensionCause,
     AdminRequest,
     AdminReply,
+    Exposure,
+    OverlayAddress,
+    ListenEnd,
+    Listening,
     AdministratorStatus,
     AdminToken,
     AdminTokenState,
@@ -1419,6 +1425,7 @@ closed_types!(
     ChosenName,
     CertificateSource,
     InstanceName,
+    InterfaceName,
     CertificateFinding,
     ReadyCertificate,
     CertificateReport,

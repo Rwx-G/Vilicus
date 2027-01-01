@@ -192,8 +192,12 @@ pub(crate) enum Origin<'a> {
 pub(crate) enum Authentication {
     /// They showed who they are, with their passphrase.
     Unlock,
+    /// The same, and it was typed at the terminal of root (D203): they can tell it from what they did in a browser.
+    UnlockAtHost,
     /// They chose another end for what they had unlocked, with their passphrase.
     Extended,
+    /// The same at the terminal of root.
+    ExtendedAtHost,
     /// They locked what they had unlocked.
     Lock,
     /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
@@ -236,7 +240,9 @@ impl Authentication {
     /// Every one.
     pub(crate) const ALL: &'static [Self] = &[
         Self::Unlock,
+        Self::UnlockAtHost,
         Self::Extended,
+        Self::ExtendedAtHost,
         Self::Lock,
         Self::WindowEnded,
         Self::Recovery,
@@ -259,7 +265,9 @@ impl Authentication {
     fn action(self) -> ActionName {
         ActionName::from_static(match self {
             Self::Unlock => "member.unlock",
+            Self::UnlockAtHost => "member.unlock_from_host",
             Self::Extended => "member.extend_unlock",
+            Self::ExtendedAtHost => "member.extend_unlock_from_host",
             Self::Lock => "member.lock",
             Self::WindowEnded => "member.unlock_ended",
             Self::Recovery => "member.recover",
@@ -287,7 +295,9 @@ impl Authentication {
     pub(crate) const fn standing(self) -> Standing {
         match self {
             Self::Unlock
+            | Self::UnlockAtHost
             | Self::Extended
+            | Self::ExtendedAtHost
             | Self::Lock
             | Self::WindowEnded
             | Self::Login

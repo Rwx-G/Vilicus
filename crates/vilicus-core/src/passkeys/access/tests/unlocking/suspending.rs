@@ -10,6 +10,7 @@ use super::*;
 use crate::deadlines::UnlockWindowLength;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::suspending::CannotSuspend;
+use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::passkeys::ceremony::SUSPENDED;
 use crate::sockets::admin::{AdminRefused, AdminService};
 
@@ -488,6 +489,25 @@ fn another_adult_with_keys_of_their_own_suspends_the_first_member() {
     assert_eq!(last.identifiers.as_slice(), [member]);
 }
 
+/// Whoever guesses by this command is told of as at an unlock there, in one count with it.
+#[test]
+fn guesses_by_a_suspension_are_told() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("suspend-guesses");
+    let member = home.ella.member;
+    let alert = AdultsAlert::WrongPassphrasesAtHost { member }.into();
+    for _ in 1..TOLD_FROM {
+        let wrong = home.at_host(WRONG, HOUR);
+        assert_eq!(wrong, Err(AdminRefused::WrongPassphrase));
+        let access = &home.core().access;
+        access.pass_delays_for_tests(vilicus_types::PASSPHRASE_BACKOFF_MAX);
+    }
+    assert_eq!(home.core().alerts.times_of(&alert), 0);
+    let wrong = home.suspend(by(noe(), member), WRONG);
+    assert_eq!(wrong, Err(AdminRefused::WrongPassphrase));
+    assert_eq!(home.core().alerts.times_of(&alert), 1);
+}
+
 /// Review F2: the passphrase of a member who does not have the key of the household suspends nobody.
 #[test]
 fn somebody_without_the_key_of_the_household_suspends_nobody() {
@@ -653,7 +673,7 @@ fn a_suspended_member_is_not_unlocked_at_the_host() {
     is_locked();
     let after = home.at_host(PASSPHRASE, HOUR);
     assert_eq!(after, Err(AdminRefused::MemberSuspended));
-    assert_eq!(home.refusal_of("member.unlock"), Some(member));
+    assert_eq!(home.refusal_of("member.unlock_from_host"), Some(member));
     is_locked();
 }
 

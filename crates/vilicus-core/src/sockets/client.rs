@@ -260,6 +260,11 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "core.db is not open, and the Core cannot do this without it. Its journal says why: \
              `journalctl -u vilicus-core`."
         }
+        "admin.public_address" => {
+            "one of these addresses is not private, so that the internet may reach Vilicus there. Nothing was changed. If you \
+             mean it, run the command again with --acknowledge-public-exposure. If it is the address of this host on an overlay \
+             network, such as Tailscale, name its interface in the place of the address."
+        }
         "admin.not_recorded" => {
             "The audit writer records nothing now, and the Core does nothing without a record. Nothing \
              changed. See the log of vilicus-audit.service, then try again."
@@ -316,15 +321,16 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.no_such_member" => {
             "no member has that name. `sudo vilicus status` shows the names, at a terminal. If you typed a passphrase in the \
              place of the name, others can read it now: the history of your shell has it, and the journal too if you used \
-             sudo. Its member has to change it."
+             sudo. Its member has to change it, in their browser."
         }
         "admin.several_members" => {
             "more than one member has that name, and this command does not guess which. Nothing was unlocked. They unlock in \
              their browser."
         }
         "admin.wrong_passphrase" => {
-            "that is not the passphrase of this member. Nothing was unlocked. Only their own does it, the one they unlock with \
-             in the browser. The next try at this host waits: a second at first, twice as long each time, five minutes at most. \
+            "this does not unlock the member of that name. Nothing was unlocked. Only the passphrase that this member \
+             unlocks with in the browser does. If what was typed is right there, nothing is wrong with it: `sudo vilicus \
+             status` shows the names, at a terminal, and two of them may look the same. The next try at this host waits: a second at first, twice as long each time, five minutes at most. \
              Their browsers do not wait for it."
         }
         "admin.passphrase_too_soon" => {

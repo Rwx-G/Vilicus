@@ -41,7 +41,7 @@ So that I can manage the system without any access to member data.
 
 **References:**
 - `doc/prd.md` FR-50, FR-30
-- `doc/decisions.md` D5, D187, D189, D193, D208, D214
+- `doc/decisions.md` D5, D187, D189, D193, D204, D208, D214
 
 ## Implementation Notes
 
@@ -52,7 +52,7 @@ So that I can manage the system without any access to member data.
 | `vilicus-core`, `passkeys/changes`, `passkeys/access/streams` | `member_list_is_read_by` and `member_list_changed`: who read the list is told of its changes, as a change of the record that has the id of their own account |
 | `vilicus-core`, `passkeys/access/{unlocking,suspending,enrolling}` | Where the list changes |
 | `web/src/member-list.ts` | The page `/members`, linked from the home of the instance admin. It reads the list again with each notice |
-| `testing/vilicus-testbed` | `suspend_only_member`, for the browser test |
+| `testing/vilicus-testbed` | `suspend_first_member`, for the browser test |
 
 **What calls `Access::member_list_changed`:** an unlock in the browser or at the host, a lock, a window that ends, files that do not open, a suspension and the end
 of an enrollment. Whatever adds a member, or changes what the list says of one, calls it once that is stored.
@@ -96,6 +96,7 @@ For the owner, each Proposed in D214:
 |---|---|---|
 | AC1 | Pass | `the_instance_admin_sees_how_each_account_stands_and_nothing_else`; in the browsers, `Story 11.8: the administrator sees how the account of each member stands` |
 | AC2 | Pass | The first one, which holds the whole answer to its text |
+| A member who waits to be admitted (D204) | Pass | `the_instance_admin_sees_who_waits_to_be_admitted`; in the browsers, the adult whom the test of Story 9.5 added |
 | AC3 | Not done: there is no kill switch before Story 10.9 (Deviations) | None |
 | AC4 | Pass | `nobody_but_the_instance_admin_sees_the_list`; in the browsers, the page is not there for a member |
 | Changes as they come | Pass | `the_instance_admin_hears_of_each_change_of_the_list_they_read`, `the_instance_admin_hears_of_a_new_member`; in the browsers, a suspension by root |

@@ -37,6 +37,7 @@
 //! one: a write-ahead log without its `audit.db` is a log that was lost ([`Error::AuditDbLost`]). SQLCipher answers a wrong key and a damaged first page alike, so [`Error::WrongKey`] means either.
 
 use std::io;
+use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -519,6 +520,30 @@ impl AuditLog {
         places.iter().map(has).collect()
     }
 
+    /// Reads the records before the number `before`, or from the last one, back towards the first entry, and gives the
+    /// content of each to `take`, until it answers that it has enough or `time` is over. It reads one at least, if
+    /// there is one, and not the opening. It gives the number of the last one it read, or 0 once there are no more:
+    /// where the next reading goes on.
+    ///
+    /// It has a connection of its own that cannot write, as [`check_chain`](Self::check_chain) has, and does not check
+    /// the chain: that is for `check_chain`.
+    pub fn read_back(
+        &mut self,
+        key: &dyn FileKeying,
+        before: Option<u64>,
+        time: Duration,
+        take: &mut dyn FnMut(&[u8]) -> Result<ControlFlow<()>>,
+    ) -> Result<u64> {
+        self.check()?;
+        let before = before.unwrap_or_else(|| self.head.sequence.saturating_add(1));
+        let read = connect_unchanged(&self.directory.join(AUDIT_FILE_NAME), key)
+            .and_then(|connection| walk_back(&connection, before, time, take));
+        if ffi::is_root() {
+            self.take_over_new_owner()?;
+        }
+        read
+    }
+
     /// For the tests that run as root: the installed writer has a user of its own, and never comes here. SQLite
     /// run as root gives a write-ahead log it opens to the owner of the database, which moves the change time
     /// and nothing else. A write moves the time of the content too, and is no such change.
@@ -847,6 +872,47 @@ fn read_on(
         }
     }
     Ok(Ok(read < CHECKED_AT_ONCE))
+}
+
+/// [`AuditLog::read_back`] on `connection`.
+fn walk_back(
+    connection: &Connection,
+    before: u64,
+    time: Duration,
+    take: &mut dyn FnMut(&[u8]) -> Result<ControlFlow<()>>,
+) -> Result<u64> {
+    let begun = Instant::now();
+    let mut reached = before;
+    loop {
+        // As for a check, a part that is too long is not brought into memory, and a transaction ends after so many.
+        let mut statement = connection.prepare(
+            "SELECT sequence, CASE WHEN length(entry) <= ?2 THEN entry END
+             FROM entries WHERE sequence > 0 AND sequence < ?1 ORDER BY sequence DESC LIMIT ?3",
+        )?;
+        let mut rows = statement.query(rusqlite::params![
+            i64::try_from(reached).unwrap_or(i64::MAX),
+            MAX_CHECKED_LEN,
+            i64::try_from(CHECKED_AT_ONCE).unwrap_or(i64::MAX)
+        ])?;
+        let mut read = 0;
+        while let Some(row) = rows.next()? {
+            let number: i64 = row.get(0)?;
+            let sequence = u64::try_from(number).unwrap_or_default();
+            let Some(entry) = row.get_ref(1)?.as_blob().ok() else {
+                return Err(Error::AuditChainBroken { sequence });
+            };
+            let has_enough = take(entry)?.is_break();
+            reached = sequence;
+            read += 1;
+            if has_enough || begun.elapsed() >= time {
+                // The first entry has the number 1.
+                return Ok(if reached > 1 { reached } else { 0 });
+            }
+        }
+        if read < CHECKED_AT_ONCE {
+            return Ok(0);
+        }
+    }
 }
 
 #[cfg(test)]

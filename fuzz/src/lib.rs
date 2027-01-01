@@ -28,25 +28,27 @@ use vilicus_proto::admin::{
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
-    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome,
-    AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
+    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPage,
+    AuditPosition, AuditReading, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    ParametersHash,
 };
 use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record};
 use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
-    ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, ListedMember, LockScope, LoggedIn, Login, LoginChallenge,
-    LogoutScope, MadePasskey, MemberAccount, MemberList, Method, NamedDestination,
-    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase,
-    PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer, ROUTES,
-    ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
-    ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
+    Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call,
+    CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus,
+    ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
+    DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks,
+    InstanceState, ListedMember, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
+    MadePasskey, MemberAccount, MemberList, Method, NamedDestination, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
+    PasskeyCheck, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
+    RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkTaking,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1427,6 +1429,8 @@ closed_types!(
     AuditRecord,
     AuditRequest,
     AuditPosition,
+    AuditReading,
+    AuditPage,
     AuditReceipt,
     AuditCompared,
     AuditReply,
@@ -1523,6 +1527,12 @@ closed_types!(
     SinkToRemove,
     SinkInForce,
     SinkStatus,
+    AuditedFor,
+    AuditedOutcome,
+    AuditedServer,
+    AuditedAction,
+    SinkTaking,
+    AuditView,
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,

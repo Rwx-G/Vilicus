@@ -228,16 +228,20 @@ pub(crate) async fn unlock_anew(access: &Access, member: Id) {
     let household = access.household();
     let data = household.data().expect("the directory is known");
     let execution = household.execution().expect("the Core runs");
-    for module in execution.handlers().registry().modules() {
-        for partition in [Partition::Household, Partition::Member(member)] {
-            let file = ModuleFile::new(data, ModuleName::from_static(module.name), partition);
-            for beside in ["", "-wal", "-shm"] {
-                let mut path = file.path().as_os_str().to_owned();
-                path.push(beside);
-                if let Err(error) = std::fs::remove_file(path) {
-                    assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
-                }
-            }
+    let modules = execution.handlers().registry().modules().iter();
+    let names: Vec<String> = modules
+        .flat_map(|module| {
+            let name = ModuleName::from_static(module.name);
+            [Partition::Household, Partition::Member(member)]
+                .map(|partition| ModuleFile::new(data, name.clone(), partition).file_name())
+        })
+        .collect();
+    // With each go its epoch and its copies, beside which no other is made under its name.
+    for left in std::fs::read_dir(data).expect("read") {
+        let left = left.expect("read");
+        let is_of = |name: &String| left.file_name().to_string_lossy().starts_with(name);
+        if names.iter().any(is_of) {
+            std::fs::remove_file(left.path()).expect("removed");
         }
     }
     let now = household.stamper().now();

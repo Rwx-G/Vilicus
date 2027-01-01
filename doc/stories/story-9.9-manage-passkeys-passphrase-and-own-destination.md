@@ -144,3 +144,14 @@ The choices are in D207, which is Proposed as a whole. The story had two criteri
 | FR-56, the banner | `a_member_whom_no_alert_reaches_is_told` |
 
 The tests of the Core are in `account.rs`, `passphrase.rs` and `finishing.rs` under `passkeys/access/tests/`, in `household/tests.rs` and in `push/tests.rs`.
+
+**Ran on the merge with the epic's head 99636adc and the repairs on top, and passed.** The commit is named with each, since what came after it changed tests or documents alone:
+
+- da9aea70: 773 tests of `vilicus-core`, those of accounts, passphrases, unlocking, adding, enrolling, recovery, the kill switch, tokens, the state of plugins, alerts, push, audit, `core.db` and the Gateway's calls; all of `vilicus-storage` and of the fuzz crate.
+- 84382d8e: clippy over the workspace with all targets and features, without a warning, and again over the two crates whose tests changed after it; all of `vilicus-proto` and `vilicus-gateway`; `web/check.sh`; `setup.test.mjs` and `passkeys.test.mjs` in the current Chrome and Firefox.
+- 02f9f365: `client.test.mjs` in the current Chrome and Firefox. It had failed before for the sessions of Stories 9.16 and 10.9, which the test wrote without the notices of this story.
+- 4b7e1f5f, without the repair in `web/src/pair.ts`: the test of `/pair` fails for the topic of somebody else, as it has to.
+- 02f9f365: ten mutations of the repairs: what an unchecked browser and an unchecked member may change, at the start and where it is stored, a change that waits with a window that ends by itself, a session that ends in the middle, and whom an alert is about. Each was caught.
+- fba87ecf: the 16 mutations of the state of plugins, of the copies and of the checks around a change. Each was caught.
+
+**Not run:** the timing tests 100 times under load on this base, the tests of the whole workspace at once, the previous releases of the browsers, the gates in the VM, and the fuzzers themselves.

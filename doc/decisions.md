@@ -210,6 +210,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D208 | A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
+| D217 | What a tool gives of what it read, and in which partitions a call reads | Proposed |
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 | D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 
@@ -1834,6 +1835,28 @@ Made by Story 10.3. **Proposed**, the choice of the author on every point. Compl
 Not in this version: the queue (Story 10.6), the results of tools that read (Story 10.4), the taint they bring (Story 10.5), the caps (Story 10.8).
 
 Risks R255 to R259 and threats T254 to T258.
+
+## D217. What a tool gives of what it read, and in which partitions a call reads
+
+Made by Story 10.4. **Proposed**, the choice of the author on every point. Completes AD-5, D152, D172 and D211 (points 2 and 6).
+
+**1. A module gives records, and the Core says what is in them.** The code of a tool names which of the records its call read are given, and the Core makes the answer from what it read itself, with the module, the table, the id, the revision and the fields of each. A module that changes its copy changes nothing of the answer. The alternative, an object that the module makes, is more free, and then nobody knows which value came from where: the taint of Story 10.5 would rest on the word of each module. It gives up, for now, a tool that answers with a total or a text it put together.
+
+**2. A module finds the records of its own file by the values of its declared fields**, the newest first, with a cursor. There was no way to read its own file so far. The alternative, SQL of the module, is what AD-9 keeps out of writes, and would read the envelope and the tables of the Core. It gives up ranges, other orders and the search in texts, which come with the module that needs them. What was found is an input of every later write of the call, as what was read through a typed API is (D152): a module cannot forget to say so.
+
+**3. One call gives at most 100 records and 512 KiB** (`[ASSUMPTION]`), counted over all it read and as the answer has them, each value twice and escaped. The Core says `more` from what the call read, whatever the module gave of it: a page that was cut and not read on from, or a record that did not fit. `after` is the record to go on after, which may be one that the module did not give; it is in the scope of the caller. An answer that is cut without saying so reads as the whole. A record that is too long for any answer is given without the fields that do not fit, and names them: otherwise one long text of a stranger would hide everything older. The alternative, a bound for each page alone, lets a tool that reads several give an answer that cannot be sent. It gives up that a tool gives a very long text at all.
+
+**4. Only a tool of tier 0 gives records.** A write that is asked again is answered with its first outcome, from the journal, which has nothing of what it read (D211). The alternative, to keep the answer, would put the content of records in the journal. It gives up that one call changes something and shows it.
+
+**5. The task is marked before it has the answer, and nobody has it without its entry.** Once the entry of the read is in the audit log or its spool (D172), the pipeline tells the task the taint and the data types of each record as its member sees it: free text of another adult taints it, a structured field of theirs does not (D70). A read whose entry is not recorded gives nothing and marks nothing. The alternative, to leave the mark to Story 10.5, would have a task read a stranger's text and go on untainted until then.
+
+**6. A call of a tool under a token that is not good for the household reads nothing there.** A call in the member's own partition is served from the household's too (D152), for a token as well, whose partitions were only held to the one that the call names. Now they bound what the call reads as well. What is there is answered as a record that does not exist. The same goes for a member who is not admitted to the household yet (D204), by a token and in their own session. The consumer of an event of such a call still reads the household (R272), which is to end with the first consumer that reads through a typed API.
+
+**7. A record of another member is answered as one that does not exist**, and the refusal is in the log as `record.not_found`, without the id. The alternative, a refusal of its own, tells whoever tries ids which of them are real. It gives up that the log tells an attempt at a record of somebody else from a wrong id.
+
+Not in this version: what a planner is not to see and what is quoted for it (Story 10.5), and a route of the client API that calls a tool, which comes with the first module that has a screen.
+
+Risks R272 and R273, threats T271 and T272.
 
 ## D215. SQLCipher 4.22.0, for the fixes of SQLite 3.55.0
 

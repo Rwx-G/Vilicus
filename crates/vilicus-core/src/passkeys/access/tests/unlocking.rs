@@ -116,7 +116,8 @@ impl Home {
             core.wait(admitted).expect("a slot")
         });
         let access = core.access.clone();
-        let unlocked = begun(&self.wizard.rooms.runtime, async move {
+        let (runtime, member) = (&self.wizard.rooms.runtime, self.ella.member);
+        let unlocked = in_flight(runtime, &core.access, member, async move {
             access.unlock(&by, asked(PASSPHRASE, HOUR)).await
         });
         happens();

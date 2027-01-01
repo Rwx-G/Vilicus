@@ -795,6 +795,10 @@ async function pairFurtherBrowser(where) {
     };
   });
   const bodies = () => where.evaluate(() => globalThis.bodies);
+  const keyOfMember = async () => {
+    await where.evaluate(withAnotherTab);
+    return (await where.evaluate(memberKey)).id;
+  };
   const begin = async (passphrase = ella.passphrase) => {
     for (;;) {
       const given = await host({ pair_begin: { name: "Ella", passphrase } });
@@ -856,7 +860,7 @@ async function pairFurtherBrowser(where) {
     assert.deepEqual(await host({ pair_number: { number: wrong } }), { refused: code });
   }
   await told("pair.over");
-  assert.equal(await where.evaluate(memberKey), undefined);
+  assert.equal(await keyOfMember(), undefined);
   await shootThere("over");
 
   await giveUntil(number, await begin());
@@ -865,7 +869,7 @@ async function pairFurtherBrowser(where) {
   // AC4: the passkey they have opens the session here, and nothing else does.
   await pressed("action.sign_in").waitFor();
   assert.equal(new URL(where.url()).pathname, "/");
-  assert.match((await where.evaluate(memberKey)).id, /^\w{8}-/);
+  assert.match(await keyOfMember(), /^\w{8}-/);
   await shootThere("paired");
   // Nobody signs in here before root goes on at the server, and then with no need to load the page again.
   await pressed("action.sign_in").click();

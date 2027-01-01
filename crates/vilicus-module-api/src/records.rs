@@ -149,6 +149,10 @@ pub trait Records {
     /// there is more, also when the module gave none of a page that was cut. Records are given in the order they were
     /// found: what does not fit is the end of it. One that this call did not read is
     /// [`WriteError::NotRead`]. Only a tool of tier 0 gives anything ([`WriteError::NotDeclared`]).
+    ///
+    /// A record of this file that is not given is no secret: where the answer says to go on after can be its id. And what
+    /// that place promises not to skip is of this file alone: a record of another module that does not fit, in a call that
+    /// gives both, is in no later answer.
     fn give(&mut self, record: Id) -> Result<(), WriteError>;
 }
 

@@ -2,7 +2,7 @@
 title: 'Member list for the instance admin'
 epic: 11
 story: 8
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-50, D5]
@@ -41,4 +41,53 @@ So that I can manage the system without any access to member data.
 
 **References:**
 - `doc/prd.md` FR-50, FR-30
-- `doc/decisions.md` D5
+- `doc/decisions.md` D5, D187, D189, D193, D208, D214
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-proto`, `client`, `client/route`, `gateway` | `MemberList` and `ListedMember`, the route `GET /api/v1/members`, `SessionRequest::Members` |
+| `vilicus-core`, `member_list` | What is told, read in one transaction behind the check of `instance_admin` |
+| `vilicus-core`, `passkeys/changes`, `passkeys/access/streams` | `member_list_is_read_by` and `member_list_changed`: who read the list is told of its changes, as a change of the record that has the id of their own account |
+| `vilicus-core`, `passkeys/access/{unlocking,suspending,enrolling}` | Where the list changes |
+| `web/src/member-list.ts` | The page `/members`, linked from the home of the instance admin. It reads the list again with each notice |
+| `testing/vilicus-testbed` | `suspend_only_member`, for the browser test |
+
+**What calls `Access::member_list_changed`:** an unlock, a lock, a window that ends, files that do not open, a suspension and the end
+of an enrollment. Whatever adds a member, or changes what the list says of one, calls it once that is stored.
+
+**For the stories beside this one:**
+
+| Story | What it needs |
+|---|---|
+| 9.4 | Nothing, if its unlock calls `window_changed` as the one in the browser does |
+| 9.5, 9.6 | A field of its own on `ListedMember` for a member who waits for their admission, set in `member_list::list` from what is stored in the same transaction, a text on the page, and the call above as they enroll, are admitted or are refused. Until then such a member is listed as any other |
+| 9.11 | The call above as a suspension is lifted |
+| 9.16 | Nothing: the alerts have their own place on the page |
+| 10.9 | The control of the kill switch, in `linksOfAdmin` or beside it, and the test of AC3 |
+
+## Deviations
+
+- **AC3, the kill switch:** there is none yet. Story 10.9 builds it, its AC1 names the web session of the instance admin, and the
+  button and its test come with it. This page has no button that does nothing.
+- **Changes as they come** are in no criterion. They follow from FR-50, whose screens receive changes over the stream.
+
+## Known limits
+
+- A window that is over by the clock, and that an unlock which then fails found before the main loop did, is told to nobody. The list
+  says "unlocked" until it is read again: with the next change, or with the next stream, after 10 minutes at most.
+- Two members with the same name look the same in the list (D214, point 1).
+
+## Open points
+
+For the owner, each Proposed in D214:
+
+1. The instance admin sees when a member is unlocked, as FR-50 asks, and no page tells a member so (R268). The alternative is a
+   sentence on the page of the member.
+2. A reading of the list is not in the audit log.
+3. The list has no time and no id. The alternative is to say until when somebody is unlocked, or since when they are suspended.
+
+## Result
+
+RESULT

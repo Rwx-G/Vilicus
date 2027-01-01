@@ -18,7 +18,8 @@
 //!   a frame, and after a `Hello`. It prints `<what>: closed` for each the Core closed without an answer to it,
 //!   and `<what>: not refused` otherwise.
 //!
-//! A plugin has no command yet, so a `Ping` is all that is asked.
+//! Where the Core gives it a capability token, `stay` calls a tool with it, then without, and prints what it is answered
+//! (Story 10.2).
 
 #![forbid(unsafe_code)]
 
@@ -29,12 +30,15 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::frame::{read_message, write_message};
+use vilicus_proto::mcp::Arguments;
 use vilicus_proto::message::{
-    ADMIN_PROTOCOL, FIRST_VERSION, Hello, HelloReply, Message, PEER_PROTOCOL, RequestBody,
+    ADMIN_PROTOCOL, FIRST_VERSION, Hello, HelloReply, PEER_PROTOCOL, Request,
 };
-use vilicus_proto::wire::{DecodeError, Wire};
-use vilicus_proto::{Cbor, FrameError, SocketKind};
+use vilicus_proto::plugin::{CallTool, PluginMessage};
+use vilicus_proto::{FrameError, SocketKind};
+use vilicus_types::{Id, UtcMillis};
 
 const KIND: SocketKind = SocketKind::Control;
 
@@ -44,26 +48,6 @@ const SOCKET: &str = "/run/vilicus/peer/core.sock";
 
 /// What an MCP client says first, as JSON-RPC 2.0.
 const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
-
-/// The body of a request, which the stories of the peers define. The double sends none yet.
-#[derive(Debug, PartialEq)]
-struct Unspecified(Cbor);
-
-impl Wire for Unspecified {
-    fn to_cbor(&self) -> Cbor {
-        self.0.clone()
-    }
-
-    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
-        Ok(Self(value.clone()))
-    }
-}
-
-impl RequestBody for Unspecified {
-    fn writes(&self) -> bool {
-        false
-    }
-}
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -93,13 +77,42 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Connects as `unit` and has a `Ping` answered.
-fn served(socket: &str, unit: &str, protocol: &str) -> Result<UnixStream, FrameError> {
+/// Connects as `unit` and has a `Ping` answered. A capability token may come before the answer.
+fn served(
+    socket: &str,
+    unit: &str,
+    protocol: &str,
+) -> Result<(UnixStream, Option<CapabilityToken>), FrameError> {
     let mut stream = greeted(socket, unit, protocol)?;
-    write_message(&mut stream, KIND, &Message::<Unspecified, String>::Ping)?;
-    let answer: Message<Unspecified, String> = read_message(&mut stream, KIND)?;
-    assert_eq!(answer, Message::Pong);
-    Ok(stream)
+    write_message(&mut stream, KIND, &PluginMessage::Ping)?;
+    let mut given = None;
+    loop {
+        match read_message(&mut stream, KIND)? {
+            PluginMessage::Token(token) => given = Some(token),
+            PluginMessage::Pong => return Ok((stream, given)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// What the Core answers to a call with `token`.
+fn call(stream: &mut UnixStream, token: Option<CapabilityToken>) -> Result<String, FrameError> {
+    let id = |number| Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
+    let text = [("text".to_owned(), "milk".into())].into_iter().collect();
+    let body = CallTool {
+        token,
+        name: "repeat".to_owned(),
+        arguments: Arguments::of(&text).expect("JSON"),
+    };
+    let request = Request::write(id(1), id(2).into(), body).expect("a call writes");
+    write_message(stream, KIND, &PluginMessage::Request(request))?;
+    match read_message(stream, KIND)? {
+        PluginMessage::Response(response) => Ok(match response.result {
+            Ok(returned) => returned.as_json().to_owned(),
+            Err(error) => error.code.to_string(),
+        }),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Connects as `unit` and has its `Hello` accepted.
@@ -120,7 +133,7 @@ fn greeted(socket: &str, unit: &str, protocol: &str) -> Result<UnixStream, Frame
 }
 
 fn break_the_protocol(socket: &str, unit: &str) {
-    let ping = Message::<Unspecified, String>::Ping;
+    let ping = PluginMessage::Ping;
     let ping = vilicus_proto::wire::encode(&ping).expect("encoded");
     let too_large = (KIND.max_message_len() + 1).to_be_bytes();
     for (what, sent) in [
@@ -132,7 +145,10 @@ fn break_the_protocol(socket: &str, unit: &str) {
         let stream = UnixStream::connect(socket).expect("connected");
         tell_whether_closed(what, stream, &sent);
     }
-    let stream = greeted(socket, unit, PEER_PROTOCOL).expect("a Hello accepted");
+    let mut stream = greeted(socket, unit, PEER_PROTOCOL).expect("a Hello accepted");
+    // The Core gives a token as the connection begins, before it closes it.
+    let given = read_message(&mut stream, KIND).expect("a token");
+    assert!(matches!(given, PluginMessage::Token(_)), "{given:?}");
     tell_whether_closed("MCP after a Hello", stream, &framed(MCP));
 }
 
@@ -165,9 +181,20 @@ fn tell_whether_closed(what: &str, mut stream: UnixStream, sent: &[u8]) {
 
 fn stay(socket: &str, unit: &str) -> ! {
     loop {
-        if let Ok(mut stream) = served(socket, unit, PEER_PROTOCOL) {
+        if let Ok((mut stream, given)) = served(socket, unit, PEER_PROTOCOL) {
             println!("served");
-            let _ = stream.read(&mut [0; 1]);
+            let given = given.or_else(|| match read_message(&mut stream, KIND) {
+                Ok(PluginMessage::Token(token)) => Some(token),
+                _ => None,
+            });
+            if given.is_some() {
+                for (what, token) in [("call", given), ("without a token", None)] {
+                    if let Ok(answer) = call(&mut stream, token) {
+                        println!("{what}: {answer}");
+                    }
+                }
+                let _ = stream.read(&mut [0; 1]);
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -190,7 +217,7 @@ fn leave_a_child(socket: &str, unit: &str) -> ! {
     // The Core makes the socket once this process runs.
     let stream = loop {
         match served(socket, unit, PEER_PROTOCOL) {
-            Ok(stream) => break stream,
+            Ok((stream, _)) => break stream,
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     };

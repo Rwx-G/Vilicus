@@ -204,6 +204,9 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D198 | The unlock in the web client, its tries, and what ends a window | Accepted on points 1, 2 and 6, and in point 3 that a clock jump ends a window; the rest is proposed |
 | D200 | The first member from the host | Proposed |
 | D201 | Where Vilicus listens, as root says it | Point 8 accepted; the others proposed |
+| D205 | A dead letter is replayed by root | Proposed |
+| D203 | The unlock at the host | Proposed |
+| D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1656,3 +1659,69 @@ Made by Story 11.2. Completes D101, D137, D177 (points 1, 2 and 7) and D195. Poi
 **10. `vilicus status` says where Vilicus listens,** by what the kernel has open for the process of the Gateway, so that it does without the Core. It judges what is public with the function that the Core and the command use. Something to see to: a named overlay network whose socket does not run, files that are not in force, a change that was cut short, only addresses that this host does not have, and that it could not be looked at. A public address is said and is not, since root chose it.
 
 Not decided here: a router that forwards a port to a private address brings the internet to it, and Vilicus is not told. While every address is private the kernel drops public clients there, unless the router puts its own address in the place of theirs, and then nobody can tell. With a public address in the list the address rules go for every socket, so that a forwarded port works at the private ones too (R220).
+
+## D205. A dead letter is replayed by root
+
+Made by Story 11.5. Completes AD-26, AD-29, D150, D172 and D195. All of it is proposed.
+
+**1. Deliver, then mark.** Context: the dead letter is in the file of the module that emitted the event, the effect in that of the consumer, and no transaction has both (AD-10). Decision: the consumer runs first, and notes the event in `_consumed` in the transaction of its effect; then the dead letter is marked, with its delivery and the audit entry of the command, in one transaction. A crash between the two leaves a dead letter that waits, and another replay finds the event consumed, runs nothing and marks it. Two at the same time meet at `_consumed`, one has the answer that it was done and the other that it was done already. Alternative: to mark first, which loses the event in a crash. What it gives up: after such a crash the command has its entry only when it is run again; the reaction has its own. This holds only while `_consumed` has the event: nothing deletes from it in this version, and whoever builds its retention keeps the row of an event whose dead letter waits (Story 10.7, AC6).
+
+**2. A column in the first Core migration.** Decision: `_dead_letter.replayed_at` is written into migration 1, whose frozen hash changes, since no version was released and no file of one exists. Alternative: a migration 2. It gives up nothing for a user, but a module file made by a development build no longer opens. The purge of the outbox deletes a replayed dead letter with its event, and its id is unknown after that. Nothing calls that purge in this version, so until then the id is refused as replayed.
+
+**3. A replay is no attempt.** Decision: when the consumer fails again, what it did is rolled back, and the dead letter stays as it was, with its count and its time. Root can try as often as they like, each time with an entry. A consumer that panics or overruns its time is faulted for its partition until the Core starts again, as at any delivery (D151): one replay can so put a module out of use in that partition, which `vilicus status` and the README say with the command that helps. The instance admin is alerted, also when the command had stopped waiting. Alternative: to count, which would say more of the past and change a row that AC3 and an operator want to find as it was.
+
+**4. Nothing outside a locked partition says what is in it.** Decision: the Core looks in the files that are open. When none has the id and a member is locked, the refusal says that it may be there, whether it is or not. Alternatives: a row in `core.db` for each dead letter, or a look at the alert that came with it. Both would be readable by whoever reads `core.db`, and say of a locked member that a module failed for them and which. What it gives up: a mistyped id is not told from one that is locked (R237).
+
+**5. An unlock delivers no dead letter.** Decision: the event stays until root runs the command. Alternative: to keep the wish of root and deliver at the unlock. It needs a row of point 4, and an operator who wished for it weeks ago is not there when it happens.
+
+**6. `vilicus status` shows them, with ids and times at a terminal alone.** Context: an event is delivered as its partition opens, so the time of its last failure is about when a member unlocked, and the id, a UUIDv7, has that time too. The output of a monitor ends in files and mails (R190). Decision: a section says how many dead letters the open files have. At a terminal it names the oldest 20 (`[ASSUMPTION]`) with the id, the module, the consumer, whether it is the household's or a member's, and the time. Elsewhere, and when the question has no audit entry, it has the modules and whose partition, and neither ids nor times, as the names of the members are held back (D195, point 4). It is something to see to (status 5). Files that gave no answer, and files that are not in use, are counted as ones of which it is not known. What it gives up: a script cannot find the ids and replay by itself. Alternatives: the ids everywhere, which writes when a member unlocked into the mail of a monitor; a command of its own, `vilicus events list`, which nobody thinks of before they know that there is something. A dead letter that nobody will ever replay keeps the status at 5, since there is no command to drop one.
+
+**7. The id is in clear in the audit log.** Decision: the entry of a replay has the id of the dead letter among its identifiers, beside the keyed hash of its parameters (D176), so that AC4 can be read from the log alone. It is random but for the time it was made, and says nothing without the file it is in. Alternative: the hash alone, with which nobody could tell from the log which event it was.
+
+**8. An id behind a command.** Context: a command asks at its prompt for what it needs, so that no secret is typed on its line; D201 made the first exception, for where the Gateway listens. Decision: a command that works on one thing takes its id there, and only an id: anything else is refused, and not repeated in the message. Alternative: to ask at a prompt, which a script cannot answer and which gains nothing for what is no secret.
+
+**9. The times.** Decision: 3 seconds to find the dead letter, twice the time budget of a handler for the consumer, once for the mark (`[ASSUMPTION]`, all three). When one of the last two is over, the answer is that the outcome is not known, and to run the command again.
+
+## D203. The unlock at the host
+
+Made by Story 9.4. **Proposed**, the choice of the author. Completes D77, D128, D172 and D198.
+
+**1. One way to unlock.** Context: `vilicus unlock <member>` has no session and no passkey. Decision: what comes after them is the unlock of the browser itself: the gate that lets one unlock of a member run, the limiter of Argon2id, the confirmation of the household key, the window with its deadline and its entry, and a lock that wins over an unlock asked for before it. The first factor is root, whom the kernel says on the administration socket; that the member is there, their passphrase alone says. Alternative: a command that opens `wrappers.db` itself; the passphrase would then not go to the Core, but the key would have to, and two programs would hold keys.
+
+**2. The host has a delay of its own.** Decision: a wrong passphrase at the host has the next try there wait, for this member, a second at first and doubling to five minutes, as for one more device of D198. Every terminal and every user of root shares it. It holds no browser back, and no browser holds it back; a right passphrase in one does not end the delay of the other. What it gives up: whoever can try at the host and in a browser has two delays, and a restart of the Core forgets both (R202, R228). Alternative: one delay for the member, everywhere; somebody at the host could then keep the member out of their own data in every browser. Alternative: none at the host, since root can guess on a copy of `wrappers.db`; whoever is let at a terminal for a moment is not always somebody who would do that.
+
+**3. No limit of tries.** Decision: nothing but the delay counts the tries at the host. The five tries of D198 ask for the passkey again, and there is none here. A wrong passphrase ends the command, and the next try is another run. What it gives up: a few hundred tries a day once the delay is at its longest. They are not quiet: from the fifth wrong passphrase in a row on there is an alert, told once an hour at most. It goes to every adult and names the member, since no alert goes to one member alone. Alternative: a number of tries after which the host is refused until the member unlocks in a browser; that takes the way out from whoever does not trust the browser, which is what the command is for.
+
+**4. The name is on the command line.** The owner's documents have it there (FR-57). Decision: the name is matched whole, as `vilicus status` shows it at a terminal, whichever way its accents are written; two members of one name are refused rather than guessed between, as long as there are any: Story 9.5 refuses a name that a member has. The Core is asked for the member before anything is typed. What was typed there is never repeated, not even as a hash in the audit log, since it may be a passphrase; when nobody has that name, the command says what to do if it was one. What it gives up: the name is in the history of the shell and in the journal (R229). Alternative: asking for the name at the prompt, as `vilicus member enroll-first` does; nothing would be left behind, and a passphrase in the wrong place would be typed at a prompt that shows it.
+
+**5. How long.** Decision: a whole number of hours up to the maximum, or what the household proposes with Enter alone. The question comes before the passphrase, and says until when a member is unlocked who is.
+
+**6. What the log has.** Decision: an entry of the member, right or wrong, whose action says that it was at the host, as the enrollment of D200 does: a member who reads their entries can tell it from what they did in a browser. An end that is set anew there says so too. Beside it stands the entry of the command, which names nobody. The failures at the host are counted apart from those of the browsers, and there the wrong passphrases apart from those that came too soon and were not looked at: of the latter some have no entry of the member once there are many, and each wrong one has its own. Both kinds go on while the audit writer is away, as an unlock does (`architecture.md`, section 17).
+
+## D210. Capability tokens: pushed by the Core, held to a connection, decided at one place
+
+Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11 and D113 stand as they are: the token is a random reference, lives 10 minutes and has 50 calls.
+
+**1. The Core sends the token.** An AI process gets it in a notification of MCP with a name of our own, a plugin in the message `token` of the peer protocol, and each sends it back with every request: in the `_meta` of MCP, or in the body of the call. The alternative is a request that asks for a token: it would be the one request without one, and would let the peer say for what. It gives up that a client of MCP made by others works without a change.
+
+**2. A token is good on one connection.** AD-11 asks for the peer unit. The connection is narrower, and it ends with the process that was verified (D125), so the tokens end with it. It gives up that an instance that connects again keeps its token: the Core issues another.
+
+**3. All of it is in memory.** The Core keeps a hash of the token and its scope, and forgets both as it starts again; the instances stop with the Core anyway (D175). `core.db` has no metadata of tokens, which `architecture.md` said until now. The alternative, a table in `core.db`, would bring back tokens whose connections are gone.
+
+**4. One place decides.** `Tokens::admit` looks at the instance, the connection, the end, the kind of instance and the budget, and takes the call, under one lock; revocation takes the same lock. It alone makes a `Caller`, which every tool is given and nothing else can make: the role, the member, the provider and the scope as types.
+
+**5. What a request costs.** A call takes one from the budget, whatever becomes of it. Asking what the Core speaks or for the list of tools needs a token and takes nothing, so a token whose calls are spent may still ask. The alternative, to count both, would have a client that asks for its tools again use up its task; what it gives up is a limit on such questions, which the process can only put to its own connection, one at a time.
+
+**6. What the peer hears.** A refusal is an error of the protocol, not the result of a tool, so it is the same for each kind of request. A token of somebody else is "unknown"; the audit log has the reason and the id of the token. A call that a revocation cuts off is told that its outcome is not known, as for a peer that leaves; what was at the writer is done and has its entry. The end of the ten minutes cuts off no call that runs.
+
+**7. What is audited.** Each request refused for its token, and each of an AI process that breaks the protocol (`request.malformed`), without its content, up to thirty for one instance and then one a minute. What the Core cannot read as a request at all ends the connection, as on every socket. A call that was admitted and names no tool, or not its arguments, has no entry before the pipeline (Story 10.3). Issuing and revoking are not audited: the entry of each action has the id of its token once the pipeline writes it (Story 10.3), and what makes the Core revoke all tokens of a member has its own entry. The alternative is an entry for each, two or more for every task.
+
+**8. Who may have a tool.** The reader may not: it gets an empty list, each call is refused, and a token with actions is not issued to it. The planner, the drafter, the researcher and the plugins may, and the scope says which. An AI process gets a token only for the member it was started for, and a researcher only for its task.
+
+**9. A member's tokens end with one call.** `end_sessions_of`, which every way to take a member's access away calls, revokes them. A suspension calls `Tokens::suspend` besides, which refuses new ones, until `resume`. That set is in memory, so the start of the Core says it again from `core.db` before any instance starts. The alternative, a read of `core.db` at each issue, makes each start of a task wait for the database, and would leave a gap between the read and the issue.
+
+**10. The arguments of a module's tool** are read by the Core from the declaration of the tool (`read_arguments`), and a module sees no JSON. So an unknown field is refused for every tool, and a check over the registry holds it. The alternative, a type in each module with an attribute that somebody can forget, needs a check of the source.
+
+Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
+
+Risks R251 to R254 and threats T250 to T253.

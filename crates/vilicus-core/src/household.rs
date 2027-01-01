@@ -143,6 +143,32 @@ pub(crate) struct Asked {
     locks: u64,
     /// Which opening they had, if they were unlocked.
     opening: Option<u64>,
+    /// Whether they ask at the terminal of root, and not in a browser.
+    is_at_host: bool,
+}
+
+impl Asked {
+    /// The same, asked at the terminal of root, which the entry says.
+    pub(crate) fn at_host(self) -> Self {
+        Self {
+            is_at_host: true,
+            ..self
+        }
+    }
+
+    const fn unlocked(self) -> Authentication {
+        match self.is_at_host {
+            true => Authentication::UnlockAtHost,
+            false => Authentication::Unlock,
+        }
+    }
+
+    const fn extended(self) -> Authentication {
+        match self.is_at_host {
+            true => Authentication::ExtendedAtHost,
+            false => Authentication::Extended,
+        }
+    }
 }
 
 /// Counts a member whose files close, until it is dropped.
@@ -299,13 +325,19 @@ impl Household {
         });
     }
 
+    /// The execution model whose partitions these are, once it is known and while the Core runs.
+    pub(crate) fn execution(&self) -> Option<Arc<Execution>> {
+        self.0.place.get()?.execution.upgrade()
+    }
+
+    /// The time and the random bits of what the Core does in these partitions.
+    pub(crate) fn stamper(&self) -> Box<dyn Stamper + Send> {
+        Box::new(Stamps(Arc::clone(&self.0.clocks)))
+    }
+
     /// The data directory, once it is known.
     pub(crate) fn data(&self) -> Option<&Path> {
         self.0.place.get().map(|place| place.data.as_path())
-    }
-
-    fn execution(&self) -> Option<Arc<Execution>> {
-        self.0.place.get()?.execution.upgrade()
     }
 
     fn windows(&self) -> MutexGuard<'_, Windows> {
@@ -331,6 +363,7 @@ impl Household {
             opening: window
                 .filter(|one| one.left(now).is_some())
                 .map(|one| one.opening),
+            is_at_host: false,
         }
     }
 
@@ -392,7 +425,7 @@ impl Household {
             tokio::spawn(async move { household.close_files(former).await });
         }
         let (household, own) = self.files(dek, household_key).await?;
-        let owed = self.entry(member, Authentication::Unlock)?;
+        let owed = self.entry(member, asked.unlocked())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
         self.record(owed);
@@ -460,7 +493,7 @@ impl Household {
         length: UnlockWindowLength,
         asked: Asked,
     ) -> Result<(), StaysLocked> {
-        let owed = self.entry(member, Authentication::Extended)?;
+        let owed = self.entry(member, asked.extended())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
         self.record(owed);
@@ -597,7 +630,7 @@ impl Household {
             household,
             rekey: Box::new(NothingToRekey),
             links: Box::new(NoLinks),
-            stamper: Box::new(Stamps(Arc::clone(&self.0.clocks))),
+            stamper: self.stamper(),
         }
     }
 

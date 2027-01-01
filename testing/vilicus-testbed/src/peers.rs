@@ -9,14 +9,15 @@ use std::time::Duration;
 use vilicus_core::instances::{AiProcess, AiRole, Instance, Provider};
 use vilicus_core::process::{StartError, run_with_instances, run_with_peers};
 use vilicus_core::sockets::{
-    Connection, ControlGroup, PeerUnit, Tools, UnitCgroups, UnitsHelper, units_helper,
+    ControlGroup, PeerUnit, Tools, UnitCgroups, UnitsHelper, units_helper,
 };
+use vilicus_core::tokens::{self, Caller, Grant, Reach};
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
-use vilicus_types::{ClientError, Id};
+use vilicus_types::{ActionName, ClientError, Id};
 
 use crate::registry::HANDLERS;
 
-/// The member of the AI process double.
+/// The member both doubles act for.
 const MEMBER: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 /// While this file exists no question is asked, so that the gate has the time to give the pid
@@ -46,8 +47,8 @@ pub(crate) fn run_instances(until: &str, plugin: &str) -> Result<(), StartError>
     run_with_instances(HANDLERS, vec![plugin, ai], Arc::new(Repeat), until.into())
 }
 
-/// The one tool of the AI process double. No tool of a module is served before a capability token says whose it is
-/// (Story 10.2).
+/// The one tool of both doubles, each of which is given a capability token as it connects (Story 10.2). No tool of a
+/// module is served before the pipeline holds a call to the scope of its token (Story 10.3).
 struct Repeat;
 
 /// Its arguments, a closed type as those of every tool.
@@ -58,7 +59,21 @@ struct Repeated {
 }
 
 impl Tools for Repeat {
-    fn list(&self, _: &AiProcess) -> Vec<Tool> {
+    fn connected(&self, held: tokens::Held) {
+        let member: Id = MEMBER.parse().expect("an id");
+        let grant = Grant {
+            // No task has an id here but the member's.
+            task: member,
+            member,
+            modules: Vec::new(),
+            partitions: vec![Reach::Own],
+            actions: vec![ActionName::from_static("double.repeat")],
+        };
+        // A connection that ended already has no use for one.
+        let _ = held.issue(grant);
+    }
+
+    fn list(&self, _: &Caller) -> Vec<Tool> {
         vec![Tool {
             name: "repeat",
             description: "Gives the text back.",
@@ -73,8 +88,7 @@ impl Tools for Repeat {
 
     async fn call(
         &self,
-        _: &AiProcess,
-        _: &Arc<Connection>,
+        _: &Caller,
         name: &str,
         arguments: Arguments,
     ) -> Result<Result<Object, ClientError>, Fault> {

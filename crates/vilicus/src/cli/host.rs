@@ -358,7 +358,7 @@ pub(crate) trait Host {
     /// Starts the Gateway again, which is another process then.
     fn restart_gateway(&mut self) -> Result<(), Failure>;
 
-    /// What stands on the command line after the name of the command, for the one command that takes something there.
+    /// What stands on the command line after the name of the command, for a command that takes something there.
     fn words(&self) -> &[OsString] {
         &[]
     }

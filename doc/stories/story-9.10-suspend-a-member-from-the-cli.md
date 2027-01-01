@@ -46,6 +46,7 @@ So that a compromised account or a departing adult loses every access immediatel
 **And** the same job of a registration stores no passkey for a suspended member, and a test holds a login at the writer while the suspension is stored
 
 **Dependencies:**
+- Story 10.2: once the suspension is stored, `access.tokens().suspend(member)` revokes every capability token of the member and refuses new ones; the start of the Core calls it for each row of `suspended_members` before an instance is started, since the set is in memory. A test has a suspended member refused a token after a restart
 - Story 9.3 (unlock window to revoke: once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
 - Story 9.2 (`unchecked_member` in the row of the administrator in `core.db` names a first member whom nobody checked yet. Whatever takes a member away clears it in the same transaction, or `vilicus status` asks for the check of somebody who is gone)
 - Story 9.7 (paired devices to revoke)

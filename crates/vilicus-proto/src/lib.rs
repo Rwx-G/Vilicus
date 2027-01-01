@@ -20,6 +20,8 @@
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`audit_sink`]: what the remote audit sink is sent.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
+//! - [`plugin`]: what a plugin asks the Core.
+//! - [`capability_token`]: what either shows with each request.
 //! - [`session`]: the secret of a web session.
 //! - [`signed`]: what a paired device signs.
 //! - [`step_up`]: the request a member confirms.
@@ -48,6 +50,7 @@ pub mod admin;
 pub mod audit;
 pub mod audit_sink;
 pub mod canonical;
+pub mod capability_token;
 pub mod changes;
 pub mod client;
 pub mod egress;
@@ -58,6 +61,7 @@ pub mod health;
 pub mod mcp;
 pub mod message;
 pub mod one_time_token;
+pub mod plugin;
 pub mod profile;
 pub mod secret;
 pub mod session;

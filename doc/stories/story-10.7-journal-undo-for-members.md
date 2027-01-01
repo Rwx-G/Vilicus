@@ -42,6 +42,11 @@ So that a mistaken or unwanted change, by me or by the assistant, can be reverse
 **When** the member undoes a tier 1 write, or an earlier undo, from the digest
 **Then** it runs as AC1 with no further confirmation, and undoing an undo restores the state that the first undo reverted
 
+**AC6 (AD-26, D205)**
+**Given** the timer that purges the journal and the outbox, which no earlier story built, and a retention of `_consumed` if there is one
+**When** it runs over an event whose dead letter still waits for a replay
+**Then** the event and its row in `_consumed` stay, so that a replay after a crash has no second effect
+
 **Decision tasks:**
 - [x] Settled by FR-50: a member undoes a tier 1 write, an undo included, in the member web with an authenticated session, offered from the digest.
 

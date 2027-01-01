@@ -279,6 +279,13 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             AdminRequest::Status,
             AdminRequest::BootstrapToken,
             AdminRequest::BootstrapRestart,
+            AdminRequest::FindMember {
+                name: "Ella".to_owned(),
+            },
+            AdminRequest::Unlock {
+                member: ella(),
+                minutes: 60,
+            },
             AdminRequest::ClockState,
             AdminRequest::ClockAcknowledge {
                 suspension: 1,
@@ -493,9 +500,12 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-                AuditOutcome::Failed(refused.code())
-            }
+            AdminRefused::CoreDbFailed
+            | AdminRefused::NoAdminCode
+            | AdminRefused::EventMalformed
+            | AdminRefused::ReplayFailed
+            | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(refused.code()),
+            AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);

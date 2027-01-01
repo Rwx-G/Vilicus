@@ -417,6 +417,32 @@ pub(crate) fn leave_refusal(
     in_write_transaction(handle, || keep_entry(handle, call, invocation, &owed))
 }
 
+/// Records in the source file of `handle` that its dead letter `letter` was replayed, with `owed`, the audit entry of the
+/// command that did it, in one transaction.
+pub(crate) fn record_replayed(
+    handle: &Handle<Write>,
+    letter: Id,
+    owed: &OwedEntry,
+) -> Result<(), RecordError> {
+    let stored = owed.to_stored().map_err(|_| RecordError::NoAuditEntry)?;
+    let entry = owed.entry();
+    in_write_transaction(handle, || {
+        handle.record_replayed(letter, entry.at)?;
+        handle.append_audit_intent(&AuditIntent {
+            call: CallKey {
+                principal: entry.principal,
+                source: &Source::System,
+                call_id: entry.id.into(),
+            },
+            id: entry.id,
+            action: entry.action.as_str(),
+            entry: stored.as_bytes(),
+            created_at: entry.at,
+        })?;
+        Ok(())
+    })
+}
+
 /// The result of the earlier call of `key` in this file, if one wrote there: its journal rows and
 /// its effect intents. A row whose request hash differs from `request_hash`, both being given,
 /// is another request under the same call id, refused with [`RecordError::CallIdReused`].

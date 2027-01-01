@@ -143,6 +143,11 @@ impl PartitionWriters {
             .find(|writer| writer.file().module() == module)
     }
 
+    /// The writer of each file that is open.
+    pub(crate) fn each(&self) -> impl Iterator<Item = &FileWriter> {
+        self.writers.iter()
+    }
+
     fn stop(&self) {
         for writer in &self.writers {
             writer.stop();
@@ -151,7 +156,7 @@ impl PartitionWriters {
     }
 
     /// A file holds an audit entry that could not be sent.
-    pub(super) fn owe_entries(&self) {
+    pub(crate) fn owe_entries(&self) {
         self.owed.notify_one();
     }
 
@@ -601,6 +606,16 @@ impl Execution {
             Stage::Open(writers) => Some(Arc::clone(writers)),
             Stage::Opening { .. } | Stage::Closing => None,
         }
+    }
+
+    /// The writers of every partition that is open.
+    pub(crate) fn open_writers(&self) -> Vec<Arc<PartitionWriters>> {
+        let table = self.partitions.table();
+        let open = table.lives.values().filter_map(|life| match &life.stage {
+            Stage::Open(writers) => Some(Arc::clone(writers)),
+            Stage::Opening { .. } | Stage::Closing => None,
+        });
+        open.collect()
     }
 
     /// Locks `partition` and closes its files: every file is `locked` when this returns, so a job

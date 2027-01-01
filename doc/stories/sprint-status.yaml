@@ -129,7 +129,7 @@ development_status:
   9-1-first-member-enrollment-in-the-wizard: done
   9-2-enroll-the-first-member-from-the-host: done
   9-3-unlock-and-unlock-window-in-the-web-client: done
-  9-4-unlock-from-the-host: ready-for-dev
+  9-4-unlock-from-the-host: done
   9-5-add-an-adult-from-the-cli: ready-for-dev
   9-6-member-addition-delay-veto-and-household-key-wrap: ready-for-dev
   9-7-pair-further-browsers: ready-for-dev
@@ -144,7 +144,7 @@ development_status:
 
   epic-10: in-progress
   10-1-plugin-and-ai-process-handshake-with-test-doubles: done
-  10-2-capability-tokens: ready-for-dev
+  10-2-capability-tokens: done
   10-3-ordered-pipeline-enforcement: ready-for-dev
   10-4-partition-isolation: ready-for-dev
   10-5-effective-taint-and-session-taint: ready-for-dev
@@ -163,7 +163,7 @@ development_status:
   11-2-exposure-setting-from-the-host: done
   11-3-rename-the-instance: ready-for-dev
   11-4-unencrypted-swap-guard: ready-for-dev
-  11-5-dead-letter-replay-from-the-host: ready-for-dev
+  11-5-dead-letter-replay-from-the-host: done
   11-6-remote-audit-sink: done
   11-7-named-private-destination-for-core-traffic: done
   11-8-member-list-for-the-instance-admin: ready-for-dev

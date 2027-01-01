@@ -206,6 +206,13 @@ class Shell extends Component {
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
+  /** What was said of the kill switch goes with the notice that heard it. */
+  protected override willUpdate(): void {
+    if (!this.isSignedIn) {
+      this.told = undefined;
+    }
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     addEventListener("popstate", this.arrive);

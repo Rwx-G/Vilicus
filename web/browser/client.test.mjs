@@ -928,12 +928,18 @@ for (const browser of BROWSERS) {
           assert.equal(await open.evaluate((button) => {
             const shell = button.getRootNode().host.getRootNode();
             const others = [...shell.querySelectorAll("main vilicus-unlock, main button, main a")];
-            return others.every((other) => button.getRootNode().host.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+            return others.length > 0 && others.every((other) => button.getRootNode().host.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
           }), true);
           // Another request has the turn of this browser, and does not end.
-          await page.evaluate(() => {
-            void navigator.locks.request("vilicus-session", { steal: true }, () => new Promise(() => {}));
-          });
+          await page.evaluate(
+            () =>
+              new Promise((granted) => {
+                void navigator.locks.request("vilicus-session", () => {
+                  granted();
+                  return new Promise(() => {});
+                });
+              }),
+          );
           if (overtaken) {
             // The Core had a later request first: it is sent once more.
             const again = json(200, { kind: "everything" });

@@ -1113,9 +1113,15 @@ for (const browser of BROWSERS) {
       assert.deepEqual((await entries()).slice(before), ["kill_switch.trigger Done", "kill_switch.resume Done"]);
 
       // It waits for nothing that this browser sends, and the Core takes what is sent after it.
-      await page.evaluate(() => {
-        void navigator.locks.request("vilicus-session", () => new Promise((resolve) => (globalThis.release = resolve)));
-      });
+      await page.evaluate(
+        () =>
+          new Promise((granted) => {
+            void navigator.locks.request("vilicus-session", () => {
+              granted();
+              return new Promise((resolve) => (globalThis.release = resolve));
+            });
+          }),
+      );
       await button("stop.open").click();
       await button("stop.now").click();
       await page.getByText(text("stop.done"), { exact: true }).waitFor();

@@ -204,6 +204,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D198 | The unlock in the web client, its tries, and what ends a window | Accepted on points 1, 2 and 6, and in point 3 that a clock jump ends a window; the rest is proposed |
 | D200 | The first member from the host | Proposed |
 | D201 | Where Vilicus listens, as root says it | Point 8 accepted; the others proposed |
+| D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1656,3 +1657,31 @@ Made by Story 11.2. Completes D101, D137, D177 (points 1, 2 and 7) and D195. Poi
 **10. `vilicus status` says where Vilicus listens,** by what the kernel has open for the process of the Gateway, so that it does without the Core. It judges what is public with the function that the Core and the command use. Something to see to: a named overlay network whose socket does not run, files that are not in force, a change that was cut short, only addresses that this host does not have, and that it could not be looked at. A public address is said and is not, since root chose it.
 
 Not decided here: a router that forwards a port to a private address brings the internet to it, and Vilicus is not told. While every address is private the kernel drops public clients there, unless the router puts its own address in the place of theirs, and then nobody can tell. With a public address in the list the address rules go for every socket, so that a forwarded port works at the private ones too (R220).
+
+## D210. Capability tokens: pushed by the Core, held to a connection, decided at one place
+
+Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11 and D113 stand as they are: the token is a random reference, lives 10 minutes and has 50 calls.
+
+**1. The Core sends the token.** An AI process gets it in a notification of MCP with a name of our own, a plugin in the message `token` of the peer protocol, and each sends it back with every request: in the `_meta` of MCP, or in the body of the call. The alternative is a request that asks for a token: it would be the one request without one, and would let the peer say for what. It gives up that a client of MCP made by others works without a change.
+
+**2. A token is good on one connection.** AD-11 asks for the peer unit. The connection is narrower, and it ends with the process that was verified (D125), so the tokens end with it. It gives up that an instance that connects again keeps its token: the Core issues another.
+
+**3. All of it is in memory.** The Core keeps a hash of the token and its scope, and forgets both as it starts again; the instances stop with the Core anyway (D175). `core.db` has no metadata of tokens, which `architecture.md` said until now. The alternative, a table in `core.db`, would bring back tokens whose connections are gone.
+
+**4. One place decides.** `Tokens::admit` looks at the instance, the connection, the end, the kind of instance and the budget, and takes the call, under one lock; revocation takes the same lock. It alone makes a `Caller`, which every tool is given and nothing else can make: the role, the member, the provider and the scope as types.
+
+**5. What a request costs.** A call takes one from the budget, whatever becomes of it. Asking what the Core speaks or for the list of tools needs a token and takes nothing, so a token whose calls are spent may still ask. The alternative, to count both, would have a client that asks for its tools again use up its task; what it gives up is a limit on such questions, which the process can only put to its own connection, one at a time.
+
+**6. What the peer hears.** A refusal is an error of the protocol, not the result of a tool, so it is the same for each kind of request. A token of somebody else is "unknown"; the audit log has the reason and the id of the token. A call that a revocation cuts off is told that its outcome is not known, as for a peer that leaves; what was at the writer is done and has its entry. The end of the ten minutes cuts off no call that runs.
+
+**7. What is audited.** Each request refused for its token, and each of an AI process that breaks the protocol (`request.malformed`), without its content, up to thirty for one instance and then one a minute. What the Core cannot read as a request at all ends the connection, as on every socket. A call that was admitted and names no tool, or not its arguments, has no entry before the pipeline (Story 10.3). Issuing and revoking are not audited: the entry of each action has the id of its token once the pipeline writes it (Story 10.3), and what makes the Core revoke all tokens of a member has its own entry. The alternative is an entry for each, two or more for every task.
+
+**8. Who may have a tool.** The reader may not: it gets an empty list, each call is refused, and a token with actions is not issued to it. The planner, the drafter, the researcher and the plugins may, and the scope says which. An AI process gets a token only for the member it was started for, and a researcher only for its task.
+
+**9. A member's tokens end with one call.** `end_sessions_of`, which every way to take a member's access away calls, revokes them. A suspension calls `Tokens::suspend` besides, which refuses new ones, until `resume`. That set is in memory, so the start of the Core says it again from `core.db` before any instance starts. The alternative, a read of `core.db` at each issue, makes each start of a task wait for the database, and would leave a gap between the read and the issue.
+
+**10. The arguments of a module's tool** are read by the Core from the declaration of the tool (`read_arguments`), and a module sees no JSON. So an unknown field is refused for every tool, and a check over the registry holds it. The alternative, a type in each module with an attribute that somebody can forget, needs a check of the source.
+
+Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
+
+Risks R251 to R254 and threats T250 to T253.

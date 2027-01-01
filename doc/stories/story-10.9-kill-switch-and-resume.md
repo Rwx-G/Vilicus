@@ -49,6 +49,7 @@ So that I can stop every assistant and plugin activity at once when something lo
 **Then** it does not trigger the kill switch
 
 **Dependencies:**
+- Story 10.2: `Tokens::revoke` and `revoke_all_of` exist; the kill switch adds a call that revokes all and bars new ones until the resume, under the same lock
 - Story 10.8 (caps and detectors)
 
 **References:**

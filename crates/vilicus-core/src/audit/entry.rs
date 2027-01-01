@@ -17,8 +17,10 @@ use vilicus_types::{
 
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
+use crate::instances::Instance;
 use crate::record::{Call, RecordChange, call_member};
 use crate::sockets::PeerUnit;
+use crate::tokens::{Ask, Caller, Scope, TokenRefused};
 
 /// The SHA-256 of the canonical encoding of an action's parameters (AD-13). Whoever has it can try likely
 /// values against it, so it is not shown, and an entry has it only under the key of [`ParameterHashes`].
@@ -317,6 +319,16 @@ impl Authentication {
     }
 }
 
+/// A request that was refused for its capability token.
+pub(crate) struct RefusedCall {
+    /// The instance that asked.
+    pub(crate) by: Arc<Instance>,
+    /// The token it showed, if the Core knows it, with whose it is.
+    pub(crate) token: Option<Caller>,
+    pub(crate) ask: Ask,
+    pub(crate) why: TokenRefused,
+}
+
 /// Something the Core records, each kind with all its entry needs.
 pub(crate) enum Event<'a> {
     /// A call of module code, which ran or was refused: an action, or the reaction to an event.
@@ -370,6 +382,13 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
+    /// A request of an instance was refused for its capability token. What it asked for is not here: whoever has no
+    /// token could write in the log with it.
+    TokenRefused {
+        refused: &'a RefusedCall,
+        /// The instance.
+        audited: &'a Audited,
+    },
     /// The egress proxy did not open a connection that `caller` asked for.
     EgressRefused {
         caller: &'a PeerUnit,
@@ -392,7 +411,10 @@ impl Event<'_> {
             | Self::ChainChecked { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
-            Self::Intrusion { .. } | Self::NotificationHeld { .. } | Self::EgressRefused { .. } => {
+            Self::Intrusion { .. }
+            | Self::NotificationHeld { .. }
+            | Self::TokenRefused { .. }
+            | Self::EgressRefused { .. } => {
                 return Standing::Ordinary;
             }
         };
@@ -492,6 +514,28 @@ impl Event<'_> {
                 principal: Principal::Event,
                 ..plain(id, at, audited, outcome, hashes)?
             },
+            Self::TokenRefused { refused, audited } => {
+                let RefusedCall { by, token, why, .. } = refused;
+                let process = by.process();
+                // The scope of a token that is somebody else's says nothing of who asks.
+                let own = token
+                    .as_ref()
+                    .filter(|token| *token.instance() == **by)
+                    .map(Caller::scope);
+                AuditEntry {
+                    principal: match process {
+                        Some(_) => Principal::AiTask,
+                        None => Principal::Plugin,
+                    },
+                    member: process
+                        .map(|process| process.member)
+                        .or(own.map(Scope::member)),
+                    task: own.map(Scope::task),
+                    capability_token: token.as_ref().map(Caller::token),
+                    taint: Taint::External,
+                    ..plain(id, at, audited, outcome::refused(why.audited()), hashes)?
+                }
+            }
             Self::EgressRefused {
                 caller,
                 reason,

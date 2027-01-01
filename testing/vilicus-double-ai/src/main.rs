@@ -6,7 +6,7 @@
 //!
 //! `stay <socket>` runs as an instance of `vilicus-ai@.service` does: it connects to the socket of its unit, asks
 //! the Core over MCP what it speaks and for its tools, and calls one, well and in each way that must be refused
-//! (Story 10.1, AC3). It prints a line for each, then `served`, and stays connected until systemd stops it.
+//! (Story 10.1, AC3), with the capability token it is given first (Story 10.2). It prints a line for each, then `served`, and stays connected until systemd stops it.
 //! `once <socket>` asks for the tools alone, and prints `served` or `refused`.
 
 #![forbid(unsafe_code)]
@@ -32,6 +32,12 @@ fn main() -> ExitCode {
     }
 }
 
+/// `message` with the capability token `token`.
+fn with_token(message: &str, token: &str) -> String {
+    let field = format!(r#""_meta":{{"vilicus/capabilityToken":"{token}","#);
+    message.replacen(r#""_meta":{"#, &field, 1)
+}
+
 fn request(method: &str, params: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":"a","method":"{method}","params":{{{META}{params}}}}}"#)
 }
@@ -46,8 +52,12 @@ fn call(arguments: &str) -> String {
 /// The answer to `message`; `None` when the Core closed the connection.
 fn ask(stream: &mut UnixStream, message: &str) -> Option<Value> {
     frame::write_frame(stream, SocketKind::Control, message.as_bytes()).ok()?;
-    let answer = frame::read_frame(stream, SocketKind::Control).ok()?;
-    serde_json::from_slice(&answer).ok()
+    receive(stream)
+}
+
+fn receive(stream: &mut UnixStream) -> Option<Value> {
+    let message = frame::read_frame(stream, SocketKind::Control).ok()?;
+    serde_json::from_slice(&message).ok()
 }
 
 fn stay(socket: &str) -> ! {
@@ -58,6 +68,12 @@ fn stay(socket: &str) -> ! {
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     };
+    let given = receive(&mut stream);
+    let token = given
+        .as_ref()
+        .and_then(|given| given.pointer("/params/token"));
+    let token = token.and_then(Value::as_str).unwrap_or_default().to_owned();
+    println!("a token: {} digits", token.len());
     let version = request("server/discover", "");
     for (what, message, pointer) in [
         ("discover", version.clone(), "/result/supportedVersions/0"),
@@ -93,14 +109,29 @@ fn stay(socket: &str) -> ! {
             "/error/code",
         ),
     ] {
-        let answer = ask(&mut stream, &message);
-        let found = answer.as_ref().and_then(|answer| answer.pointer(pointer));
-        println!("{what}: {}", found.unwrap_or(&Value::Null));
+        tell(
+            what,
+            ask(&mut stream, &with_token(&message, &token)),
+            pointer,
+        );
+    }
+    let milk = call(r#"{"text":"milk"}"#);
+    for (what, message) in [
+        ("without a token", milk.clone()),
+        ("another token", with_token(&milk, &"0".repeat(32))),
+    ] {
+        tell(what, ask(&mut stream, &message), "/error/data/code");
     }
     println!("served");
     loop {
         std::thread::park();
     }
+}
+
+/// Prints what `answer` has at `pointer`.
+fn tell(what: &str, answer: Option<Value>, pointer: &str) {
+    let found = answer.as_ref().and_then(|answer| answer.pointer(pointer));
+    println!("{what}: {}", found.unwrap_or(&Value::Null));
 }
 
 fn once(socket: &str) -> ExitCode {

@@ -798,10 +798,10 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 
 ## The host's CLI
 
-`vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
+`vilicus status`, `vilicus unlock <member>` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
 first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped. A command needs a terminal when it
 has a question, and takes no secret from an argument, a variable, a file or a pipe. What is typed behind a command is no secret:
-where the Gateway listens, for `vilicus instance listen`, and the id that `vilicus events replay` works on. Before it sends anything it checks
+where the Gateway listens, for `vilicus instance listen`, the name of a member, for `vilicus unlock`, and the id that `vilicus events replay` works on. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
@@ -848,6 +848,26 @@ check that counts is `vilicus audit verify`, which asks the audit writer itself.
 
 `vilicus bootstrap token` makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
 and brings the administrator back.
+
+`vilicus unlock <member>` lets a member unlock their data at the host, so that their passphrase passes no browser and no
+Gateway. Root runs it, and the member types. It asks for how many hours, and Enter alone takes what the household proposes;
+then it asks for the passphrase of that member, the one they unlock with in the browser. No other one works, not even that
+of another adult. Their browser shows what is left of the time, and they can lock there before it is over. The unlock is
+that of a browser otherwise: the data is open to every page where the member is signed in, through the Gateway as always.
+
+- The name is the one that `vilicus status` shows at a terminal, written the same way, with quotes when it has a blank in it.
+  **Never type a passphrase on the command line:** the history of the shell keeps it, and the journal too with `sudo`. If it
+  happened, the member has to change it, in their browser. The same when it was typed as the number of hours, which the
+  terminal shows: clear it first.
+- After a wrong passphrase the next try at the host waits, a second at first and five minutes at most. The browsers of the
+  member do not wait for it. A wait says nothing about the passphrase that was typed: it was not looked at. From the
+  fifth wrong one in a row on, the adults have an alert that names the member.
+- Every program of the account that you log in with can read what is typed in its terminals, with `sudo` too, and show a
+  prompt that looks like this one. Use a login of root at the console, or an account that does nothing else, rather than
+  the session where you browse and read mail.
+- Ctrl-C after the passphrase was typed does not take it back: the Core may have unlocked by then, and `vilicus status` says
+  whether it did.
+- It works while the audit writer does not answer, as an unlock in a browser does: the entry comes later.
 
 `vilicus events replay <id>` has a module take an event that it failed on. Modules tell one another what changed; when one of
 them fails on such an event each time, Vilicus gives up, tells the instance admin, and goes on with the later ones, so what the

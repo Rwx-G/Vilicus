@@ -57,6 +57,7 @@ So that every release is built, signed and published the same way and the signin
 **Dependencies:**
 - Story 13.5 (documentation shipped with the release)
 - Story 13.1 (detached signature verification)
+- Story 9.8 (devices are listed and removed): no release ships `vilicus device pair` of Story 9.7 without it (D206)
 
 **References:**
 - `doc/prd.md` FR-60, FR-112, section 7 (supply chain)

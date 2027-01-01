@@ -2,7 +2,7 @@
 title: 'Pair further browsers'
 epic: 9
 story: 7
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-3, FR-16, AD-21, D35, D77, FR-56, D122, D206]

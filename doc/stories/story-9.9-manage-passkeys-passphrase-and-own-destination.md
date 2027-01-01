@@ -65,6 +65,7 @@ So that I keep control of my authenticators and my alerts without opening a time
 - Story 8.1 (notification stage and test notifications)
 - Story 9.1 (the language of the member)
 - Story 8.4 (the second passkey of the instance admin, which its page proposes in words until this story adds it, 8.4 AC8; and `Access::test_destination`, which serves the instance admin alone and does not tell their old destination of the change: AC5 is to hold for both)
+- Story 9.7 (the page `/pair` tells a member whose only passkey is bound to another computer to stop, `pair.passkey.elsewhere`: with this story it says to add another passkey first)
 
 **References:**
 - `doc/prd.md` FR-10, FR-50, FR-56

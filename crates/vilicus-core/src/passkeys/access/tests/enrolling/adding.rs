@@ -271,7 +271,8 @@ impl Home {
         };
         assert_eq!((addition.member, addition.added_by), (member, by));
         assert!(addition.enrolled.is_some() && !addition.is_checked);
-        let [waits, enrolled] = [addition.waits_since, addition.enrolled].map(|at| at.map(|at| at.wall));
+        let [waits, enrolled] =
+            [addition.waits_since, addition.enrolled].map(|at| at.map(|at| at.wall));
         assert_eq!(waits, enrolled);
         let access = self.access_of(member);
         assert!(matches!(

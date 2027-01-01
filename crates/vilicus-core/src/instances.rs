@@ -761,9 +761,9 @@ async fn stop_what_is_over<T: Tools>(changes: Weak<Changes<T>>) {
         let pause = changes.bounds.strangers;
         drop(changes);
         // Nobody says that the instances are gone: it looks.
-        match timeout(pause, first(stops.changed(), locks.changed())).await {
-            Ok(First::A(Err(_)) | First::B(Err(_))) => return,
-            _ => {}
+        let heard = timeout(pause, first(stops.changed(), locks.changed())).await;
+        if let Ok(First::A(Err(_)) | First::B(Err(_))) = heard {
+            return;
         }
     }
 }

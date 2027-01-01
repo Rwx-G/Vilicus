@@ -875,7 +875,9 @@ export type AuditedFor =
    */
   | { readonly kind: "nobody" }
   /** The instance admin did it, for the whole household. */
-  | { readonly kind: "administrator" };
+  | { readonly kind: "administrator" }
+  /** Somebody else who has an account did it, to everybody. Who it was is not said. */
+  | { readonly kind: "somebody_else" };
 
 export type Tier =
   | "0"

@@ -48,8 +48,6 @@ use crate::audit::{Audited, Unrecorded};
 use crate::passkeys::step_up::Done;
 use crate::suspension::Part;
 
-/// Its name in the audit log.
-pub(crate) const TRIGGER: &str = "kill_switch.trigger";
 
 /// How long `core.db` has to say how the kill switch is kept, before whoever asks is told what memory knows.
 /// `[ASSUMPTION]`
@@ -99,7 +97,7 @@ impl Access {
     /// Triggers the kill switch (the module documentation). Whoever calls it has it run to its end.
     pub(crate) async fn trigger_kill_switch(&self, by: TriggeredBy) -> Triggered {
         self.stop_everything();
-        let action = const { ActionName::from_static(TRIGGER) };
+        let action = const { ActionName::from_static("kill_switch.trigger") };
         let scope = KillSwitchScope::Everything;
         // Nobody is asked for a passkey, so a session alone could fill the log, and the spool of an audit writer that is away.
         let has_entry = match by {

@@ -526,7 +526,9 @@ impl Core {
                 "member.suspend"
             }
             Kind::KillSwitch => {
-                let audited = audited();
+                let action = ActionName::from_static("kill_switch.trigger");
+                let scope = vilicus_proto::client::KillSwitchScope::Everything;
+                let audited = Audited::new(action, Tier::HumanOnly, &scope).expect("hashed");
                 let recorded = trail.record(Recorded::InSession {
                     member: ella(),
                     audited: &audited,
@@ -534,7 +536,7 @@ impl Core {
                     outcome: AuditOutcome::Done,
                 });
                 self.wait(recorded).expect("recorded");
-                "test.act"
+                "kill_switch.trigger"
             }
             Kind::KillSwitchFromHost => {
                 let asked = self.admin.answer(AdminRequest::KillSwitch);

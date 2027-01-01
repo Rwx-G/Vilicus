@@ -38,7 +38,7 @@ use crate::deadlines::Deadline;
 use crate::passkeys::access::adding::CannotAdd;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
-use crate::passkeys::access::kill_switch::{self, Triggered, TriggeredBy};
+use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::NotUnlocked;
@@ -1201,7 +1201,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Members => ("member.list", Tier::Read, Ordinary),
         // The set of section 17 is closed, and does not name it (D208).
         AdminRequest::SuspendMember(_) => ("member.suspend", Tier::HumanOnly, Ordinary),
-        AdminRequest::KillSwitch => (kill_switch::TRIGGER, Tier::HumanOnly, Emergency),
+        AdminRequest::KillSwitch => ("kill_switch.trigger", Tier::HumanOnly, Emergency),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),

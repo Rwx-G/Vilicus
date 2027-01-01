@@ -162,7 +162,7 @@ development_status:
   11-1-vilicus-status: done
   11-2-exposure-setting-from-the-host: done
   11-3-rename-the-instance: ready-for-dev
-  11-4-unencrypted-swap-guard: ready-for-dev
+  11-4-unencrypted-swap-guard: done
   11-5-dead-letter-replay-from-the-host: done
   11-6-remote-audit-sink: done
   11-7-named-private-destination-for-core-traffic: done

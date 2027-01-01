@@ -694,6 +694,7 @@ class Shell extends Component {
         ${number === undefined ? nothing : html`<p class="number">${text("setup.number.words", { number })}</p>`}
         ${unlockedUntil === undefined ? nothing : html`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === undefined ? nothing : html`<p>${text(advice)}</p>`}
+        ${this.instance.warning === undefined ? nothing : html`<p>${text(this.instance.warning)}</p>`}
         ${proofMinutes === undefined
           ? nothing
           : html`<p class="quiet">${proofMinutes % 60 === 0

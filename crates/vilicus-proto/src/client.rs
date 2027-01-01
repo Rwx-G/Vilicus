@@ -267,6 +267,9 @@ client_type! {
     SetupName {
         /// It, as a browser has it in an address.
         name: String,
+        /// Whether root acknowledged that the memory of Vilicus can reach swap that is not known to be encrypted, and
+        /// the Core started with that (Story 11.4).
+        is_swap_accepted: Option<bool>,
     }
 }
 

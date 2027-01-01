@@ -34,6 +34,7 @@ pub use vilicus_proto::health::{
     SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
+pub use vilicus_proto::swap::AcceptedSwap;
 pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
@@ -46,7 +47,7 @@ pub use vilicus_types::{
 pub use crate::audit::watch::UNCHECKED;
 pub use crate::bootstrap::TOKEN_COMMAND;
 pub use crate::bootstrap::administrator::FINISH_COMMAND;
-pub use crate::bootstrap::name::RESTART_COMMAND;
+pub use crate::bootstrap::name::{RESTART_COMMAND, SWAP_ACCEPTED_FILE};
 pub use crate::passkeys::access::adding::ADD_COMMAND;
 pub use crate::passkeys::access::from_host::{ENROLL_FIRST_COMMAND, ENROLLMENT_PAGE, member_name};
 pub use crate::passkeys::access::recovery::{RECOVER_COMMAND, RECOVERY_PAGE};

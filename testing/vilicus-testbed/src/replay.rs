@@ -183,14 +183,14 @@ fn files_there(directory: &Path) -> Vec<ScopeFile> {
 }
 
 /// An empty file of each module in the shared partition, in `directory`.
-pub(crate) fn new_files(directory: &Path) -> Vec<ScopeFile> {
+fn new_files(directory: &Path) -> Vec<ScopeFile> {
     for file in files_in(directory) {
         create_module_file(&file, &KEY, EPOCH).expect("created");
     }
     files_there(directory)
 }
 
-pub(crate) async fn open(execution: &Execution, files: &[ScopeFile]) {
+async fn open(execution: &Execution, files: &[ScopeFile]) {
     let opening = PartitionOpening {
         partition: Partition::Household,
         files: files.to_vec(),

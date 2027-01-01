@@ -369,6 +369,7 @@ fn kept(service: &GatewayService) -> Kept {
         bootstrap,
         access,
         setup,
+        ..
     } = names;
     let Setup {
         lead_time: _,

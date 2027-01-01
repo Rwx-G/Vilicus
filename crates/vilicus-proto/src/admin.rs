@@ -13,6 +13,7 @@ use crate::gateway::ListenerAddress;
 use crate::health::InstanceHealth;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
+use crate::swap::AcceptedSwap;
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
 
@@ -181,6 +182,12 @@ pub enum AdminRequest {
         /// Where it listens now; `None` when it could not be looked at, and when nothing was begun.
         listening: Option<Listening>,
     },
+    /// Root acknowledged that the memory of Vilicus can reach swap of this host that is not encrypted (Story 11.4). The CLI
+    /// kept that before the Core could start.
+    SwapAcknowledged {
+        /// What they accepted.
+        accepted: AcceptedSwap,
+    },
 }
 
 impl RequestBody for AdminRequest {
@@ -222,7 +229,8 @@ impl RequestBody for AdminRequest {
             | Self::AuditSinkAcknowledge { .. }
             | Self::EventReplay { .. }
             | Self::Listen { .. }
-            | Self::ListenEnded { .. } => true,
+            | Self::ListenEnded { .. }
+            | Self::SwapAcknowledged { .. } => true,
         }
     }
 
@@ -346,6 +354,9 @@ impl Wire for AdminRequest {
                 let listening = listening.map(|listening| ("listening", listening.to_cbor()));
                 let fields = [("end", end.to_cbor())].into_iter().chain(listening);
                 wire::tagged("listen_ended", wire::record(fields))
+            }
+            Self::SwapAcknowledged { accepted } => {
+                wire::tagged("swap_acknowledged", accepted.to_cbor())
             }
         }
     }
@@ -496,6 +507,10 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(request)
             }
+            "swap_acknowledged" => {
+                let accepted = AcceptedSwap::from_cbor(read.payload(TYPE)?)?;
+                Ok(Self::SwapAcknowledged { accepted })
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -594,6 +609,8 @@ pub enum AdminReply {
     MayListen,
     /// To [`AdminRequest::ListenEnded`]: it is kept.
     ListenEndKept,
+    /// To [`AdminRequest::SwapAcknowledged`]: it is kept.
+    SwapAcknowledgementKept,
     /// To [`AdminRequest::OpenSinkRecords`].
     SinkRecordsOpened {
         /// What the records say that this instance made, each with the number it had in the request, from 0.
@@ -782,6 +799,7 @@ impl Wire for AdminReply {
             Self::EventReplayed => Cbor::from("event_replayed"),
             Self::MayListen => Cbor::from("may_listen"),
             Self::ListenEndKept => Cbor::from("listen_end_kept"),
+            Self::SwapAcknowledgementKept => Cbor::from("swap_acknowledgement_kept"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
@@ -873,6 +891,9 @@ impl Wire for AdminReply {
             "event_replayed" => read.no_payload(TYPE).map(|()| Self::EventReplayed),
             "may_listen" => read.no_payload(TYPE).map(|()| Self::MayListen),
             "listen_end_kept" => read.no_payload(TYPE).map(|()| Self::ListenEndKept),
+            "swap_acknowledgement_kept" => read
+                .no_payload(TYPE)
+                .map(|()| Self::SwapAcknowledgementKept),
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let is_lost_again = fields.required("is_lost_again")?;
@@ -1885,6 +1906,17 @@ mod tests {
                 },
                 true,
             ),
+            (
+                AdminRequest::SwapAcknowledged {
+                    accepted: AcceptedSwap {
+                        hibernation: true,
+                        unbounded: false,
+                        devices: 1,
+                        files: 2,
+                    },
+                },
+                true,
+            ),
         ]
         .into_iter()
         .chain(ListenEnd::ALL.map(|end| {
@@ -2005,6 +2037,7 @@ mod tests {
             AdminReply::EventReplayed,
             AdminReply::MayListen,
             AdminReply::ListenEndKept,
+            AdminReply::SwapAcknowledgementKept,
             AdminReply::AuditLossState {
                 losses: vec![
                     loss,

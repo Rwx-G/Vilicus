@@ -76,6 +76,7 @@ use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::{RequestSignature, SignedRequest, read_counter};
 use vilicus_proto::step_up::StepUpRequest;
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
@@ -1354,6 +1355,7 @@ closed_types!(
     SuspensionCause,
     AdminRequest,
     AdminReply,
+    AcceptedSwap,
     Exposure,
     OverlayAddress,
     ListenEnd,

@@ -725,8 +725,16 @@ async function pairFurtherBrowser(where) {
   const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
   const told = (key) => where.getByRole("status").getByText(text(key), { exact: true }).waitFor();
   const shootThere = (name) => where.screenshot({ path: `/tmp/shots/pair-${browser.name}-${language}-${name}.png`, fullPage: true });
-  const sent = [];
-  where.on("request", (request) => sent.push(request.postData() ?? ""));
+  // What the page sends, as it gives it to the browser: Playwright has no body of a request of Firefox.
+  await where.addInitScript(() => {
+    const real = globalThis.fetch;
+    globalThis.bodies = [];
+    globalThis.fetch = (path, options) => {
+      globalThis.bodies.push(String(options?.body ?? ""));
+      return real(path, options);
+    };
+  });
+  const bodies = () => where.evaluate(() => globalThis.bodies);
   const begin = async (passphrase = ella.passphrase) => {
     for (;;) {
       const given = await host({ pair_begin: { name: "Ella", passphrase } });
@@ -744,14 +752,24 @@ async function pairFurtherBrowser(where) {
     await field.fill(typed);
     await pressed("pair.give").click();
   };
+  /** Gives it until `seen`: the tests before used tries of this address, and the next one grows in half a minute. */
+  const giveUntil = async (seen, typed) => {
+    const noneLeft = where.getByText(text("pair.too_many_tries"), { exact: true });
+    while (!(await seen.isVisible())) {
+      await give(typed);
+      await seen.or(noneLeft).waitFor();
+      if (await noneLeft.isVisible()) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+      }
+    }
+  };
   // AC1: what is no code does not leave the page, a passphrase above all.
   await give(ella.passphrase);
   await told("pair.code.mistyped");
   assert.equal(await field.inputValue(), "");
-  assert.ok(!sent.some((body) => body.includes(ella.passphrase)), "it left the page");
+  assert.ok(!(await bodies()).some((body) => body.includes(ella.passphrase)), "it left the page");
   await where.getByText(text("pair.keeps"), { exact: true }).waitFor();
-  await give("000-0000-0000");
-  await told("pair.code.refused");
+  await giveUntil(where.getByText(text("pair.code.refused"), { exact: true }), "000-0000-0000");
   await shootThere("code");
   assert.deepEqual(await begin("nobody chose this one"), { refused: "admin.wrong_passphrase" });
 
@@ -761,15 +779,15 @@ async function pairFurtherBrowser(where) {
   await lose(routes.openPairing.path, where);
   await give(first);
   await told("pair.in_doubt");
-  await pressed("pair.give").click();
   const number = where.locator(".number");
-  await number.waitFor();
+  await giveUntil(number, first);
   const refused = await number.textContent();
   assert.match(refused, /^\d{4} \d{4} \d{4}$/);
   await where.getByRole("heading", { level: 2, name: text("pair.number"), exact: true }).waitFor();
   await shootThere("number");
   // D206: the last group of the code stays in the browser, and the Core knows it from the number alone.
-  const codes = sent.filter((body) => body.includes('"device_key"')).map((body) => JSON.parse(body).code);
+  const sent = await bodies();
+  const codes = sent.filter((body) => body.includes('"device_key"')).map((body) => JSON.parse(body).body.code);
   assert.deepEqual(codes.slice(-2), [first, first].map((code) => code.replaceAll("-", "").slice(0, 7)));
   assert.ok(!sent.some((body) => body.replaceAll("-", "").includes(first.replaceAll("-", ""))), "all of it left the page");
   // AC2: another number pairs nothing, and after three of them the page begins again.
@@ -781,8 +799,7 @@ async function pairFurtherBrowser(where) {
   assert.equal(await where.evaluate(memberKey), undefined);
   await shootThere("over");
 
-  await give(await begin());
-  await number.waitFor();
+  await giveUntil(number, await begin());
   const counts = await host({ pair_number: { number: await number.textContent() } });
   assert.equal(counts.devices, 2);
   // AC4: the passkey they have opens the session here, and nothing else does.

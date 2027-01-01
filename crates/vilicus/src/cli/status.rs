@@ -29,7 +29,7 @@ use super::events::REPLAY_COMMAND;
 use super::host::{Failure, Host};
 use super::open_sockets::{self, Open};
 use super::systemctl::{self, SocketState, UnitState};
-use super::{HostCommand, bootstrap, host_secret, listen};
+use super::{HostCommand, bootstrap, host_secret, listen, swap};
 
 pub(crate) const STATUS: HostCommand = HostCommand {
     noun: "status",
@@ -83,6 +83,8 @@ pub(crate) struct Observed {
     pub(super) audit_writer: Result<Option<u64>, AskError>,
     /// The secret of the host, on which a host without a TPM depends; `None` when it was not looked at in time.
     pub(super) host_secret: Option<host_secret::Told>,
+    /// The swap of the host; `None` when it was not looked at in time.
+    pub(super) swap: Option<swap::Told>,
 }
 
 /// Where Vilicus listens, as far as it could be looked at.
@@ -177,6 +179,18 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
         Ok(AdminReply::Health(health)) => core(host, health, &observed, &mut report),
         Ok(_) => report.needs("The Core gave the answer to another question."),
         Err(error) => without_the_core(error, &observed, &mut report),
+    }
+    match &observed.swap {
+        Some(swap) => {
+            report.section("Swap", &swap.lines());
+            // The Core may be down for it.
+            if let Some(what) = swap.to_see_to() {
+                report.needs_first(what);
+            }
+        }
+        None => {
+            report.needs("The swap of this host was not looked at in time. Run the command again.")
+        }
     }
     // Last, so that it stands first: a Core without its key does not run, and this is why.
     secret_of_the_host(observed.host_secret.as_ref(), &mut report);

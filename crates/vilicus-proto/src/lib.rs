@@ -27,6 +27,7 @@
 //! - [`step_up`]: the request a member confirms.
 //! - [`webauthn`]: what a browser hands back from a passkey ceremony.
 //! - [`canonical`]: the bytes that are hashed or signed.
+//! - [`swap`]: what root acknowledged of the swap of the host.
 //!
 //! ```
 //! use vilicus_proto::{SocketKind, frame};
@@ -66,6 +67,7 @@ pub mod secret;
 pub mod session;
 pub mod signed;
 pub mod step_up;
+pub mod swap;
 pub mod value;
 mod vocabulary;
 pub mod webauthn;

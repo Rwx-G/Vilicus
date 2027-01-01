@@ -22,6 +22,7 @@ use vilicus_types::{
 
 use crate::audit_sink::batch;
 use crate::message::{Message, Request, RequestBody};
+use crate::swap::AcceptedSwap;
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
@@ -230,6 +231,8 @@ pub struct AuditEntry {
     /// For the acknowledgement of a clock jump by an adult, whether a delay that was held up is for a change of their
     /// own.
     pub own_delay: Option<bool>,
+    /// For the acknowledgement of swap that is not encrypted, what root accepted.
+    pub accepted_swap: Option<AcceptedSwap>,
     /// The taint it was decided under.
     pub taint: Taint,
     /// How it ended.
@@ -276,6 +279,9 @@ impl Wire for AuditEntry {
         if let Some(own_delay) = self.own_delay {
             fields.push(("own_delay", own_delay.to_cbor()));
         }
+        if let Some(accepted) = &self.accepted_swap {
+            fields.push(("accepted_swap", accepted.to_cbor()));
+        }
         wire::record(fields)
     }
 
@@ -295,6 +301,7 @@ impl Wire for AuditEntry {
             parameters: fields.required("parameters")?,
             destination: fields.optional("destination")?,
             own_delay: fields.optional("own_delay")?,
+            accepted_swap: fields.optional("accepted_swap")?,
             taint: fields.required("taint")?,
             outcome: fields.required("outcome")?,
         };
@@ -920,6 +927,12 @@ mod tests {
             parameters: ParametersHash([0xab; SHA256_LEN]),
             destination: Some(destination("fd00::/8")),
             own_delay: Some(true),
+            accepted_swap: Some(AcceptedSwap {
+                hibernation: true,
+                unbounded: true,
+                devices: 1,
+                files: 0,
+            }),
             taint: Taint::External,
             outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
         }
@@ -994,6 +1007,7 @@ mod tests {
             identifiers: AuditIdentifiers::default(),
             destination: None,
             own_delay: None,
+            accepted_swap: None,
             ..entry()
         };
         for one in [entry(), bare] {
@@ -1139,6 +1153,7 @@ mod tests {
             "parameters",
             "destination",
             "own_delay",
+            "accepted_swap",
             "taint",
             "outcome",
         ];
@@ -1156,6 +1171,7 @@ mod tests {
             ("identifiers", Cbor::Array(vec![Cbor::from("a present")])),
             ("destination", Cbor::from("a present")),
             ("own_delay", Cbor::from("a present")),
+            ("accepted_swap", Cbor::from("a present")),
             ("outcome", wire::tagged("refused", Cbor::from("Not today"))),
             ("outcome", wire::tagged("done", Cbor::from("a.b"))),
         ] {

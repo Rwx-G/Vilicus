@@ -286,6 +286,10 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
     let of_ella = tried(noe(), member);
     assert_eq!(of, [of_ella.clone(), of_ella, tried(member, noe())]);
     assert!(entries.iter().all(|one| one.outcome != AuditOutcome::Done));
+    // Story 11.10: whom it was about reads of it in the audit log, and not whoever's passphrase it was to be.
+    let readers = |entry: &AuditEntry| [member, noe()].map(|reader| entry.concerns(reader));
+    let read: Vec<_> = entries.iter().map(readers).collect();
+    assert_eq!(read, [[false, true], [false, true], [true, false]]);
 
     home.core().access.pass_delays_for_tests(LONG * 60);
     assert_eq!(home.suspend(by(noe(), member), PASSPHRASE), Ok(()));
@@ -296,6 +300,9 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
     let last = home.audited("member.suspend").pop().expect("recorded");
     assert_eq!(last.member, Some(member));
     assert_eq!(last.identifiers.as_slice(), [noe()]);
+    // Both read of one that is done, and nobody else.
+    assert_eq!(readers(&last), [true, true]);
+    assert!(!last.concerns(Id::new_v7(noon(), [9; 10]).expect("an id")));
 }
 
 /// The passphrase of a wrapper that somebody put back, or into the file, proves nothing: its key has to open the

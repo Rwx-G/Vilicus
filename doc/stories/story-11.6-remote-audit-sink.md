@@ -121,4 +121,4 @@ Round 2, at 471f6b9e:
 | AC2, at the stop | **Pass** | `ci/vm/gates/administrator.sh`, `the_last_record_goes_before_the_way_to_the_network_ends`, `the_last_record_has_the_end_of_the_log`, `the_last_record_goes_to_the_sink_of_the_stop`, `what_is_done_last_does_not_hold_the_end`, `a_stop_without_its_record_is_no_alert` |
 | AC3 | **Pass**, in two parts: the log that was written again under its key, and the command | `a_log_rewritten_under_its_key_has_not_the_places_it_gave`, `a_log_that_was_rewritten_is_found`, `a_log_that_was_cut_is_found`, `another_log_is_found`, `what_a_host_that_runs_does_not_leave_needs_an_explanation`, `a_check_of_the_chain_takes_no_difference_with_the_sink_back` |
 | AC4 | **Pass**, the newest end only | `a_sink_that_takes_nothing_for_a_day_is_told_once`, `a_failure_is_told_over_a_restart` |
-| AC5 | **To Story 11.10** | |
+| AC5 | In Story 11.10, AC4 | `the_head_hash_is_that_of_the_end_of_the_log`, `a_member_is_told_how_the_sink_does_and_not_where_it_is` |

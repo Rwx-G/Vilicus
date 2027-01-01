@@ -10,6 +10,9 @@ export const BROWSERS = [
   { name: "firefox-previous", engine: firefox, version: "161.0.1" },
 ];
 
+/** The one that `BROWSER` names, or all of them (run.sh). */
+export const CHOSEN = BROWSERS.filter(({ name }) => !process.env.BROWSER || name === process.env.BROWSER);
+
 /** Starts the browser itself, and no build of Playwright. Chrome takes the certificate of the tests by its key. */
 export function launch({ engine, name }) {
   return engine === chromium

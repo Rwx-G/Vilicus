@@ -143,6 +143,9 @@ fn is_too_many(named: &[PrivateDestinationRow], asked: &DestinationToName) -> bo
     named.len() >= PRIVATE_DESTINATIONS_MAX && !has(named, &asked.host, asked.port)
 }
 
+/// What the entries of the audit log that name a private destination are of.
+pub(crate) const ACTIONS: [ActionName; 2] = [NameIt::NAME, RemoveIt::NAME];
+
 /// The naming of a private destination, as it is confirmed.
 struct NameIt(DestinationToName);
 

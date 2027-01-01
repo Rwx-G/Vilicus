@@ -111,6 +111,8 @@ stores it.
 - **AC4, the primary channel:** the alert is in the list of each adult. The pages do not show that list yet. The suspended member cannot
   sign in to read it, and has the push, which says that there is something.
 
+**The gate.** The part "Story 9.10" of `ci/vm/gates/administrator.sh`, at its end, since nobody can lift the suspension.
+
 ## Known limits
 
 - Two members of one name look alike in the list. Whoever has to tell them apart suspends nobody here before one of them has another name.

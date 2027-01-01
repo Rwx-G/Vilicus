@@ -1021,6 +1021,22 @@ async function changeAccount() {
   assert.equal(await pressed("profile.passkey.remove").count(), 0, "the last one stays");
   await shoot("profile");
 
+  // Whoever is not admitted to the household is told when they can change their passphrase, and what to do meanwhile.
+  const read = page.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
+  await goToProfile();
+  const answer = await (await read).json();
+  assert.equal(answer.account.value.has_household, true);
+  answer.account.value.has_household = false;
+  await page.route(`**${routes.session.path}`, (route) => route.fulfill({ json: answer }));
+  await goToProfile();
+  await page.getByText(said("profile.passphrase.not_admitted"), { exact: true }).waitFor();
+  await page.getByText(said("profile.passphrase.not_admitted.meanwhile"), { exact: true }).waitFor();
+  assert.equal(await page.getByText(said("profile.passphrase.locked"), { exact: true }).count(), 0);
+  await shoot("profile-not-admitted");
+  await page.unroute(`**${routes.session.path}`);
+  await goToProfile();
+  await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
+
   // AC1: the device that has one makes no other. Another one does, and the first confirms it.
   await pressed("profile.add").click();
   await told("profile.add.held");

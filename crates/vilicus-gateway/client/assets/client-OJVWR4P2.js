@@ -7661,6 +7661,7 @@ var Unlock = class extends Component {
   static properties = {
     proposed: { attribute: false },
     isUnlocked: { attribute: false },
+    isOvertaken: { attribute: false },
     whenUnlocked: { attribute: false },
     minutes: { state: true },
     isSeen: { state: true },
@@ -7689,6 +7690,7 @@ var Unlock = class extends Component {
     super();
     this.proposed = 0;
     this.isUnlocked = false;
+    this.isOvertaken = false;
     this.whenUnlocked = () => void 0;
     this.minutes = null;
     this.isSeen = false;
@@ -7721,9 +7723,10 @@ var Unlock = class extends Component {
       this.dispatchEvent(new Event(due));
       return;
     }
-    this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
     if (outcome.kind === "refused" && outcome.error.code === "unlock.locked_meanwhile") {
-      this.dispatchEvent(new Event("over"));
+      this.dispatchEvent(new Event("overtaken"));
+    } else {
+      this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
     }
     await this.updateComplete;
     field.focus();
@@ -7774,7 +7777,8 @@ var Unlock = class extends Component {
     if (this.isTrying) {
       return b2`<p class="quiet">${text("unlock.trying")}</p>`;
     }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+    const said = this.error ?? (this.isOvertaken ? "error.unlock.locked_meanwhile" : null);
+    return said === null ? b2`` : b2`<p class="wrong">${text(said)}</p>`;
   }
 };
 customElements.define("vilicus-unlock", Unlock);
@@ -7916,7 +7920,8 @@ var Shell = class extends Component {
     owners: { state: true },
     windowEnd: { state: true },
     isLockedHere: { state: true },
-    isChanging: { state: true }
+    isChanging: { state: true },
+    isOvertaken: { state: true }
   };
   static styles = [
     controls,
@@ -7997,6 +8002,7 @@ var Shell = class extends Component {
     this.windowEnd = void 0;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS2;
   }
   connectedCallback() {
@@ -8138,6 +8144,11 @@ var Shell = class extends Component {
     this.windowEnd = this.instance.offer === "prove" ? null : void 0;
     this.timeIsOver();
   };
+  /** What was asked for is refused, as the member was locked meanwhile. */
+  wasOvertaken = () => {
+    this.isOvertaken = true;
+    this.timeIsOver();
+  };
   changeEnd = async () => {
     this.isChanging = !this.isChanging;
     await this.updateComplete;
@@ -8205,6 +8216,9 @@ var Shell = class extends Component {
     }
     if (view.offer !== "unlocked") {
       this.isChanging = false;
+    }
+    if (view.offer !== "unlock") {
+      this.isOvertaken = false;
     }
     if (view.language !== void 0) {
       setLanguage(view.language === "of_browser" ? void 0 : view.language);
@@ -8600,10 +8614,11 @@ var Shell = class extends Component {
     return b2`<vilicus-unlock
       .proposed=${this.instance.member?.window_minutes}
       .isUnlocked=${isUnlocked}
+      .isOvertaken=${this.isOvertaken}
       .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
       @exhausted=${this.triesAreUsed}
-      @over=${this.timeIsOver}
+      @overtaken=${this.wasOvertaken}
     ></vilicus-unlock>`;
   }
   leavingSession() {

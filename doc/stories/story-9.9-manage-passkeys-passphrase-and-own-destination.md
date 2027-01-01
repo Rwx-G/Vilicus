@@ -92,24 +92,23 @@ The choices are in D207, which is Proposed as a whole. The story had two criteri
 | Story | What it needs |
 |---|---|
 | 9.8 | The profile says how many devices there are. The list is that story's, and the page has room for it |
-| 9.5 | See "With the base that has 9.5 and 9.10" |
-| 9.10 | The same |
-| 9.12 | A re-enrollment ends what waits too: `Access::end_other_sessions` and `Changing::forget` |
+| 9.6 | Whoever is admitted may change their keys from then on: `Access::may_write_keys` goes by the addition that waits. The texts `profile.passphrase.not_admitted` say until then when that is |
+| 9.7 | Its one rule for who is not checked takes the place of `are_looked_at` in `passkeys/access/account.rs` |
+| 9.11 | `profile.passphrase.not_admitted.meanwhile` says that no version ends a suspension yet |
+| 9.12 | A re-enrollment ends what waits too: `Access::end_sessions_of` and `Changing::forget` |
 | 9.14 | `Household::begin_to_rekey` and what it gives, and `PassphraseIntentRow` for the write: a completed recovery changes the same keys |
 | 12.4 | A restore of `wrappers.db` and of the files is of one moment: the copies that an unlock finds are judged by the version of the key alone. A backup takes `wrappers.db`, the files and the directory `<member>.rekeyed` of one moment: between the write and the exchange the files under the key there is are in that directory alone. It registers its connections with the module states as a bring-up does, or a change of the keys does not see them |
 
-**With the base that has 9.5 and 9.10**, which this branch takes once. Nothing of this is done yet:
+**What came with the base**, which has 9.5, 9.10, 10.2, 10.3, 10.4 and the follow-up of the unlock:
 
-| From | What this story owes |
-|---|---|
-| 9.10, a suspended member changes nothing | The step-up refuses them by itself, and so does `insert_passkey`. `CoreTables::is_suspended` is asked as well in each transaction that comes after the step-up or has none: the closure `along` of `Access::keep_destination`, the job of `Access::write_passphrase` that stores the intent (before `wrappers.db` is written), and those of `remove_passkey` and `set_language` |
-| 9.10, what waits | A change that is prepared is refused by `Household::is_as_asked`, since a suspension locks the member, and its session has ended. A test shows it |
-| 9.10, the host has a request in flight of its own | `UnlockGate::begin_recovery` marks the one of the browsers alone there. `Household` refuses to open anything of a member who gets other keys, whoever asks, so no unlock can take the copies away. The gate holds both sides all the same, so that the host gets an answer that says why, with a test of an unlock from the host in the middle of the copy and of one that came first |
-| 10.3, tokens | `end_sessions_of` revokes the tokens of the member there, and `end_other_sessions` has to as well: one function, with an optional session to keep, and a test after a removal and after a change with other keys |
-| The base, `Household::begin_to_lock_if` | `lock_in` is its body here, and takes over what the base added to it, `left_out` of the unlock among it. The copies are settled in `files` also for an unlock without a household key |
-| 9.5, a member without the household key | `receive_household_key` gives no key for who is not admitted yet, and nobody can seal `wrappers.db` without it (D155). So such a member changes no passphrase, with other keys or without: they are refused before a try is spent and before `receive_household_key`, which would answer that the keys are wrong, with an error of its own, and the page says that it is possible once they are admitted. Passkeys, destination and language need no key and stay possible |
-| 9.5, whoever adds an adult | A change with other keys locks the member, which ends an addition they began (AC7 of 9.5). A plain change does not. The page says it only if it is so |
-| 9.5 and 9.7, a member whose check is open | An added adult's passkeys stay as they are until root has checked them (D207, point 9), by the id of the member, since there can be two. 9.7 builds the one rule, `passkeys/access/unchecked.rs`: this story uses it if the base has it by then, and has one that 9.7 can replace if not. Adding and removing are refused where they are asked for and in the transaction, with a test of each |
+| From | What was done | Tests |
+|---|---|---|
+| 9.10, a suspended member changes nothing | Each transaction that comes after the step-up or has none asks `Access::may_change`, and the one that stores the intent of a passphrase asks `CoreTables::is_suspended`, before `wrappers.db` is written. Copies that were made are discarded | `a_suspended_member_changes_nothing_of_their_account`, `a_suspension_in_the_middle_keeps_the_keys` |
+| 9.10, the host has a request in flight of its own | `UnlockGate::begin_change` marks both sides or neither. An unlock at the host is told that something is under way, and one that came first has the change wait for another try. A member cannot suspend themselves at the host in the moment their own keys change; another adult can | `nobody_unlocks_while_the_keys_change`, `the_keys_do_not_change_while_the_host_unlocks` |
+| 10.3, tokens | The sessions of a member end at one place, `Access::end_sessions`, with an optional one to keep, and the tokens that act for the member are revoked there | `a_removal_ends_the_other_sessions_of_the_member`, `a_member_who_fears_an_exposure_has_other_keys` |
+| 9.5, a member without the household key | `Access::may_write_keys` refuses whatever of theirs writes `wrappers.db` (D207, point 12): the change, its paper and its write. The recovery secret of an enrollment is made while the one who adds holds the key, and is no such change. The copies take their place also for an unlock without that key | `an_adult_who_waits_changes_no_keys`, `copies_take_their_place_without_the_key_of_the_household`; the page in `setup.test.mjs` |
+| 9.5 and 9.2, a member whose check is open | No passkey of theirs is added or removed before root checked them (D207, point 9), in `are_looked_at`, by the id of the member. Story 9.7 builds the one rule for it, `passkeys/access/unchecked.rs`, and can replace this one | `an_adult_whom_nobody_checked_keeps_their_passkey`, `the_first_member_keeps_their_passkey_until_root_checked` |
+| The follow-up of the unlock, another end that looks for a module again | It asks for the mark and for a lock since it was asked, as an unlock does, and never exchanges a file with its copy, since the partition is open | `another_end_from_before_a_change_makes_no_file`, `another_end_exchanges_no_file`, `openings_from_before_a_change_open_nothing`, `files_that_another_opening_closes_keep_the_keys` |
 
 ## Deviations
 
@@ -123,6 +122,7 @@ The choices are in D207, which is Proposed as a whole. The story had two criteri
 
 - The profile does not name a passkey: it says when it was added and used, and whether its provider may copy it. WebAuthn tells the Core no name that could be trusted.
 - A crash between the intent and the write of `wrappers.db` is told to the adults as a write that never came (D162), although it is harmless.
+- A change with other keys locks the member, which ends an addition they began at the host (AC7 of 9.5). The page does not say so; the alert to the adults does.
 
 ## Result
 

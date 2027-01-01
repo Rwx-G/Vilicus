@@ -148,4 +148,4 @@ No key is on the disk but wrapped, so every start leaves everybody locked (AC6).
 ## Known limits
 
 - An extension and a lock at once while `core.db` takes nothing: one end is kept for each member, so the end of the older window can take the place of the newer one's, which then has no entry before the next start, or none after another unlock.
-- A storage error that passes leaves a module out until its partition is opened again: for the member's own once they locked and unlocked, for the household's once everybody is locked. Setting another end opens nothing. `vilicus status` does not name such a module, whose state is `locked`; the alert and the journal do. A follow-up changes that before the first module ships.
+- A module whose file could not be had is left out until its member sets another end, or locks and unlocks. The household's comes back only while nobody else is unlocked, since the files of the others read it. Opening the partition anew ends the calls that wait there, and if that fails its member is locked. `vilicus status` does not name such a module, whose state is `locked`; the alert and the journal do.

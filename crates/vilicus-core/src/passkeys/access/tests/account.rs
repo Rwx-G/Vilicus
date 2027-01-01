@@ -353,7 +353,10 @@ fn a_suspended_member_changes_nothing_of_their_account() {
     let home = Home::locked("account-suspended");
     let (core, made, member) = (home.core(), &home.wizard.made, home.ella.member);
     let soft = &home.ella.soft;
-    let second = core.adds(&home.session, soft, 7);
+    let mut second = SoftPasskey::new(INSTANCE, 7);
+    let added = core.asks_to_add(&home.session, &mut second).expect("asked");
+    core.step_up(&home.session, &confirm(&added, soft))
+        .expect("added");
     let mut third = SoftPasskey::new(INSTANCE, 8);
     let adding = core.asks_to_add(&home.session, &mut third).expect("asked");
     let Ok(vilicus_proto::client::DestinationNext::Confirmed(prompt)) =

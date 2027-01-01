@@ -1,6 +1,8 @@
 //! Story 10.3, AC1 to AC4, AC6, AC10 and AC11: what each step refuses and in which order, and what is done of a call that
 //! passes them. `sockets::mcp` and `sockets::plugin` have the protocols, and the release gates the doubles.
 
+mod isolation;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -723,7 +725,7 @@ fn a_call_in_a_closed_partition_is_refused() {
 /// AC11: neither says to send the call again as if it had done nothing, and a refusal is told as what it is.
 #[test]
 fn a_call_that_may_be_done_is_not_said_to_have_failed() {
-    let answer = |acted| answer(acted).expect_err("no outcome");
+    let answer = |acted| answer(Tier::ReversibleWrite, acted).expect_err("no outcome");
     let unaudited = |outcome| ActionError::Unaudited {
         outcome,
         error: Unrecorded::Away,

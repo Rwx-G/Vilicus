@@ -5,10 +5,14 @@
 //! eight words of the draft is `external` (AC5); a plugin's write is `external` and no stored
 //! taint is `member` (AC6).
 
+use std::cell::RefCell;
+
 use vilicus_module_api::{
-    DataType, ENVELOPE, Field, FieldKind, ModuleDeclaration, Records, Structured, Table, Value,
-    ValueError, WriteError, Written,
+    DataType, ENVELOPE, FREE_TEXT_MAX_LEN, Field, FieldKind, ModuleDeclaration, Records,
+    Structured, Table, Value, ValueError, WriteError, Written,
 };
+use vilicus_proto::SocketKind;
+use vilicus_proto::mcp::{McpAnswer, RequestId, write_answer};
 use vilicus_storage::{Handle, SqlValue, Write};
 use vilicus_types::{
     EffectiveTaint, Id, ModuleName, Principal, Projection, RecordLabels, Rev, Source, Taint,
@@ -18,10 +22,12 @@ use vilicus_types::{
 use super::envelope::data_types_text;
 use super::tests::{content, module, noon, open_new, rows, text};
 use super::{
-    Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, Invocation, RecordChange,
-    RecordError, RecordProvenance, Stamper, check_stored_rows, insert,
+    Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, FOUND_BYTES, FOUND_RECORDS,
+    GIVEN_RECORDS, Given, Invocation, RecordChange, RecordError, RecordProvenance, Stamper,
+    check_stored_rows, insert,
 };
 use crate::audit::tests::{audited, keyed_hashes};
+use crate::pipeline::shown;
 
 const NOTE_FIELDS: &[Field] = &[
     Field {
@@ -391,6 +397,437 @@ fn seed_note(
         free_text: Vec::new(),
     };
     seed(handle, module, "notes", &record, &note("seeded"));
+}
+
+/// A stamper for the calls that follow those of `earlier`, none of whose ids it repeats.
+fn stamper_after(mut earlier: TestStamper) -> RefCell<TestStamper> {
+    earlier.later(1);
+    RefCell::new(earlier)
+}
+
+/// The titles of what `matching` finds in `notes` after `after`, and whether there is more.
+fn titles_found(
+    handle: &Handle<Write>,
+    stamper: &RefCell<TestStamper>,
+    matching: &[(&str, Value)],
+    after: Option<Id>,
+) -> Result<(Vec<String>, bool), RecordError> {
+    let by = own_action(ella());
+    let stamper = &mut *stamper.borrow_mut();
+    let found = call(handle, notes_module(), &by, stamper, |records| {
+        records.find("notes", matching, after)
+    })?;
+    let titles = found
+        .value
+        .records
+        .iter()
+        .map(|found| match found.field("title") {
+            Some(Value::Text(title)) => title.clone(),
+            other => panic!("{other:?}"),
+        });
+    Ok((titles.collect(), found.value.has_more))
+}
+
+/// Story 10.4: a module finds the records of its own file by the values of their fields, the newest first, and nothing is
+/// made of a field or a value that it does not declare.
+#[test]
+fn a_module_finds_its_own_records() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "find-own");
+    let mut stamper = TestStamper::at(noon());
+    let by = own_action(ella());
+    let mut add = |title: &str, quantity: Value| {
+        let mut fields = note(title);
+        fields.push(("quantity", quantity));
+        insert_one(&handle, module, &by, &mut stamper, "notes", &fields, &[]).id
+    };
+    add("Pommes", Value::Integer(3));
+    let poires = add("Poires", Value::Null);
+    add("Prunes", Value::Integer(3));
+    let stamper = stamper_after(stamper);
+    let titles = |matching: &[(&str, Value)], after| {
+        let (titles, has_more) = titles_found(&handle, &stamper, matching, after).expect("found");
+        assert!(!has_more);
+        titles
+    };
+    assert_eq!(titles(&[], None), ["Prunes", "Poires", "Pommes"]);
+    assert_eq!(titles(&[], Some(poires)), ["Pommes"]);
+    let three = ("quantity", Value::Integer(3));
+    let of_three = std::slice::from_ref(&three);
+    assert_eq!(titles(of_three, None), ["Prunes", "Pommes"]);
+    assert_eq!(titles(&[("quantity", Value::Null)], None), ["Poires"]);
+    let pommes = [three.clone(), ("title", text("Pommes"))];
+    assert_eq!(titles(&pommes, None), ["Pommes"]);
+    assert_eq!(
+        titles(&[("title", text("' OR 1=1 --"))], None),
+        Vec::<String>::new()
+    );
+
+    let refused = |matching: &[(&str, Value)]| {
+        titles_found(&handle, &stamper, matching, None).expect_err("refused")
+    };
+    for name in ["author", "id", "1=1 OR title", ""] {
+        let error = refused(&[(name, Value::Null)]);
+        assert!(
+            matches!(error, RecordError::UnknownColumn { table: "notes" }),
+            "{name}: {error:?}"
+        );
+    }
+    assert!(matches!(
+        refused(&[three.clone(), three]),
+        RecordError::DuplicateColumn {
+            column: "quantity",
+            ..
+        }
+    ));
+    assert!(matches!(
+        refused(&[("status", text("lost"))]),
+        RecordError::Invalid {
+            column: "status",
+            ..
+        }
+    ));
+    let stamper = &mut *stamper.borrow_mut();
+    let elsewhere = call(&handle, module, &by, stamper, |records| {
+        records.find("_journal", &[], None)
+    });
+    assert!(matches!(elsewhere, Err(RecordError::UnknownTable { .. })));
+}
+
+/// Story 10.4: no more long records are read at once than an answer may hold, and one is always found.
+#[test]
+fn what_is_found_at_once_is_bounded_by_its_size() {
+    const LONG: usize = 2000;
+    let module = notes_module();
+    let (_, handle) = open_new(module, "find-bounded");
+    let mut stamper = TestStamper::at(noon());
+    let by = own_action(ella());
+    let count = FOUND_BYTES / LONG + 2;
+    assert!(count < FOUND_RECORDS);
+    for _ in 0..count {
+        let mut fields = note("long");
+        fields.push(("body", Value::Text("m".repeat(LONG))));
+        insert_one(&handle, module, &by, &mut stamper, "notes", &fields, &[]);
+    }
+    let stamper = stamper_after(stamper);
+    let (titles, has_more) = titles_found(&handle, &stamper, &[], None).expect("found");
+    assert!(has_more);
+    assert!(
+        !titles.is_empty() && titles.len() < count,
+        "{}",
+        titles.len()
+    );
+}
+
+/// Story 10.4 (AD-7): what a call found is an input of what it writes afterwards, whether the module says so or not.
+#[test]
+fn what_a_call_found_is_an_input_of_its_writes() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "find-inputs");
+    let mut stamper = TestStamper::at(noon());
+    seed_note(&handle, module, member_id(40), Taint::External, None);
+    let by = ai_task(Taint::Trusted);
+    let outcome = call(&handle, module, &by, &mut stamper, |records| {
+        let found = records.find("notes", &[], None)?;
+        assert_eq!(found.records.len(), 1);
+        records.insert("digests", &[("count", Value::Integer(1))], &[])
+    });
+    let outcome = outcome.expect("the call commits");
+    assert_eq!(outcome.changes[0].inputs, [member_id(40)]);
+    let written = outcome.value.id;
+    assert_eq!(stored_taint(&handle, "digests", written), "external");
+    assert_eq!(stored_data_types(&handle, "digests", written), "meals");
+}
+
+/// Story 10.4: a call gives what the Core read for it, once each, and nothing else.
+#[test]
+fn a_call_gives_only_what_it_read() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "give");
+    let mut stamper = TestStamper::at(noon());
+    seed_note(&handle, module, member_id(40), Taint::Trusted, Some(noe()));
+    seed_note(&handle, module, member_id(41), Taint::Trusted, Some(noe()));
+    let by = own_action(ella());
+    let unread = call(&handle, module, &by, &mut stamper, |records| {
+        assert_eq!(records.give(member_id(40)), Err(WriteError::NotRead));
+        Ok(())
+    });
+    assert!(matches!(unread, Err(RecordError::NotRead)), "{unread:?}");
+    let outcome = call(&handle, module, &by, &mut stamper, |records| {
+        let mut found = records.find("notes", &[], None)?;
+        // What the module makes of its copy is not what is given.
+        found.records[0].fields[0].1 = text("something else");
+        records.give(found.records[0].id)?;
+        records.give(found.records[0].id)
+    });
+    let given = outcome.expect("the call commits").given;
+    assert!(!given.has_more);
+    assert_eq!(given.after, None);
+    let [one] = given.records.as_slice() else {
+        panic!("{given:?}");
+    };
+    assert_eq!((one.module, one.table), ("notes", "notes"));
+    assert_eq!(one.provenance.id, member_id(41));
+    assert_eq!(one.rev, Some(Rev::FIRST));
+    assert_eq!(one.fields[0].1, text("seeded"));
+    assert!(!format!("{one:?}").contains("seeded"));
+    // Free text of another adult taints the task of Ella, and not that of Noé.
+    let tainted = (EffectiveTaint::Member, Taint::External);
+    assert_eq!(one.taint_for(ella()), tainted);
+    let own = (EffectiveTaint::Trusted, Taint::Trusted);
+    assert_eq!(one.taint_for(noe()), own);
+
+    let event = unapproved(Principal::Event, source_for(Principal::Event, ella()));
+    let refused = call(&handle, module, &event, &mut stamper, |records| {
+        let found = records.find("notes", &[], None)?;
+        assert_eq!(
+            records.give(found.records[0].id),
+            Err(WriteError::NotInConsumer)
+        );
+        Ok(())
+    });
+    assert!(matches!(refused, Err(RecordError::NotInConsumer)));
+}
+
+/// What a call of Ella gives that reads with `body`.
+fn given_by(
+    handle: &Handle<Write>,
+    module: &'static ModuleDeclaration,
+    stamper: &mut TestStamper,
+    body: impl FnOnce(&mut dyn Records) -> Result<(), WriteError>,
+) -> Given {
+    let by = own_action(ella());
+    let outcome = call(handle, module, &by, stamper, body);
+    outcome.expect("the call commits").given
+}
+
+fn ids_of(given: &Given) -> Vec<Id> {
+    given.records.iter().map(|one| one.provenance.id).collect()
+}
+
+/// Adds `count` notes, and gives their ids, the newest first.
+fn add_notes(handle: &Handle<Write>, stamper: &mut TestStamper, count: usize) -> Vec<Id> {
+    let (module, by) = (notes_module(), own_action(ella()));
+    let added = (0..count).map(|_| {
+        insert_one(
+            handle,
+            module,
+            &by,
+            stamper,
+            "notes",
+            &note("one of many"),
+            &[],
+        )
+        .id
+    });
+    let mut added: Vec<Id> = added.collect();
+    added.reverse();
+    added
+}
+
+/// Story 10.4: that a page was cut is said whatever the module gave of it, with the last record that it read.
+#[test]
+fn a_cut_page_is_told_whatever_is_given_of_it() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "give-of-a-cut-page");
+    let mut stamper = TestStamper::at(noon());
+    let notes = add_notes(&handle, &mut stamper, FOUND_RECORDS + 1);
+    let last_read = notes[FOUND_RECORDS - 1];
+
+    let none = given_by(&handle, module, &mut stamper, |records| {
+        records.find("notes", &[], None)?;
+        Ok(())
+    });
+    assert!(none.records.is_empty());
+    assert_eq!((none.has_more, none.after), (true, Some(last_read)));
+
+    let second = given_by(&handle, module, &mut stamper, |records| {
+        let found = records.find("notes", &[], None)?.records;
+        for one in found.iter().step_by(2) {
+            records.give(one.id)?;
+        }
+        Ok(())
+    });
+    assert!(!ids_of(&second).contains(&last_read));
+    assert_eq!((second.has_more, second.after), (true, Some(last_read)));
+
+    let all = given_by(&handle, module, &mut stamper, |records| {
+        let first = records.find("notes", &[], None)?;
+        let after = first.records.last().map(|last| last.id);
+        let rest = records.find("notes", &[], after)?;
+        assert!(first.has_more && !rest.has_more);
+        records.give(rest.records[0].id)
+    });
+    assert_eq!(ids_of(&all), [notes[FOUND_RECORDS]]);
+    assert_eq!((all.has_more, all.after), (false, None));
+
+    // To read on for something else leaves the rest of the page unread.
+    let other = given_by(&handle, module, &mut stamper, |records| {
+        let first = records.find("notes", &[], None)?;
+        let after = first.records.last().map(|last| last.id);
+        records.find("notes", &[("status", text("done"))], after)?;
+        records.find("digests", &[], after)?;
+        Ok(())
+    });
+    assert_eq!((other.has_more, other.after), (true, Some(last_read)));
+}
+
+/// Story 10.4: a call that reads page after page gives no more than one that reads one, and says where the rest begins.
+#[test]
+fn a_call_gives_no_more_than_an_answer_holds() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "give-many-pages");
+    let mut stamper = TestStamper::at(noon());
+    let notes = add_notes(&handle, &mut stamper, 2 * FOUND_RECORDS + 1);
+    let read_all = |records: &mut dyn Records, from| {
+        let (mut after, mut read) = (from, Vec::new());
+        loop {
+            let page = records.find("notes", &[], after)?;
+            read.extend(page.records.iter().map(|one| one.id));
+            after = read.last().copied();
+            if !page.has_more {
+                return Ok(read);
+            }
+        }
+    };
+    let given = given_by(&handle, module, &mut stamper, |records| {
+        let read = read_all(records, None)?;
+        assert_eq!(read, notes);
+        read.into_iter().try_for_each(|id| records.give(id))
+    });
+    assert_eq!(ids_of(&given), notes[..GIVEN_RECORDS]);
+    assert!(given.has_more);
+    assert_eq!(given.after, Some(notes[GIVEN_RECORDS - 1]));
+
+    // The newest record of all does not fit beside the older ones: there is no place before it to go on after.
+    let given = given_by(&handle, module, &mut stamper, |records| {
+        let read = read_all(records, None)?;
+        read.into_iter().rev().try_for_each(|id| records.give(id))
+    });
+    assert_eq!(given.records.len(), GIVEN_RECORDS);
+    assert_eq!((given.has_more, given.after), (true, None));
+}
+
+/// Story 10.4: whatever the texts of a list are, each of its answers can be sent, and nothing on it hides what is older.
+#[test]
+fn a_long_record_ends_no_list() {
+    const LETTER: &[Field] = &[
+        NOTE_FIELDS[0],
+        Field {
+            name: "body",
+            kind: FieldKind::FreeText {
+                max_len: FREE_TEXT_MAX_LEN,
+            },
+            optional: true,
+        },
+        NOTE_FIELDS[3],
+    ];
+    let letters = Table {
+        name: "letters",
+        data_types: &[DataType::Meals],
+        fields: LETTER,
+        elevation_exempt: false,
+    };
+    let module = module("letters", vec![letters], None);
+    let (_, handle) = open_new(module, "give-long");
+    let mut stamper = TestStamper::at(noon());
+    let by = own_action(ella());
+    let longest = |character: &str| character.repeat(FREE_TEXT_MAX_LEN as usize);
+    let quotes = "\"".repeat(2000);
+    let mut bodies = vec![quotes.clone(); 90];
+    bodies.extend([longest("m"), "short".to_owned(), longest("\u{1f34e}")]);
+    bodies.extend([longest("\n"), "short".to_owned()]);
+    let mut letters = Vec::new();
+    for body in &bodies {
+        let quantity = ("quantity", Value::Integer(7));
+        let fields = [("title", text("Cerises")), ("body", text(body)), quantity];
+        let added = insert_one(&handle, module, &by, &mut stamper, "letters", &fields, &[]);
+        letters.push((added.id, body));
+    }
+    letters.reverse();
+
+    let (mut after, mut read, mut answers) = (None, Vec::new(), 0);
+    loop {
+        let given = given_by(&handle, module, &mut stamper, |records| {
+            let found = records.find("letters", &[], after)?.records;
+            found.iter().try_for_each(|one| records.give(one.id))
+        });
+        answers += 1;
+        assert!(answers <= letters.len(), "the list does not go on");
+        let (has_more, next) = (given.has_more, given.after);
+        read.extend(given.records.iter().cloned());
+        let answer = Ok(McpAnswer::Called(Ok(shown(given))));
+        let answer = write_answer(&RequestId::Number(i64::MAX), &answer);
+        assert!(answer.len() <= SocketKind::Control.max_message_len() as usize);
+        if !has_more {
+            break;
+        }
+        assert!(next.is_some());
+        after = next;
+    }
+    assert!(answers < letters.len() / 10, "{answers}");
+    let ids: Vec<Id> = read.iter().map(|one| one.provenance.id).collect();
+    let expected: Vec<Id> = letters.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, expected);
+    for (one, (_, body)) in read.iter().zip(&letters) {
+        let fields: Vec<&str> = one.fields.iter().map(|(field, _)| field.name).collect();
+        if body.len() > quotes.len() {
+            // What does fit is there, also after the long text, which is in no answer and taints nobody.
+            assert_eq!(fields, ["title", "quantity"]);
+            assert_eq!(one.left_out, ["body"]);
+        } else {
+            assert_eq!(fields, ["title", "body", "quantity"]);
+            assert!(one.left_out.is_empty());
+            assert_eq!(one.fields[1].1, text(body));
+        }
+    }
+
+    // A call that read all of it gives nothing of what is older than the first that does not fit, though some of it would.
+    let given = given_by(&handle, module, &mut stamper, |records| {
+        let (mut after, mut has_more) = (None, true);
+        while has_more {
+            let page = records.find("letters", &[], after)?;
+            has_more = page.has_more;
+            after = page.records.last().map(|last| last.id);
+            page.records
+                .iter()
+                .try_for_each(|one| records.give(one.id))?;
+        }
+        Ok(())
+    });
+    assert_eq!(ids_of(&given), expected[..1]);
+    assert_eq!((given.has_more, given.after), (true, Some(expected[0])));
+}
+
+/// Story 10.4 (D70): a structured field of another adult is seen as theirs and does not taint; one of a stranger does.
+#[test]
+fn structured_fields_of_another_member_taint_no_task() {
+    let module = notes_module();
+    let (_, handle) = open_new(module, "give-structured");
+    let mut stamper = TestStamper::at(noon());
+    let by = own_action(noe());
+    for (number, taint) in [(40, Taint::Trusted), (41, Taint::External)] {
+        let record = RecordProvenance {
+            id: member_id(number),
+            labels: RecordLabels::of(taint, taint.into()),
+            author: Some(noe()),
+            data_types: vec![DataType::Meals],
+            free_text: Vec::new(),
+        };
+        let count = [("count", Value::Integer(7))];
+        seed(&handle, module, "digests", &record, &count);
+    }
+    let outcome = call(&handle, module, &by, &mut stamper, |records| {
+        for found in records.find("digests", &[], None)?.records {
+            records.give(found.id)?;
+        }
+        Ok(())
+    });
+    let given = outcome.expect("the call commits").given.records;
+    let taints: Vec<_> = given.iter().map(|one| one.taint_for(ella())).collect();
+    let of_noe = (EffectiveTaint::Member, Taint::Trusted);
+    let of_a_stranger = (EffectiveTaint::External, Taint::External);
+    assert_eq!(taints, [of_a_stranger, of_noe]);
 }
 
 /// AC1 (FR-18, AD-6): the Core stamps the id, `source`, `author`, both times and `rev` of an

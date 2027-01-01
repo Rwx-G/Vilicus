@@ -29,8 +29,7 @@ pub(crate) fn read_call(tool: &Tool, given: &Arguments) -> Result<(Reach, Read),
     let Some(Scalar::Text(named)) = given.remove(PARTITION_ARGUMENT) else {
         return Err(Fault::InvalidParams);
     };
-    let reach = [Reach::Own, Reach::Household]
-        .into_iter()
+    let reach = Reach::all()
         .find(|reach| name_of(*reach) == named)
         .ok_or(Fault::InvalidParams)?;
     Ok((reach, read_fields(tool, given)?))

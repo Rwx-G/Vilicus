@@ -24,7 +24,7 @@
 #[cfg(test)]
 mod tests;
 
-use vilicus_module_api::{ModuleDeclaration, ReadRecord};
+use vilicus_module_api::{ModuleDeclaration, ReadRecord, Table};
 use vilicus_storage::{Handle, Partition, Read};
 use vilicus_types::{Id, ModuleName};
 
@@ -37,6 +37,26 @@ pub trait ApiFiles {
     /// The read handle of `module`'s file in `partition`, when the Core holds one open. A file
     /// the availability states report ready whose read handle is not open is not ready.
     fn reader(&self, module: &ModuleName, partition: Partition) -> Option<&Handle<Read>>;
+
+    /// The partitions a call on a file of `partition` is served from, in the order they are searched.
+    fn scope(&self, partition: Partition) -> Vec<Partition> {
+        read_scope(partition)
+    }
+}
+
+/// The read connections of `0` to the files of the call's own partition alone: for a call whose caller may not read the
+/// household's.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnPartition<'a>(pub(crate) &'a dyn ApiFiles);
+
+impl ApiFiles for OwnPartition<'_> {
+    fn reader(&self, module: &ModuleName, partition: Partition) -> Option<&Handle<Read>> {
+        self.0.reader(module, partition)
+    }
+
+    fn scope(&self, partition: Partition) -> Vec<Partition> {
+        vec![partition]
+    }
 }
 
 /// No read connection: every read is answered as a file that is not open.
@@ -85,7 +105,7 @@ pub(crate) struct ApiReads<'a> {
     pub(crate) states: &'a ModuleStates,
 }
 
-/// The partitions a call on a file of `partition` reads another module's records in, in the
+/// The partitions a call on a file of `partition` reads another module's records in at most, in the
 /// order they are searched: its own partition, then the household partition when `partition` is
 /// a member's (AD-5, FR-19). A household or home call reads its own partition only.
 pub fn read_scope(partition: Partition) -> Vec<Partition> {
@@ -109,7 +129,7 @@ pub(crate) fn read(
     module: &str,
     query: &str,
     id: Id,
-) -> Result<(ReadRecord, RecordProvenance), RecordError> {
+) -> Result<Served, RecordError> {
     let target = reads
         .apis
         .registry
@@ -129,7 +149,7 @@ pub(crate) fn read(
         .ok_or(RecordError::UnknownQuery)?;
     let name = ModuleName::from_static(target.name);
     let mut unavailable = None;
-    for partition in read_scope(partition) {
+    for partition in reads.apis.files.scope(partition) {
         let _reading = match reads.states.begin_call(&name, partition) {
             Ok(ticket) => Reading {
                 states: reads.states,
@@ -161,13 +181,26 @@ pub(crate) fn read(
                     Ok((*field, value))
                 })
                 .collect::<Result<_, RecordError>>()?;
-            return Ok((ReadRecord { id, fields }, provenance));
+            return Ok(Served {
+                module: target.name,
+                table,
+                record: ReadRecord { id, fields },
+                provenance,
+            });
         }
     }
     Err(match unavailable {
         Some(unavailable) => RecordError::Unavailable(unavailable),
         None => RecordError::RecordNotFound { table: table.name },
     })
+}
+
+/// A record a call was served through a typed API.
+pub(crate) struct Served {
+    pub(crate) module: &'static str,
+    pub(crate) table: &'static Table,
+    pub(crate) record: ReadRecord,
+    pub(crate) provenance: RecordProvenance,
 }
 
 /// A read registered as a call on the file it reads, ended when dropped, on return and while a

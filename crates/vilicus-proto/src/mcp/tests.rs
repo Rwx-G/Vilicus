@@ -392,6 +392,68 @@ fn what_a_call_changed_is_given_back() {
     assert_eq!(given, json!({ "records": expected }));
 }
 
+/// Story 10.4: beside what it changed, which is nothing.
+#[test]
+fn what_a_call_read_is_given_back() {
+    let id = Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id");
+    let one = |revision, fields, left_out| Shown {
+        kind: "notes.notes".to_owned(),
+        id,
+        revision,
+        fields,
+        left_out,
+    };
+    let text = |text: &str| Some(Scalar::Text(text.to_owned()));
+    let shown = [
+        one(
+            Some(2),
+            vec![
+                ("title", text("\"records\": []")),
+                ("count", Some(Scalar::Integer(-1))),
+                ("due", None),
+            ],
+            Vec::new(),
+        ),
+        one(None, Vec::new(), vec!["body"]),
+    ];
+    let given = Value::Object(has_read(shown, true, Some(id)));
+    let id = id.to_string();
+    let fields = json!({ "title": "\"records\": []", "count": -1, "due": null });
+    let expected = json!([
+        { "kind": "notes.notes", "id": id, "revision": 2, "fields": fields },
+        { "kind": "notes.notes", "id": id, "revision": null, "fields": {}, "left_out": ["body"] },
+    ]);
+    assert_eq!(
+        given,
+        json!({ "records": [], "read": expected, "more": true, "after": id })
+    );
+    let nothing = Value::Object(has_read([], false, None));
+    assert_eq!(nothing, json!({ "records": [], "read": [], "more": false }));
+}
+
+/// Story 10.4: what a text is counted as is what an answer has for it.
+#[test]
+fn a_text_is_counted_as_it_is_written() {
+    let id = Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id");
+    let len = |text: &str| {
+        let shown = Shown {
+            kind: "notes.notes".to_owned(),
+            id,
+            revision: None,
+            fields: vec![("title", Some(Scalar::Text(text.to_owned())))],
+            left_out: Vec::new(),
+        };
+        let given = has_read([shown], false, None);
+        result(&McpAnswer::Called(Ok(given))).to_string().len()
+    };
+    let empty = len("");
+    let each = (0..=0x2ff).filter_map(char::from_u32);
+    for character in each.chain(['\u{20ac}', '\u{2028}', '\u{1f34e}']) {
+        let text = String::from(character);
+        assert_eq!(len(&text) - empty, written_len(&text), "{character:?}");
+    }
+}
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// Story 10.2, AC3: the token goes with every request.

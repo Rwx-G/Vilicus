@@ -159,6 +159,9 @@ export const secretErrorKey = (outcome: Failure): TextKey => refusedKey(outcome)
 /** What a new member is told when their passphrase was refused. */
 export const passphraseErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
 
+/** What a member is told when their data was not unlocked, or not locked. */
+export const unlockErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
 /** What whoever enrolls the first member is told when there is no passkey for them. */
 export function enrollErrorKey(failure: AdministratorFailure): TextKey {
   switch (failure.kind) {

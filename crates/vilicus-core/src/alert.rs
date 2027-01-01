@@ -229,6 +229,8 @@ pub enum AdultsAlert {
         passkeys: u32,
         /// How many devices they are paired with.
         devices: u32,
+        /// Whether root had it begun at the host, and not the administrator in a browser.
+        from_host: bool,
     },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
@@ -270,6 +272,32 @@ pub enum AdultsAlert {
     /// any more.
     AdministratorRecovered {
         /// When it was stored.
+        at: UtcMillis,
+    },
+    /// Root is about to have Vilicus listen on a public address or on an overlay network (FR-6, Story 11.2). It is told
+    /// before anything changes, so that nothing is opened that nobody was told of, whatever ends the change.
+    ExposureChanging {
+        /// An address of what root asked for is public, or stands for every address of the host.
+        is_public: bool,
+        /// Root asked for an overlay network.
+        has_overlay: bool,
+        /// When. Each time is a cause of its own, as for a private destination.
+        at: UtcMillis,
+    },
+    /// A change at the host of where Vilicus listens ended, and this is where the kernel has it listen since.
+    ExposureChanged {
+        /// It is what root asked for, and nothing else.
+        is_as_asked: bool,
+        /// An address of it is public, or stands for every address of the host.
+        is_public: bool,
+        /// It is reached through an overlay network too.
+        has_overlay: bool,
+        /// When it ended.
+        at: UtcMillis,
+    },
+    /// Such a change ended, and where Vilicus listens since could not be looked at.
+    ExposureUnknown {
+        /// When.
         at: UtcMillis,
     },
     /// The instance admin asked for another recovery code in the place of the one there is (Story 8.5).
@@ -360,9 +388,11 @@ impl fmt::Display for AdultsAlert {
                 member,
                 passkeys,
                 devices,
+                from_host,
             } => write!(
                 formatter,
-                "member {member} was enrolled, with {passkeys} passkey(s) and {devices} paired device(s)"
+                "member {member} was enrolled{}, with {passkeys} passkey(s) and {devices} paired device(s)",
+                if *from_host { " from the host" } else { "" }
             ),
             Self::PrivateDestinationRemoved {
                 host,
@@ -413,6 +443,48 @@ impl fmt::Display for AdultsAlert {
                  the code there is, which ends what they had"
             ),
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::ExposureChanging {
+                is_public,
+                has_overlay,
+                at,
+            } => {
+                let what = match (is_public, has_overlay) {
+                    (true, true) => "on a public address and on an overlay network",
+                    (true, false) => "on a public address",
+                    (false, _) => "on an overlay network",
+                };
+                write!(
+                    formatter,
+                    "root on the host asked at {at} that Vilicus listen {what}. Where it listens since is told next. If it \
+                     is not, or if nobody of you knows of it, ask who has access to the host"
+                )
+            }
+            Self::ExposureChanged {
+                is_as_asked,
+                is_public,
+                has_overlay,
+                at,
+            } => {
+                write!(formatter, "root on the host changed where Vilicus listens. ")?;
+                if !is_as_asked {
+                    formatter.write_str("It is not as they asked. ")?;
+                }
+                write!(formatter, "Since {at} it listens ")?;
+                formatter.write_str(if *is_public {
+                    "on a public address, so that the internet may reach its sign-in page"
+                } else {
+                    "on private addresses alone, which the internet does not reach"
+                })?;
+                if *has_overlay {
+                    formatter.write_str(", and on an overlay network, for whoever is on it")?;
+                }
+                formatter.write_str(". If nobody of you knows of it, ask who has access to the host")
+            }
+            Self::ExposureUnknown { at } => write!(
+                formatter,
+                "root on the host changed where Vilicus listens, and at {at} it was not known where it listens since: the \
+                 internet may reach its sign-in page. `sudo vilicus status` at the host looks again"
+            ),
         }
     }
 }
@@ -648,6 +720,8 @@ pub enum InstanceAdminAlert {
     MemberEnrolled {
         /// The member.
         member: Id,
+        /// Whether root had it begun at the host, and not the administrator in a browser.
+        from_host: bool,
     },
     /// The keys in `wrappers.db`, or files of a household beside it, are of a household that `core.db` does not know, as after a
     /// restore that put back one of them alone. Nobody signs in as a member, and nobody is enrolled beside it.
@@ -971,14 +1045,27 @@ impl fmt::Display for InstanceAdminAlert {
                 "the Gateway has no socket of the Core, and nobody is served over the network; see the logs of \
                  the Core and of vilicus-gateway-directory.service, then restart vilicus.target",
             ),
-            Self::MemberEnrolled { member } => {
+            Self::MemberEnrolled { member, from_host } => {
+                let how = if *from_host {
+                    "from the host, with the admin recovery code"
+                } else {
+                    "by the administrator"
+                };
                 write!(
                     formatter,
-                    "member {member} was enrolled by the administrator, and is the first of the household. This \
-                     cannot be undone. If it was not you, somebody has your session and your passkey: nothing that \
-                     this household gets is yours alone. Stop vilicus.target, take back your passkey, and set the \
-                     instance up again from an empty data directory"
-                )
+                    "member {member} was enrolled {how}, and is the first of the household. This cannot be undone. "
+                )?;
+                formatter.write_str(if *from_host {
+                    "If you did not run the command for it, somebody is root on this host and has your recovery code: \
+                     nothing that this household gets is yours alone. If you did, and the person you named cannot sign \
+                     in with the passkey they made, somebody else used their token: the page they were shown was false, \
+                     so trust neither the browser they used nor this Gateway. In both cases stop vilicus.target, find \
+                     out who it is, and set the instance up again from an empty data directory"
+                } else {
+                    "If it was not you, somebody has your session and your passkey: nothing that this household gets is \
+                     yours alone. Stop vilicus.target, take back your passkey, and set the instance up again from an \
+                     empty data directory"
+                })
             }
             Self::CertificateExpiring { not_after } => write!(
                 formatter,

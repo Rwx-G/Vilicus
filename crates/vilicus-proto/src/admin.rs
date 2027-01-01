@@ -7,7 +7,8 @@ use vilicus_types::{DeadlineKind, Id, InstanceName, SHA256_LEN, SuspensionCause,
 
 use crate::audit::{AuditFinding, AuditReceipt, sequence};
 use crate::audit_sink::{SinkNote, batch};
-use crate::client::{RetypedGroups, ShownSecret};
+use crate::client::{NewMember, RetypedGroups, ShownSecret};
+use crate::exposure::{Exposure, ListenEnd, Listening};
 use crate::gateway::ListenerAddress;
 use crate::health::InstanceHealth;
 use crate::message::RequestBody;
@@ -56,6 +57,17 @@ pub enum AdminRequest {
     },
     /// Make an admin token, for who has the admin recovery code, which comes with this as its secret (Story 8.5).
     Recover,
+    /// Whether the first member can be enrolled now: asked before anything is asked of the operator (Story 9.2).
+    MayEnrollFirst,
+    /// Make an enrollment token for the first member, for who has the admin recovery code, which comes with this as its
+    /// secret. An enrollment that is under way is over then, and leaves nothing.
+    EnrollFirst(NewMember),
+    /// End every session of the first member, once root had the Gateway started again: they sign in once more, and show
+    /// by it that the passkey which is stored is theirs.
+    FirstMemberSignOut,
+    /// Root saw the person they named signed in as the first member: whether that member has a session, which ends the wait
+    /// for this check. The Core does not know who opened it.
+    FirstMemberSignedIn,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -116,12 +128,28 @@ pub enum AdminRequest {
         /// The id of the dead letter, as [`DeadLetterHealth::id`](crate::health::DeadLetterHealth::id) has it.
         dead_letter: Id,
     },
+    /// Root has the Gateway listen there (Story 11.2). The CLI writes that once the Core said that it may, which records
+    /// it and tells every adult.
+    Listen {
+        /// Where.
+        exposure: Exposure,
+        /// Root acknowledged that an address of it is public.
+        is_acknowledged: bool,
+    },
+    /// A change of where the Gateway listens ended.
+    ListenEnded {
+        /// How.
+        end: ListenEnd,
+        /// Where it listens now; `None` when it could not be looked at, and when nothing was begun.
+        listening: Option<Listening>,
+    },
 }
 
 impl RequestBody for AdminRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Status
+            | Self::MayEnrollFirst
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
@@ -136,18 +164,23 @@ impl RequestBody for AdminRequest {
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
+            | Self::EnrollFirst(_)
+            | Self::FirstMemberSignOut
+            | Self::FirstMemberSignedIn
             | Self::ClockAcknowledge { .. }
             | Self::AuditChecked { .. }
             | Self::AuditLossAcknowledge { .. }
             | Self::AuditSinkDiffers { .. }
             | Self::AuditSinkHolds { .. }
             | Self::AuditSinkAcknowledge { .. }
-            | Self::EventReplay { .. } => true,
+            | Self::EventReplay { .. }
+            | Self::Listen { .. }
+            | Self::ListenEnded { .. } => true,
         }
     }
 
     fn carries_secret(&self) -> bool {
-        matches!(self, Self::Recover)
+        matches!(self, Self::Recover | Self::EnrollFirst(_))
     }
 }
 
@@ -172,6 +205,10 @@ impl Wire for AdminRequest {
             Self::FinishWithoutSignIn => Cbor::from("finish_without_sign_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
+            Self::MayEnrollFirst => Cbor::from("may_enroll_first"),
+            Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
+            Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
+            Self::FirstMemberSignedIn => Cbor::from("first_member_signed_in"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -218,6 +255,21 @@ impl Wire for AdminRequest {
                 "event_replay",
                 wire::record([("dead_letter", dead_letter.to_cbor())]),
             ),
+            Self::Listen {
+                exposure,
+                is_acknowledged,
+            } => wire::tagged(
+                "listen",
+                wire::record([
+                    ("exposure", exposure.to_cbor()),
+                    ("is_acknowledged", is_acknowledged.to_cbor()),
+                ]),
+            ),
+            Self::ListenEnded { end, listening } => {
+                let listening = listening.map(|listening| ("listening", listening.to_cbor()));
+                let fields = [("end", end.to_cbor())].into_iter().chain(listening);
+                wire::tagged("listen_ended", wire::record(fields))
+            }
         }
     }
 
@@ -248,6 +300,10 @@ impl Wire for AdminRequest {
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
+            "may_enroll_first" => read.no_payload(TYPE).map(|()| Self::MayEnrollFirst),
+            "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
+            "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
+            "first_member_signed_in" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedIn),
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -303,6 +359,24 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::EventReplay { dead_letter })
             }
+            "listen" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::Listen {
+                    exposure: fields.required("exposure")?,
+                    is_acknowledged: fields.required("is_acknowledged")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
+            "listen_ended" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, "ListenEnded")?;
+                let request = Self::ListenEnded {
+                    end: fields.required("end")?,
+                    listening: fields.optional("listening")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -330,14 +404,18 @@ pub enum AdminReply {
     CheckClosed,
     /// To [`AdminRequest::FinishWithoutSignIn`].
     SignInPassedOver,
-    /// To [`AdminRequest::FinishSignedIn`]: whether they did.
+    /// To [`AdminRequest::FinishSignedIn`] and [`AdminRequest::FirstMemberSignedIn`]: whether they did.
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
-    /// To [`AdminRequest::Recover`]: the code is right, and the token waits.
+    /// To [`AdminRequest::Recover`] and [`AdminRequest::EnrollFirst`]: the code is right, and the token waits.
     AdminToken(AdminToken),
-    /// To [`AdminRequest::Recover`]: it is not, or was not looked at.
+    /// To the same two: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
+    /// To [`AdminRequest::MayEnrollFirst`]: it can. What keeps it from that is a refusal.
+    FirstMemberDue(HostEnrollment),
+    /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
+    FirstMemberSignedOut,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -367,6 +445,10 @@ pub enum AdminReply {
     },
     /// To [`AdminRequest::AuditSinkAcknowledge`]: it is done.
     AuditSinkAcknowledged,
+    /// To [`AdminRequest::Listen`]: it may.
+    MayListen,
+    /// To [`AdminRequest::ListenEnded`]: it is kept.
+    ListenEndKept,
     /// To [`AdminRequest::OpenSinkRecords`].
     SinkRecordsOpened {
         /// What the records say that this instance made, each with the number it had in the request, from 0.
@@ -457,6 +539,8 @@ impl Wire for AdminReply {
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
+            Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
+            Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -480,6 +564,8 @@ impl Wire for AdminReply {
             }
             Self::AuditSinkAcknowledged => Cbor::from("audit_sink_acknowledged"),
             Self::EventReplayed => Cbor::from("event_replayed"),
+            Self::MayListen => Cbor::from("may_listen"),
+            Self::ListenEndKept => Cbor::from("listen_end_kept"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
                 "audit_loss_acknowledged",
                 wire::record([("is_lost_again", is_lost_again.to_cbor())]),
@@ -521,6 +607,10 @@ impl Wire for AdminReply {
             "admin_code_refused" => {
                 WrongCodes::from_cbor(read.payload(TYPE)?).map(Self::AdminCodeRefused)
             }
+            "first_member_due" => {
+                HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
+            }
+            "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -542,6 +632,8 @@ impl Wire for AdminReply {
                 read.no_payload(TYPE).map(|()| Self::AuditSinkAcknowledged)
             }
             "event_replayed" => read.no_payload(TYPE).map(|()| Self::EventReplayed),
+            "may_listen" => read.no_payload(TYPE).map(|()| Self::MayListen),
+            "listen_end_kept" => read.no_payload(TYPE).map(|()| Self::ListenEndKept),
             "audit_loss_acknowledged" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let is_lost_again = fields.required("is_lost_again")?;
@@ -569,7 +661,8 @@ impl Wire for AdminReply {
     }
 }
 
-/// A token that lets one browser make the administrator another passkey, for root on this host.
+/// A token that lets one browser make the administrator another passkey, or the first member theirs, for root on this
+/// host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminToken {
     /// What is typed into the page.
@@ -687,6 +780,43 @@ impl Wire for AdminTokenState {
             _ => return Err(read.unknown(TYPE)),
         };
         read.no_payload(TYPE).map(|()| state)
+    }
+}
+
+/// How far the enrollment of the first member has come that root began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostEnrollment {
+    /// There is no token, or it is over with what was begun with it.
+    Nothing,
+    /// The token waits: no browser brought it.
+    Waiting,
+    /// A browser brought it, and made no passkey yet.
+    InUse,
+    /// The passkey is made, and the page goes on.
+    Enrolling,
+}
+
+impl Wire for HostEnrollment {
+    fn to_cbor(&self) -> Cbor {
+        Cbor::from(match self {
+            Self::Nothing => "nothing",
+            Self::Waiting => "waiting",
+            Self::InUse => "in_use",
+            Self::Enrolling => "enrolling",
+        })
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "HostEnrollment";
+        let read = wire::variant(value, TYPE)?;
+        let stands = match read.name {
+            "nothing" => Self::Nothing,
+            "waiting" => Self::Waiting,
+            "in_use" => Self::InUse,
+            "enrolling" => Self::Enrolling,
+            _ => return Err(read.unknown(TYPE)),
+        };
+        read.no_payload(TYPE).map(|()| stands)
     }
 }
 
@@ -1302,6 +1432,10 @@ mod tests {
             (AdminRequest::FinishSignedIn, true),
             (AdminRequest::FinishWithoutSignIn, true),
             (AdminRequest::Recover, true),
+            (AdminRequest::MayEnrollFirst, false),
+            (AdminRequest::EnrollFirst(sample::new_member()), true),
+            (AdminRequest::FirstMemberSignOut, true),
+            (AdminRequest::FirstMemberSignedIn, true),
             (AdminRequest::ClockState, false),
             (acknowledge, true),
             (AdminRequest::AuditLossState, false),
@@ -1349,14 +1483,35 @@ mod tests {
                 },
                 true,
             ),
+            (
+                AdminRequest::Listen {
+                    exposure: Exposure {
+                        addresses: vec![[10, 0, 0, 1].into()],
+                        overlay: None,
+                    },
+                    is_acknowledged: true,
+                },
+                true,
+            ),
         ]
         .into_iter()
+        .chain(ListenEnd::ALL.map(|end| {
+            let listening = (end != ListenEnd::Refused).then_some(Listening {
+                is_public: end == ListenEnd::InDoubt,
+                has_overlay: end == ListenEnd::Held,
+            });
+            (AdminRequest::ListenEnded { end, listening }, true)
+        }))
         .chain(checked)
         {
             let bytes = encode(&request).expect("in the profile");
             assert_eq!(decode::<AdminRequest>(&bytes), Ok(request.clone()));
             assert_eq!(request.writes(), writes);
-            assert_eq!(request.carries_secret(), request == AdminRequest::Recover);
+            let takes_code = matches!(
+                request,
+                AdminRequest::Recover | AdminRequest::EnrollFirst(_)
+            );
+            assert_eq!(request.carries_secret(), takes_code);
         }
     }
 
@@ -1441,6 +1596,8 @@ mod tests {
             },
             AdminReply::AuditSinkAcknowledged,
             AdminReply::EventReplayed,
+            AdminReply::MayListen,
+            AdminReply::ListenEndKept,
             AdminReply::AuditLossState {
                 losses: vec![
                     loss,
@@ -1563,6 +1720,11 @@ mod tests {
                 AdminReply::SignInPassedOver,
                 AdminReply::SignedIn(true),
                 AdminReply::SignedIn(false),
+                AdminReply::FirstMemberDue(HostEnrollment::Nothing),
+                AdminReply::FirstMemberDue(HostEnrollment::Waiting),
+                AdminReply::FirstMemberDue(HostEnrollment::InUse),
+                AdminReply::FirstMemberDue(HostEnrollment::Enrolling),
+                AdminReply::FirstMemberSignedOut,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

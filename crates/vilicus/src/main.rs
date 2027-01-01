@@ -42,7 +42,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some(Command::Host(command)) => cli::run(command),
+        Some(Command::Host(command)) => cli::run(command, cli::words_after(command, arguments)),
         Some(Command::HostOnOne(command, id)) => cli::run_on_one(command, id),
         Some(Command::Help) => print(&cli::usage(cli::COMMANDS)),
         Some(Command::Version) => print(concat!("vilicus ", env!("CARGO_PKG_VERSION"), "\n")),

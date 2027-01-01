@@ -12,12 +12,12 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LoggedIn, Login,
+    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
     LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NewMember, NewName, NewPasskey,
     NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
     SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
     SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    base64url, from_base64url,
+    UnlockRequest, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -90,6 +90,17 @@ pub enum GatewayRequest {
     BeginRecovery(SessionSecret),
     /// That passkey and the key of its browser, which take the place of all those the administrator had.
     Recover {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// What it made.
+        made: MadePasskey,
+    },
+    /// An enrollment token, which lets this browser alone make the passkey of the first member (Story 9.2).
+    OpenHostEnrollment(SetupCode),
+    /// What that passkey is made for, asked with what the browser holds since. The Core forgets it by itself.
+    BeginHostEnrollment(SessionSecret),
+    /// That passkey and the key of its browser, which open the session of the enrollment.
+    EnrollFromHost {
         /// What the browser holds.
         session: SessionSecret,
         /// What it made.
@@ -177,6 +188,10 @@ pub enum SessionRequest {
     TestMemberDestination(PushDestination),
     /// That it arrived, with which the member is stored.
     FinishEnrollment(TypedReference),
+    /// The passphrase of the member, and for how long their data is unlocked from now on.
+    Unlock(UnlockRequest),
+    /// The end of that, at once.
+    Lock(LockScope),
     /// The external content of a record, for a client that asks to see it. The id says which record, and never that
     /// the client may read it: that is for the Core to find out, by the session.
     ExternalContent(Id),
@@ -230,7 +245,9 @@ impl RequestBody for SessionRequest {
             | Self::SetPassphrase(_)
             | Self::ConfirmRecoverySecret(_)
             | Self::TestMemberDestination(_)
-            | Self::FinishEnrollment(_) => true,
+            | Self::FinishEnrollment(_)
+            | Self::Unlock(_)
+            | Self::Lock(_) => true,
         }
     }
 }
@@ -265,6 +282,8 @@ impl Wire for SessionRequest {
                 wire::tagged("test_member_destination", given.to_cbor())
             }
             Self::FinishEnrollment(typed) => wire::tagged("finish_enrollment", typed.to_cbor()),
+            Self::Unlock(asked) => wire::tagged("unlock", asked.to_cbor()),
+            Self::Lock(scope) => wire::tagged("lock", scope.to_cbor()),
             Self::ExternalContent(id) => wire::tagged("external_content", id.to_cbor()),
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
@@ -320,6 +339,8 @@ impl Wire for SessionRequest {
             "finish_enrollment" => {
                 TypedReference::from_cbor(read.payload(TYPE)?).map(Self::FinishEnrollment)
             }
+            "unlock" => UnlockRequest::from_cbor(read.payload(TYPE)?).map(Self::Unlock),
+            "lock" => LockScope::from_cbor(read.payload(TYPE)?).map(Self::Lock),
             "external_content" => Id::from_cbor(read.payload(TYPE)?).map(Self::ExternalContent),
             "private_destinations" => read.no_payload(TYPE).map(|()| Self::PrivateDestinations),
             "name_destination" => {
@@ -401,6 +422,7 @@ impl RequestBody for GatewayRequest {
             | Self::SetupMark(_)
             | Self::BeginAdministrator(_)
             | Self::BeginRecovery(_)
+            | Self::BeginHostEnrollment(_)
             | Self::LoginChallenge
             | Self::CheckChallenge
             | Self::DeviceNonce(_)
@@ -412,6 +434,8 @@ impl RequestBody for GatewayRequest {
             | Self::MakeAdministrator { .. }
             | Self::OpenRecovery(_)
             | Self::Recover { .. }
+            | Self::OpenHostEnrollment(_)
+            | Self::EnrollFromHost { .. }
             | Self::Login(_)
             | Self::CheckPasskey(_) => true,
             Self::InSession { request, .. } => request.writes(),
@@ -465,6 +489,16 @@ impl Wire for GatewayRequest {
             Self::BeginRecovery(session) => wire::tagged("begin_recovery", session.to_cbor()),
             Self::Recover { session, made } => wire::tagged(
                 "recover",
+                wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
+            ),
+            Self::OpenHostEnrollment(token) => {
+                wire::tagged("open_host_enrollment", token.to_cbor())
+            }
+            Self::BeginHostEnrollment(session) => {
+                wire::tagged("begin_host_enrollment", session.to_cbor())
+            }
+            Self::EnrollFromHost { session, made } => wire::tagged(
+                "enroll_from_host",
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
             Self::LoginChallenge => Cbor::from("login_challenge"),
@@ -572,6 +606,20 @@ impl Wire for GatewayRequest {
                 };
                 fields.finish().map(|()| request)
             }
+            "open_host_enrollment" => {
+                SetupCode::from_cbor(read.payload(TYPE)?).map(Self::OpenHostEnrollment)
+            }
+            "begin_host_enrollment" => {
+                SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::BeginHostEnrollment)
+            }
+            "enroll_from_host" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::EnrollFromHost {
+                    session: fields.required("session")?,
+                    made: fields.required("made")?,
+                };
+                fields.finish().map(|()| request)
+            }
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
             "check_challenge" => read.no_payload(TYPE).map(|()| Self::CheckChallenge),
             "check_passkey" => PasskeyCheck::from_cbor(read.payload(TYPE)?).map(Self::CheckPasskey),
@@ -667,7 +715,7 @@ impl Wire for ListenerAddress {
 }
 
 /// An address as its octets: 4, or 16.
-struct Octets(IpAddr);
+pub(crate) struct Octets(pub(crate) IpAddr);
 
 impl Wire for Octets {
     fn to_cbor(&self) -> Cbor {
@@ -713,6 +761,8 @@ pub enum GatewayReply {
     RecoveryBegun(NewPasskey),
     /// To [`GatewayRequest::Recover`]: the recovery is over.
     Recovered(RecoveryStep),
+    /// To [`GatewayRequest::OpenHostEnrollment`].
+    HostEnrollmentOpened(NewHostEnrollment),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
     /// To [`GatewayRequest::CheckChallenge`].
@@ -722,7 +772,7 @@ pub enum GatewayReply {
     /// To [`GatewayRequest::DeviceNonce`].
     DeviceNonce(DeviceNonce),
     /// To [`GatewayRequest::Login`]: the session is open. To [`SessionRequest::OpenEnrollment`] too, in the place of the
-    /// session it was asked in.
+    /// session it was asked in, and to [`GatewayRequest::EnrollFromHost`].
     LoggedIn(NewSession),
     /// To [`SessionRequest::State`].
     Session(SessionState),
@@ -744,10 +794,14 @@ pub enum GatewayReply {
     SecretShown(ShownSecret),
     /// To [`SessionRequest::ConfirmBackupSecret`]: the key is kept, and this is how far the setup is.
     BackupSecretKept(SessionState),
-    /// To [`SessionRequest::BeginMemberPasskey`].
+    /// To [`SessionRequest::BeginMemberPasskey`] and [`GatewayRequest::BeginHostEnrollment`].
     EnrollmentBegun(NewPasskey),
     /// To what is asked in the session of an enrollment: how far it is, or who the member is once it is finished.
     Enrolling(SessionState),
+    /// The data of the member is unlocked, and until when.
+    Unlocked(SessionState),
+    /// It is locked. The answer says nothing of the member, who may not have shown for a while that it is them.
+    Locked(LockScope),
     /// To [`SessionRequest::TestDestination`] and [`SessionRequest::TestMemberDestination`].
     DestinationTaken(DestinationNext),
     /// To [`SessionRequest::ConfirmDestination`]: it is kept, and this is how far the setup is.
@@ -823,6 +877,34 @@ impl Wire for NewSetupSession {
     }
 }
 
+/// What the browser that brought an enrollment token has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewHostEnrollment {
+    /// What it shows from now on, in the cookie of the setup.
+    pub secret: SessionSecret,
+    /// Whom it may make a passkey for, as root named them.
+    pub member: NewMember,
+}
+
+impl Wire for NewHostEnrollment {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("secret", self.secret.to_cbor()),
+            ("member", self.member.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "NewHostEnrollment")?;
+        let opened = Self {
+            secret: fields.required("secret")?,
+            member: fields.required("member")?,
+        };
+        fields.finish()?;
+        Ok(opened)
+    }
+}
+
 /// What an answer changes in the session the browser holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionChange<'a> {
@@ -845,6 +927,7 @@ impl GatewayReply {
             Self::LoggedIn(session) => SessionChange::Opens(&session.secret),
             Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
             Self::RecoveryOpened(secret) => SessionChange::OpensSetup(secret),
+            Self::HostEnrollmentOpened(opened) => SessionChange::OpensSetup(&opened.secret),
             Self::LoggedOut(_) => SessionChange::Ends,
             Self::AdministratorMade(_) => SessionChange::EndsSetup,
             // It is kept: a browser that lost this answer asks again with it, and it opens nothing else any more.
@@ -871,6 +954,8 @@ impl GatewayReply {
             | Self::BackupSecretKept(_)
             | Self::EnrollmentBegun(_)
             | Self::Enrolling(_)
+            | Self::Unlocked(_)
+            | Self::Locked(_)
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
@@ -899,6 +984,9 @@ impl Wire for GatewayReply {
             Self::RecoveryOpened(secret) => wire::tagged("recovery_opened", secret.to_cbor()),
             Self::RecoveryBegun(prompt) => wire::tagged("recovery_begun", prompt.to_cbor()),
             Self::Recovered(step) => wire::tagged("recovered", step.to_cbor()),
+            Self::HostEnrollmentOpened(opened) => {
+                wire::tagged("host_enrollment_opened", opened.to_cbor())
+            }
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
             Self::CheckChallenge(given) => wire::tagged("check_challenge", given.to_cbor()),
@@ -917,6 +1005,8 @@ impl Wire for GatewayReply {
             Self::BackupSecretKept(state) => wire::tagged("backup_secret_kept", state.to_cbor()),
             Self::EnrollmentBegun(prompt) => wire::tagged("enrollment_begun", prompt.to_cbor()),
             Self::Enrolling(state) => wire::tagged("enrolling", state.to_cbor()),
+            Self::Unlocked(state) => wire::tagged("unlocked", state.to_cbor()),
+            Self::Locked(scope) => wire::tagged("locked", scope.to_cbor()),
             Self::DestinationTaken(next) => wire::tagged("destination_taken", next.to_cbor()),
             Self::DestinationKept(state) => wire::tagged("destination_kept", state.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
@@ -947,6 +1037,9 @@ impl Wire for GatewayReply {
             "recovery_opened" => SessionSecret::from_cbor(payload).map(Self::RecoveryOpened),
             "recovery_begun" => NewPasskey::from_cbor(payload).map(Self::RecoveryBegun),
             "recovered" => RecoveryStep::from_cbor(payload).map(Self::Recovered),
+            "host_enrollment_opened" => {
+                NewHostEnrollment::from_cbor(payload).map(Self::HostEnrollmentOpened)
+            }
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
             "check_challenge" => LoginChallenge::from_cbor(payload).map(Self::CheckChallenge),
@@ -965,6 +1058,8 @@ impl Wire for GatewayReply {
             "backup_secret_kept" => SessionState::from_cbor(payload).map(Self::BackupSecretKept),
             "enrollment_begun" => NewPasskey::from_cbor(payload).map(Self::EnrollmentBegun),
             "enrolling" => SessionState::from_cbor(payload).map(Self::Enrolling),
+            "unlocked" => SessionState::from_cbor(payload).map(Self::Unlocked),
+            "locked" => LockScope::from_cbor(payload).map(Self::Locked),
             "destination_taken" => DestinationNext::from_cbor(payload).map(Self::DestinationTaken),
             "destination_kept" => SessionState::from_cbor(payload).map(Self::DestinationKept),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
@@ -1248,6 +1343,12 @@ mod tests {
                 session: secret(),
                 made: sample::made_passkey(),
             },
+            GatewayRequest::OpenHostEnrollment(sample::setup_code()),
+            GatewayRequest::BeginHostEnrollment(secret()),
+            GatewayRequest::EnrollFromHost {
+                session: secret(),
+                made: sample::made_passkey(),
+            },
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::CheckChallenge,
@@ -1285,6 +1386,8 @@ mod tests {
             SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
             SessionRequest::TestMemberDestination(sample::push_destination()),
             SessionRequest::FinishEnrollment(sample::typed_reference()),
+            SessionRequest::Unlock(sample::unlock_request()),
+            SessionRequest::Lock(LockScope::OwnData),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
@@ -1312,6 +1415,7 @@ mod tests {
                 | GatewayRequest::SetupMark(_)
                 | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::BeginRecovery(_)
+                | GatewayRequest::BeginHostEnrollment(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::CheckChallenge
                 | GatewayRequest::DeviceNonce(_)
@@ -1323,6 +1427,8 @@ mod tests {
                 | GatewayRequest::MakeAdministrator { .. }
                 | GatewayRequest::OpenRecovery(_)
                 | GatewayRequest::Recover { .. }
+                | GatewayRequest::OpenHostEnrollment(_)
+                | GatewayRequest::EnrollFromHost { .. }
                 | GatewayRequest::Login(_)
                 | GatewayRequest::CheckPasskey(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
@@ -1350,6 +1456,8 @@ mod tests {
                     | SessionRequest::ConfirmRecoverySecret(_)
                     | SessionRequest::TestMemberDestination(_)
                     | SessionRequest::FinishEnrollment(_)
+                    | SessionRequest::Unlock(_)
+                    | SessionRequest::Lock(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
@@ -1486,6 +1594,7 @@ mod tests {
                 name: "Ella".to_owned(),
                 language: Language::French,
                 unlocked_minutes: Some(720),
+                window_minutes: 720,
             }),
             enrollment: Some(step),
             ..state.clone()
@@ -1518,6 +1627,8 @@ mod tests {
             GatewayReply::EnrollmentBegun(sample::new_passkey()),
             GatewayReply::Enrolling(enrolling(EnrollmentStep::Passphrase)),
             GatewayReply::Enrolling(enrolling(EnrollmentStep::RecoverySecret)),
+            GatewayReply::Unlocked(enrolling(EnrollmentStep::Passphrase)),
+            GatewayReply::Locked(LockScope::OwnData),
             GatewayReply::Enrolling(enrolling(EnrollmentStep::Destination(DestinationStep {
                 server,
             }))),
@@ -1564,6 +1675,10 @@ mod tests {
             GatewayReply::RecoveryOpened(secret()),
             GatewayReply::RecoveryBegun(sample::new_passkey()),
             GatewayReply::Recovered(RecoveryStep::Recovered),
+            GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
+                secret: secret(),
+                member: sample::new_member(),
+            }),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::CheckChallenge(challenge.clone()),
             GatewayReply::PasskeyChecked(CheckNumber {
@@ -1674,7 +1789,9 @@ mod tests {
                 GatewayReply::LoggedIn(_) => SessionChange::Opens(&secret()),
                 GatewayReply::SetupOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::LoggedOut(_) => SessionChange::Ends,
-                GatewayReply::RecoveryOpened(_) => SessionChange::OpensSetup(&secret()),
+                GatewayReply::RecoveryOpened(_) | GatewayReply::HostEnrollmentOpened(_) => {
+                    SessionChange::OpensSetup(&secret())
+                }
                 GatewayReply::AdministratorMade(_) => SessionChange::EndsSetup,
                 _ => SessionChange::None,
             };

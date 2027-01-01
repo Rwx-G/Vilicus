@@ -1,17 +1,43 @@
-//! The partitions that are unlocked (FR-12, D113, D193; Story 9.1): what a member's keys open, and until when.
+//! The partitions that are unlocked (FR-11, FR-12, D113, D193, D198): what a member's keys open, and until when.
 //!
 //! An unlock opens the household's partition and the member's own, and keeps of the keys those of their files alone,
 //! which the writers hold. The files that are not there yet are made: those of a new member, and those that a crash
-//! left out as they were made.
+//! left out as they were made. The unlock is done once it has the keys of the files and the window is stored. The files
+//! are opened after that, by a task that the caller runs ([`Openings`]; AD-54).
 //!
-//! The window begins at the unlock and ends by itself, whatever the sessions of the member do (D113): a member who
-//! closes their browser keeps what works for them in the background, and says so with "lock now" (FR-12). So a session
-//! that ends leaves the partitions open, until [`Household::turn`] finds their time over. The household's partition is
-//! open for as long as that of one member is, since the writers of a member's partition read it, and closes after it.
+//! # The window
 //!
-//! The window is over once either clock says so (AD-30, D194): the monotonic one stands still while the host sleeps, and
-//! the wall clock can be put back. A clock that jumps ahead locks early, and none makes a window longer. A restart leaves
-//! everybody locked.
+//! It begins at the unlock and ends by itself, whatever the sessions of the member do (D113): a member who closes their
+//! browser keeps what works for them in the background, and says so with "lock now" (FR-12). The household's partition
+//! is open for as long as that of one member is, since the writers of a member's partition read it, and closes after it.
+//!
+//! What decides is the durable deadline in `core.db` (AD-30), which [`Household::take_ended`] reads: it is over by the wall
+//! clock or by the uptime, whichever comes first, and as soon as the clocks are in doubt. Between two turns, and when
+//! `core.db` cannot be read, the same two clocks count from the unlock ([`Window::left`]): a clock that is set back
+//! lengthens no window, and a host that slept wakes up to windows that are over.
+//!
+//! # A lock and an unlock at once
+//!
+//! The lock wins, whichever is done first: whoever asks for an unlock takes note of how the member stands before the
+//! passphrase is looked at ([`Household::asked`]), and it opens nothing when they were locked since, by whatever way. Another
+//! end for a window is refused as well once that window ended by itself.
+//!
+//! # What is locked, and when
+//!
+//! A window is in memory for as long as its partition is unlocked. Whoever takes it out of the table locks the partition
+//! before anything else, and alone stores the end: each window that was stored has one entry that ends it. A write under
+//! way is finished and one that waits is refused, each whole ([`Execution::close_partition`]).
+//!
+//! | The Core ends | What is there then |
+//! | --- | --- |
+//! | before the window is stored | nothing: the member is locked, and no entry says otherwise |
+//! | after it, before or while the files open | the window and its entry. The next start ends it, with an entry |
+//! | while the window lasts | the same |
+//! | after the partition was locked, before that is stored | the same: the entry says that the Core ended it |
+//! | after that is stored | nothing is left to do |
+//!
+//! A restart leaves everybody locked: no key is on a disk but wrapped, and [`Household::end_former_windows`] removes the
+//! windows of the process before.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,12 +45,18 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, os_random};
-use vilicus_storage::{ModuleFile, Partition};
-use vilicus_types::{Id, ModuleName, UNLOCK_WINDOW_DEFAULT, UtcMillis};
+use vilicus_proto::audit::AuditOutcome;
+use vilicus_storage::{DeadlineId, ModuleFile, Partition};
+use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
 
+use crate::audit::{Authentication, Event, OwedEntry, Trail};
 use crate::bus::{Link, LinkTable};
 use crate::clock::{ClockReading, Clocks};
-use crate::execution::{Execution, PartitionOpening, ScopeFile};
+use crate::core_db::{CoreDb, Opening, record_owed};
+use crate::deadlines::UnlockWindowLength;
+use crate::execution::{
+    Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening, ScopeFile,
+};
 use crate::keys::{HeldFileKey, KeyError, create_file, file_key};
 use crate::log;
 use crate::process::CLOSE_BOUND;
@@ -34,9 +66,14 @@ use crate::startup::NothingToRekey;
 /// The generation of the key of a file that was never re-keyed.
 const FIRST_GENERATION: u32 = 0;
 
-/// Nothing was unlocked, and the log says why.
+/// Nothing was unlocked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StaysLocked;
+pub(crate) enum StaysLocked {
+    /// It could not be done, and the log says why.
+    Unavailable,
+    /// The member was locked since they asked for it.
+    LockedMeanwhile,
+}
 
 /// Where the partitions are, and what opens them.
 struct Place {
@@ -45,23 +82,116 @@ struct Place {
     data: PathBuf,
 }
 
+/// The unlock window of a member.
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    /// The durable deadline.
+    id: DeadlineId,
+    /// Which opening of the partition it is of: a window that is chosen anew goes on with the same one.
+    opening: u64,
+    /// The clocks as it began.
+    from: ClockReading,
+    length: UnlockWindowLength,
+}
+
+impl Window {
+    /// What is left of it at `now`, by the clock that has gone further.
+    fn left(&self, now: ClockReading) -> Option<Duration> {
+        let length = self.length.as_duration();
+        let by_uptime = now.monotonic.saturating_sub(self.from.monotonic);
+        // A clock that was set back says nothing here.
+        let by_wall = now
+            .wall
+            .as_millis()
+            .saturating_sub(self.from.wall.as_millis());
+        let by_wall = Duration::from_millis(u64::try_from(by_wall).unwrap_or(0));
+        let left = length.checked_sub(by_uptime.max(by_wall))?;
+        (!left.is_zero()).then_some(left)
+    }
+}
+
+#[derive(Default)]
+struct Windows {
+    of: HashMap<Id, Window>,
+    openings: u64,
+    /// How often each member was locked by somebody, whether or not they had a window.
+    locks: HashMap<Id, u64>,
+    /// How many members are locked whose files close still. Their writers read the partition of the household.
+    closing: usize,
+    /// The ends that `core.db` did not take, for the unlock that replaces their window there.
+    not_stored: HashMap<Id, (DeadlineId, OwedEntry)>,
+}
+
+impl Windows {
+    /// Whether `member` was not locked since `asked`.
+    fn is_as_asked(&self, member: Id, asked: Asked, now: ClockReading) -> bool {
+        let lasts = |opening| {
+            let window = self.of.get(&member);
+            window.is_some_and(|one| one.opening == opening && one.left(now).is_some())
+        };
+        self.locks_of(member) == asked.locks && asked.opening.is_none_or(lasts)
+    }
+
+    fn locks_of(&self, member: Id) -> u64 {
+        self.locks.get(&member).copied().unwrap_or(0)
+    }
+}
+
+/// How a member stood as they asked for an unlock.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked {
+    locks: u64,
+    /// Which opening they had, if they were unlocked.
+    opening: Option<u64>,
+}
+
+/// Counts a member whose files close, until it is dropped.
+struct ClosingFiles(Household);
+
+impl Drop for ClosingFiles {
+    fn drop(&mut self) {
+        self.0.windows().closing -= 1;
+    }
+}
+
 struct Shared {
     place: OnceLock<Place>,
     clocks: Arc<dyn Clocks>,
-    /// Who is unlocked, and the clocks as that began.
-    windows: Mutex<HashMap<Id, ClockReading>>,
-    /// Held while a partition opens or closes.
-    turn: tokio::sync::Mutex<()>,
+    core_db: Arc<Opening>,
+    trail: Trail,
+    windows: Mutex<Windows>,
+    /// Held while the files of a partition are looked for and made.
+    making: tokio::sync::Mutex<()>,
+    /// Held while the partition of the household opens or closes.
+    shared: tokio::sync::Mutex<()>,
+    /// Held while the windows are looked at.
+    looking: tokio::sync::Mutex<()>,
 }
 
-/// What is left at `now` of the window that began at `from`, by the clock that has gone further.
-fn left_of(from: ClockReading, now: ClockReading) -> Option<Duration> {
-    let by_uptime = now.monotonic.saturating_sub(from.monotonic);
-    // A clock that was put back says nothing here.
-    let by_wall = now.wall.as_millis().saturating_sub(from.wall.as_millis());
-    let by_wall = Duration::from_millis(u64::try_from(by_wall).unwrap_or(0));
-    let left = UNLOCK_WINDOW_DEFAULT.checked_sub(by_uptime.max(by_wall))?;
-    (!left.is_zero()).then_some(left)
+/// The files of the partitions that an unlock opens, for [`Household::open`]. Dropped, nothing opens, and the window
+/// ends at its time.
+#[must_use = "the files are opened by whoever has it"]
+pub(crate) struct Openings {
+    member: Id,
+    opening: u64,
+    household: Vec<ScopeFile>,
+    own: Vec<ScopeFile>,
+}
+
+/// A member who is locked, whose files close still.
+pub(crate) struct Closing {
+    member: Id,
+    window: Window,
+    files: PartitionClose,
+    execution: Arc<Execution>,
+    needs_household: ClosingFiles,
+}
+
+impl Closing {
+    /// Who is locked.
+    pub(crate) const fn member(&self) -> Id {
+        self.member
+    }
 }
 
 /// The unlocked partitions of this Core. Each clone is the same.
@@ -99,35 +229,65 @@ impl Stamper for Stamps {
 }
 
 /// The file of each of `modules` in the partition of `root`, each with its key, which are made where they are not there.
+/// One whose file is damaged or cannot be made is left out, so that the others open: the opening of the partition tells
+/// the instance admin that it is not served. The last such error comes with them.
 fn files_of(
     root: &impl PartitionRoot,
     data: &Path,
     modules: &[ModuleName],
-) -> Result<Vec<ScopeFile>, KeyError> {
-    let file_of = |module: &ModuleName| {
+) -> Result<(Vec<ScopeFile>, Option<KeyError>), KeyError> {
+    let file_of = |module: &ModuleName| -> Result<ScopeFile, KeyError> {
         let file = ModuleFile::new(data, module.clone(), root.partition());
         // It has its name once it is whole.
-        let key = if file.path().exists() {
+        let is_there = file.path().try_exists();
+        let key = if is_there.map_err(vilicus_storage::Error::Io)? {
             file_key(root, &file)?
         } else {
             let key = root.file_key(module, FIRST_GENERATION)?;
             create_file(&file, &key)?.close()?;
+            // Nothing says whether there was one before (R219), so the journal has each.
+            log::line(format_args!(
+                "{}: there was no such file, and an empty one was made",
+                file.file_name()
+            ));
             key
         };
         let key = Arc::new(HeldFileKey::for_file(key, &file)?);
         Ok(ScopeFile { file, key })
     };
-    modules.iter().map(file_of).collect()
+    let (mut files, mut left_out) = (Vec::new(), None);
+    for module in modules {
+        match file_of(module) {
+            Ok(file) => files.push(file),
+            // No fault of the file.
+            Err(error @ KeyError::Storage(vilicus_storage::Error::KeyUnavailable)) => {
+                return Err(error);
+            }
+            Err(error @ (KeyError::Storage(_) | KeyError::OtherEpoch { .. })) => {
+                log::line(format_args!(
+                    "module {module} is left out of {}: {error}",
+                    root.partition()
+                ));
+                left_out = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((files, left_out))
 }
 
 impl Household {
     /// Nothing is unlocked, and nothing can be before [`is_of`](Self::is_of).
-    pub(crate) fn new(clocks: Arc<dyn Clocks>) -> Self {
+    pub(crate) fn new(clocks: Arc<dyn Clocks>, core_db: Arc<Opening>, trail: Trail) -> Self {
         Self(Arc::new(Shared {
             place: OnceLock::new(),
             clocks,
+            core_db,
+            trail,
             windows: Mutex::default(),
-            turn: tokio::sync::Mutex::default(),
+            making: tokio::sync::Mutex::default(),
+            shared: tokio::sync::Mutex::default(),
+            looking: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -154,7 +314,7 @@ impl Household {
         self.0.place.get().map(|place| place.data.as_path())
     }
 
-    fn windows(&self) -> MutexGuard<'_, HashMap<Id, ClockReading>> {
+    fn windows(&self) -> MutexGuard<'_, Windows> {
         self.0
             .windows
             .lock()
@@ -164,51 +324,271 @@ impl Household {
     /// For how long `member` stays unlocked, if they are.
     pub(crate) fn left(&self, member: Id) -> Option<Duration> {
         let now = self.0.clocks.read();
-        let from = self.windows().get(&member).copied()?;
-        left_of(from, now)
+        self.windows().of.get(&member)?.left(now)
     }
 
-    /// Unlocks the member of `dek`, whose household is that of `household_key`, for [`UNLOCK_WINDOW_DEFAULT`]. The keys
-    /// go as this returns, but for those of the files.
+    /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
+    pub(crate) fn asked(&self, member: Id) -> Asked {
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        let window = windows.of.get(&member);
+        Asked {
+            locks: windows.locks_of(member),
+            opening: window
+                .filter(|one| one.left(now).is_some())
+                .map(|one| one.opening),
+        }
+    }
+
+    /// Whether anybody is unlocked, or was at the last turn.
+    pub(crate) fn has_windows(&self) -> bool {
+        !self.windows().of.is_empty()
+    }
+
+    fn entry(&self, member: Id, how: Authentication) -> Result<OwedEntry, StaysLocked> {
+        let event = Event::Authentication {
+            member: Some(member),
+            how,
+            outcome: AuditOutcome::Done,
+        };
+        self.0
+            .trail
+            .made(event)
+            .map_err(|_| StaysLocked::Unavailable)
+    }
+
+    /// Has the audit log take `owed`, which `core.db` keeps until it did. Nobody waits for it but the end of the process.
+    fn record(&self, owed: OwedEntry) {
+        let (trail, core_db) = (self.0.trail.clone(), Arc::clone(&self.0.core_db));
+        let running = trail.begin();
+        tokio::spawn(async move {
+            let _running = running;
+            if let Some(core_db) = core_db.get() {
+                record_owed(&trail, core_db, &owed).await;
+            }
+        });
+    }
+
+    /// Unlocks the member of `dek`, whose household is that of `household_key`, for `length` from now on, unless they
+    /// were locked since they `asked` for it. The keys go as this returns, but for those of the files. Of a member who
+    /// is unlocked it sets the end alone, and gives nothing to open.
     pub(crate) async fn unlock(
         &self,
         dek: Arc<MemberDek>,
         household_key: HouseholdKey,
-    ) -> Result<(), StaysLocked> {
+        length: UnlockWindowLength,
+        asked: Asked,
+    ) -> Result<Option<Openings>, StaysLocked> {
         let member = dek.member();
-        let _alone = self.0.turn.lock().await;
-        let place = self.0.place.get().ok_or(StaysLocked)?;
-        let execution = place.execution.upgrade().ok_or(StaysLocked)?;
+        let core_db = self.0.core_db.get().ok_or(StaysLocked::Unavailable)?;
+        let now = self.0.clocks.read();
+        if !self.windows().is_as_asked(member, asked, now) {
+            return Err(StaysLocked::LockedMeanwhile);
+        }
+        if self.left(member).is_some() {
+            drop((dek, household_key));
+            let extended = self.extend(core_db, member, length, asked).await;
+            return extended.map(|()| None);
+        }
+        // One whose time is over, and that no turn found yet, has its end before the next one begins.
+        if let Some(former) = self.begin_to_lock_if(member, |window| window.left(now).is_none()) {
+            self.store_end(member, former.window.id, Authentication::WindowEnded)
+                .await;
+            let household = self.clone();
+            tokio::spawn(async move { household.close_files(former).await });
+        }
+        let (household, own) = self.files(dek, household_key).await?;
+        let owed = self.entry(member, Authentication::Unlock)?;
+        let from = self.0.clocks.read();
+        let id = self.start_window(core_db, member, length, &owed).await?;
+        self.record(owed);
+        let opening = {
+            let mut windows = self.windows();
+            let now = self.0.clocks.read();
+            windows.is_as_asked(member, asked, now).then(|| {
+                windows.openings += 1;
+                let opening = windows.openings;
+                let window = Window {
+                    id,
+                    opening,
+                    from,
+                    length,
+                };
+                windows.of.insert(member, window);
+                opening
+            })
+        };
+        let Some(opening) = opening else {
+            self.store_end(member, id, Authentication::WindowEnded)
+                .await;
+            return Err(StaysLocked::LockedMeanwhile);
+        };
+        Ok(Some(Openings {
+            member,
+            opening,
+            household,
+            own,
+        }))
+    }
+
+    /// Stores the window of `member` with its entry `owed`, and with the end of the one before when `core.db` lacks it.
+    async fn start_window(
+        &self,
+        core_db: &CoreDb,
+        member: Id,
+        length: UnlockWindowLength,
+        owed: &OwedEntry,
+    ) -> Result<DeadlineId, StaysLocked> {
+        let former = self.windows().not_stored.remove(&member);
+        let stored = core_db.start_unlock_window(member, length, owed.clone(), former.clone());
+        match stored.await {
+            Ok((id, is_former_ended)) => {
+                if let Some((_, ended)) = former.filter(|_| is_former_ended) {
+                    self.record(ended);
+                }
+                Ok(id)
+            }
+            Err(error) => {
+                if let Some(former) = former {
+                    self.windows().not_stored.entry(member).or_insert(former);
+                }
+                Err(not_stored(&error))
+            }
+        }
+    }
+
+    /// Sets another end to the window of `member`, who gave their passphrase again: `length` from now on. A window that
+    /// ended meanwhile stays ended.
+    async fn extend(
+        &self,
+        core_db: &CoreDb,
+        member: Id,
+        length: UnlockWindowLength,
+        asked: Asked,
+    ) -> Result<(), StaysLocked> {
+        let owed = self.entry(member, Authentication::Extended)?;
+        let from = self.0.clocks.read();
+        let id = self.start_window(core_db, member, length, &owed).await?;
+        self.record(owed);
+        let is_locked = {
+            let mut windows = self.windows();
+            let is_as_asked = windows.is_as_asked(member, asked, self.0.clocks.read());
+            let window = windows.of.get_mut(&member).filter(|_| is_as_asked);
+            window
+                .map(|window| {
+                    *window = Window {
+                        id,
+                        from,
+                        length,
+                        ..*window
+                    };
+                })
+                .is_none()
+        };
+        if is_locked {
+            self.store_end(member, id, Authentication::WindowEnded)
+                .await;
+            return Err(StaysLocked::LockedMeanwhile);
+        }
+        Ok(())
+    }
+
+    /// The files of the household and those of the member of `dek`, each with its key. Those that are not there are made,
+    /// and the damaged ones are left out ([`files_of`]).
+    async fn files(
+        &self,
+        dek: Arc<MemberDek>,
+        household_key: HouseholdKey,
+    ) -> Result<(Vec<ScopeFile>, Vec<ScopeFile>), StaysLocked> {
+        let _alone = self.0.making.lock().await;
+        let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
+        let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
         let registry = execution.handlers().registry();
         let modules: Vec<ModuleName> = registry
             .modules()
             .iter()
             .map(|module| ModuleName::from_static(module.name))
             .collect();
-        let data = place.data.clone();
         let made = execution.pool().run(move || {
-            let household = files_of(&household_key, &data, &modules)?;
-            Ok::<_, KeyError>((household, files_of(&*dek, &data, &modules)?))
+            let (household, of_household) = files_of(&household_key, &data, &modules)?;
+            let (own, of_own) = files_of(&*dek, &data, &modules)?;
+            match of_household.or(of_own) {
+                // It is no fault of a module when there is not one file.
+                Some(error) if household.is_empty() && own.is_empty() => Err(error),
+                _ => Ok((household, own)),
+            }
         });
         let not_made = |why: &dyn std::fmt::Display| {
             log::line(format_args!("the files of a partition: {why}"));
-            StaysLocked
+            StaysLocked::Unavailable
         };
         let made = made.await.map_err(|error| not_made(&error))?;
-        let (household, own) = made.map_err(|error| not_made(&error))?;
-        // One that another member unlocked is open already.
-        if execution.writers(Partition::Household).is_none() {
-            let opening = self.opening(Partition::Household, household.clone(), Vec::new());
-            open(&execution, opening).await?;
+        made.map_err(|error| not_made(&error))
+    }
+
+    /// Opens the files of an unlock, and returns once they serve. False when they do not and their member is locked
+    /// again for it; one who locked meanwhile, or whose time is over, is so by themselves.
+    pub(crate) async fn open(&self, openings: Openings) -> bool {
+        let Openings {
+            member,
+            opening,
+            household,
+            own,
+        } = openings;
+        let Some(execution) = self.execution() else {
+            return true;
+        };
+        let is_open = self.open_files(&execution, member, opening, household, own);
+        if is_open.await.is_ok() {
+            return true;
         }
-        let opening = self.opening(Partition::Member(member), own, household);
-        if let Err(locked) = open(&execution, opening).await {
-            self.close_unused(&execution).await;
-            return Err(locked);
+        let closing = self.begin_to_lock_if(member, |window| window.opening == opening);
+        let is_ended = closing.is_some();
+        if let Some(closing) = closing {
+            self.finish_locking(closing, Authentication::WindowEnded)
+                .await;
         }
-        let from = self.0.clocks.read();
-        self.windows().insert(member, from);
-        Ok(())
+        self.close_unused(&execution).await;
+        !is_ended
+    }
+
+    async fn open_files(
+        &self,
+        execution: &Execution,
+        member: Id,
+        opening: u64,
+        household: Vec<ScopeFile>,
+        own: Vec<ScopeFile>,
+    ) -> Result<(), StaysLocked> {
+        {
+            // One that another member unlocked is open already.
+            let _alone = self.0.shared.lock().await;
+            if execution.writers(Partition::Household).is_none() {
+                let files = self.opening(Partition::Household, household.clone(), Vec::new());
+                opened(files.partition, execution.open_partition(files)).await?;
+            }
+        }
+        let partition = Partition::Member(member);
+        // Whoever locks the member takes the window away under the same lock: nothing is done for it after that, and
+        // what another unlock opened since is left alone.
+        let ours = || {
+            let windows = self.windows();
+            let is_ours = |window: &Window| window.opening == opening;
+            let is_there = windows.of.get(&member).is_some_and(is_ours);
+            is_there.then_some(windows).ok_or(StaysLocked::Unavailable)
+        };
+        // What the member had open before closes still, perhaps.
+        let former = {
+            let _ours = ours()?;
+            execution.close_partition(partition, CLOSE_BOUND)
+        };
+        former.finished().await;
+        let files = self.opening(partition, own, household);
+        let begun = {
+            let _ours = ours()?;
+            execution.open_partition(files)
+        };
+        opened(partition, begun).await
     }
 
     fn opening(
@@ -227,54 +607,170 @@ impl Household {
         }
     }
 
-    /// Whether somebody's time is over.
-    pub(crate) fn is_due(&self) -> bool {
-        let now = self.0.clocks.read();
-        let windows = self.windows();
-        windows.values().any(|from| left_of(*from, now).is_none())
+    /// Locks `member` now, if they are unlocked: when this returns, nothing of theirs is read or written any more but by
+    /// a call that runs. The rest is of [`finish_locking`](Self::finish_locking). An unlock that they asked for before
+    /// opens nothing, whether or not they are unlocked now.
+    pub(crate) fn begin_to_lock(&self, member: Id) -> Option<Closing> {
+        *self.windows().locks.entry(member).or_default() += 1;
+        self.begin_to_lock_if(member, |_| true)
     }
 
-    /// Locks the members whose time is over.
-    pub(crate) async fn turn(&self) {
-        let _alone = self.0.turn.lock().await;
-        let execution = self.0.place.get();
-        let Some(execution) = execution.and_then(|place| place.execution.upgrade()) else {
-            return;
-        };
-        let now = self.0.clocks.read();
-        let over: Vec<Id> = {
-            let windows = self.windows();
-            let over = windows.iter();
-            let over = over.filter(|(_, from)| left_of(**from, now).is_none());
-            over.map(|(member, _)| *member).collect()
-        };
-        for member in over {
-            // Locked from its first moment, and closed within the bound.
-            let closing = execution.close_partition(Partition::Member(member), CLOSE_BOUND);
-            closing.finished().await;
-            self.windows().remove(&member);
-        }
+    fn begin_to_lock_if(&self, member: Id, is_it: impl Fn(&Window) -> bool) -> Option<Closing> {
+        let execution = self.execution()?;
+        let mut windows = self.windows();
+        let window = windows.of.get(&member).copied().filter(is_it)?;
+        windows.of.remove(&member);
+        windows.closing += 1;
+        let needs_household = ClosingFiles(self.clone());
+        let files = execution.close_partition(Partition::Member(member), CLOSE_BOUND);
+        Some(Closing {
+            member,
+            window,
+            files,
+            execution,
+            needs_household,
+        })
+    }
+
+    /// Stores that `closing` ended, as `how` says, and returns once its files and those of the household are closed, if
+    /// nobody needs these any more.
+    pub(crate) async fn finish_locking(&self, closing: Closing, how: Authentication) {
+        // A `core.db` that hangs keeps no file open.
+        let (member, id) = (closing.member, closing.window.id);
+        let household = self.clone();
+        let closed = tokio::spawn(async move { household.close_files(closing).await });
+        self.store_end(member, id, how).await;
+        // It ends with the process alone.
+        let _ = closed.await;
+    }
+
+    /// Returns once the files of `closing` are closed, and those of the household if nobody needs these any more.
+    async fn close_files(&self, closing: Closing) {
+        let Closing {
+            files,
+            execution,
+            needs_household,
+            ..
+        } = closing;
+        files.finished().await;
+        drop(needs_household);
         self.close_unused(&execution).await;
     }
 
-    /// Closes the household's partition when nobody is unlocked.
+    /// Stores the end of the window `id` of `member`. When it cannot be stored now, the next unlock of the member or the
+    /// next start does it.
+    async fn store_end(&self, member: Id, id: DeadlineId, how: Authentication) {
+        let (Some(core_db), Ok(owed)) = (self.0.core_db.get(), self.entry(member, how)) else {
+            return;
+        };
+        match core_db.end_unlock_window(id, owed.clone()).await {
+            Ok(()) => self.record(owed),
+            Err(error) => {
+                log::line(format_args!(
+                    "the end of an unlock window is stored with the next unlock, or as the Core starts again: {error}"
+                ));
+                self.windows().not_stored.insert(member, (id, owed));
+            }
+        }
+    }
+
+    /// Locks the members whose time is over, for [`finish_locking`](Self::finish_locking). The main loop has it run at
+    /// each of its turns.
+    pub(crate) async fn take_ended(&self) -> Vec<Closing> {
+        // What the clocks in memory say waits for no `core.db`, which may hang.
+        let ended = self.take_ended_by_clocks();
+        if !ended.is_empty() {
+            return ended;
+        }
+        // The turn before looks still.
+        let Ok(_alone) = self.0.looking.try_lock() else {
+            return Vec::new();
+        };
+        // Read before `core.db` is: who unlocks meanwhile is not taken for one without a window there.
+        let unlocked: Vec<(Id, DeadlineId)> = {
+            let windows = self.windows();
+            let of = windows.of.iter();
+            of.map(|(member, window)| (*member, window.id)).collect()
+        };
+        let stored = match self.0.core_db.get() {
+            Some(core_db) => core_db.deadlines().await.ok(),
+            None => None,
+        };
+        let lasts = |member: Id| {
+            stored.as_ref().is_none_or(|stored| {
+                let of = |one: &&crate::deadlines::Deadline| {
+                    one.kind == DeadlineKind::UnlockWindow && one.subject == member
+                };
+                stored.iter().find(of).is_some_and(|one| !one.is_over)
+            })
+        };
+        let mut ended = Vec::new();
+        for (member, id) in unlocked {
+            let now = self.0.clocks.read();
+            let is_stored = lasts(member);
+            let is_over =
+                |window: &Window| window.left(now).is_none() || (window.id == id && !is_stored);
+            ended.extend(self.begin_to_lock_if(member, is_over));
+        }
+        ended
+    }
+
+    fn take_ended_by_clocks(&self) -> Vec<Closing> {
+        let unlocked: Vec<Id> = self.windows().of.keys().copied().collect();
+        let now = self.0.clocks.read();
+        let is_over = |window: &Window| window.left(now).is_none();
+        let take = |member| self.begin_to_lock_if(member, is_over);
+        unlocked.into_iter().filter_map(take).collect()
+    }
+
+    /// Closes the household's partition when nobody is unlocked, and nobody's files close still.
     async fn close_unused(&self, execution: &Execution) {
-        if self.windows().is_empty() && execution.writers(Partition::Household).is_some() {
+        let _alone = self.0.shared.lock().await;
+        let is_unused = {
+            let windows = self.windows();
+            windows.of.is_empty() && windows.closing == 0
+        };
+        if is_unused && execution.writers(Partition::Household).is_some() {
             let closing = execution.close_partition(Partition::Household, CLOSE_BOUND);
             closing.finished().await;
         }
     }
+
+    /// Ends the windows that the process before left, each with its entry: everybody is locked. It runs before anybody
+    /// can unlock.
+    pub(crate) async fn end_former_windows(&self, core_db: &CoreDb) -> Result<(), StaysLocked> {
+        let read = core_db
+            .deadlines()
+            .await
+            .map_err(|error| not_stored(&error))?;
+        for former in read {
+            if former.kind == DeadlineKind::UnlockWindow {
+                let owed = self.entry(former.subject, Authentication::WindowEnded)?;
+                let ended = core_db.end_unlock_window(former.id, owed.clone());
+                ended.await.map_err(|error| not_stored(&error))?;
+                self.record(owed);
+            }
+        }
+        Ok(())
+    }
 }
 
-async fn open(execution: &Execution, opening: PartitionOpening) -> Result<(), StaysLocked> {
-    let partition = opening.partition;
-    let opened = match execution.open_partition(opening) {
+fn not_stored(error: &dyn std::fmt::Display) -> StaysLocked {
+    log::line(format_args!("an unlock window: {error}"));
+    StaysLocked::Unavailable
+}
+
+async fn opened(
+    partition: Partition,
+    begun: Result<PartitionBringUp, OpenPartitionError>,
+) -> Result<(), StaysLocked> {
+    let opened = match begun {
         Ok(begun) => begun.finished().await,
         Err(refused) => Err(refused),
     };
     opened.map(drop).map_err(|error| {
-        log::line(format_args!("{partition} stays locked: {error}"));
-        StaysLocked
+        log::line(format_args!("{partition} is not open: {error}"));
+        StaysLocked::Unavailable
     })
 }
 

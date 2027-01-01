@@ -1324,6 +1324,25 @@ impl CoreDb {
         self.read(|tables| tables.suspensions()).await
     }
 
+    /// Has every adult told what `alert` gives for the time it is, with `owed`, the audit entry of what they are told.
+    pub(crate) async fn tell_adults(
+        &self,
+        alert: impl FnOnce(UtcMillis) -> AdultsAlert + Send + 'static,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let alert = Alert::from(alert(now));
+            keeper.store.transaction(|tables| {
+                queue::raise(tables, &alert, 1, now)?;
+                keep_entry(tables, &owed)
+            })?;
+            log::line(format_args!("{alert}"));
+            Ok(())
+        })
+        .await
+    }
+
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
     /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt, or the Core was restarted, since. The caller has
     /// checked who that is: root on the administration socket (Story 5.6). No delay ends earlier for it
@@ -1730,6 +1749,55 @@ impl CoreDb {
     /// Starts a durable deadline. It is kept once this returns.
     pub async fn start_deadline(&self, start: StartDeadline) -> Result<DeadlineId, CoreDbError> {
         self.run(move |keeper| keeper.start_deadline(start)).await
+    }
+
+    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither. The
+    /// one before may be a `former` window whose end was not stored: its entry is kept in the same commit if it is there
+    /// still, and the answer says whether it was.
+    pub(crate) async fn start_unlock_window(
+        &self,
+        member: Id,
+        length: UnlockWindowLength,
+        owed: OwedEntry,
+        former: Option<(DeadlineId, OwedEntry)>,
+    ) -> Result<(DeadlineId, bool), CoreDbError> {
+        self.run(move |keeper| {
+            // A doubt from before it is not the new window's.
+            keeper.try_turn(false)?;
+            let now = keeper.clocks.read();
+            let Keeper { store, time, .. } = keeper;
+            store.transaction(|tables| {
+                let kept = tables.deadlines()?;
+                let former = former.filter(|(id, _)| kept.iter().any(|row| row.id == *id));
+                if let Some((_, ended)) = &former {
+                    keep_entry(tables, ended)?;
+                }
+                let window = StartDeadline::UnlockWindow { member, length };
+                let id = time.start(tables, now, window)?;
+                keep_entry(tables, &owed)?;
+                let id = id.ok_or(CoreDbError::DeadlineExists)?;
+                Ok((id, former.is_some()))
+            })
+        })
+        .await
+    }
+
+    /// Forgets the unlock window `id`, which ended, and keeps the entry `owed` that says so, in one commit. The window
+    /// may be gone already, when the member unlocked again meanwhile.
+    pub(crate) async fn end_unlock_window(
+        &self,
+        id: DeadlineId,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            keeper.store.transaction(|tables| {
+                if tables.deadlines()?.iter().any(|row| row.id == id) {
+                    tables.remove_deadline(id)?;
+                }
+                Ok(keep_entry(tables, &owed)?)
+            })
+        })
+        .await
     }
 
     /// Starts both deadlines of the recovery of `member`, or neither. They are kept once this returns.

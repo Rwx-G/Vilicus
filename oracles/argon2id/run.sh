@@ -29,11 +29,13 @@ if [ "${1:-}" != "--inside" ] && [ "${1:-}" != "--inside-bench" ]; then
         mode="--inside-bench"
         limits=(--cpus=4 --memory=8g --memory-swap=8g)
     fi
+    # /target is a volume that goes with the container, not a tmpfs: the test build of the workspace
+    # is larger than half the memory of a CI runner.
     # MSYS_NO_PATHCONV keeps Git Bash on Windows from rewriting the container paths.
     MSYS_NO_PATHCONV=1 exec docker run --rm \
         --ulimit memlock=-1:-1 \
         "${limits[@]}" \
-        --tmpfs /target:exec \
+        -v /target \
         -e CARGO_TARGET_DIR=/target \
         -e CARGO_TERM_COLOR=never \
         -e ARGON2_SOURCE="${ARGON2_SOURCE}" \

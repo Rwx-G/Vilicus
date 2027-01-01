@@ -688,6 +688,18 @@ pub fn receive_household_key(
     last_confirmed: LastConfirmedVersion,
     opened: &OpenedDek,
 ) -> Result<(HouseholdKey, CounterCheck)> {
+    let (household_key, set) = receive_with_set(wrappers, core_copy, last_confirmed, opened)?;
+    Ok((household_key, set.counter_check()))
+}
+
+/// The same, with the verified set, to which the copy of the counter is brought
+/// ([`CoreDb::settle_wrapper_counter`](crate::core_db::CoreDb::settle_wrapper_counter)).
+pub(crate) fn receive_with_set(
+    wrappers: &Wrappers,
+    core_copy: Option<u64>,
+    last_confirmed: LastConfirmedVersion,
+    opened: &OpenedDek,
+) -> Result<(HouseholdKey, Verified)> {
     let own = wrappers
         .own_household_records(opened.dek().member())
         .map_err(
@@ -714,7 +726,7 @@ fn receive(
     dek: &MemberDek,
     dek_row: &DekWrapperRow,
     own: &OwnHouseholdRecords,
-) -> Result<(HouseholdKey, CounterCheck)> {
+) -> Result<(HouseholdKey, Verified)> {
     let member = dek.member();
     let refusals = Refusals { member };
     let access = own
@@ -779,7 +791,7 @@ fn receive(
     household_key
         .authenticate(&public_keys, &stored_mac)
         .map_err(refusals.receipt(MemberKeyCheck::PermanentMac))?;
-    Ok((household_key, set.counter_check()))
+    Ok((household_key, set))
 }
 
 /// Refuses a household key version `stated` that is older than the last one the member confirmed.

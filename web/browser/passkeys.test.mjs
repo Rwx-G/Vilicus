@@ -359,7 +359,7 @@ for (const browser of BROWSERS) {
 
     async function signIn() {
       await button("action.sign_in").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await settled();
       return (await session()).value;
     }
@@ -382,12 +382,12 @@ for (const browser of BROWSERS) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "check"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "check"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
       await page.goto(`${ORIGIN}/`);
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await button("action.sign_out").click();
       await title("session.signed_out").waitFor();
       assert.equal(await session(), undefined);
@@ -548,7 +548,7 @@ for (const browser of BROWSERS) {
       assert.equal(await button("action.next").count(), 0);
       await page.unroute(`**${routes.stepUp.path}`);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
 
       // What others wrote turns nothing around, hides nothing and stays in its block.
       const odd = `pay \u202eeno${"\u200b"} \u2764\ufe0f ${"long ".repeat(300)}end`;
@@ -626,7 +626,7 @@ for (const browser of BROWSERS) {
       assert.equal(answer.status(), 403);
       assert.match((await answer.request().allHeaders()).cookie ?? "", new RegExp(COOKIE));
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.7, AC1 and AC5: the key stays in the browser, and a browser without it says what to do", async () => {
@@ -723,7 +723,7 @@ for (const browser of BROWSERS) {
         await thief.close();
       }
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.7, AC2: requests at once from several tabs arrive in the order of their counters", async () => {
@@ -732,7 +732,7 @@ for (const browser of BROWSERS) {
       await signIn();
       const tab = await context.newPage();
       await tab.goto(`${ORIGIN}/`);
-      await tab.getByRole("heading", { level: 1, name: text("session.signed_in"), exact: true }).waitFor();
+      await tab.getByRole("heading", { level: 1, name: text("member.locked"), exact: true }).waitFor();
       await addPairing(tab);
       const many = (where) =>
         where.evaluate(async (path) => {
@@ -783,7 +783,7 @@ for (const browser of BROWSERS) {
       await keepCounter(2n ** 64n - 2n);
       assert.equal((await read()).status, 200, "the last counter there is");
       await page.reload();
-      await title("session.signed_in").waitFor({ state: "hidden" });
+      await title("member.locked").waitFor({ state: "hidden" });
       await context.clearCookies();
       await page.reload();
       await button("action.sign_in").waitFor();
@@ -791,7 +791,7 @@ for (const browser of BROWSERS) {
       await addPairing();
       assert.equal((await read()).status, 200);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.7: a login waits for its turn, and a tab that waits too long says so", async () => {
@@ -813,14 +813,14 @@ for (const browser of BROWSERS) {
       await pause(500);
       assert.equal(await session(), undefined);
       await tab.close();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
 
       tab = await holding();
       await page.reload();
       await title("device.busy").waitFor({ timeout: 60_000 });
       await tab.close();
       await button("action.again").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.deepEqual(faults, []);
     });
 
@@ -1164,7 +1164,7 @@ for (const browser of BROWSERS) {
       for (const spoiled of cases) {
         const asked = await answered({ begin_step_up: { session: secret, text: "once" } });
         await page.reload();
-        await title("session.signed_in").waitFor();
+        await title("member.locked").waitFor();
         await page.evaluate((asked) => globalThis.showPrompt(asked), asked);
         await spoil(spoiled);
         await button("action.confirm").click();
@@ -1179,7 +1179,7 @@ for (const browser of BROWSERS) {
         await title("session.unproven").waitFor();
         await spoil({ [routes.prove.path]: how });
         await button("action.prove").click();
-        await title("session.signed_in").waitFor();
+        await title("member.locked").waitFor();
         assert.deepEqual(await stillSpoiled(), []);
       }
       // The id that was asked for is lost as well: the next request asks again.
@@ -1191,7 +1191,7 @@ for (const browser of BROWSERS) {
       await title("session.unproven").waitFor({ state: "hidden" });
       assert.deepEqual(await stillSpoiled(), []);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.deepEqual(faults, []);
     });
 
@@ -1221,7 +1221,7 @@ for (const browser of BROWSERS) {
         await title("session.unproven").waitFor();
         return async () => {
           await button("action.prove").click();
-          await title("session.signed_in").waitFor();
+          await title("member.locked").waitFor();
         };
       };
       const stepUp = async () => {
@@ -1262,7 +1262,7 @@ for (const browser of BROWSERS) {
           assert.deepEqual(await stillSpoiled(), []);
           await page.reload();
           await addPairing();
-          await title("session.signed_in").waitFor();
+          await title("member.locked").waitFor();
         }
       }
       assert.deepEqual(faults, []);
@@ -1314,10 +1314,10 @@ for (const browser of BROWSERS) {
       await title("session.unproven").waitFor();
       await held.verifies(true);
       await button("action.prove").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.equal((await session()).value, cookie);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.deepEqual(faults, []);
     });
 
@@ -1328,7 +1328,7 @@ for (const browser of BROWSERS) {
       await signIn();
       const other = await context.newPage();
       await other.goto(`${ORIGIN}/`);
-      await other.getByRole("heading", { level: 1, name: text("session.signed_in"), exact: true }).waitFor();
+      await other.getByRole("heading", { level: 1, name: text("member.locked"), exact: true }).waitFor();
       sent.length = 0;
       for (const where of [page, other]) {
         await addModule("changing", changing, where);
@@ -1382,18 +1382,18 @@ for (const browser of BROWSERS) {
       const other = await context.newPage();
       await other.goto(`${ORIGIN}/`);
       const saysThere = (key) => other.getByRole("heading", { level: 1, name: text(key), exact: true }).waitFor();
-      await saysThere("session.signed_in");
+      await saysThere("member.locked");
       await answered({ end_proofs: {} });
       await title("session.unproven").waitFor();
       await saysThere("session.unproven");
       assert.equal(streams().length, 0);
       await page.bringToFront();
       await button("action.prove").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await until("a stream of the same session", () => streams().length === 1);
       await show(other, false);
       await show(other, true);
-      await saysThere("session.signed_in");
+      await saysThere("member.locked");
       await button("action.sign_out").click();
       await title("session.signed_out").waitFor();
       await saysThere("session.signed_out");
@@ -1417,7 +1417,7 @@ for (const browser of BROWSERS) {
         return refusals % 2 === 0 ? route.abort() : route.fulfill({ contentType: "text/event-stream", body: ":\n\n" });
       });
       await button("action.sign_in").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       const polls = () => sent.filter((path) => path === AGAIN).length;
       // The clock stands still while something is asked, however long this host takes for it.
       const isAsking = () =>
@@ -1456,7 +1456,7 @@ for (const browser of BROWSERS) {
         openings += 1;
       });
       await button("action.sign_in").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await until("an opening", () => openings === 1);
       let isOver = false;
       const reading = read().then((answer) => {
@@ -1481,7 +1481,7 @@ for (const browser of BROWSERS) {
       await button("action.prove").click();
       await until("the reading", () => readings === 1);
       await page.clock.runFor(10_000);
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.8: what a page reads by itself takes nothing from the screen that is still so", async () => {
@@ -1503,7 +1503,7 @@ for (const browser of BROWSERS) {
       await page.unroute(isReading);
       const shown = () => page.evaluate(() => document.querySelector("vilicus-shell").updateComplete);
       await shown();
-      assert.equal(await title("session.signed_in").count(), 1);
+      assert.equal(await title("member.locked").count(), 1);
 
       // Its answer is from before the member signed out, and is read after that.
       await page.evaluate((again) => {

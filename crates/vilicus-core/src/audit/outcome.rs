@@ -3,12 +3,14 @@
 
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_types::{ClientFacingError, ErrorCode};
 
 use crate::alert::Intruder;
 use crate::availability::Fault;
 use crate::boundary::HandlerError;
 use crate::keys::KeyError;
+use crate::member_keys::MemberKeyRefused;
 use crate::record::RecordError;
 use crate::recovery::RecoveryRefused;
 use crate::sockets::admin::AdminRefused;
@@ -71,7 +73,25 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::AlreadyReplayed
         | AdminRefused::NoConsumer
         | AdminRefused::ConsumerNotReady
+        | AdminRefused::PublicAddress
+        | AdminRefused::HasMember
+        | AdminRefused::FirstUnchecked
+        | AdminRefused::SetupOpen
+        | AdminRefused::OtherHousehold
+        | AdminRefused::NameRefused
+        | AdminRefused::NoFirstMember
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
+    }
+}
+
+/// Of the end of a change of where the Gateway listens. One that nobody could look at is in doubt, whatever the CLI makes
+/// of it.
+pub(crate) const fn of_exposure(end: ListenEnd, listening: Option<Listening>) -> AuditOutcome {
+    match (end, listening) {
+        (ListenEnd::Refused, _) => refused("exposure.refused_on_host"),
+        (ListenEnd::Held, Some(_)) => AuditOutcome::Done,
+        (ListenEnd::PutBack, Some(_)) => failed("exposure.put_back"),
+        (ListenEnd::InDoubt, _) | (_, None) => failed("exposure.in_doubt"),
     }
 }
 
@@ -161,6 +181,16 @@ pub(crate) fn of_unlock<T>(unlock: &Result<T, UnlockRefused>) -> AuditOutcome {
         UnlockRefused::Crypto(_) => return failed("unlock.crypto"),
         UnlockRefused::Keys(error) => return of_keys(error),
     })
+}
+
+/// Of a household key that a member did not receive at their unlock.
+pub(crate) fn of_household_key(refused: &MemberKeyRefused) -> AuditOutcome {
+    match refused {
+        MemberKeyRefused::Tampering { .. } | MemberKeyRefused::NoHouseholdAccess => {
+            failed("household_key.refused")
+        }
+        _ => failed("household_key.failed"),
+    }
 }
 
 /// Of the use of a recovery secret.

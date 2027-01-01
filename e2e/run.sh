@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Replayable end-to-end campaign for the Epic 1 spikes, and the key memory regression of story 4.2. Runs one phase per spike, strictly one
+# Replayable end-to-end campaign for the Epic 1 spikes, the key memory regression of story 4.2
+# and the time of an unlock of story 9.3. Runs one phase per spike, strictly one
 # after the other (never in parallel, so the CPU-sensitive spikes measure on an idle engine),
 # captures each phase's full output, and writes a per-run summary under e2e/results/.
 #
@@ -40,6 +41,7 @@ PHASES=(
   "hybrid-kex|1.16|hybrid-kex|no|2400"
   "prf-probe|1.17|prf-probe|no|2400"
   "key-memory|4.2|-|no|2400"
+  "unlock-time|9.3|-|yes|3600"
 )
 
 usage() {
@@ -57,13 +59,15 @@ is_phase() {
 }
 
 # The runner of a phase: the spike's run.sh, the built-in cargo gates for story 1.1, which
-# has no run.sh of its own, or, for story 4.2, the key memory regression of the product build.
+# has no run.sh of its own, or, for stories 4.2 and 9.3, a check of the product build.
 runner_of() {
   local phase="$1" dir="$2"
   if [ "$phase" = "ad36" ]; then
     echo "builtin"
   elif [ "$phase" = "key-memory" ]; then
     echo "ci/key_memory.py"
+  elif [ "$phase" = "unlock-time" ]; then
+    echo "ci/unlock_time.py"
   else
     echo "spikes/$dir/run.sh"
   fi

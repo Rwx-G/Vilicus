@@ -66,6 +66,7 @@ use crate::process::CLOSE_BOUND;
 use crate::recovery::RecoveryRefused;
 use crate::sockets::PeerUnit;
 use crate::sockets::race::first;
+#[cfg(test)]
 use crate::unlock::UnlockRefused;
 
 mod entry;
@@ -353,9 +354,10 @@ impl Trail {
         asked.map(drop).map_err(|error| error.why)
     }
 
-    /// Records how the unlock of `member` ended, and gives `unlock` back. A member unlocks also while the
-    /// writer is away and the spool is full: the instance admin is told of an entry that is lost then.
-    pub async fn unlocked<T>(
+    /// Records how the unlock of `member` ended, and gives `unlock` back, for the tests of what becomes of an entry of
+    /// the emergency set. The product keeps that of an unlock in `core.db`, with its window.
+    #[cfg(test)]
+    pub(crate) async fn unlocked<T>(
         &self,
         member: Id,
         unlock: Result<T, UnlockRefused>,
@@ -369,8 +371,9 @@ impl Trail {
         unlock
     }
 
-    /// Records that `member` locked what they had unlocked, which nothing refuses.
-    pub async fn locked(&self, member: Id) {
+    /// The same for a lock.
+    #[cfg(test)]
+    pub(crate) async fn locked(&self, member: Id) {
         self.authenticated(Some(member), Authentication::Lock, AuditOutcome::Done)
             .await;
     }

@@ -95,7 +95,9 @@ sudo vilicus bootstrap finish
    which you need paper again.
 10. Add the first member of the household, yourself most likely, in the same browser. The administrator reaches no data of
     anybody, so you get a second account, with a passkey of its own. You need a passphrase, a third sheet of paper for the
-    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again.
+    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again. If the
+    administrator cannot sign in, or the first member has a browser of their own, root can let them in ("The first member from
+    the host" below).
 
 ### The administrator
 
@@ -233,6 +235,46 @@ place, which your new passkey confirms. Nothing else waits for this step, except
 If the push server is away for days, use the instance meanwhile, or choose a server that answers. The page shows the step first, and
 `vilicus status` says so at each call, until a test arrived. The alert that says that the administrator came back still goes to the place before.
 
+### The first member from the host
+
+The administrator adds the first member in the browser. Take this way instead when they cannot, for example since the setup was
+left at that step and their browser is gone, or when the first member is somebody else, with a device of their own. You need root at a
+terminal of the host, the paper with the admin recovery code, and the person beside you.
+
+```
+sudo vilicus member enroll-first
+```
+
+1. Type the name and the language of the first member, then the code, which the prompt does not show. It is typed there and nowhere
+   else: a page that asks for it is not this instance.
+2. The command starts the Gateway again and shows the address of a page and a token, which works once, for 15 minutes. **The member
+   types the token on their own device** and makes their passkey there. A browser that never opened this instance is best, as above.
+3. The page goes on with the passphrase, the recovery secret and the notifications, which are theirs alone. They need pen and paper,
+   and the phone the notifications go to. Press Enter at the terminal once the page says that they are a member. Before that, Enter
+   says how far the token has come.
+4. The command starts the Gateway once more and signs the member out. **In the same browser they made the passkey with, they close
+   every tab of Vilicus, open the instance in a new one, reload it and sign in with the passkey they just made.** Type yes only when
+   you see on their device that they are signed in, and no if they cannot. **Only what you see there counts.** Somebody whose
+   passkey a false page stored can sign in as well, from anywhere, so that Vilicus knows of a sign-in proves nothing.
+
+It is there while the instance has its administrator, no other step of the setup is open, and nobody is a member: the first member who
+is stored ends it for good, but for the check of step 4. An adult of the household adds the others, and not in this
+way. An enrollment that was begun in a browser ends as the token is made, and leaves nothing.
+
+| What happened | What to do |
+|---|---|
+| The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
+| The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
+| The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
+| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: it asks whether to check, and goes straight to step 4. `vilicus status` says until then that nobody checked |
+| They cannot sign in at step 4 with the passkey they made | First make sure that it is the same browser, no private window, and the passkey that begins with "Member" ("Membre" in French). A private window that was closed has lost the key for good, and cannot be told from what follows. If they still cannot, somebody else may be the member: a false page used the token. Trust neither the browser it was typed in nor this Gateway. Stop `vilicus.target`, find out how it came there, and set up a new instance ("A new instance" above). This one has no data yet |
+| An alert says that there is a first member from the host, and you did not run the command | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance |
+
+Step 4 does not find a false page that the browser keeps over a reload, which is why a browser that never opened this instance is best.
+
+The administrator is told that the member was enrolled from the host, and so is the member. The token shows nobody anything of the
+household, and neither does the code: they let a person begin, and that person chooses what opens their data.
+
 ### Another admin recovery code
 
 If the paper is lost, or somebody may have read it, sign in as the administrator, choose "Replace the admin recovery code", and
@@ -263,8 +305,10 @@ devices of the household to this host, and comes from one of three places:
   through the DNS (DNS-01), so no port of the host has to be open to the internet.
 - **A private network** (an overlay such as Tailscale), which gives the host a name and its certificate. Every device of
   the household joins it. Android runs one VPN at a time, so its app and the tunnel of Vilicus exclude each other there.
-  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface; `vilicus
-  instance listen` is to do that in a later version.
+  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface: `sudo vilicus
+  instance listen --private-addresses tailscale0` ("Where Vilicus listens" below). The first steps of the setup are not on
+  that network: if you reach this host through it alone, run `ssh -L 8444:127.0.0.1:8444 <this host>` on your computer and
+  open `https://127.0.0.1:8444` there.
 - **An authority of your own**, which you install on every device of the household, for a name that the DNS at home knows.
 
 ### The check
@@ -756,8 +800,8 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 
 `vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
 first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped. A command needs a terminal when it
-has a question, and takes no secret from an argument, a variable, a file or a pipe. The one thing that is typed behind a command is the id that
-`vilicus events replay` works on, which is no secret. Before it sends anything it checks
+has a question, and takes no secret from an argument, a variable, a file or a pipe. What is typed behind a command is no secret:
+where the Gateway listens, for `vilicus instance listen`, and the id that `vilicus events replay` works on. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
@@ -859,12 +903,48 @@ The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (po
 `vilicus-gateway-content.socket` (port 8443, for external content) and `vilicus-gateway-setup.socket` (port 8444, for the
 setup of a new instance) and hands them over; the Gateway does not run without the first.
 
-- **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
+- **Addresses, unless you say others.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
   host and has them listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
-  After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
+  After the host got another address: `sudo vilicus instance listen --private-addresses`, which looks for them again and
+  locks nobody. Add the interface of your overlay network if you named one: without it the command ends that. A fixed address, or
   one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **Addresses that you say.** Root says them at the host, and nobody can in the web client: a Gateway or a session that was
+  taken over cannot open the instance to the internet. `vilicus status` shows where Vilicus listens.
+
+```
+sudo vilicus instance listen 10.0.0.10 127.0.0.1
+sudo vilicus instance listen --private-addresses tailscale0
+sudo vilicus instance listen --private-addresses
+```
+
+  With your address in the place of 10.0.0.10. The last line is the way back to every private address. The Gateway starts
+  again at once, and the members stay unlocked. What a change ends is said before it does. Then the command looks at what
+  the kernel has open for Vilicus: you and every adult are told that, and not what was written. The audit log has each
+  change, a refused one too. If Vilicus cannot serve there, the setting from before is put back.
+  - *A public address* is refused without `--acknowledge-public-exposure`. With it, whoever is on the internet may reach the
+    sign-in page, unless a firewall keeps them out; until the instance has its administrator they are refused, and the
+    setup page is never at a public address. `0.0.0.0`, every IPv4 address, and `::`, every address, count as public.
+  - *A port that your router forwards* to a private address of this host brings the internet to it without Vilicus knowing.
+    While every address is private, the kernel drops what comes from a public one, unless the router puts its own address in
+    the place of it: do not count on it. With a public address in the list, nothing is dropped at the private ones either.
+  - *An overlay network*, such as Tailscale, is named by its interface, one at most, after the other addresses or after
+    `--private-addresses`. Only what comes through that interface reaches its address in 100.64.0.0/10. If this host has
+    several such addresses, the command asks for `<address>%<interface>`. An overlay with another private address needs no
+    interface: name that address. Open Vilicus once from a device of that network afterwards. A later change that does not
+    name the interface ends it.
+  - *When the overlay network starts again* its interface may be another one: Vilicus is then not reached there, `vilicus
+    status` says so, and `sudo systemctl restart vilicus-gateway` brings it back. Without the interface the Gateway starts all
+    the same, 30 seconds later at most. If this host got another address there, run the command again.
+  - *An address that this host does not have yet* is taken, and served once it has it. A link-local address of IPv6 (fe80::)
+    is not: it means nothing without an interface.
+  - *What it writes* is in `/etc/systemd/system`, by a first line that says so, and stays when the package is removed: an
+    installation after that listens there again. It does nothing beside a file of yours that says where Vilicus listens or
+    whom it lets in, such as those for a reverse proxy below or one of `systemctl edit`: move those away first. Root can
+    write such files by hand too, which nobody is told of; `vilicus status` shows what is open then.
+  - *When the Core does not run* the command changes nothing. To close Vilicus at once then: `sudo systemctl stop
+    vilicus.target`.
 - **Port 8443 is for external content**, such as the body of a message: browsers keep apart what they load from two
   ports, so that such content is never on the origin of the client (D139). Both ports are the instance's, under one
   name and one certificate, and no other number will do. When another program of the host has port 8443, the client is

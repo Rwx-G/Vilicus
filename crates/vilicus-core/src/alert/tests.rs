@@ -90,6 +90,20 @@ fn samples() -> Vec<Alert> {
         }
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
+        AdultsAlert::ExposureChanged {
+            is_as_asked: true,
+            is_public: false,
+            has_overlay: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureChanging {
+            is_public: true,
+            has_overlay: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureUnknown { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
         AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
         InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
@@ -97,6 +111,14 @@ fn samples() -> Vec<Alert> {
             member: ella(),
             passkeys: 1,
             devices: 1,
+            from_host: false,
+        }
+        .into(),
+        AdultsAlert::MemberEnrolled {
+            member: ella(),
+            passkeys: 1,
+            devices: 1,
+            from_host: true,
         }
         .into(),
         AdultsAlert::PrivateDestinationRemoved {
@@ -192,7 +214,16 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditChainBroken.into(),
         InstanceAdminAlert::AuditChainUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
-        InstanceAdminAlert::MemberEnrolled { member: ella() }.into(),
+        InstanceAdminAlert::MemberEnrolled {
+            member: ella(),
+            from_host: false,
+        }
+        .into(),
+        InstanceAdminAlert::MemberEnrolled {
+            member: ella(),
+            from_host: true,
+        }
+        .into(),
         InstanceAdminAlert::HouseholdUnknown.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NotificationsHeld { member: None }.into(),

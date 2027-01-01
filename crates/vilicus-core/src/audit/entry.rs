@@ -412,8 +412,8 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
-    /// A request of an instance was refused before it was a call, or what it asked of its state failed. What it asked for is not here: whoever has no
-    /// token could write in the log with it.
+    /// A request of an instance was refused before it was a call, or what it asked of its state failed. What it asked
+    /// for is not here: whoever has no token could write in the log with it.
     TokenRefused {
         refused: &'a RefusedCall,
         /// The instance.

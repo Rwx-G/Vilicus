@@ -1,8 +1,8 @@
 //! The state stores of plugins (D95, D111, FR-25; Story 10.13): what a plugin keeps for itself between two runs.
 //!
 //! A plugin has no directory to write in. What it keeps, it gives to the Core, which stores it in a file of its own,
-//! `plugins/<id of the plugin>/state.<owner>.db` in the data directory of the Core, encrypted under a key that derives
-//! from the key of whoever owns the plugin: the DEK of a member, or the instance key for the household
+//! `plugins/<id of the plugin>.<owner>/state.<owner>.db` in the data directory of the Core, encrypted under a key that
+//! derives from the key of whoever owns the plugin: the DEK of a member, or the instance key for the household
 //! ([`PluginStateRoot`]). The file is one like those of the modules, so what holds for them holds for it: its key epoch
 //! in a sidecar, its creation under another name, its deleted content overwritten.
 //!

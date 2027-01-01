@@ -738,7 +738,7 @@ fn a_start_whose_caller_goes_away_is_undone() {
     assert!(host.runs(&plugin));
 }
 
-/// A stop goes on without whoever asked for it.
+/// A removal goes on without whoever asked for it.
 #[test]
 fn a_removal_whose_caller_goes_away_is_done() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin_of_ella());
@@ -751,6 +751,7 @@ fn a_removal_whose_caller_goes_away_is_done() {
     eventually("its state is there", is_removed);
 }
 
+/// A stop goes on without whoever asked for it.
 #[test]
 fn a_stop_whose_caller_goes_away_is_done() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());

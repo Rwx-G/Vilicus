@@ -360,8 +360,9 @@ fn a_member_who_cannot_sign_in_may_be_somebody_else() {
     for words in [
         "MAY BE SOMEBODY ELSE THAN Noe",
         "gets none while nobody checked them",
+        "`sudo vilicus member veto`, with the passphrase of an adult",
+        "Noe can be added again",
         "`sudo vilicus member suspend`",
-        "under another name",
     ] {
         assert!(said.contains(words), "no {words} in {said}");
     }

@@ -815,7 +815,9 @@ export type AdditionState =
   | { readonly kind: "delay"; readonly value: AdditionDelay }
   /** The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest. */
   | { readonly kind: "unreached"; readonly value: AdditionDelay }
-  /** The adult who added them is suspended. They wait until another adult takes the addition over. */
+  /** They are suspended. The delay begins anew once that is lifted. */
+  | { readonly kind: "suspended" }
+  /** No adult answers for them since a suspension. They wait until one takes the addition over. */
   | { readonly kind: "orphaned" }
   /** The delay is over, and nobody said at the server that they are the person who was named. */
   | { readonly kind: "unchecked" }

@@ -84,7 +84,7 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 - `additions` in `core.db` is what says who is to be admitted. The wrap is written to `wrappers.db` first, and `core.db` forgets the addition after it. `receive_household_key` asks `core.db` once more before a member gets the key, so a wrap that was written and not stored gives nothing to somebody who was refused.
 - A suspension empties `waits_since` in `additions`, which Story 9.5 added, and ends the two deadlines beside it. Whoever was refused is no member for a command of the host either, while their keys are still to go.
 - The keys of whoever was refused are deleted by `Access::remove_refused` alone, which is `member_keys::remove_refused` and then `CoreTables::remove_refused_member`.
-- The page is `web/src/additions.ts`, at `/additions`, which reads the state and not the alert. `web/src/additions-notice.ts` says on every other page of an adult that somebody waits (D212, point 12): nothing puts it away but the end of the addition, and it asks the Core again once a time that it told is over.
+- The page is `web/src/additions.ts`, at `/additions`, which reads the state and not the alert. Its `vilicus-additions-notice` says on every other page of an adult that somebody waits (D212, point 12): nothing puts it away but the end of the addition, and it asks the Core again once a time that it told is over.
 
 ## Deviations
 

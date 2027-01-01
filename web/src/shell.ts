@@ -27,7 +27,6 @@ import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./additions.ts";
-import "./additions-notice.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";

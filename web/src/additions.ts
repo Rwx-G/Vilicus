@@ -16,7 +16,7 @@ import { errorTextKey, type TextKey, text, unsignedTextKey } from "./text.ts";
  */
 
 interface Refusal {
-  readonly name: Foreign;
+  readonly added: Foreign;
   readonly isOwn: boolean;
 }
 
@@ -30,12 +30,12 @@ class ConfirmRefusal extends Confirm<Refusal> {
     if (typeof isOwn !== "boolean") {
       throw new RangeError("no adult");
     }
-    return { name: textOf(field("name")), isOwn };
+    return { added: textOf(field("name")), isOwn };
   }
 
-  protected override describe({ name, isOwn }: Refusal): TemplateResult {
+  protected override describe({ added, isOwn }: Refusal): TemplateResult {
     return html`<p>${text(isOwn ? "additions.confirm.own" : "additions.confirm")}</p>
-      <vilicus-foreign-text .foreign=${name}></vilicus-foreign-text>
+      <vilicus-foreign-text .foreign=${added}></vilicus-foreign-text>
       <p>${text("additions.confirm.lost")}</p>
       <p>${text("additions.confirm.keys")}</p>
       <p>${text("additions.confirm.told")}</p>`;
@@ -51,9 +51,9 @@ class ConfirmTakingOver extends Confirm<Foreign> {
     return textOf(fieldsOf(parameters, ["member", "name"])("name"));
   }
 
-  protected override describe(name: Foreign): TemplateResult {
+  protected override describe(added: Foreign): TemplateResult {
     return html`<p>${text("additions.confirm.over")}</p>
-      <vilicus-foreign-text .foreign=${name}></vilicus-foreign-text>
+      <vilicus-foreign-text .foreign=${added}></vilicus-foreign-text>
       <p>${text("additions.confirm.over.next")}</p>
       <p>${text("additions.confirm.told")}</p>`;
   }
@@ -79,24 +79,6 @@ function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextK
   }
 }
 
-/** How far the addition is, to whoever may refuse it and, in words of their own, to the one who waits. */
-export function stateOf({ state, may_refuse: mayRefuse }: PendingAddition): TemplateResult {
-  switch (state.kind) {
-    case "delay":
-      return html`${text(mayRefuse ? "additions.delay" : "additions.delay.yours", { until: new Date(state.value.ends_at) })}`;
-    case "unreached":
-      return html`${text(mayRefuse ? "additions.unreached" : "additions.unreached.yours", { until: new Date(state.value.ends_at) })}`;
-    case "suspended":
-      return html`${text("additions.suspended")}`;
-    case "orphaned":
-      return html`${text(mayRefuse ? "additions.orphaned" : "additions.orphaned.yours")}`;
-    case "unchecked":
-      return html`${text(mayRefuse ? "additions.unchecked" : "additions.unchecked.yours")}`;
-    case "due":
-      return html`${text(mayRefuse ? "additions.due" : "additions.due.yours")}`;
-  }
-}
-
 /** The least time between two readings that no notice of a change brought. */
 const AGAIN_MS = 60_000;
 
@@ -106,18 +88,18 @@ const AGAIN_MS = 60_000;
  */
 export abstract class WaitingAdditions extends Component {
   static override properties = {
-    waiting: { state: true },
+    told: { state: true },
   };
 
   /** `null` until they were told. */
-  declare protected waiting: ReadonlyArray<PendingAddition> | null;
+  declare protected told: ReadonlyArray<PendingAddition> | null;
   private stopListening: (() => void) | undefined;
   private gone = new AbortController();
   private next: number | undefined;
 
   constructor() {
     super();
-    this.waiting = null;
+    this.told = null;
   }
 
   override connectedCallback(): void {
@@ -138,10 +120,38 @@ export abstract class WaitingAdditions extends Component {
     this.gone.abort();
   }
 
+  /** How far the addition is, to whoever may refuse it and, in words of their own, to the one who waits. */
+  protected howFar({ state, may_refuse: mayRefuse }: PendingAddition): TemplateResult {
+    switch (state.kind) {
+      case "delay":
+        return html`${text(mayRefuse ? "additions.delay" : "additions.delay.yours", { until: new Date(state.value.ends_at) })}`;
+      case "unreached":
+        return html`${text(mayRefuse ? "additions.unreached" : "additions.unreached.yours", { until: new Date(state.value.ends_at) })}`;
+      case "suspended":
+        return html`${text("additions.suspended")}`;
+      case "orphaned":
+        return html`${text(mayRefuse ? "additions.orphaned" : "additions.orphaned.yours")}`;
+      case "unchecked":
+        return html`${text(mayRefuse ? "additions.unchecked" : "additions.unchecked.yours")}`;
+      case "due":
+        return html`${text(mayRefuse ? "additions.due" : "additions.due.yours")}`;
+    }
+  }
+
+  /** Who was added, and by whom. */
+  protected whoOf(one: PendingAddition): TemplateResult {
+    return html`<vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
+      ${one.is_own ? html`<p>${text("additions.by_you")}</p>` : nothing}
+      ${one.is_own || one.added_by === undefined
+        ? nothing
+        : html`<p class="part">${text("additions.by")}</p>
+            <vilicus-foreign-text .foreign=${{ foreign: one.added_by }}></vilicus-foreign-text>`}`;
+  }
+
   protected abstract readFirst(): Promise<void>;
 
-  protected take(waiting: ReadonlyArray<PendingAddition>): void {
-    this.waiting = waiting;
+  protected hasTold(told: ReadonlyArray<PendingAddition>): void {
+    this.told = told;
     this.plan();
   }
 
@@ -149,7 +159,7 @@ export abstract class WaitingAdditions extends Component {
   protected async readAgain(): Promise<void> {
     const outcome = await readAgain(this.gone.signal, routes.pendingAdditions, isPendingAdditions);
     if (outcome.kind === "answered") {
-      this.take(outcome.answer.additions);
+      this.hasTold(outcome.answer.additions);
     } else {
       this.plan();
     }
@@ -158,11 +168,11 @@ export abstract class WaitingAdditions extends Component {
   /** The Core tells nobody that a time is over: it is asked then, and until it says so too. */
   private plan(): void {
     clearTimeout(this.next);
-    const ends = (this.waiting ?? []).map(({ state }) =>
+    const ends = (this.told ?? []).map(({ state }) =>
       state.kind === "delay" || state.kind === "unreached" ? new Date(state.value.ends_at).getTime() : null,
     );
     const [first] = ends.filter((end) => end !== null).sort((one, other) => one - other);
-    if (this.isConnected && (first !== undefined || this.waiting === null)) {
+    if (this.isConnected && (first !== undefined || this.told === null)) {
       const left = (first ?? 0) - Date.now();
       this.next = setTimeout(() => void this.readAgain(), left > AGAIN_MS ? left : AGAIN_MS);
     }
@@ -171,7 +181,7 @@ export abstract class WaitingAdditions extends Component {
 
 class Additions extends WaitingAdditions {
   static override properties = {
-    waiting: { state: true },
+    told: { state: true },
     asked: { state: true },
     error: { state: true },
     isTrying: { state: true },
@@ -215,7 +225,7 @@ class Additions extends WaitingAdditions {
   protected override async readFirst(): Promise<void> {
     const outcome = await read(routes.pendingAdditions, isPendingAdditions);
     if (outcome.kind === "answered") {
-      this.take(outcome.answer.additions);
+      this.hasTold(outcome.answer.additions);
       this.error = null;
     } else {
       this.error = reasonOf(outcome);
@@ -259,29 +269,24 @@ class Additions extends WaitingAdditions {
       <h1 tabindex="-1">${text("additions.title")}</h1>
       <p>${text("additions.explanation")}</p>
       <div role="status">${this.error === null ? nothing : html`<p class="wrong">${text(this.error)}</p>`}</div>
-      ${this.waiting === null ? nothing : this.listed(this.waiting)}
+      ${this.told === null ? nothing : this.listed(this.told)}
     `;
   }
 
-  private listed(waiting: ReadonlyArray<PendingAddition>): TemplateResult {
-    if (waiting.length === 0) {
+  private listed(told: ReadonlyArray<PendingAddition>): TemplateResult {
+    if (told.length === 0) {
       return html`<p>${text("additions.none")}</p>`;
     }
     return html`<ul>
-      ${waiting.map((one) => html`<li>${this.shown(one)}</li>`)}
+      ${told.map((one) => html`<li>${this.shown(one)}</li>`)}
     </ul>`;
   }
 
   private shown(one: PendingAddition): TemplateResult {
     return html`
-      <vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
-      ${one.is_own ? html`<p>${text("additions.by_you")}</p>` : nothing}
-      ${one.is_own || one.added_by === undefined
-        ? nothing
-        : html`<p class="part">${text("additions.by")}</p>
-            <vilicus-foreign-text .foreign=${{ foreign: one.added_by }}></vilicus-foreign-text>`}
+      ${this.whoOf(one)}
       <p class="quiet">${text("additions.since", { when: new Date(one.enrolled_at) })}</p>
-      <p>${stateOf(one)}</p>
+      <p>${this.howFar(one)}</p>
       ${one.is_checked || one.state.kind === "unchecked" ? nothing : html`<p>${text("additions.not_checked")}</p>`}
       ${one.may_refuse && one.state.kind === "orphaned"
         ? html`<button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.begin(one, false)}>
@@ -297,3 +302,61 @@ class Additions extends WaitingAdditions {
   }
 }
 customElements.define("vilicus-additions", Additions);
+
+/**
+ * Says on every page of an adult that somebody was added and waits, who added them, until when they can be refused, and
+ * where (Story 9.6, D212). It is there for as long as the addition is, whatever became of the alert: nothing on it puts it
+ * away. Whoever waits reads the same about themselves, in words of their own, and of nobody else.
+ */
+class AdditionsNotice extends WaitingAdditions {
+  static override styles = [
+    controls,
+    css`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+    `,
+  ];
+
+  protected override readFirst(): Promise<void> {
+    return this.readAgain();
+  }
+
+  protected override render(): TemplateResult {
+    // What comes into a region that is there already is read out.
+    return html`<div role="status">${(this.told ?? []).map((one) => this.shown(one))}</div>`;
+  }
+
+  private shown(one: PendingAddition): TemplateResult {
+    if (!one.may_refuse) {
+      return html`<section>
+        <h2>${text("additions.yours")}</h2>
+        <p>${this.howFar(one)}</p>
+      </section>`;
+    }
+    return html`<section>
+      <h2>${text("additions.notice")}</h2>
+      ${this.whoOf(one)}
+      <p>${this.howFar(one)}</p>
+      <p><a href="/additions">${text("additions.notice.look")}</a></p>
+    </section>`;
+  }
+}
+customElements.define("vilicus-additions-notice", AdditionsNotice);

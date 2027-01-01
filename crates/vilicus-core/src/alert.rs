@@ -282,6 +282,22 @@ pub enum AdultsAlert {
         /// When. Each time is a cause of its own.
         at: UtcMillis,
     },
+    /// The kill switch was triggered (Story 10.9), which did not hold before.
+    KillSwitchTriggered {
+        /// Whose session it was. `None` for that of the instance admin, and for root.
+        member: Option<Id>,
+        /// Whether root did it at the host.
+        from_host: bool,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
+    /// An adult lifted it, with a passkey.
+    KillSwitchLifted {
+        /// Who.
+        by: Id,
+        /// When.
+        at: UtcMillis,
+    },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
         /// Its name.
@@ -500,6 +516,29 @@ impl fmt::Display for AdultsAlert {
                      They keep {passkeys} passkey(s), which open nothing until another adult lifts it"
                 )
             }
+            Self::KillSwitchTriggered {
+                member,
+                from_host,
+                at,
+            } => {
+                formatter.write_str("the kill switch was triggered by ")?;
+                match member {
+                    Some(member) => write!(formatter, "member {member}")?,
+                    None if *from_host => formatter.write_str("root on the host")?,
+                    None => formatter.write_str("the instance admin")?,
+                }
+                write!(
+                    formatter,
+                    " at {at}: every assistant and every plugin is stopped, and what each of you unlocked is locked. \
+                     You can sign in and unlock as before. They stay stopped until an adult resumes in Vilicus, with a \
+                     passkey. Ask why it was done before you do"
+                )
+            }
+            Self::KillSwitchLifted { by, at } => write!(
+                formatter,
+                "member {by} ended what the kill switch stopped, at {at}, with a passkey: assistants and plugins may be \
+                 started again. If it was not them, trigger the kill switch again and have their account looked at"
+            ),
             Self::PrivateDestinationRemoved {
                 host,
                 port,

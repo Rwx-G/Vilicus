@@ -83,6 +83,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PassphraseTriesUsed
         | ApiError::KeysRefused
         | ApiError::ClockNotTheirs
+        | ApiError::KillSwitchNotTheirs
         | ApiError::AuditLogLocked
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound
@@ -107,6 +108,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpFailed
         | ApiError::ClockNotSuspended
         | ApiError::ClockMovedAgain
+        | ApiError::KillSwitchChanged
         | ApiError::DestinationsFull
         | ApiError::OtherHousehold
         | ApiError::AuditLogPageOver
@@ -127,6 +129,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::Stopping
         | ApiError::Busy
         | ApiError::StorageUnavailable
+        | ApiError::KillSwitchNotKept
         | ApiError::PushNotSent
         | ApiError::AuditLogUnread
         | ApiError::NotRecorded => StatusCode::SERVICE_UNAVAILABLE,

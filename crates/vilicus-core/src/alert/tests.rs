@@ -157,6 +157,29 @@ fn samples() -> Vec<Alert> {
             at: noon(),
         }
         .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: Some(ella()),
+            from_host: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: None,
+            from_host: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: None,
+            from_host: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchLifted {
+            by: ella(),
+            at: noon(),
+        }
+        .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,

@@ -10,6 +10,7 @@
 # - AC6: the Core's user, which may put a link to /run or / in the place of nothing systemd mounts; the
 #   arrangement before D175, set up beside it, gives an instance what the link leads to;
 # - Story 10.13, AC1: what the plugin stores is encrypted in the directory of the Core, and there for its next run;
+# - Story 10.9, AC4: `vilicus killswitch` has both stopped, and a Core that starts anew starts neither;
 # - AC8: one slice bounds the tasks and the memory of all instances, and one mount what the Core puts in their
 #   directories, which systemd removes itself;
 # - nothing is left in a directory over a restart of its instance or of the Core, and an instance that the Core which
@@ -168,6 +169,25 @@ for unit in $plugin $ai; do
 done
 for unit in $plugin $ai; do wait_for "the directory of $unit goes with it" gone "$peers/$unit"; done
 echo "ok: their directories went with them"
+sudo systemctl stop $core
+
+# --- Story 10.9, AC4: root stops everything, as the shipped command does it
+started_times() { test "$(times "^vilicus core: $2: started\$")" = "$1"; }
+refused_by_the_switch() { said $core "^vilicus core: .*${1%.service}.*: not started: the kill switch holds"; }
+sudo rm $gate/stop
+sudo systemctl start $core
+for unit in $plugin $ai; do
+  within_a_minute "$unit runs again" started_times 3 "$unit"
+done
+sudo /usr/bin/vilicus killswitch </dev/null || failed "vilicus killswitch"
+for unit in $plugin $ai; do within_a_minute "the kill switch stops $unit" ended "$unit"; done
+for unit in $plugin $ai; do wait_for "the directory of $unit goes with it" gone "$peers/$unit"; done
+sudo systemctl restart $core
+for unit in $plugin $ai; do
+  within_a_minute "the next Core starts no $unit" refused_by_the_switch "$unit"
+  is "it does not run" "$(systemctl is-active "$unit" || true)" inactive
+  is "it was not started" "$(times "^vilicus core: $unit: started\$")" 3
+done
 sudo systemctl stop $core
 
 # --- AC6: an instance shows what it finds where its directory is mounted

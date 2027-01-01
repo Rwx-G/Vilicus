@@ -6,10 +6,10 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
-    DestinationToRemove, DeviceProof, DeviceToPair, Login, MadePasskey, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
-    ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret,
-    SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
+    DestinationToRemove, DeviceProof, DeviceToPair, KillSwitchToLift, Login, MadePasskey,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
+    PasskeyCheck, PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof,
+    SetupCode, ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -362,6 +362,11 @@ pub fn clock_to_acknowledge() -> ClockToAcknowledge {
         suspension: (1 << 53) + 1,
         last_doubt: (1 << 62) + 1,
     }
+}
+
+/// The kill switch that is to be lifted.
+pub fn kill_switch_to_lift() -> KillSwitchToLift {
+    KillSwitchToLift { switch: id() }
 }
 
 /// A call of a sample.

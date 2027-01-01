@@ -6,6 +6,7 @@ use vilicus_proto::client::{MemberList, to_json};
 use super::super::super::finishing::Made;
 use super::*;
 use crate::member_list::list;
+use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 
 /// The pages of the instance admin.
 struct Administration<'a> {
@@ -154,6 +155,29 @@ fn the_instance_admin_hears_of_each_change_of_the_list_they_read() {
     home.wizard.has_partitions(member, false);
     assert!(pages.hears(admin), "the window ended");
     assert_eq!(pages.shown(), [row("Ella", false, false), noe_is(true)]);
+}
+
+/// Story 11.8, AC3: the instance admin triggers the kill switch beside the list, and the list hears that everybody is
+/// locked: every page reads everything again, which the list is part of.
+#[test]
+fn the_instance_admin_hears_of_the_locks_of_the_kill_switch() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("list-switch");
+    let (core, member) = (home.core(), home.ella.member);
+    let admin = home.wizard.made.row().member;
+    let mut pages = Administration::of(&home.wizard.made);
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    let stands = |is_unlocked| [row("Ella", is_unlocked, false), row("Noe", false, false)];
+    assert_eq!(pages.shown(), stands(true));
+    assert!(!pages.hears(admin), "nothing changed since it was read");
+
+    let triggered = core.access.trigger_kill_switch(TriggeredBy::Member(admin));
+    assert_eq!(core.wait(triggered), Triggered::Recorded);
+    let news = core.told(&[held(pages.stream, pages.told)]);
+    let changed = news.first().and_then(|news| news.changed.as_ref());
+    assert!(changed.is_some_and(|changed| changed.everything));
+    assert_eq!(pages.shown(), stands(false));
+    home.wizard.has_partitions(member, false);
 }
 
 /// A window whose time is over, and that no turn found yet, ends for an unlock that fails after it.

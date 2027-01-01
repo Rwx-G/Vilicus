@@ -95,6 +95,8 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
   "clock.acknowledge": "audit.did.clock.acknowledge",
   "clock.state": "audit.did.clock.state",
+  "kill_switch.trigger": "audit.did.kill_switch.trigger",
+  "kill_switch.resume": "audit.did.kill_switch.resume",
   "audit.verify": "audit.did.audit.verify",
   "audit.loss": "audit.did.audit.loss",
   "audit.acknowledge": "audit.did.audit.acknowledge",

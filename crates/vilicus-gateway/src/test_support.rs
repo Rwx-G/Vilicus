@@ -22,9 +22,10 @@ use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember,
-    NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice, RecoveryStep, SessionId,
-    SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
+    InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList, NamedDestinations,
+    NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice,
+    RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking,
+    StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -560,6 +561,12 @@ impl FakeCore {
                         now: UtcMillis::UNIX_EPOCH,
                         suspended: None,
                     }),
+                    SessionRequest::KillSwitch => {
+                        GatewayReply::KillSwitch(KillSwitchStatus { in_force: None })
+                    }
+                    SessionRequest::TriggerKillSwitch(scope) => {
+                        GatewayReply::KillSwitchTriggered(scope.clone())
+                    }
                     SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
                     SessionRequest::Changes => GatewayReply::StreamOpened(OpenedStream {
                         stream: StreamId::from_bytes([1; STREAM_ID_LEN]),
@@ -576,7 +583,8 @@ impl FakeCore {
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::RemoveAuditSink(_)
-                    | SessionRequest::AcknowledgeClock(_) => {
+                    | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::Resume(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }
                 },

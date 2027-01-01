@@ -1291,6 +1291,17 @@ async function listMembers() {
   assert.equal(reads[0], "", "the administrator opened the page");
   await shoot("members");
 
+  // AC3, with Story 10.9: the administrator stops everything from here, and the list says by itself who was locked with it.
+  const notice = page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true });
+  await button("stop.open").click();
+  await button("stop.now").click();
+  await notice.waitFor(BY_ITSELF);
+  await stands("Ella", "members.locked").waitFor(BY_ITSELF);
+  await page.getByText(text("stopped.not_yours.admin"), { exact: true }).waitFor();
+  assert.equal(await button("stopped.resume").count(), 0, "an adult resumes");
+  await button("stop.open").waitFor({ state: "detached" });
+  await shoot("members-stopped");
+
   // Root suspends them, and the page says so by itself.
   assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
   await stands("Ella", "members.suspended").waitFor(BY_ITSELF);

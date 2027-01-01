@@ -23,6 +23,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
 | `src/member-list.ts` | The members and how their accounts stand, for the instance admin. It reads the list again with each notice |
+| `src/stop-everything.ts`, `src/stopping.ts`, `src/kill-switch.ts` | The kill switch: the button at the top of the first page, and the notice above the page of whoever is signed in while it holds, from which an adult lifts it |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/audit-log.ts` | What the audit log says of a member, page by page, with the words for each action. An action that is added to the Core gets its words here, which a test of `vilicus-core` asks for |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |

@@ -243,7 +243,7 @@ pub(crate) enum Authentication {
     /// They locked what they had unlocked.
     Lock,
     /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
-    /// open, or the Core was started again.
+    /// open, the kill switch was triggered, or the Core was started again.
     WindowEnded,
     /// They showed who they are, with their recovery secret.
     Recovery,
@@ -451,6 +451,13 @@ pub(crate) enum Event<'a> {
         standing: Standing,
         outcome: AuditOutcome,
     },
+    /// Something `member` did in their session, without a confirmation.
+    InSession {
+        member: Id,
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
     /// An action `member` confirmed with a step-up, which was then done or not.
     Confirmed {
         member: Id,
@@ -510,6 +517,9 @@ impl Event<'_> {
         let (standing, outcome) = match self {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
+                standing, outcome, ..
+            }
+            | Self::InSession {
                 standing, outcome, ..
             }
             | Self::CommandAbout {
@@ -583,7 +593,13 @@ impl Event<'_> {
                 .unwrap_or_default(),
                 ..plain(id, at, audited, outcome, hashes)?
             },
-            Self::Confirmed {
+            Self::InSession {
+                member,
+                audited,
+                outcome,
+                ..
+            }
+            | Self::Confirmed {
                 member,
                 audited,
                 outcome,

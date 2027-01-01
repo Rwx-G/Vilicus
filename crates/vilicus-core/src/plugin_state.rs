@@ -17,6 +17,11 @@
 //! moment a file is opened, on the thread that opens it: a request that waited while its owner was locked is refused.
 //! No file stays open between two requests. One that runs as its owner is locked ends, as the writes of a module do.
 //!
+//! # While the kill switch holds
+//!
+//! Nothing is read or stored (Story 10.9), also for a request that waited as it was triggered. The plugin is cut off and
+//! stopped besides; a removal goes on.
+//!
 //! # What a value came from
 //!
 //! Each value has the data types and the taint of what its plugin had been given when it stored it, and whoever reads
@@ -45,6 +50,7 @@ use crate::household::Household;
 use crate::keys::KeyError;
 use crate::log;
 use crate::record::{Consumed, data_types_text};
+use crate::tokens::Tokens;
 
 /// The directory of the stores, in the data directory.
 const DIRECTORY: &str = "plugins";
@@ -87,6 +93,8 @@ impl OwnedPlugin {
 /// A request for its state was refused, or failed. Nothing was changed, unless it says otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateRefused {
+    /// The kill switch holds, or was triggered since it asked, or nobody knows yet whether it holds.
+    KillSwitch,
     /// The owner of the plugin is locked.
     OwnerLocked,
     /// It asked too often.
@@ -106,6 +114,7 @@ impl StateRefused {
     /// What the audit log says, and the plugin is told.
     pub(crate) const fn audited(self) -> &'static str {
         match self {
+            Self::KillSwitch => "state.kill_switch",
             Self::OwnerLocked => "state.owner_locked",
             Self::TooOften => "state.too_often",
             Self::Full => "state.full",
@@ -123,6 +132,7 @@ impl ClientFacingError for StateRefused {
 
     fn message_key(&self) -> MessageKey {
         MessageKey::from_static(match self {
+            Self::KillSwitch => "error.state.kill_switch",
             Self::OwnerLocked => "error.state.owner_locked",
             Self::TooOften => "error.state.too_often",
             Self::Full => "error.state.full",
@@ -135,7 +145,7 @@ impl ClientFacingError for StateRefused {
     fn retry_class(&self) -> RetryClass {
         match self {
             Self::TooOften => RetryClass::Retryable,
-            Self::OwnerLocked | Self::Full | Self::Personal | Self::Removed => {
+            Self::KillSwitch | Self::OwnerLocked | Self::Full | Self::Personal | Self::Removed => {
                 RetryClass::NotRetryable
             }
             Self::Unavailable => RetryClass::UnknownOutcome,
@@ -181,14 +191,16 @@ struct OfPlugin {
 #[derive(Clone)]
 pub(crate) struct PluginStates {
     household: Household,
+    tokens: Tokens,
     plugins: Arc<Mutex<HashMap<OwnedPlugin, Arc<OfPlugin>>>>,
 }
 
 impl PluginStates {
-    /// Those whose owners are of `household`.
-    pub(crate) fn new(household: Household) -> Self {
+    /// Those whose owners are of `household`, for as long as nothing stops what has `tokens`.
+    pub(crate) fn new(household: Household, tokens: Tokens) -> Self {
         Self {
             household,
+            tokens,
             plugins: Arc::default(),
         }
     }
@@ -206,6 +218,7 @@ impl PluginStates {
         asked: StateRequest,
         consumed: Consumed,
     ) -> Result<(StateReply, Consumed), StateRefused> {
+        let run = self.tokens.run().ok_or(StateRefused::KillSwitch)?;
         let of_plugin = self.of(plugin);
         let is_admitted = {
             let mut rate = of_plugin
@@ -226,6 +239,9 @@ impl PluginStates {
         let job = move || {
             if *is_removed {
                 return Err(StateRefused::Removed);
+            }
+            if run.has_begun() {
+                return Err(StateRefused::KillSwitch);
             }
             let root = household
                 .plugin_state_root(plugin.owner)

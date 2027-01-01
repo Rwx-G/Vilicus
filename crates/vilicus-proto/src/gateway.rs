@@ -12,13 +12,14 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     AuditView, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, InstanceState, LockScope,
-    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations,
-    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck,
-    PendingDevice, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    UnlockRequest, base64url, from_base64url,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, InstanceState,
+    KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PendingDevice,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -221,6 +222,12 @@ pub enum SessionRequest {
     Clock,
     /// Asks to confirm that a clock jump is acknowledged.
     AcknowledgeClock(ClockToAcknowledge),
+    /// Whether the kill switch holds.
+    KillSwitch,
+    /// Stops what it stops, at once.
+    TriggerKillSwitch(KillSwitchScope),
+    /// Asks to confirm that the kill switch is lifted.
+    Resume(KillSwitchToLift),
 }
 
 impl RequestBody for SessionRequest {
@@ -239,6 +246,7 @@ impl RequestBody for SessionRequest {
             | Self::PrivateDestinations
             | Self::Members
             | Self::Clock
+            | Self::KillSwitch
             | Self::AuditLog(_)
             | Self::AuditSink => false,
             Self::Prove(_)
@@ -248,6 +256,8 @@ impl RequestBody for SessionRequest {
             | Self::RemoveDestination(_)
             | Self::SetAuditSink(_)
             | Self::AcknowledgeClock(_)
+            | Self::TriggerKillSwitch(_)
+            | Self::Resume(_)
             | Self::RemoveAuditSink(_)
             | Self::ConfirmBackupSecret(_)
             | Self::TestDestination(_)
@@ -310,6 +320,9 @@ impl Wire for SessionRequest {
             }
             Self::Clock => Cbor::from("clock"),
             Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
+            Self::KillSwitch => Cbor::from("kill_switch"),
+            Self::TriggerKillSwitch(scope) => wire::tagged("trigger_kill_switch", scope.to_cbor()),
+            Self::Resume(asked) => wire::tagged("resume", asked.to_cbor()),
         }
     }
 
@@ -376,6 +389,11 @@ impl Wire for SessionRequest {
                 Ok(Self::AuditLog(before))
             }
             "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
+            "kill_switch" => read.no_payload(TYPE).map(|()| Self::KillSwitch),
+            "trigger_kill_switch" => {
+                KillSwitchScope::from_cbor(read.payload(TYPE)?).map(Self::TriggerKillSwitch)
+            }
+            "resume" => KillSwitchToLift::from_cbor(read.payload(TYPE)?).map(Self::Resume),
             "acknowledge_clock" => {
                 ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
             }
@@ -854,6 +872,10 @@ pub enum GatewayReply {
     AuditLog(AuditView),
     /// To [`SessionRequest::Clock`].
     Clock(ClockStatus),
+    /// To [`SessionRequest::KillSwitch`].
+    KillSwitch(KillSwitchStatus),
+    /// To [`SessionRequest::TriggerKillSwitch`]: no assistant may do anything any more, and nobody has anything unlocked.
+    KillSwitchTriggered(KillSwitchScope),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -1003,6 +1025,8 @@ impl GatewayReply {
             | Self::AuditSink(_)
             | Self::AuditLog(_)
             | Self::Clock(_)
+            | Self::KillSwitch(_)
+            | Self::KillSwitchTriggered(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -1061,6 +1085,10 @@ impl Wire for GatewayReply {
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::AuditLog(view) => wire::tagged("audit_log", view.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
+            Self::KillSwitch(status) => wire::tagged("kill_switch", status.to_cbor()),
+            Self::KillSwitchTriggered(scope) => {
+                wire::tagged("kill_switch_triggered", scope.to_cbor())
+            }
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -1118,6 +1146,10 @@ impl Wire for GatewayReply {
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "audit_log" => AuditView::from_cbor(payload).map(Self::AuditLog),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
+            "kill_switch" => KillSwitchStatus::from_cbor(payload).map(Self::KillSwitch),
+            "kill_switch_triggered" => {
+                KillSwitchScope::from_cbor(payload).map(Self::KillSwitchTriggered)
+            }
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -1315,9 +1347,9 @@ mod tests {
 
     use crate::client::{
         Account, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Changed, ChangedRecord,
-        DelaysSuspended, DestinationStep, EnrollmentStep, ListedMember, MemberAccount,
-        NamedDestination, PairedDevice, PushServer, ServerStep, SetupName, SetupStep, SinkInForce,
-        SinkTaking, sample,
+        DelaysSuspended, DestinationStep, EnrollmentStep, KillSwitchInForce, ListedMember,
+        MemberAccount, NamedDestination, PairedDevice, PushServer, ServerStep, SetupName,
+        SetupStep, SinkInForce, SinkTaking, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1477,6 +1509,9 @@ mod tests {
             SessionRequest::AuditLog(Some(sample::id())),
             SessionRequest::Clock,
             SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
+            SessionRequest::KillSwitch,
+            SessionRequest::TriggerKillSwitch(KillSwitchScope::Everything),
+            SessionRequest::Resume(sample::kill_switch_to_lift()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
             SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
@@ -1529,6 +1564,7 @@ mod tests {
                     | SessionRequest::PrivateDestinations
                     | SessionRequest::Members
                     | SessionRequest::Clock
+                    | SessionRequest::KillSwitch
                     | SessionRequest::AuditLog(_)
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
@@ -1549,6 +1585,8 @@ mod tests {
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::TriggerKillSwitch(_)
+                    | SessionRequest::Resume(_)
                     | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
@@ -1848,12 +1886,23 @@ mod tests {
                 }],
             }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::KillSwitch(KillSwitchStatus { in_force: None }),
+            GatewayReply::KillSwitch(KillSwitchStatus {
+                in_force: Some(KillSwitchInForce {
+                    switch: sample::id(),
+                    since: Some(UtcMillis::UNIX_EPOCH),
+                    is_kept: true,
+                    may_lift: false,
+                }),
+            }),
+            GatewayReply::KillSwitchTriggered(KillSwitchScope::Everything),
             GatewayReply::AuditLog(audit_view(SinkTaking::Absent, Vec::new())),
             GatewayReply::AuditLog(audit_view(
                 SinkTaking::NotYet,
                 vec![
                     audited(AuditedFor::Own, AuditedOutcome::Done),
                     audited(AuditedFor::AtHost, AuditedOutcome::Done),
+                    audited(AuditedFor::SomebodyElse, AuditedOutcome::Done),
                     audited(AuditedFor::Itself, AuditedOutcome::Done),
                     audited(
                         AuditedFor::Nobody,

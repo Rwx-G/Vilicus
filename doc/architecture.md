@@ -279,7 +279,7 @@ Properties and limits:
 A browser becomes a paired device in one of two ways (D35):
 
 - **Enrollment pairing**: the browser used to complete an enrollment (first member, added adult, recovery, re-enrollment after a lost passkey, a rename or a restore, D77) with an enrollment token becomes a paired device of that member.
-- **Pairing code from the host** (D77, D206; Story 9.7): `vilicus device pair` has the member type their own passphrase at the terminal of the host, and gives a short code. The code is single use, expires after 2 minutes and allows 3 attempts. It pairs nothing by itself, since the Gateway sees it as it is typed: the page of the new browser shows a number made from the key it made, that number is typed at the terminal, and the Core stores the key it was sent only if it has that number.
+- **Pairing code from the host** (D77, D206; Story 9.7): `vilicus device pair` has the member type their own passphrase at the terminal of the host, and gives a short code. The code is single use, expires after 2 minutes and allows 3 attempts. It pairs nothing by itself. The page of the new browser sends its first seven digits with the key it made, keeps the last four, and shows a number made from the key and the whole code. That number is typed at the terminal, and the Core stores the key it was sent only if it has that number. Then the command starts the Gateway once more and has the member sign in in that browser. If they cannot, it takes the key away again.
 - **Pairing code from a paired browser** (Story 9.15, not built): a member asks a browser that is paired for 24 hours for the code. There is no terminal to type the number at, so the code is to be bound to the registration of the new key by a password-authenticated key exchange (OPAQUE, spine AD-21), and a party that observes or relays network traffic cannot use it.
 
 From the host:
@@ -298,20 +298,24 @@ sequenceDiagram
   C->>P: short code, 2 minutes, single use, 3 attempts
   U->>N: type the code
   N->>N: create a non-extractable device key
-  N->>C: code, public key and proof of possession (via Gateway)
-  N-->>U: number made from the code and the key
+  N->>C: first 7 digits of the code, public key and proof of possession (via Gateway)
+  N-->>U: number made from the whole code and the key
   U->>P: type the number
   P->>C: number
   alt it is the number of the key the Core was sent
     C->>C: store the key as a device of the member, with the audit entries and the alert
     C-->>U: alert to every adult, with the passkeys and devices the member has now
-    N->>C: sign in with a passkey of the member and the new key
+    P->>P: start the Gateway again
+    U->>N: open a new tab, reload, sign in with a passkey
+    N->>C: sign in with the passkey and the new key
+    P->>U: are you signed in?
+    Note over P,C: on a yes the Core looks whether that key has a session, on a no it removes the key
   else 3 wrong numbers, 5 minutes, or the command is stopped
     C->>C: forget the key and the code
   end
 ```
 
-Limit: a compromised Gateway serves the page's code, so it can show the number of a key of its own (R238). The device it pairs so opens no session without a passkey of the member.
+Limit: a compromised Gateway serves the page's code, so it can show the number of a key of its own, and would pass the next sign-in of the member on with it. The sign-in at the end finds that, unless the Gateway is taken over again by then (R238).
 
 ## 8. Keys and unlocking (summary)
 
@@ -879,10 +883,10 @@ Two read-only reviews (one on failures and coherence, one adversarial) were run 
 | R217 | The browser that brought the token has as long as a session without requests to make the passkey, so the 15 minutes are those of the token alone, and a page that is left open can go on after them | Proposed as accepted (D200), as for the recovery of the administrator (D191). Another token, a recovery and a new start of the Core each end it, and so does a member who is stored |
 | R218 | The alert to the administrator goes where they were alerted before, which may be a device they lost. An operator who takes this way because their browser and phone are gone does not see it | Proposed as accepted (D200). The operator sits at the terminal, which says whether there is a member. An administrator who cannot sign in comes back with `vilicus admin recover`, which has the destination confirmed again (D196) |
 | R219 | A module file that is gone with all that lies beside it, after a partial restore for example, is made anew and empty at the next unlock: no record says that there was one | Open: the restore says what has to be there (Story 12.4), and no module is shipped before that. Each file that is made is named in the journal. One that is damaged, or lost a part, is never made anew: its module is not served, and the instance admin is told |
-| R238 | A page that is false from its first byte shows the number of a key that somebody else holds, and the person types it at the host: the device of a stranger is paired with the member | Proposed as accepted (D206). It is R3 at this step. The Gateway is started again before the page is opened, so it takes a Gateway that is taken over again since, a proxy in front of it that ends TLS, or something an old Gateway left in the browser (R195), which is why a browser that never opened the instance is asked for. A device opens no session without a passkey of the member, no data without their passphrase, which is typed at the host alone, and it is counted in what the terminal and every adult are told |
+| R238 | A page that is false from its first byte shows the number of a key that somebody else holds, and the person types it at the host: the device of a stranger is paired in the place of the member's browser. The count of devices looks right, since the member paired one. The next sign-in on that page would give the stranger a session of up to 12 hours, and the passphrase, which is typed in the browser at each unlock (R3), the data | Proposed as accepted for what is left (D206). The Gateway is started again before the page is opened and once more after the pairing, and the member signs in from a new tab, reloaded, before they type a passphrase there. The browser in front of them has no key the Core knows then, they say so, and the command removes the stranger's. Left is a Gateway that is taken over again after both starts, a proxy in front of it that ends TLS, and a page that the browser keeps over a reload (R195): each of these has the member's sessions in any browser too (R18) |
 | R239 | Every further browser takes somebody with root at the host and the member beside them, until a paired browser gives codes (Story 9.15) | Proposed as accepted (D206), as the owner chose the host path alone first. A household whose server is out of reach pairs nothing further, and whoever lost all their browsers comes back at the host |
 | R240 | A paired browser is of no use without a passkey that can be used there: one that never leaves another computer opens nothing in it | Open until a member can add a passkey (Story 9.9). The page says it before the code is asked for, and says what to do with a passkey on a phone, on a security key and in an account that follows its owner |
-| R241 | Whoever reaches the Gateway can use up the three tries of a code that waits, if they guess its handle, or the tries of an address that many devices share behind a proxy | Proposed as accepted (D206), as D122 does of its codes. A code waits for 2 minutes and only while somebody at the host asks for it, a wrong handle uses no try, and the next code costs a passphrase. Nothing is paired by it but by a right guess of 11 digits, which still has another number |
+| R241 | Whoever reaches the Gateway can use up the three tries of a code that waits, if they guess its handle, or the tries of an address that many devices share behind a proxy | Proposed as accepted (D206), as D122 does of its codes. A code waits for 2 minutes and only while somebody at the host asks for it, a wrong handle uses no try, and the next code costs a passphrase. Who guesses the seven digits that are sent, 3 in 10^4 once the handle is right, has brought a key with another number: the browser of the member is refused, and nothing is paired |
 
 ## 21. Out of scope for v1
 

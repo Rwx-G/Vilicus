@@ -145,6 +145,26 @@ fn one_request_in_flight_per_member() {
     drop(other);
 }
 
+/// D208: the browsers of a member and the host have one request in flight each, and neither ends that of the other.
+#[test]
+fn the_host_and_the_browsers_hold_each_other_up_nowhere() {
+    let gate = UnlockGate::new();
+    let now = Instant::now();
+    let begin = |factor| gate.begin(member(1), factor, now);
+    let [in_browser, at_host] = [passkey(member(1)), host(member(1))].map(begin);
+    let in_browser = in_browser.expect("in a browser");
+    let at_host = at_host.expect("at the host");
+    drop(at_host);
+    let refused = begin(passkey(member(1)));
+    assert!(matches!(refused, Err(UnlockRefused::InFlight)));
+    let at_host = begin(host(member(1))).expect("the host again");
+    drop(in_browser);
+    let refused = begin(host(member(1)));
+    assert!(matches!(refused, Err(UnlockRefused::InFlight)));
+    assert!(begin(passkey(member(1))).is_ok());
+    drop(at_host);
+}
+
 /// Review M2: a first factor authenticates one member. Presented for another, it is refused before
 /// any wrapper is read and before any state of either member is made, so member A's login does not
 /// unlock member B, even when B has no request in flight.

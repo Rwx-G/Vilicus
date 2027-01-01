@@ -42,7 +42,7 @@ pub(crate) fn grant(member: Id) -> Grant {
 
 /// A plugin that has a token of `tokens` for `member`, for as long as this lasts.
 pub(crate) fn acting_for(tokens: &Tokens, member: Id) -> impl Sized + use<> {
-    let instance = Arc::new(Instance::plugin("double").expect("a plugin"));
+    let instance = Arc::new(Instance::plugin("double", id(90)).expect("a plugin"));
     let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
     let (held, to_give) = tokens.hold(&instance, &connection);
     held.issue(grant(member)).expect("issued");
@@ -73,11 +73,13 @@ impl Host {
         hashes.key_from(&instance_key()).expect("keyed");
         let clocks = Arc::new(SetClocks::at(noon()));
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let tokens = Tokens::new(on, trail);
+        tokens.suspended_are([]);
         Self {
             runtime,
             writer,
             clocks,
-            tokens: Tokens::new(on, trail),
+            tokens,
         }
     }
 
@@ -239,17 +241,17 @@ fn a_token_is_good_from_the_peer_and_the_connection_it_was_issued_to() {
         ),
         (
             "another plugin",
-            Instance::plugin("other").expect("a plugin"),
+            Instance::plugin("other", id(90)).expect("a plugin"),
             TokenRefused::OtherPeer,
         ),
         (
             "itself, connected again",
-            Instance::plugin("double").expect("a plugin"),
+            Instance::plugin("double", id(90)).expect("a plugin"),
             TokenRefused::OtherConnection,
         ),
     ] {
         let host = Host::new();
-        let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+        let mut plugin = host.open(Instance::plugin("double", id(90)).expect("a plugin"));
         let (called, token) = plugin.issue(grant(id(MEMBER)));
         let thief = host.open(instance);
         for ask in [Ask::Call, Ask::List] {
@@ -289,7 +291,7 @@ fn a_request_without_a_token_is_refused() {
 #[test]
 fn a_refused_plugin_is_recorded_for_the_member_of_its_token() {
     let host = Host::new();
-    let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+    let mut plugin = host.open(Instance::plugin("double", id(90)).expect("a plugin"));
     let (called, token) = plugin.issue(grant(id(MEMBER)));
     host.clocks.pass(CAPABILITY_TOKEN_LIFETIME);
     let answer = host.call(&plugin, &token);
@@ -350,7 +352,7 @@ fn a_call_ends_with_its_token() {
 fn the_tokens_of_a_member_are_revoked_together() {
     let host = Host::new();
     let mut planner = host.planner(MEMBER);
-    let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+    let mut plugin = host.open(Instance::plugin("double", id(90)).expect("a plugin"));
     let mut other = host.planner(OTHER_MEMBER);
     let (_, of_planner) = planner.issue(grant(id(MEMBER)));
     let (_, of_plugin) = plugin.issue(grant(id(MEMBER)));
@@ -374,7 +376,7 @@ fn the_tokens_of_a_member_are_revoked_together() {
 fn a_suspended_member_gets_no_token() {
     let host = Host::new();
     let mut planner = host.planner(MEMBER);
-    let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+    let mut plugin = host.open(Instance::plugin("double", id(90)).expect("a plugin"));
     let (_, token) = planner.issue(grant(id(MEMBER)));
     assert_eq!(host.tokens.suspend(id(MEMBER)), 1);
     let answer = host.call(&planner, &token);
@@ -390,6 +392,28 @@ fn a_suspended_member_gets_no_token() {
     host.call(&planner, &new).expect("admitted");
     let old = host.call(&planner, &token);
     assert_eq!(old.expect_err("gone"), TokenRefused::Unknown);
+}
+
+/// Story 9.10: nobody has one before `core.db` said who is suspended, and those who are have none then.
+#[test]
+fn no_token_is_issued_before_it_is_known_who_is_suspended() {
+    let host = Host::new();
+    let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&host.clocks);
+    let trail = trail_to(host.runtime.handle(), &host.writer, Arc::default(), PATIENT).0;
+    let another = Host {
+        tokens: Tokens::new(on, trail),
+        ..host
+    };
+    let mut plugin = another.open(Instance::plugin("double", id(90)).expect("a plugin"));
+    let asked = |open: &Open, member| open.held.issue(grant(id(member)));
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
+    // To say it of one member tells nothing of the others.
+    another.tokens.suspend(id(MEMBER));
+    another.tokens.resume(id(MEMBER));
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
+    another.tokens.suspended_are([id(MEMBER)]);
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::Suspended));
+    plugin.issue(grant(id(OTHER_MEMBER)));
 }
 
 /// AC7: all those of the connection as it ends, and none of another one of the same instance.
@@ -515,6 +539,91 @@ fn a_token_that_is_over_is_forgotten_in_the_end() {
     planner.issue(grant(id(MEMBER)));
     let answer = host.call(&planner, &token);
     assert_eq!(answer.expect_err("over"), TokenRefused::Unknown);
+}
+
+/// Story 10.3: a task goes on with another token, and what it read before counts for that one too.
+#[test]
+fn a_task_keeps_its_taint_over_its_tokens() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let task = planner.held.begin(grant(id(MEMBER))).expect("begun");
+    let first = planner.held.issue_for(&task).expect("issued");
+    let token = planner.to_give.try_recv().expect("given");
+    let caller = host.call(&planner, &token).expect("admitted");
+    assert_eq!(caller.session().taint(), Taint::Trusted);
+    task.is_given(Taint::External, &Consumed::NOTHING);
+    assert_eq!(caller.session().taint(), Taint::External, "at once");
+    task.is_given(Taint::Trusted, &Consumed::NOTHING);
+    host.tokens.revoke(first);
+    planner.held.issue_for(&task).expect("issued");
+    let token = planner.to_give.try_recv().expect("given");
+    let caller = host.call(&planner, &token).expect("admitted");
+    assert_eq!(caller.session().taint(), Taint::External);
+    // It does not lose it by beginning again, and another task begins with nothing read.
+    drop((task, caller));
+    host.tokens.revoke_all_of(id(MEMBER));
+    for (number, taint) in [(TASK, Taint::External), (TASK + 1, Taint::Trusted)] {
+        let (_, token) = planner.issue(Grant {
+            task: id(number),
+            ..grant(id(MEMBER))
+        });
+        let caller = host.call(&planner, &token).expect("admitted");
+        assert_eq!(caller.session().taint(), taint);
+    }
+}
+
+/// Story 10.3: what ends the tokens of a member ends their tasks, those of nobody else, and no task that begins after.
+#[test]
+fn a_task_gets_no_token_once_those_of_its_member_were_revoked() {
+    let host = Host::new();
+    let planner = host.planner(MEMBER);
+    let other = host.planner(OTHER_MEMBER);
+    let task = planner.held.begin(grant(id(MEMBER))).expect("begun");
+    let of_other = other.held.begin(grant(id(OTHER_MEMBER))).expect("begun");
+    // It has no token that could be revoked.
+    assert_eq!(host.tokens.revoke_all_of(id(MEMBER)), 0);
+    assert_eq!(planner.held.issue_for(&task), Err(NotIssued::TaskOver));
+    other.held.issue_for(&of_other).expect("issued");
+    let next = planner.held.begin(grant(id(MEMBER))).expect("begun");
+    planner.held.issue_for(&next).expect("issued");
+    host.tokens.suspend(id(MEMBER));
+    host.tokens.resume(id(MEMBER));
+    assert_eq!(planner.held.issue_for(&next), Err(NotIssued::TaskOver));
+}
+
+/// Story 10.3: what a task may do was held to the instance it began for.
+#[test]
+fn a_task_is_of_the_instance_it_began_for() {
+    let host = Host::new();
+    let planner = host.planner(MEMBER);
+    let plugin = host.open(Instance::plugin("double", id(90)).expect("a plugin"));
+    let task = plugin.held.begin(grant(id(MEMBER))).expect("begun");
+    assert_eq!(planner.held.issue_for(&task), Err(NotIssued::OtherTask));
+}
+
+/// Story 10.3, AC2 and AC3: a call of no tool is in the log, and takes one from the budget of its token.
+#[test]
+fn a_call_with_another_schema_is_recorded_and_counts() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (called, token) = planner.issue(grant(id(MEMBER)));
+    let invalid = |token| {
+        let told = host
+            .tokens
+            .invalid(&planner.instance, &planner.connection, token);
+        host.runtime.block_on(told);
+    };
+    invalid(Some(&token));
+    let entry = host.entry();
+    assert_eq!(entry.outcome, refused("call.invalid"));
+    assert_eq!(entry.action.as_str(), "tool.call");
+    assert_eq!(entry.capability_token, Some(called));
+    for _ in 1..CAPABILITY_TOKEN_DEFAULT_BUDGET {
+        invalid(Some(&token));
+    }
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("spent"), TokenRefused::Spent);
+    invalid(None);
 }
 
 /// A peer that asks again and again makes neither the log grow nor another peer go unrecorded.

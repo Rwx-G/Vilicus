@@ -494,4 +494,27 @@ what="over the whole file" status=0 text="every place that the sink was sent" co
 # The first: that of the stop is named by none after it.
 what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
+
+# --- Story 9.10: the only adult suspends themselves at the terminal, and comes in nowhere
+browser=("${of_member[@]}")
+gets "the member signs in" 200 '"name":"Ella"' sign-in
+gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+suspend="-- /usr/bin/vilicus member suspend"
+root_runs "without a terminal nobody is suspended" 1 member suspend
+at_a_terminal "nobody is without a yes" 1 expect "1. Ella" send '1\n' expect "NOBODY COULD LIFT IT" send 'no\n' $suspend
+gets "the member is still there" 200 '"unlocked_minutes":60' signed GET /api/v1/session
+at_a_terminal "the member suspends themselves" 0 expect "1. Ella" send '1\n' expect "NOBODY COULD LIFT IT" send 'yes\n' \
+  expect "as it is typed: " echo off answer "cat $work/typed" expect "Ella is suspended" $suspend
+does signed GET /api/v1/session
+case $came in "200 "*) failed "the session goes on" ;; *) echo "ok: the session is over" ;; esac
+gets "and they cannot sign in" 403 device.not_paired sign-in
+at_a_terminal "nor unlock at the host" 1 expect "Enter alone" send '2\n' $hidden echo off \
+  answer "cat $work/typed" expect "the member is suspended" $at_host
+status=0
+sudo /usr/bin/vilicus status </dev/null >/dev/null 2>&1 || status=$?
+status_at_a_terminal "vilicus status says who" $status
+shows "  Ella: locked, suspended"
+sudo systemctl restart vilicus.target
+wait_for "the name answers" answers
+gets "nor after a restart" 403 device.not_paired sign-in
 root_runs "the audit log is whole" 0 audit verify

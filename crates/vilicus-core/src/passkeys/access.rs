@@ -105,6 +105,7 @@ pub(crate) mod from_host;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
+pub(crate) mod suspending;
 pub(crate) mod unlocking;
 
 pub use requests::Admitted;
@@ -245,6 +246,8 @@ enum Kept {
     Recovered(Box<Known>),
     /// Another one has its credential id.
     KnownBefore,
+    /// It is not stored: its member is suspended.
+    Suspended,
 }
 
 /// Whose failures are counted together. A stranger takes no room from a member, and whoever has a stolen cookie takes
@@ -444,6 +447,20 @@ impl Failed {
         }
     }
 
+    /// The member is suspended, which only the audit log says: the client is told `told`, as for any other refusal.
+    fn suspended(told: ApiError) -> Self {
+        Self {
+            member: None,
+            told,
+            outcome: AuditOutcome::Refused(Refusal::Suspended.code()),
+        }
+    }
+
+    /// Whether it is of a member who is suspended.
+    fn is_of_suspended(&self) -> bool {
+        self.outcome == AuditOutcome::Refused(Refusal::Suspended.code())
+    }
+
     /// What `refusal` of an assertion tells: `told`, whatever is wrong, unless the passkey itself signed and its
     /// member has to register it again. Only its holder reads that.
     fn by_assertion(refusal: Refusal, member: Option<Id>, told: ApiError) -> Self {
@@ -524,7 +541,9 @@ fn given(assertion: &PasskeyAssertion) -> Assertion<'_> {
     }
 }
 
-/// Verifies `assertion` with `verify`, which has the passkeys of the file, and stores the counter it brings.
+/// Verifies `assertion` with `verify`, which has the passkeys of the file, and stores the counter it brings. A member who
+/// is suspended is refused here, in the transaction that would store it: a suspension that is stored before it ends it,
+/// and one that is stored after it ends what came of it.
 fn verified<P>(
     tables: &CoreTables<'_>,
     assertion: &PasskeyAssertion,
@@ -541,6 +560,11 @@ fn verified<P>(
         Ok(accepted) => accepted,
         Err(refusal) => return Ok(Err((whose, refusal))),
     };
+    if let Some(member) = whose
+        && tables.is_suspended(member)?
+    {
+        return Ok(Err((whose, Refusal::Suspended)));
+    }
     let stored = accepted.store(|passkey| {
         tables.passkey_used(
             &passkey.credential_id,
@@ -653,8 +677,11 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
-            let read = core_db.passkeys(Known::read);
-            let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            let read =
+                core_db.passkeys(|tables| Ok((Known::read(tables)?, tables.suspended_members()?)));
+            let (mut read, suspended) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            // Whoever suspends somebody holds `known` too, so this is never the older word.
+            self.0.tokens.suspended_are(suspended);
             if read.members.is_empty() && !read.is_unsettled {
                 read.has_other_household = self.has_other_household().await.unwrap_or(false);
                 if read.has_other_household {
@@ -983,7 +1010,7 @@ impl Access {
     /// login and the registration of a passkey, by which whoever is thrown out would come back. Every capability token
     /// that acts for them is revoked too. It is for a suspension, a new enrollment, a recovery, or a passkey that is
     /// removed (Stories 8.x and 9.x). Whoever calls it records why. It bars no login that comes after: a member who may
-    /// have none is refused where one is verified (Story 9.10), and gets no token after [`Tokens::suspend`].
+    /// have none is refused where one is verified ([`verified`]), and gets no token after [`Tokens::suspend`].
     pub fn end_sessions_of(&self, member: Id) -> usize {
         let now = self.now();
         let mut state = self.state();
@@ -1430,6 +1457,9 @@ impl Access {
                     _ => {}
                 }
                 let row = row(tables.moment(at)?);
+                if tables.is_suspended(row.member)? {
+                    return Ok(Ok(Kept::Suspended));
+                }
                 // One handle for one member: two first registrations at once drew two.
                 let is_apart = |held: &PasskeyRow| {
                     (held.member == row.member) != (held.user_handle == row.user_handle)
@@ -1472,6 +1502,7 @@ impl Access {
                 }
             }
             Ok(Kept::KnownBefore) => return Err(refused(Refusal::KnownCredential)),
+            Ok(Kept::Suspended) => return Err(refused(Refusal::Suspended)),
             Err(over) => return Err(Failed::new(over)),
         }
         known.credentials.insert(credential);

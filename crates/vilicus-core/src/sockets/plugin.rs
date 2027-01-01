@@ -8,11 +8,12 @@ use vilicus_proto::SocketKind;
 use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::message::{FIRST_VERSION, PEER_PROTOCOL, ProtocolVersion, Request};
 use vilicus_proto::plugin::{CallTool, Returned};
-use vilicus_types::{ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass};
+use vilicus_types::{ClientError, ClientFacingError};
 
 use super::connection::{Connection, NotServed, Service};
 use super::mcp::Tools;
 use crate::instances::Instance;
+use crate::pipeline::InvalidCall;
 use crate::tokens::{Ask, Tokens};
 
 /// The service of one plugin.
@@ -40,40 +41,26 @@ impl<T: Tools> Service for PluginCalls<T> {
         connection: &Arc<Connection>,
         request: Request<CallTool>,
     ) -> Result<Returned, ClientError> {
+        let call_id = request.call_id;
         let CallTool {
             token,
             name,
             arguments,
         } = request.body;
+        let Ok(asked) = self.tools.read(&name, &arguments) else {
+            self.tokens
+                .invalid(&self.instance, connection, token.as_ref())
+                .await;
+            return Err(InvalidCall.to_client_error());
+        };
         let admission = self
             .tokens
             .admit(&self.instance, connection, token.as_ref(), Ask::Call)
             .await
             .map_err(|why| why.to_client_error())?;
-        let call = self.tools.call(&admission.caller, &name, arguments);
-        // No such tool, or not its arguments.
-        let given = admission
-            .hold(call)
-            .await?
-            .map_err(|_| InvalidCall.to_client_error())??;
+        let call = self.tools.call(&admission.caller, asked, call_id);
+        let given = admission.hold(call).await??;
         Returned::of(&given).ok_or_else(|| NotServed::Unsendable.to_client_error())
-    }
-}
-
-/// A call of no tool, or with other arguments than those of the tool.
-struct InvalidCall;
-
-impl ClientFacingError for InvalidCall {
-    fn code(&self) -> ErrorCode {
-        ErrorCode::from_static("call.invalid")
-    }
-
-    fn message_key(&self) -> MessageKey {
-        MessageKey::from_static("error.call.invalid")
-    }
-
-    fn retry_class(&self) -> RetryClass {
-        RetryClass::NotRetryable
     }
 }
 

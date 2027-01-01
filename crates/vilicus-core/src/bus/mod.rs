@@ -71,7 +71,7 @@ use vilicus_storage::{
 };
 use vilicus_types::{
     AvailabilityState, CallId, ClientFacingError, EVENT_DELIVERY_ATTEMPTS, Id, ModuleName,
-    OUTBOX_RETENTION, Principal, RetryClass, Source, Taint, Tier, UtcMillis,
+    OUTBOX_RETENTION, Principal, RetryClass, Taint, Tier, UtcMillis,
 };
 
 use crate::alert::{DeclaredName, InstanceAdminAlert};
@@ -196,6 +196,19 @@ pub enum DeliveryOutcome {
     Waiting,
 }
 
+impl DeliveryOutcome {
+    /// Whether the consumer is done with the event: it has it, or has it among its dead letters.
+    pub(crate) fn is_final(&self) -> bool {
+        match self {
+            Self::Delivered
+            | Self::AlreadyConsumed
+            | Self::DeadLettered { .. }
+            | Self::Expired { .. } => true,
+            Self::Failed { .. } | Self::NotReady { .. } | Self::Waiting => false,
+        }
+    }
+}
+
 /// Why a delivery failed.
 #[derive(Debug)]
 pub enum FailureCause {
@@ -207,6 +220,10 @@ pub enum FailureCause {
     /// The consumer's code ran past the handler time budget; its call was rolled back and its
     /// module is faulted for the partition (AD-9).
     TimeBudget,
+    /// The process ended in the last attempt that was left, and nothing says that the consumer recorded the event.
+    Interrupted,
+    /// Nobody knows whether the consumer's call was committed, and its file does not say that it was.
+    Unknown,
     /// The event's row of the outbox, or the provenance it holds, does not decode: no consumer
     /// code ran.
     Malformed,
@@ -349,12 +366,15 @@ pub fn deliver_outbox(
         });
     }
     let mut pass = Pass {
-        registry,
-        emitter,
-        source,
+        source: Source {
+            registry,
+            emitter,
+            handle: source,
+            stamper,
+            alerts: Vec::new(),
+        },
         files,
         boundary,
-        stamper,
         held_back: HashSet::new(),
         report: DeliveryReport::default(),
     };
@@ -369,6 +389,7 @@ pub fn deliver_outbox(
             pass.deliver(row, code, links)?;
         }
     }
+    pass.report.alerts = pass.source.alerts;
     Ok(pass.report)
 }
 
@@ -409,24 +430,41 @@ fn behind_or_ahead<R: Inspect>(
 
 /// One delivery pass over one source file.
 struct Pass<'a> {
-    registry: &'a Registry,
-    emitter: &'static ModuleDeclaration,
-    source: &'a Handle<Write>,
+    source: Source<'a>,
     files: &'a dyn ConsumerFiles,
     boundary: &'a Boundary<'a>,
-    stamper: &'a mut dyn Stamper,
     /// The consumers with an event not delivered in this pass: their later events wait.
     held_back: HashSet<String>,
     report: DeliveryReport,
 }
 
-/// A row of the outbox read whole, or the failure to: a column outside its stored form.
-fn read_row(source: &Handle<Write>, seq: i64) -> Result<Option<OutboxRow>, DeliveryError> {
-    match source.outbox_row(seq) {
-        Ok(row) => Ok(Some(row)),
-        Err(vilicus_storage::Error::MalformedCoreRow { .. }) => Ok(None),
-        Err(other) => Err(other.into()),
-    }
+/// A module of the registry and one of its consumers.
+pub(crate) type Receiver = (&'static ModuleDeclaration, &'static Consumer);
+
+/// `<module>.<consumer>`, as the source file names a consumer.
+pub(crate) fn receiver_name((module, consumer): Receiver) -> String {
+    format!("{}.{}", module.name, consumer.name)
+}
+
+/// The steps of a delivery that are of the source file, on the thread that writes it.
+pub(crate) struct Source<'a> {
+    pub(crate) registry: &'a Registry,
+    pub(crate) emitter: &'static ModuleDeclaration,
+    pub(crate) handle: &'a Handle<Write>,
+    pub(crate) stamper: &'a mut dyn Stamper,
+    /// Those that the steps raise.
+    pub(crate) alerts: Vec<InstanceAdminAlert>,
+}
+
+/// What is due of a pending row.
+pub(crate) enum Due {
+    /// Nothing any more: no id named the row, or nothing of the link request decoded, and it was refused.
+    Refused(Option<Id>),
+    /// The event `id`, for those of its consumers that neither have it nor have it among their dead letters. It is
+    /// `None` when its row does not decode, which fails each delivery without running the consumer.
+    Event(Id, Option<Box<EventRow>>, Vec<Receiver>),
+    /// A link request, with the module of its target.
+    Link(LinkRow, &'static ModuleDeclaration),
 }
 
 /// Whether a consumer or link target file can be delivered to.
@@ -446,6 +484,101 @@ pub(crate) enum Attempt {
     Failed(FailureCause),
     /// The consumer's file stopped being ready before its code ran: no attempt.
     NotReady(AvailabilityState),
+}
+
+/// The call of `consumer` of `module` that `event` asks for: principal `Event`, for the author and the member of the call
+/// that emitted it, with the record it is about as an input of all it writes.
+pub(crate) fn asked_by(
+    module: &'static ModuleDeclaration,
+    consumer: &'static Consumer,
+    event: &EventRow,
+) -> Result<(Call, Invocation), FailureCause> {
+    let emitting_record =
+        decode_provenance(&event.provenance).map_err(|_| FailureCause::Malformed)?;
+    let audited = reaction(module, consumer, event.id)
+        .ok_or(FailureCause::Refused(RecordError::NoAuditEntry))?;
+    let call = Call {
+        principal: Principal::Event,
+        source: vilicus_types::Source::Event(event.id),
+        session: emitting_record.labels.overall(),
+        consumed: Consumed::NOTHING,
+        authority: Authority::Unapproved {
+            author: event.author,
+            acting_for: event.member,
+        },
+        read: Vec::new(),
+        implicit_inputs: vec![emitting_record],
+    };
+    let invocation = Invocation {
+        audited,
+        call_id: event.call_id,
+        request_hash: None,
+        delivery: Some(EventDelivery {
+            event: event.id,
+            consumer: consumer.name,
+        }),
+    };
+    Ok((call, invocation))
+}
+
+/// An event of `emitter` on its way to `receiver`.
+pub(crate) struct Reaction<'a> {
+    pub(crate) emitter: &'static ModuleDeclaration,
+    pub(crate) receiver: Receiver,
+    pub(crate) event: &'a EventRow,
+}
+
+impl Reaction<'_> {
+    /// Runs the consumer on `handle`, its module's file, inside `boundary`, as [`asked_by`] says.
+    pub(crate) fn run(
+        &self,
+        boundary: &Boundary<'_>,
+        handle: &Handle<Write>,
+        (call, invocation): (&Call, &Invocation),
+        code: &mut dyn ConsumerCode,
+        stamper: &mut dyn Stamper,
+    ) -> Result<CallResult<()>, HandlerError> {
+        let (module, consumer) = self.receiver;
+        let delivered = Event {
+            id: self.event.id,
+            topic: &self.event.topic,
+            emitter: self.emitter.name,
+            version: self.event.version,
+            record: self.event.record,
+            payload: &self.event.payload,
+        };
+        boundary.run(handle, module, call, invocation, stamper, |records| {
+            code.consume(module, consumer, &delivered, records)
+        })
+    }
+}
+
+/// What an attempt that ended with `error` became, and the alert of a module that faulted in it. A file that the
+/// consumer read through a typed API and that was on its way to serving is waited for, as the consumer's own is, and no
+/// attempt counts (AD-54).
+pub(crate) fn unconsumed(error: HandlerError) -> (Attempt, Option<InstanceAdminAlert>) {
+    let attempt = match error {
+        HandlerError::Faulted { fault, alert } => {
+            let cause = match fault {
+                Fault::Panicked => FailureCause::Panicked,
+                Fault::TimeBudget => FailureCause::TimeBudget,
+            };
+            return (Attempt::Failed(cause), alert.map(|alert| *alert));
+        }
+        HandlerError::Unavailable(unavailable) => Attempt::NotReady(unavailable.state()),
+        HandlerError::Refused(RecordError::Unavailable(unavailable))
+            if unavailable.retry_class() == RetryClass::Retryable =>
+        {
+            Attempt::NotReady(unavailable.state())
+        }
+        HandlerError::Refused(error) => Attempt::Failed(FailureCause::Refused(error)),
+        HandlerError::WrongFile
+        | HandlerError::UnregisteredModule(_)
+        | HandlerError::UnknownHandler => {
+            Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall))
+        }
+    };
+    (attempt, None)
 }
 
 /// What an attempt to deliver an event of `emitter` works with: that of a pass, and that of a replay.
@@ -474,70 +607,34 @@ impl Attempting<'_> {
         event: &EventRow,
         code: &mut dyn ConsumerCode,
     ) -> Attempt {
-        let Ok(emitting_record) = decode_provenance(&event.provenance) else {
-            return self.malformed(handle, module, consumer, event.id, Some(event));
+        let (call, invocation) = match asked_by(module, consumer, event) {
+            Ok(asked) => asked,
+            Err(FailureCause::Malformed) => {
+                return self.malformed(handle, module, consumer, event.id, Some(event));
+            }
+            Err(cause) => return Attempt::Failed(cause),
         };
-        let call = Call {
-            principal: Principal::Event,
-            source: Source::Event(event.id),
-            session: emitting_record.labels.overall(),
-            consumed: Consumed::NOTHING,
-            authority: Authority::Unapproved {
-                author: event.author,
-                acting_for: event.member,
-            },
-            read: Vec::new(),
-            implicit_inputs: vec![emitting_record],
+        let reaction = Reaction {
+            emitter: self.emitter,
+            receiver: (module, consumer),
+            event,
         };
-        let Some(audited) = reaction(module, consumer, event.id) else {
-            return Attempt::Failed(FailureCause::Refused(RecordError::NoAuditEntry));
-        };
-        let invocation = Invocation {
-            audited,
-            call_id: event.call_id,
-            request_hash: None,
-            delivery: Some(EventDelivery {
-                event: event.id,
-                consumer: consumer.name,
-            }),
-        };
-        let delivered = Event {
-            id: event.id,
-            topic: &event.topic,
-            emitter: self.emitter.name,
-            version: event.version,
-            record: event.record,
-            payload: &event.payload,
-        };
-        let attempt = self.boundary.run(
+        let ended = reaction.run(
+            self.boundary,
             handle,
-            module,
-            &call,
-            &invocation,
+            (&call, &invocation),
+            code,
             self.stamper,
-            |records| code.consume(module, consumer, &delivered, records),
         );
-        let refusal = attempt.as_ref().err().map(outcome::of_call);
-        let attempt = match attempt {
+        let refusal = ended.as_ref().err().map(outcome::of_call);
+        let attempt = match ended {
             // Its entry is in the consumer's file, and is sent once the partition serves.
             Ok(result) => Attempt::Done(result),
-            Err(HandlerError::Faulted { fault, alert }) => {
-                self.alerts.extend(alert.map(|alert| *alert));
-                Attempt::Failed(match fault {
-                    Fault::Panicked => FailureCause::Panicked,
-                    Fault::TimeBudget => FailureCause::TimeBudget,
-                })
+            Err(error) => {
+                let (attempt, alert) = unconsumed(error);
+                self.alerts.extend(alert);
+                attempt
             }
-            Err(HandlerError::Unavailable(unavailable)) => Attempt::NotReady(unavailable.state()),
-            // A file the consumer read through a typed API was on its way to serving: the event
-            // waits for it, as for a consumer that is not ready, and no attempt counts (AD-54).
-            Err(HandlerError::Refused(RecordError::Unavailable(unavailable)))
-                if unavailable.retry_class() == RetryClass::Retryable =>
-            {
-                Attempt::NotReady(unavailable.state())
-            }
-            Err(HandlerError::Refused(error)) => Attempt::Failed(FailureCause::Refused(error)),
-            Err(_) => Attempt::Failed(FailureCause::Refused(RecordError::InconsistentCall)),
         };
         if let (Attempt::Failed(_), Some(refusal)) = (&attempt, refusal) {
             let made = EntryOf {
@@ -552,7 +649,7 @@ impl Attempting<'_> {
 
     /// A failed attempt to deliver the event `id` to `consumer`, whose row, or its provenance alone, does not
     /// decode. Its entry says what is known; its content counts as that of a stranger.
-    fn malformed(
+    pub(crate) fn malformed(
         &mut self,
         handle: &Handle<Write>,
         module: &'static ModuleDeclaration,
@@ -562,7 +659,7 @@ impl Attempting<'_> {
     ) -> Attempt {
         let call = Call {
             principal: Principal::Event,
-            source: Source::Event(id),
+            source: vilicus_types::Source::Event(id),
             session: Taint::External,
             consumed: Consumed::NOTHING,
             authority: Authority::Unapproved {
@@ -594,163 +691,95 @@ impl Attempting<'_> {
     }
 }
 
-impl<'a> Pass<'a> {
-    /// The file of `module` in the source file's partition, when the availability states report
-    /// it ready and `files` holds it open, held to that partition and that module, and to the
-    /// code's versions. A file reported ready that is not open is reported `opening`, and one
-    /// whose migrations have not run `migrating`: neither is delivered to.
-    fn ready_file(
-        &self,
-        module: &'static ModuleDeclaration,
-    ) -> Result<Readiness<'a>, DeliveryError> {
-        let name = ModuleName::from_static(module.name);
-        let state = self
-            .boundary
-            .states
-            .state(&name, self.source.file().partition());
-        if state != AvailabilityState::Ready {
-            return Ok(Readiness::NotReady(state));
-        }
-        let files: &'a dyn ConsumerFiles = self.files;
-        let Some(handle) = files.open(&name) else {
-            return Ok(Readiness::NotReady(AvailabilityState::Opening));
-        };
-        if handle.file().partition() != self.source.file().partition() {
-            return Err(DeliveryError::CrossPartition { module: name });
-        }
-        if *handle.file().module() != name {
-            return Err(DeliveryError::WrongModule { module: name });
-        }
-        Ok(match behind_or_ahead(handle, module)? {
-            None => Readiness::Ready(handle),
-            Some(_) => Readiness::NotReady(AvailabilityState::Migrating),
-        })
-    }
-
-    /// One pending row: a row no id names is refused at once, with an alert, since no delivery
-    /// can be recorded for it; an event is delivered, or fails, consumer by consumer; a link
-    /// request is registered or refused.
-    fn deliver(
-        &mut self,
-        row: &PendingRow,
-        code: &mut dyn ConsumerCode,
-        links: &mut dyn LinkTable,
-    ) -> Result<(), DeliveryError> {
+impl Source<'_> {
+    /// What is due of `row`. A row no id names is refused at once, with an alert, since no delivery can be recorded
+    /// for it, and so is a link request of a record that is gone or to a module that is not registered.
+    pub(crate) fn due(&mut self, row: &PendingRow) -> Result<Due, DeliveryError> {
         let Some(id) = row.id else {
             let now = self.stamper.now();
-            self.source.refuse_outbox_row(row.seq, now)?;
-            self.report
-                .alerts
-                .push(InstanceAdminAlert::malformed_outbox_row(
-                    self.source.file(),
-                    row.seq,
-                ));
-            return Ok(());
+            self.handle.refuse_outbox_row(row.seq, now)?;
+            self.alerts.push(InstanceAdminAlert::malformed_outbox_row(
+                self.handle.file(),
+                row.seq,
+            ));
+            return Ok(Due::Refused(None));
         };
-        let read = read_row(self.source, row.seq)?;
+        let read = match self.handle.outbox_row(row.seq) {
+            Ok(read) => Some(read),
+            Err(vilicus_storage::Error::MalformedCoreRow { .. }) => None,
+            Err(other) => return Err(other.into()),
+        };
         match (row.kind, read) {
-            (OutboxKind::Event, Some(OutboxRow::Event(event))) => {
-                self.deliver_event(id, &row.name, Some(&event), code)
-            }
-            (OutboxKind::Event, _) => self.deliver_event(id, &row.name, None, code),
-            (OutboxKind::Link, Some(OutboxRow::Link(link))) => self.register_link(&link, links),
-            (OutboxKind::Link, _) => self.refuse_link(id, &row.name),
-        }
-    }
-
-    /// Delivers the event `id` of `topic` to each of its consumers; `event` is `None` when its
-    /// row does not decode, which fails each delivery without running the consumer.
-    fn deliver_event(
-        &mut self,
-        id: Id,
-        topic: &str,
-        event: Option<&EventRow>,
-        code: &mut dyn ConsumerCode,
-    ) -> Result<(), DeliveryError> {
-        let mut done = true;
-        for (module, consumer) in self.registry.receivers(self.emitter, topic) {
-            let name = format!("{}.{}", module.name, consumer.name);
-            let earlier = self.source.delivery(id, &name)?;
-            if earlier
-                .as_ref()
-                .is_some_and(|delivery| delivery.state != DeliveryState::Failing)
-            {
-                continue;
-            }
-            let outcome = if self.held_back.contains(&name) {
-                DeliveryOutcome::Waiting
-            } else {
-                match self.ready_file(module)? {
-                    Readiness::NotReady(state) => {
-                        self.not_ready(id, module, consumer, event, state)?
-                    }
-                    Readiness::Ready(handle) => {
-                        let mut attempting = Attempting {
-                            emitter: self.emitter,
-                            boundary: self.boundary,
-                            stamper: &mut *self.stamper,
-                            alerts: &mut self.report.alerts,
-                        };
-                        let attempt = match event {
-                            Some(event) => {
-                                attempting.consume(handle, module, consumer, event, code)
-                            }
-                            None => attempting.malformed(handle, module, consumer, id, None),
-                        };
-                        self.settle(id, module, consumer, attempt)?
+            (OutboxKind::Event, read) => {
+                let event = match read {
+                    Some(OutboxRow::Event(event)) => Some(Box::new(event)),
+                    _ => None,
+                };
+                let mut due = Vec::new();
+                for receiver in self.registry.receivers(self.emitter, &row.name) {
+                    let delivery = self.handle.delivery(id, &receiver_name(receiver))?;
+                    if delivery.is_none_or(|delivery| delivery.state.is_due()) {
+                        due.push(receiver);
                     }
                 }
-            };
-            if !matches!(
-                outcome,
-                DeliveryOutcome::Delivered
-                    | DeliveryOutcome::AlreadyConsumed
-                    | DeliveryOutcome::DeadLettered { .. }
-                    | DeliveryOutcome::Expired { .. }
-            ) {
-                done = false;
-                self.held_back.insert(name.clone());
+                Ok(Due::Event(id, event, due))
             }
-            self.report.deliveries.push(Delivery {
-                event: id,
-                consumer: name,
-                outcome,
-            });
+            (OutboxKind::Link, Some(OutboxRow::Link(link))) => {
+                let target = ModuleName::parse(&link.target_module)
+                    .ok()
+                    .and_then(|name| self.registry.module(&name));
+                match target {
+                    Some(target) if holds(self.handle, self.emitter, link.record)? => {
+                        Ok(Due::Link(link, target))
+                    }
+                    _ => {
+                        self.refuse_link(link.id, &link.target_module)?;
+                        Ok(Due::Refused(Some(id)))
+                    }
+                }
+            }
+            (OutboxKind::Link, _) => {
+                self.refuse_link(id, &row.name)?;
+                Ok(Due::Refused(Some(id)))
+            }
         }
-        if done {
-            let now = self.stamper.now();
-            self.source
-                .close_outbox_row(id, OutboxState::Delivered, now)?;
-            self.report.closed.push(id);
-        }
-        Ok(())
     }
 
-    /// The outcome for `consumer` of `module`, whose file is not ready, in `state`, of the event
-    /// `event`: it stays in the source outbox, unless it outlived the outbox's retention while the
+    /// Records that an attempt to deliver `event` to `receiver` begins, before anything of the consumer runs. False when
+    /// the attempts are spent: the process ended in the last one.
+    pub(crate) fn start(&mut self, event: Id, receiver: Receiver) -> Result<bool, DeliveryError> {
+        let now = self.stamper.now();
+        let name = receiver_name(receiver);
+        let started = self
+            .handle
+            .start_delivery(event, &name, now, MAX_DELIVERY_ATTEMPTS)?;
+        Ok(started.1)
+    }
+
+    /// The outcome for `consumer` of `module`, whose file is not ready, in `state`, of `event`, which was `emitted`
+    /// then: it stays in the source outbox, unless it outlived the outbox's retention while the
     /// consumer's state is lasting, when it is dead-lettered for the consumer without an attempt,
     /// with an alert (D150). An event whose row does not decode has no time to age by, and stays.
-    fn not_ready(
+    pub(crate) fn not_ready(
         &mut self,
         event: Id,
-        module: &'static ModuleDeclaration,
-        consumer: &'static Consumer,
-        row: Option<&EventRow>,
+        (module, consumer): Receiver,
+        emitted: Option<UtcMillis>,
         state: AvailabilityState,
     ) -> Result<DeliveryOutcome, DeliveryError> {
         let now = self.stamper.now();
-        let expired = row.is_some_and(|row| row.created_at < cutoff(now, OUTBOX_RETENTION));
+        let expired = emitted.is_some_and(|at| at < cutoff(now, OUTBOX_RETENTION));
         if !(state.is_lasting() && expired) {
             return Ok(DeliveryOutcome::NotReady { state });
         }
         let dead_letter = Id::new_v7(now, self.stamper.id_random())
             .map_err(|_| DeliveryError::ClockBeforeEpoch)?;
         let name = DeclaredName::consumer(module, consumer);
-        self.source
+        self.handle
             .dead_letter_delivery(event, &name.to_string(), now, dead_letter)?;
-        self.report.alerts.push(InstanceAdminAlert::EventExpired {
-            module: self.source.file().module().clone(),
-            partition: self.source.file().partition(),
+        self.alerts.push(InstanceAdminAlert::EventExpired {
+            module: self.handle.file().module().clone(),
+            partition: self.handle.file().partition(),
             dead_letter,
             event,
             topic: DeclaredName::topic(consumer),
@@ -760,19 +789,20 @@ impl<'a> Pass<'a> {
         Ok(DeliveryOutcome::Expired { dead_letter, state })
     }
 
-    /// Records in the source file what became of one attempt, after the consumer's call ended.
-    fn settle(
+    /// Records in the source file what became of the attempt that began: it is over, or given back when the consumer
+    /// was not ready after all. One that never began counts as one that failed.
+    pub(crate) fn settle(
         &mut self,
         event: Id,
-        module: &'static ModuleDeclaration,
-        consumer: &'static Consumer,
+        receiver: Receiver,
         attempt: Attempt,
     ) -> Result<DeliveryOutcome, DeliveryError> {
         let now = self.stamper.now();
-        let name = format!("{}.{}", module.name, consumer.name);
+        let (module, consumer) = receiver;
+        let name = receiver_name(receiver);
         let cause = match attempt {
             Attempt::Done(result) => {
-                self.source.record_delivered(event, &name, now)?;
+                self.handle.record_delivered(event, &name, now)?;
                 return Ok(match result {
                     CallResult::Committed(_) => DeliveryOutcome::Delivered,
                     CallResult::Deduplicated(_) | CallResult::AlreadyConsumed => {
@@ -780,12 +810,15 @@ impl<'a> Pass<'a> {
                     }
                 });
             }
-            Attempt::NotReady(state) => return Ok(DeliveryOutcome::NotReady { state }),
+            Attempt::NotReady(state) => {
+                self.handle.give_delivery_back(event, &name, now)?;
+                return Ok(DeliveryOutcome::NotReady { state });
+            }
             Attempt::Failed(cause) => cause,
         };
         let dead_letter = Id::new_v7(now, self.stamper.id_random())
             .map_err(|_| DeliveryError::ClockBeforeEpoch)?;
-        let recorded = self.source.record_failed_delivery(
+        let recorded = self.handle.record_failed_delivery(
             event,
             &name,
             now,
@@ -793,8 +826,8 @@ impl<'a> Pass<'a> {
             dead_letter,
         )?;
         if recorded.state == DeliveryState::DeadLetter {
-            self.report.alerts.push(InstanceAdminAlert::dead_letter(
-                self.source.file(),
+            self.alerts.push(InstanceAdminAlert::dead_letter(
+                self.handle.file(),
                 dead_letter,
                 event,
                 module,
@@ -809,77 +842,208 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Registers `link` once its linking record is still in the source file and its target in
-    /// its module's file of the same partition; refuses it when either is missing or the module
-    /// is not registered; keeps it pending when the target file is not ready or the link table
-    /// fails.
-    fn register_link(
+    /// Closes `event`, which every consumer has, or has among its dead letters.
+    pub(crate) fn close_event(&mut self, event: Id) -> Result<(), DeliveryError> {
+        let now = self.stamper.now();
+        self.handle
+            .close_outbox_row(event, OutboxState::Delivered, now)?;
+        Ok(())
+    }
+
+    /// Registers `link` in `table`, its target being in the file of `target`. One whose linking record went meanwhile is
+    /// refused, and one that the table does not take stays pending.
+    pub(crate) fn register_link(
         &mut self,
         link: &LinkRow,
+        target: &'static ModuleDeclaration,
         table: &mut dyn LinkTable,
-    ) -> Result<(), DeliveryError> {
-        let target_module = ModuleName::parse(&link.target_module)
-            .ok()
-            .and_then(|name| self.registry.module(&name));
-        let outcome = match target_module {
-            _ if !holds(self.source, self.emitter, link.record)? => LinkOutcome::Refused,
-            None => LinkOutcome::Refused,
-            Some(module) => match self.ready_file(module)? {
-                Readiness::NotReady(_) => LinkOutcome::TargetNotReady,
-                Readiness::Ready(handle) if holds(handle, module, link.target)? => {
-                    let registered = table.register(&Link {
-                        id: link.id,
-                        partition: self.source.file().partition(),
-                        module: self.source.file().module().clone(),
-                        record: link.record,
-                        target_module: ModuleName::from_static(module.name),
-                        target: link.target,
-                    });
-                    if registered.is_ok() {
-                        LinkOutcome::Registered
-                    } else {
-                        LinkOutcome::TableUnavailable
-                    }
-                }
-                Readiness::Ready(_) => LinkOutcome::Refused,
-            },
+    ) -> Result<LinkOutcome, DeliveryError> {
+        if !holds(self.handle, self.emitter, link.record)? {
+            return self.refuse_link(link.id, &link.target_module);
+        }
+        let registered = table.register(&Link {
+            id: link.id,
+            partition: self.handle.file().partition(),
+            module: self.handle.file().module().clone(),
+            record: link.record,
+            target_module: ModuleName::from_static(target.name),
+            target: link.target,
+        });
+        if registered.is_err() {
+            return Ok(LinkOutcome::TableUnavailable);
+        }
+        let now = self.stamper.now();
+        self.handle
+            .close_outbox_row(link.id, OutboxState::Delivered, now)?;
+        Ok(LinkOutcome::Registered)
+    }
+
+    /// Closes the link request `id` to `target_module`, as the request names it, unregistered, with
+    /// an alert.
+    pub(crate) fn refuse_link(
+        &mut self,
+        id: Id,
+        target_module: &str,
+    ) -> Result<LinkOutcome, DeliveryError> {
+        let now = self.stamper.now();
+        self.handle
+            .close_outbox_row(id, OutboxState::Refused, now)?;
+        self.alerts.push(InstanceAdminAlert::link_refused(
+            self.handle.file(),
+            id,
+            ModuleName::parse(target_module)
+                .ok()
+                .and_then(|name| self.registry.module(&name)),
+        ));
+        Ok(LinkOutcome::Refused)
+    }
+}
+
+impl<'a> Pass<'a> {
+    /// The file of `module` in the source file's partition, when the availability states report
+    /// it ready and `files` holds it open, held to that partition and that module, and to the
+    /// code's versions. A file reported ready that is not open is reported `opening`, and one
+    /// whose migrations have not run `migrating`: neither is delivered to.
+    fn ready_file(
+        &self,
+        module: &'static ModuleDeclaration,
+    ) -> Result<Readiness<'a>, DeliveryError> {
+        let name = ModuleName::from_static(module.name);
+        let partition = self.source.handle.file().partition();
+        let state = self.boundary.states.state(&name, partition);
+        if state != AvailabilityState::Ready {
+            return Ok(Readiness::NotReady(state));
+        }
+        let files: &'a dyn ConsumerFiles = self.files;
+        let Some(handle) = files.open(&name) else {
+            return Ok(Readiness::NotReady(AvailabilityState::Opening));
         };
-        match outcome {
-            LinkOutcome::Registered => {
-                let now = self.stamper.now();
-                self.source
-                    .close_outbox_row(link.id, OutboxState::Delivered, now)?;
-                self.report.links.push((link.id, outcome));
+        if handle.file().partition() != partition {
+            return Err(DeliveryError::CrossPartition { module: name });
+        }
+        if *handle.file().module() != name {
+            return Err(DeliveryError::WrongModule { module: name });
+        }
+        Ok(match behind_or_ahead(handle, module)? {
+            None => Readiness::Ready(handle),
+            Some(_) => Readiness::NotReady(AvailabilityState::Migrating),
+        })
+    }
+
+    /// One pending row: an event is delivered, or fails, consumer by consumer; a link request is registered or
+    /// refused.
+    fn deliver(
+        &mut self,
+        row: &PendingRow,
+        code: &mut dyn ConsumerCode,
+        links: &mut dyn LinkTable,
+    ) -> Result<(), DeliveryError> {
+        match self.source.due(row)? {
+            Due::Refused(None) => Ok(()),
+            Due::Refused(Some(link)) => {
+                self.report.links.push((link, LinkOutcome::Refused));
                 Ok(())
             }
-            LinkOutcome::Refused => self.refuse_link(link.id, &link.target_module),
-            LinkOutcome::TargetNotReady | LinkOutcome::TableUnavailable => {
+            Due::Event(id, event, due) => self.deliver_event(id, event.as_deref(), due, code),
+            Due::Link(link, target) => {
+                let is_there = match self.ready_file(target)? {
+                    Readiness::NotReady(_) => None,
+                    // A file that cannot be read holds up what is for it, and nothing else.
+                    Readiness::Ready(handle) => holds(handle, target, link.target).ok(),
+                };
+                let outcome = match is_there {
+                    None => LinkOutcome::TargetNotReady,
+                    Some(true) => self.source.register_link(&link, target, links)?,
+                    Some(false) => self.source.refuse_link(link.id, &link.target_module)?,
+                };
                 self.report.links.push((link.id, outcome));
                 Ok(())
             }
         }
     }
 
-    /// Closes the link request `id` to `target_module`, as the request names it, unregistered, with
-    /// an alert.
-    fn refuse_link(&mut self, id: Id, target_module: &str) -> Result<(), DeliveryError> {
-        let now = self.stamper.now();
-        self.source
-            .close_outbox_row(id, OutboxState::Refused, now)?;
-        self.report.alerts.push(InstanceAdminAlert::link_refused(
-            self.source.file(),
-            id,
-            ModuleName::parse(target_module)
-                .ok()
-                .and_then(|name| self.registry.module(&name)),
-        ));
-        self.report.links.push((id, LinkOutcome::Refused));
+    /// Delivers the event `id` to each consumer of `due`.
+    fn deliver_event(
+        &mut self,
+        id: Id,
+        event: Option<&EventRow>,
+        due: Vec<Receiver>,
+        code: &mut dyn ConsumerCode,
+    ) -> Result<(), DeliveryError> {
+        let mut done = true;
+        for receiver in due {
+            let name = receiver_name(receiver);
+            let outcome = if self.held_back.contains(&name) {
+                DeliveryOutcome::Waiting
+            } else {
+                self.deliver_to(receiver, id, event, code)?
+            };
+            if !outcome.is_final() {
+                done = false;
+                self.held_back.insert(name.clone());
+            }
+            self.report.deliveries.push(Delivery {
+                event: id,
+                consumer: name,
+                outcome,
+            });
+        }
+        if done {
+            self.source.close_event(id)?;
+            self.report.closed.push(id);
+        }
         Ok(())
+    }
+
+    fn deliver_to(
+        &mut self,
+        receiver: Receiver,
+        id: Id,
+        event: Option<&EventRow>,
+        code: &mut dyn ConsumerCode,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
+        let (module, consumer) = receiver;
+        let handle = match self.ready_file(module)? {
+            Readiness::Ready(handle) => handle,
+            Readiness::NotReady(state) => {
+                let emitted = event.map(|event| event.created_at);
+                return self.source.not_ready(id, receiver, emitted, state);
+            }
+        };
+        let attempt = if self.source.start(id, receiver)? {
+            let mut attempting = Attempting {
+                emitter: self.source.emitter,
+                boundary: self.boundary,
+                stamper: &mut *self.source.stamper,
+                alerts: &mut self.source.alerts,
+            };
+            match event {
+                Some(event) => attempting.consume(handle, module, consumer, event, code),
+                None => attempting.malformed(handle, module, consumer, id, None),
+            }
+        } else {
+            let Ok(is_consumed) = handle.is_consumed(id, consumer.name) else {
+                // It stays begun, and its file is asked again the next time.
+                let state = AvailabilityState::Opening;
+                return Ok(DeliveryOutcome::NotReady { state });
+            };
+            interrupted(is_consumed)
+        };
+        self.source.settle(id, receiver, attempt)
+    }
+}
+
+/// What became of the last attempt, in which the process ended: the consumer's file tells.
+pub(crate) fn interrupted(is_consumed: bool) -> Attempt {
+    if is_consumed {
+        Attempt::Done(CallResult::AlreadyConsumed)
+    } else {
+        Attempt::Failed(FailureCause::Interrupted)
     }
 }
 
 /// True when a table of `module` holds the record `id` in `handle`'s file.
-fn holds(
+pub(crate) fn holds(
     handle: &Handle<Write>,
     module: &'static ModuleDeclaration,
     id: Id,

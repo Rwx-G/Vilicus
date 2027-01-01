@@ -36,7 +36,7 @@ use vilicus_crypto::{os_random, sha256};
 use vilicus_proto::capability_token::{CAPABILITY_TOKEN_LEN, CapabilityToken};
 use vilicus_types::{
     ActionName, CAPABILITY_TOKEN_DEFAULT_BUDGET, CAPABILITY_TOKEN_LIFETIME, ClientError,
-    ClientFacingError, ErrorCode, Id, MessageKey, ModuleName, RetryClass, SHA256_LEN,
+    ClientFacingError, ErrorCode, Id, MessageKey, ModuleName, RetryClass, SHA256_LEN, Taint,
 };
 
 use crate::audit::{RefusedCall, Trail};
@@ -44,6 +44,7 @@ use crate::clock::Clocks;
 use crate::instances::{AiProcess, AiRole, Instance, Provider};
 use crate::log;
 use crate::passkeys::access::{ENTRIES_AT_ONCE, ENTRY_EVERY, Entries, Entry};
+use crate::record::Consumed;
 use crate::sockets::race::{First, first};
 use crate::sockets::{Connection, PeerUnit, Stop};
 
@@ -116,12 +117,81 @@ impl Scope {
     }
 }
 
+/// What a task has read so far.
+#[derive(Clone, Debug)]
+struct HasRead {
+    taint: Taint,
+    consumed: Consumed,
+}
+
+struct Task {
+    instance: Arc<Instance>,
+    scope: Scope,
+    /// How often the tokens of its member had been revoked together as it began.
+    began: u64,
+    /// That of each session of this task.
+    read: Arc<Mutex<HasRead>>,
+}
+
+/// One task of an instance, from its first token to its last (`doc/architecture.md` section 9.3). A token that takes the
+/// place of one that is over is of the same task: it is good for the same, and what the task read before counts for it.
+/// Each clone is the same task.
+#[derive(Clone)]
+pub struct Session(Arc<Task>);
+
+impl fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Session")
+            .field("scope", self.scope())
+            .field("taint", &self.taint())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// What its tokens are good for.
+    pub fn scope(&self) -> &Scope {
+        &self.0.scope
+    }
+
+    fn read(&self) -> MutexGuard<'_, HasRead> {
+        self.0.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The taint of all it read.
+    pub fn taint(&self) -> Taint {
+        self.read().taint
+    }
+
+    /// What it read, with its taint, as a call that it makes now has them.
+    pub(crate) fn consumed(&self) -> (Taint, Consumed) {
+        let read = self.read();
+        (read.taint, read.consumed.clone())
+    }
+
+    /// Notes that it is given something of `consumed`, which taints it as `taint` says. It is said before the task has it,
+    /// and nothing takes it back.
+    pub fn is_given(&self, taint: Taint, consumed: &Consumed) {
+        let mut read = self.read();
+        if taint == Taint::External {
+            read.taint = taint;
+        }
+        read.consumed.taint = read.consumed.taint.max(consumed.taint);
+        for data_type in &consumed.data_types {
+            if !read.consumed.data_types.contains(data_type) {
+                read.consumed.data_types.push(*data_type);
+            }
+        }
+    }
+}
+
 /// Who calls a tool, as the Core knows it: the instance it started, and the token it issued to it. Only a request that
 /// was admitted has one.
 #[derive(Clone, Debug)]
 pub struct Caller {
     instance: Arc<Instance>,
-    scope: Arc<Scope>,
+    session: Session,
     token: Id,
 }
 
@@ -138,7 +208,12 @@ impl Caller {
 
     /// What its token is good for.
     pub fn scope(&self) -> &Scope {
-        &self.scope
+        self.session.scope()
+    }
+
+    /// The task it calls for.
+    pub fn session(&self) -> &Session {
+        &self.session
     }
 
     /// What the audit log calls the token. It is not the token.
@@ -168,12 +243,16 @@ fn may_have_tools(instance: &Instance) -> bool {
 pub enum NotIssued {
     /// The member is suspended.
     Suspended,
+    /// `core.db` did not say yet who is suspended: it is not open, or nobody read it since the Core started.
+    NotKnown,
     /// The AI process is that of another member.
     OtherMember,
-    /// The researcher is that of another task.
+    /// The task is that of another instance.
     OtherTask,
     /// Actions for an instance that may have no tool.
     NoTools,
+    /// The tokens of the member were revoked since the task began.
+    TaskOver,
     /// The connection ended.
     Ended,
     /// The peer does not read those it was given.
@@ -186,9 +265,11 @@ impl fmt::Display for NotIssued {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Suspended => "its member is suspended",
+            Self::NotKnown => "nobody knows yet who is suspended",
             Self::OtherMember => "the AI process acts for another member",
-            Self::OtherTask => "the researcher has another task",
+            Self::OtherTask => "the task is another instance's",
             Self::NoTools => "the instance may have no tool",
+            Self::TaskOver => "the tokens of its member were revoked since its task began",
             Self::Ended => "its connection ended",
             Self::Unread => "the peer does not read its tokens",
             Self::NoRandom => "no random number",
@@ -219,6 +300,8 @@ pub(crate) enum TokenRefused {
     Revoked,
     /// The request breaks the protocol, so nobody looked for its token.
     Malformed,
+    /// It calls no tool, or with other arguments than those of the tool.
+    Invalid,
 }
 
 impl TokenRefused {
@@ -234,6 +317,7 @@ impl TokenRefused {
             Self::NoTools => "token.no_tools",
             Self::Revoked => "token.revoked",
             Self::Malformed => "request.malformed",
+            Self::Invalid => "call.invalid",
         }
     }
 }
@@ -256,6 +340,7 @@ impl ClientFacingError for TokenRefused {
             Self::NoTools => "error.token.no_tools",
             Self::Revoked => "error.token.revoked",
             Self::Malformed => "error.request.malformed",
+            Self::Invalid => "error.call.invalid",
         })
     }
 
@@ -310,7 +395,7 @@ impl Handle {
 struct Issued {
     id: Id,
     instance: Arc<Instance>,
-    scope: Arc<Scope>,
+    session: Session,
     /// Compared by its place, which nothing else has while this is here.
     connection: Weak<Connection>,
     /// On the monotonic clock.
@@ -323,13 +408,34 @@ struct Issued {
 #[derive(Default)]
 struct Table {
     issued: HashMap<Handle, Issued>,
-    /// The members who get none.
-    suspended: HashSet<Id>,
+    /// The members who get none. Nobody gets one before `core.db` said who they are.
+    suspended: Option<HashSet<Id>>,
+    /// What each task of an instance has read, for as long as the Core runs: a task that begins again has read it still.
+    read: HashMap<(PeerUnit, Id), Arc<Mutex<HasRead>>>,
+    /// How often the tokens of each member were revoked together.
+    revocations: HashMap<Id, u64>,
     /// The entries that the refusals of each instance may still have, and when it last was refused.
     refusals: HashMap<PeerUnit, (Entries, Duration)>,
 }
 
 impl Table {
+    /// What the task `task` of `unit` has read. Of a task that is over and read nothing there is nothing to keep.
+    fn read_by(&mut self, unit: &PeerUnit, task: Id) -> Arc<Mutex<HasRead>> {
+        self.read.retain(|_, read| {
+            let is_held = Arc::strong_count(read) > 1;
+            let read = read.lock().unwrap_or_else(PoisonError::into_inner);
+            is_held || read.taint != Taint::Trusted || read.consumed != Consumed::NOTHING
+        });
+        let read = self.read.entry((unit.clone(), task));
+        let none = || {
+            Arc::new(Mutex::new(HasRead {
+                taint: Taint::Trusted,
+                consumed: Consumed::NOTHING,
+            }))
+        };
+        Arc::clone(read.or_insert_with(none))
+    }
+
     /// Takes away the tokens that `is_revoked` names, and says how many.
     fn revoke(&mut self, is_revoked: impl Fn(&Issued) -> bool) -> usize {
         let before = self.issued.len();
@@ -341,6 +447,12 @@ impl Table {
             !goes
         });
         before - self.issued.len()
+    }
+
+    /// Takes away all tokens of `member`, and ends their tasks.
+    fn revoke_all_of(&mut self, member: Id) -> usize {
+        *self.revocations.entry(member).or_default() += 1;
+        self.revoke(|issued| issued.session.scope().member() == member)
     }
 
     /// Decides on `token`, and takes a call from its budget for one that is let through.
@@ -357,7 +469,7 @@ impl Table {
         let issued = issued.ok_or((TokenRefused::Unknown, None))?;
         let caller = Caller {
             instance: Arc::clone(&issued.instance),
-            scope: Arc::clone(&issued.scope),
+            session: issued.session.clone(),
             token: issued.id,
         };
         let why = if issued.instance != *instance {
@@ -477,6 +589,26 @@ impl Tokens {
             .await;
     }
 
+    /// Records that a request of `instance` asked for no tool there is, or not with the arguments of the tool. It takes a
+    /// call from the budget of its token all the same, if that is good: a peer that tries does so within its budget.
+    pub(crate) async fn invalid(
+        &self,
+        instance: &Arc<Instance>,
+        connection: &Arc<Connection>,
+        token: Option<&CapabilityToken>,
+    ) {
+        let of = {
+            let mut table = self.table();
+            let now = self.now();
+            match table.admit(instance, connection, token, Ask::Call, now) {
+                Ok(admission) => Some(admission.caller),
+                Err((_, of)) => of,
+            }
+        };
+        self.record(instance, of, Ask::Call, TokenRefused::Invalid)
+            .await;
+    }
+
     async fn record(
         &self,
         instance: &Arc<Instance>,
@@ -520,24 +652,39 @@ impl Tokens {
         self.table().revoke(|issued| issued.id == id) > 0
     }
 
-    /// Revokes every token that acts for `member`, and says how many. It bars none that comes after
-    /// ([`suspend`](Self::suspend)).
+    /// Revokes every token that acts for `member`, and says how many. No task that began before is given another one. It
+    /// bars no task that begins after ([`suspend`](Self::suspend)).
     pub fn revoke_all_of(&self, member: Id) -> usize {
-        self.table()
-            .revoke(|issued| issued.scope.member() == member)
+        self.table().revoke_all_of(member)
     }
 
-    /// Revokes every token that acts for `member`, and issues none until [`resume`](Self::resume). The Core does not
-    /// remember it over a restart: whoever keeps the suspension says it again before an instance is started.
+    /// Says who is suspended, as `core.db` has it. Before the first time no token is issued at all, so an instance that is
+    /// started early acts for nobody whose suspension this Core has not read yet.
+    pub(crate) fn suspended_are(&self, members: impl IntoIterator<Item = Id>) {
+        self.table().suspended = Some(members.into_iter().collect());
+    }
+
+    /// Whether tokens can be issued.
+    #[cfg(feature = "testing")]
+    pub(crate) fn knows_who_is_suspended(&self) -> bool {
+        self.table().suspended.is_some()
+    }
+
+    /// Revokes every token that acts for `member`, and issues none until [`resume`](Self::resume). `core.db` keeps the
+    /// suspension, and another Core reads it there ([`suspended_are`](Self::suspended_are)).
     pub fn suspend(&self, member: Id) -> usize {
         let mut table = self.table();
-        table.suspended.insert(member);
-        table.revoke(|issued| issued.scope.member() == member)
+        if let Some(suspended) = &mut table.suspended {
+            suspended.insert(member);
+        }
+        table.revoke_all_of(member)
     }
 
     /// Lets tokens be issued for `member` again.
     pub fn resume(&self, member: Id) {
-        self.table().suspended.remove(&member);
+        if let Some(suspended) = &mut self.table().suspended {
+            suspended.remove(&member);
+        }
     }
 }
 
@@ -556,9 +703,9 @@ impl Held {
         &self.instance
     }
 
-    /// Issues a token for `grant` and has it sent to the peer. Gives what the audit log calls it, by which it is
-    /// [revoked](Tokens::revoke): nothing else in the Core has the token itself.
-    pub fn issue(&self, grant: Grant) -> Result<Id, NotIssued> {
+    /// Begins a task for `grant`, whose tokens are [issued](Self::issue_for) one after the other. One that began before
+    /// under the same id goes on with what it read: its taint is not washed off by beginning anew.
+    pub fn begin(&self, grant: Grant) -> Result<Session, NotIssued> {
         let process = self.instance.process();
         if let Some(process) = process {
             if process.member != grant.member {
@@ -572,6 +719,29 @@ impl Held {
             return Err(NotIssued::NoTools);
         }
         let provider = process.map(|process| process.provider.clone());
+        let mut table = self.tokens.table();
+        let revocations = table.revocations.get(&grant.member).copied();
+        let read = table.read_by(self.instance.unit(), grant.task);
+        Ok(Session(Arc::new(Task {
+            instance: Arc::clone(&self.instance),
+            scope: Scope { grant, provider },
+            began: revocations.unwrap_or_default(),
+            read,
+        })))
+    }
+
+    /// Begins a task for `grant` and issues its first token, as [`issue_for`](Self::issue_for) does.
+    pub fn issue(&self, grant: Grant) -> Result<Id, NotIssued> {
+        self.issue_for(&self.begin(grant)?)
+    }
+
+    /// Issues a token for the task `session` of this instance, and has it sent to the peer. Gives what the audit log calls
+    /// it, by which it is [revoked](Tokens::revoke): nothing else in the Core has the token itself.
+    pub fn issue_for(&self, session: &Session) -> Result<Id, NotIssued> {
+        let member = session.scope().member();
+        if *session.0.instance != *self.instance {
+            return Err(NotIssued::OtherTask);
+        }
         let (mut secret, mut random) = ([0; CAPABILITY_TOKEN_LEN], [0; 10]);
         os_random(&mut secret).map_err(|_| NotIssued::NoRandom)?;
         os_random(&mut random).map_err(|_| NotIssued::NoRandom)?;
@@ -581,8 +751,16 @@ impl Held {
         let mut table = self.tokens.table();
         let reading = self.tokens.0.clocks.read();
         let id = Id::new_v7(reading.wall, random).map_err(|_| NotIssued::NoRandom)?;
-        if table.suspended.contains(&grant.member) {
-            return Err(NotIssued::Suspended);
+        match &table.suspended {
+            None => return Err(NotIssued::NotKnown),
+            Some(suspended) if suspended.contains(&member) => {
+                return Err(NotIssued::Suspended);
+            }
+            Some(_) => {}
+        }
+        let revocations = table.revocations.get(&member).copied();
+        if revocations.unwrap_or_default() != session.0.began {
+            return Err(NotIssued::TaskOver);
         }
         // One that ends from now on revokes what is in the table, once this lock is free.
         if connection.has_ended() {
@@ -600,7 +778,7 @@ impl Held {
         let issued = Issued {
             id,
             instance: Arc::clone(&self.instance),
-            scope: Arc::new(Scope { grant, provider }),
+            session: session.clone(),
             connection: self.connection.clone(),
             ends: now + CAPABILITY_TOKEN_LIFETIME,
             left: CAPABILITY_TOKEN_DEFAULT_BUDGET,

@@ -99,6 +99,8 @@ kinds!(
     EnrollFirst,
     FirstMemberSignOut,
     FirstMemberSignedIn,
+    Members,
+    SuspendMember,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
@@ -126,7 +128,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             (_, AuditOutcome::Done) => Kind::Action,
             _ => Kind::Refusal,
         },
-        Recorded::Command { .. } => match request {
+        Recorded::Command { .. } | Recorded::CommandAbout { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
             Some(AdminRequest::EventReplay { .. }) => Kind::EventReplay,
@@ -149,6 +151,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
             Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
+            Some(AdminRequest::Members) => Kind::Members,
+            Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -451,6 +455,23 @@ impl Core {
                 self.wait(asked).expect_err("no member");
                 "member.first_signed_in"
             }
+            Kind::Members => {
+                let asked = self.admin.answer(AdminRequest::Members);
+                self.wait(asked).expect("answered");
+                "member.list"
+            }
+            Kind::SuspendMember => {
+                let asked = AdminRequest::SuspendMember(vilicus_proto::admin::MemberToSuspend {
+                    member: ella(),
+                    by: ella(),
+                    leaves_nobody: true,
+                });
+                let asked = self
+                    .admin
+                    .answer_to(asked, Some(secret_text("no passphrase")));
+                self.wait(asked).expect_err("no member");
+                "member.suspend"
+            }
             Kind::EnrollmentOpened => {
                 let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
                 self.wait(trail.authenticated(None, how, done));
@@ -607,7 +628,10 @@ impl Core {
                 "egress.connect"
             }
             Kind::TokenRefusal => {
-                let instance = Arc::new(crate::instances::Instance::plugin("a").expect("a plugin"));
+                let instance = Arc::new(
+                    crate::instances::Instance::plugin("a", crate::tokens::tests::id(90))
+                        .expect("a plugin"),
+                );
                 let peer = Peer::Unit(instance.unit().clone());
                 let connection = Arc::new(Connection::new(peer));
                 let on = Arc::<SetClocks>::clone(&self.clocks);
@@ -684,6 +708,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::EnrollFirst
             | Kind::FirstMemberSignOut
             | Kind::FirstMemberSignedIn
+            | Kind::Members
+            | Kind::SuspendMember
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

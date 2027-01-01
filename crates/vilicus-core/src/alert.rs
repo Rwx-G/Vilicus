@@ -238,6 +238,20 @@ pub enum AdultsAlert {
         /// Whether root had it begun at the host, and not the administrator in a browser.
         from_host: bool,
     },
+    /// A member is suspended (D208, FR-107), and is told of it as the others are: whoever has the passphrase of one of
+    /// them can have done it.
+    MemberSuspended {
+        /// The member.
+        member: Id,
+        /// Whose passphrase it was done with: theirs, or that of another adult.
+        by: Id,
+        /// How many passkeys they have, which open nothing until it is lifted.
+        passkeys: u32,
+        /// How many devices they were paired with, none of which is any more.
+        devices: u32,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
         /// Its name.
@@ -357,7 +371,7 @@ impl fmt::Display for AdultsAlert {
             Self::WrongPassphrasesAtHost { member } => write!(
                 formatter,
                 "member {member}: several wrong passphrases in a row were typed for them at the host, with \
-                 `vilicus unlock`. If it was not them, somebody who is root there tries to guess it: find out who, and \
+                 `vilicus unlock` or `vilicus member suspend`. If it was not them, somebody who is root there tries to guess it: find out who, and \
                  have the member choose another passphrase if it could be guessed"
             ),
             Self::WrappersUnchecked => formatter.write_str(
@@ -406,6 +420,28 @@ impl fmt::Display for AdultsAlert {
                 "member {member} was enrolled{}, with {passkeys} passkey(s) and {devices} paired device(s)",
                 if *from_host { " from the host" } else { "" }
             ),
+            Self::MemberSuspended {
+                member,
+                by,
+                passkeys,
+                devices,
+                at,
+            } => {
+                write!(
+                    formatter,
+                    "member {member} was suspended at {at}, by a command at the host with "
+                )?;
+                if by == member {
+                    formatter.write_str("their own passphrase")?;
+                } else {
+                    write!(formatter, "the passphrase of member {by}")?;
+                }
+                write!(
+                    formatter,
+                    ": their sessions are over, and the {devices} device(s) they were paired with are paired no more. \
+                     They keep {passkeys} passkey(s), which open nothing until another adult lifts it"
+                )
+            }
             Self::PrivateDestinationRemoved {
                 host,
                 port,
@@ -637,9 +673,9 @@ pub enum InstanceAdminAlert {
         /// The module the link targets, when it is a registered one: the request may name anything.
         target_module: Option<ModuleName>,
     },
-    /// An event consumer still ran past its time budget while its partition was being opened: the
-    /// partition is locked, and stays so until the consumer returns; its event stays pending, so
-    /// a restart of the Core runs it again (AD-9, D151).
+    /// An event consumer still ran past its time budget: its module does not serve in the partition before the Core starts
+    /// again, and the event it was given waits for that, or is among its dead letters if no attempt was left (AD-9, D151,
+    /// D211).
     ConsumerStuck {
         /// The consumer's module.
         module: ModuleName,
@@ -949,8 +985,8 @@ impl fmt::Display for InstanceAdminAlert {
                 ..
             } => write!(
                 formatter,
-                "{partition}: the consumer {consumer} still runs past its time budget; the \
-                 partition is locked until it returns, and a restart of the Core runs it again"
+                "{partition}: the consumer {consumer} still runs past its time budget; its module \
+                 serves again there once the Core was restarted, which runs the consumer again"
             ),
             Self::ClocksMoved { cause } => write!(
                 formatter,

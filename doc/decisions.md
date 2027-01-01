@@ -146,7 +146,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D140 | Crate graph read by reachability; `unsafe` confined to four named crates | Accepted, amended by D143, D149, D154, D155, D166, D168, D169 and D171 |
 | D141 | The testbed starts the test doubles instead of linking them | Accepted |
 | D142 | A fuzz crate outside the crate graph, on a dated nightly in its own job | Accepted, amended by D168 |
-| D143 | SQLCipher 4.19.0, self-built from a vendored amalgamation | Accepted, amended by D155 and D157 |
+| D143 | SQLCipher 4.19.0, self-built from a vendored amalgamation | Accepted, amended by D155, D157 and D215 |
 | D144 | A module file registers only if its stored schema is exactly its declaration | Accepted, amended by D147 |
 | D145 | Tool declarations and the capability matrix check | Accepted |
 | D146 | Field validation on write, reviewed-vocabulary labels and the envelope's stored form | Accepted, amended by D147 |
@@ -158,9 +158,9 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D152 | Typed APIs of modules, the partition scope of a read, exempt record kinds, and the reference module in the testbed | Accepted |
 | D153 | Version 1 wrapper format, derivation encoding, the primitive source list and where key operations live | Accepted, amended by D155, D158 and D159 |
 | D154 | Key memory in `vilicus-crypto`, its wipe, the start order of the Core, and the key memory regression test | Accepted, amended by D156, D164, D165, D169, D172 and D176 |
-| D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted |
+| D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted, amended by D215 |
 | D156 | Argon2id in locked working memory, one limiter counting a memory budget, and the passphrase unlock | Accepted, amended by D159, D167 and D198 |
-| D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted |
+| D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted, amended by D215 |
 | D158 | `hpke` 0.15.3, the public-key wrapper, its HPKE `info`, and an oracle with a tree of its own | Accepted, amended by D163 |
 | D159 | The passphrase strength check is the Core's own | Accepted |
 | D160 | Written secrets, the recovery secret and its wrapper | Accepted |
@@ -206,7 +206,10 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D201 | Where Vilicus listens, as root says it | Point 8 accepted; the others proposed |
 | D205 | A dead letter is replayed by root | Proposed |
 | D203 | The unlock at the host | Proposed |
+| D208 | A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
+| D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
+| D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1725,3 +1728,79 @@ Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11
 Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
 
 Risks R251 to R254 and threats T250 to T253.
+
+## D208. A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in
+
+Made by Story 9.10. **Proposed.** Carries out D77 and D101, builds on D87, D162, D165, D183, D184, D188, D189, D193 to D195, D198, D203 and D210.
+
+**1. One row says it, and one job does it.** Context: a login, a passkey, a pairing, a step-up, an unlock or an acknowledgement of a clock jump may be under way while a member is suspended. Decision: one transaction of the writer of `core.db` stores who is suspended, the alert and the audit entry, and removes the devices. In the same job the Core ends the sessions with what was begun in them, revokes the capability tokens that act for the member (D210) and locks them. No token is issued for them after it. A Core that starts issues none for anybody before it read in `core.db` who is suspended, so an instance that is started early acts for nobody it should not. So each thing that is under way is either stored before, and ended by it, or stored after, and refused there by `CoreTables::is_suspended`. If the commit fails after that, the member is signed out and locked and not suspended, and the operator is told that it was not done. Alternative: a check before each of these ceremonies; whatever passed it a moment before would come through.
+
+**2. The passphrase has to open the household.** Context: whoever can write `wrappers.db` can put a wrapper there with a passphrase of their own. Decision: the passphrase opens the key of its member, and that key the household key, which is held to the version that the member confirmed last, as in an unlock. Both are dropped at once, and nothing is unlocked. The delay after a wrong passphrase is that of the host, and so is the count after which the adults are told (D203), so whoever guesses there holds no browser up. The host also has its own request in flight for each member, here and in `vilicus unlock`, which amends D128 and D203: whoever took an account over and knows its passphrase could otherwise unlock in a loop and keep out the command that ends it. The limiter bounds the memory as before, and two windows of one member are begun one after the other. What it gives up: a member may have two derivations in the queue, and a guesser with a browser and the host runs two at once. A refused command says in its entry whose passphrase it was to be, and the entry is not theirs.
+
+**3. Who may suspend whom.** Decision: an adult who is not suspended suspends any other member, and a member themselves. Both rules are read again as it is stored, so of two adults who suspend each other the first one counts. The instance admin is no member (D189): they can neither be suspended nor suspend by their passkey.
+
+**4. The last adult.** Context: lifting takes another adult (D87), so an only adult who suspends themselves closes the household for good, and D101 wants that a member can suspend an account that was taken over. Decision: it is allowed. The command says in so many words that nobody could lift it, and the Core refuses it unless the operator was told. Alternative: to refuse it, which leaves the only adult of a household without an answer to a stolen account but to stop the instance.
+
+**5. A suspended member is told, and counts for nothing else.** Decision: they go on receiving the alerts for the adults, whose pushes say nothing of what happened. A suspension may be the work of whoever took over the account of another adult, and the one it is about should learn what follows. They are left out wherever an adult can act or is waited for: they acknowledge no clock jump, and a destination of theirs that does not work holds no delay at its longest. While every adult is suspended, the instance admin receives the alerts for the adults as well. Alternative: to tell them of the suspension and of nothing after it, which hides from a victim what is done to their household.
+
+**6. The member is chosen at the prompt.** Context: FR-107 and the story write `vilicus member suspend <member>`, and `vilicus unlock <member>` takes a name there (D203). Decision: this command lists the members with numbers instead. Who was locked out is then not in the arguments, which every user of the host can read, nor in the history of a shell (R229), and a name that is mistyped or that two members have suspends nobody by mistake. What it gives up: a script cannot do it, which the prompt for the passphrase rules out in any case. Alternative: the name after the verb, as the unlock has it.
+
+**7. What they began stays.** Context: a suspended member may have added somebody, or begun another change that waits for a veto. Decision: it goes on, and its author counts for no vote after: any other adult can object as before. A suspension can be the work of whoever took over the account of another adult, and must not undo what the member did. What it gives up: what an attacker began from a stolen account goes on as well, until somebody objects, and the alert for the suspension does not name it. Alternative, which the review prefers: nobody is admitted whose addition a suspended member began, until another adult says so.
+
+**8. It waits for the audit log.** Decision: a suspension is not in the emergency set of the architecture (section 17), so without room for its entry nobody is suspended, and the command says so. What it gives up: with the audit writer away and its spool full, a stolen account is kept out only by stopping `vilicus.target`. Alternative, which the review recommends: to add it to that set, beside the removal of a device, which it resembles. The choice is open with the owner.
+
+**9. The way back is not there yet.** Lifting is Story 9.11. The command says before it asks for the passphrase what the way back takes, and that this version does not have it (R248).
+
+## D211. The pipeline: one way to a tool, and events while a partition is open
+
+Made by Story 10.3. **Proposed**, the choice of the author on every point. Completes AD-8, AD-27 to AD-29, D150, D172 and D210, and changes D151 where it holds the opening of a partition for the delivery of its events.
+
+**1. Nothing but the pipeline answers a tool.** The trait that a socket asks for its tools can be implemented in the crate of the Core alone, the pipeline is what implements it, and a build for users has no public function that runs an action. A tool is called by the name of its action, `<module>.<tool>`. The alternative, a trait that anybody implements and a review that looks at it, is what the doubles had until now. It gives up that a gate brings a tool of its own: it uses those of the reference module. The code of a tool is held to what the tool declares, since that is what its call was let through by: a tool of tier 0 changes nothing, and one that declares no outbound effect asks for none.
+
+**2. The partition is an argument of every call.** `partition` is `own` or `household`, the Core adds it to the schema of each tool and reads it itself, and no module may declare an argument of that name. A call is done only while the unlock window of its member lasts, for `household` too, which another member may keep open (D36); this is looked at as the call comes and again as its turn comes. The alternatives: a tool for each partition, twice as many for a model to choose from, or the partition of the token, which would take a token for each. It gives up that a model can leave it out.
+
+**3. A call of no tool counts.** One that names no tool, or not its arguments, is refused before its token is looked at, has an entry (`call.invalid`) without its content, and takes a call from the budget of its token if that is good. The alternative, to take nothing, lets a process try without end.
+
+**4. What a human would have to approve is refused** with `approval.needed` until the queue of Story 10.6: every tool with a light confirmation, and every write of a tainted task. The alternative, to let the exempt record kinds through already, puts half of the rule here and half there. It gives up that an assistant writes to a shopping list after it read a mail, for as long as there is no queue.
+
+**5. A write has a `call_id`, which the caller makes.** An AI process gives it in the metadata of the call, under `vilicus/callId`, and a plugin in its request, as before. A write without one is refused, and a read may leave it out. The same call under the same id is answered with its first outcome; it is the same when the hash of its action, member, partition and arguments is. That is so within the file the call writes to: the id says nothing for another module or partition. A task that was tainted since is told the first outcome as well, since that does nothing anew. The alternative, an id that the Core makes, cannot tell a call sent again from a second one.
+
+**6. The answer is an object with `records`**, the id and the revision of each record the call changed, the same for a call asked again. The object is open: Story 10.4 puts what a tool read beside it, without another change of the protocol. Until then a tool that reads gives nothing out.
+
+**7. Done, or not known, and never "send it again".** A call that was done and whose entry is not known to be recorded is answered `call.done_not_recorded`, and one of which nobody knows `call.unknown_outcome`. What a read gave is not handed out without its entry (D172).
+
+**8. A task outlives its token.** What a task read, and its taint, are of the task: the next token of the same task has them. A task whose member had their tokens revoked since it began gets no other one, which is a count of revocations for each member, compared under the lock of D210. One that begins again under its id has read what it read, for as long as the Core runs; over a restart nothing is kept yet (R259). Another task begins clean (section 9.3 of the architecture), though the process that serves it has a memory of its own: R259 has it, for Story 10.5 to settle before a tool gives anything out.
+
+**9. A partition serves before its events are delivered.** Each open file has a task that goes over its outbox as the partition opens, after each call that left something there, and when an attempt is due again. The consumer runs on the writer of its own file by the way of every action. This changes D151, where the opening delivered first, and a consumer that never returned kept the partition closed. Nothing that a delivery asks of the file of another module is waited for past the fault of that module or the end of the partition, and a file that cannot be read holds up what is for it alone. The alternative, a thread for each consumer, would have two writers on one file.
+
+**10. An attempt is recorded as it begins**, in a new state of the delivery, `started`. One that the end of the partition or a file that is not ready cuts short is taken back; one that ended the process is not. When the last one did not come to an end, the Core asks the file of the consumer whether it has the event, and gives it up only when it has not.
+
+**11. The state of the delivery says whose turn it is.** The delivery takes an event that is pending, and a replay by root (D205) one that is a dead letter; the state changes on the thread of the file that emitted the event, and nowhere else. The consumer's `_consumed` is behind both, as before. D205 was written when events came at the opening alone; they come at any time a partition is open now, and every choice of D205 stands.
+
+**12. The pauses**: one minute after the first failed attempt, then twice as long each time, and half a minute for what waits for a file or for the audit log (`[ASSUMPTION]`). They run on the monotonic clock, which no setting of the time changes (D194), and begin anew at each opening. The alternative, a time in the file, is one of the wall clock, and a jump would hold an event back or let its attempts go at once. It gives up that attempts are far apart when a member locks and unlocks often (R256).
+
+**13. A file of the household opens beside connections that only read it.** A consumer of a member that hangs may still read a file of the household as that closes and opens again. When all that is left are such connections, and the file needs neither a migration nor a new key, it opens beside them. The alternative refuses the file to everybody until the Core starts again.
+
+**14. What an assistant writes still names what it is derived from.** D147 refuses a write that no member made or approved and that names no input, and this story leaves it so: an assistant can derive a record from another one, and cannot make one from nothing but the words of its member (`record.missing_inputs`). The way in is the one D147 has for a rule: the Core gives the recorded request of the member as an implicit input of the task, once there is such a record. The alternative, to take the words of a model as they are because their text is stored `external` anyway, loses the trace from a record to what it came from. It gives up that an assistant adds "milk" on request before requests are records.
+
+Not in this version: the queue (Story 10.6), the results of tools that read (Story 10.4), the taint they bring (Story 10.5), the caps (Story 10.8).
+
+Risks R255 to R259 and threats T254 to T258.
+
+## D215. SQLCipher 4.22.0, for the fixes of SQLite 3.55.0
+
+**Proposed**, the choice of the author. Amends D143, D155 and D157.
+
+**1. The version.** Context: the weekly check of D157 fails since the releases of SQLCipher 4.21.0 (2026-12-01) and 4.22.0 (2026-12-15). 4.21.0 stays on SQLite 3.54.1; 4.22.0 moves to SQLite 3.55.0, and its makers advise every application to take it. Decision: V0.1 compiles the SQLCipher 4.22.0 amalgamation, generated from tag `v4.22.0` (commit `9c847bda1c2a24f1fdec634399529253163766fc`), with the defines of D143 and D157 unchanged and no change of a crate. SQLite's list of CVEs names none that 3.55.0 fixes and 3.54.1 does not.
+
+**2. What the move repairs for Vilicus.** An FTS5 index with `secure-delete`, which every index has (D132), kept a prefix of a deleted word when that word was the first of its page: the deletion was not real. `PRAGMA secure_delete` left old bytes in the free space of a page that was rebuilt. FTS5 and the B-tree code refuse more forms of a damaged file in place of reading or writing outside a buffer; such a file needs the file key or a defect before it, as every page is authenticated. Defensive mode refuses an index on a shadow table, which a migration could make until now and the registry refused when it opened the file. Indexes that an older build wrote keep what they kept until they are rebuilt; no module with an index has been shipped.
+
+**3. What does not change.** The defines are the same, and with them one that D143 and `build.rs` describe wrongly: SQLCipher turns URI filenames on where `SQLITE_USE_URI` is not set, so a file name that begins with `file:` is read as a URI. Setting the define to 0 is left to a change of its own. The page size, the HMAC, the key derivation and the plaintext header of a file, SQLCipher's memory settings, SQLite's defaults that Vilicus relies on, and the SQL functions and virtual table modules the engine offers. SQLite has one new limit, of common table expressions (50,000), and may map up to 64 GiB of a file where a connection asks for it, which none does. A file of 4.20.0 opens with 4.22.0 and the other way, its WAL included; a test reads, writes and re-keys a file that the release before wrote, and the fixture is renewed at each move.
+
+**4. A re-key whose commit fails.** SQLCipher before 4.22.0 reported such a commit as a success, which D155 answers with a read-back. It is now an error, and a handle took every error of the call for a file still under its old key and removed the pending sidecar. A commit that fails as its last frame is synced leaves the whole re-key in the WAL, where a recovery after a crash would take it for committed, under a key that no sidecar names. Decision: after a failed re-key the WAL is emptied before the pending sidecar is removed, and the sidecar stays when that fails. The read-back stays too.
+
+**5. Initialisation.** SQLCipher 4.21.0 can initialise itself inside SQLite's own mutex, with `SQLITE_EXTRA_INIT_MUTEXED`, and its makers recommend it. Vilicus does not set it: the storage layer already has one thread initialise both (Story 5.1), and the define changes what a failed initialisation leaves behind. What it gives up: a second guard below that one.
+
+**6. At the end of a process** SQLCipher no longer wipes its own heap while a keyed connection is open, since another thread may still use it. The Core closes its files as it stops; where it cannot, the memory goes back to the kernel unwiped by SQLCipher.
+
+Consequences: no migration is needed. SQLCipher 5 is announced as imminent, with another file format, and 4.21.0 had been announced as the last release of series 4: the weekly check prints a later major version and does not fail on it, so the move to 5 needs a decision of its own (R269).

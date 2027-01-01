@@ -111,6 +111,8 @@ pub(crate) struct Said {
     pub(crate) accepted_swap: Option<AcceptedSwap>,
     /// What a command of the host names by its id, which the operator has to find again in the log.
     pub(crate) named: Option<Id>,
+    /// The capability token an AI process or a plugin asked with, by the id the log has for it.
+    pub(crate) token: Option<Id>,
 }
 
 impl Audited {
@@ -156,6 +158,12 @@ impl Audited {
     /// The same, whose entry names `id` in clear, beside the hash.
     pub(crate) fn naming(mut self, id: Id) -> Self {
         self.says.named = Some(id);
+        self
+    }
+
+    /// The same, asked with the token that the log calls `token`.
+    pub(crate) fn under_token(mut self, token: Id) -> Self {
+        self.says.token = Some(token);
         self
     }
 
@@ -364,6 +372,17 @@ pub(crate) enum Event<'a> {
         standing: Standing,
         outcome: AuditOutcome,
     },
+    /// A command of root on the host about the member `about`, for which a passphrase was typed as that of the member `by`.
+    CommandAbout {
+        about: Id,
+        by: Id,
+        /// Whether it was theirs. If not, they did nothing, and somebody may have guessed: the entry says whose it was to
+        /// be, and is not theirs.
+        is_theirs: bool,
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
     /// An action `member` confirmed with a step-up, which was then done or not.
     Confirmed {
         member: Id,
@@ -424,6 +443,9 @@ impl Event<'_> {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
                 standing, outcome, ..
+            }
+            | Self::CommandAbout {
+                standing, outcome, ..
             } => (*standing, outcome),
             Self::Confirmed { outcome, .. }
             | Self::SetupStep { outcome, .. }
@@ -473,6 +495,23 @@ impl Event<'_> {
             Self::Command {
                 audited, outcome, ..
             } => plain(id, at, audited, outcome, hashes)?,
+            Self::CommandAbout {
+                about,
+                by,
+                is_theirs,
+                audited,
+                outcome,
+                ..
+            } => AuditEntry {
+                member: is_theirs.then_some(by),
+                identifiers: AuditIdentifiers::new(if is_theirs || by == about {
+                    vec![about]
+                } else {
+                    vec![about, by]
+                })
+                .unwrap_or_default(),
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::Confirmed {
                 member,
                 audited,
@@ -611,7 +650,7 @@ fn plain(
         member: None,
         assistant: None,
         task: None,
-        capability_token: None,
+        capability_token: audited.says.token,
         action: audited.action.clone(),
         tier: audited.tier,
         identifiers: AuditIdentifiers::new(named).unwrap_or_default(),

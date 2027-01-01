@@ -55,7 +55,11 @@ fn grant_of(process: &AiProcess) -> Grant {
     grant
 }
 
+impl Sealed for Counted {}
+
 impl Tools for Counted {
+    type Read = (String, Object);
+
     fn connected(&self, held: Held) {
         if let Some(process) = held.instance().process() {
             held.issue(grant_of(process)).expect("issued");
@@ -66,35 +70,47 @@ impl Tools for Counted {
     fn list(&self, caller: &Caller) -> Vec<Tool> {
         self.lists.fetch_add(1, Ordering::SeqCst);
         vec![Tool {
-            name: "echo",
+            name: "echo".into(),
             description: "Gives its arguments.",
             input_schema: said_of(caller).into(),
         }]
     }
 
+    fn read(&self, name: &str, arguments: &Arguments) -> Result<Self::Read, Fault> {
+        if !["echo", "large", "who", "slow", "refused", "call_id"].contains(&name) {
+            return Err(Fault::InvalidParams);
+        }
+        Ok((name.to_owned(), arguments.read()?))
+    }
+
     async fn call(
         &self,
         caller: &Caller,
-        name: &str,
-        arguments: Arguments,
-    ) -> Result<Result<Object, ClientError>, Fault> {
+        (name, given): Self::Read,
+        call_id: Option<CallId>,
+    ) -> Result<Object, ClientError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        match name {
-            "echo" => arguments.read().map(Ok),
+        match &*name {
             "large" => {
                 let text = "x".repeat(Mcp::<Self>::KIND.max_message_len() as usize);
-                Ok(Ok([("text".to_owned(), text.into())].into_iter().collect()))
+                Ok([("text".to_owned(), text.into())].into_iter().collect())
             }
-            "who" => Ok(Ok([("process".to_owned(), said_of(caller).into())]
+            "who" => Ok([("process".to_owned(), said_of(caller).into())]
                 .into_iter()
-                .collect())),
+                .collect()),
+            "call_id" => {
+                let call_id = call_id.map(|id| id.to_string());
+                Ok([("call_id".to_owned(), call_id.into())]
+                    .into_iter()
+                    .collect())
+            }
             "slow" => std::future::pending().await,
-            "refused" => Ok(Err(ClientError {
+            "refused" => Err(ClientError {
                 code: ErrorCode::from_static("policy.denied"),
                 message_key: MessageKey::from_static("error.policy.denied"),
                 retry_class: RetryClass::NotRetryable,
-            })),
-            _ => Err(Fault::InvalidParams),
+            }),
+            _ => Ok(given),
         }
     }
 }
@@ -242,8 +258,26 @@ fn an_ai_process_lists_and_calls_its_tools() {
     ] {
         assert!(answer.contains(r#""error":{"code":-32602"#), "{answer}");
     }
-    assert_eq!(ai.calls(), 3, "what is no call reaches no tool");
+    assert_eq!(ai.calls(), 2, "what is no call reaches no tool");
     assert_eq!(client.list(), listed);
+}
+
+/// AC4 of Story 10.3: the tools are given the id of the client, and none that it did not give.
+#[test]
+fn the_tools_are_told_the_id_of_a_call() {
+    const ID: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398e";
+    let ai = Ai::new(LIMITS);
+    let mut client = ai.connect();
+    let without = call(&mut client, "call_id", "{}");
+    assert!(without.contains(r#"{"call_id":null}"#), "{without}");
+    let with_id = with_token(&call_without("call_id", "{}"), &client.token);
+    let with_id = String::from_utf8(with_id).expect("text");
+    let meta = format!(r#""_meta":{{"vilicus/callId":"{ID}","#);
+    let with_id = with_id.replace(r#""_meta":{"#, &meta);
+    send(&mut client.client, with_id.as_bytes());
+    let answer = receive(&mut client.client);
+    let expected = format!(r#"{{"call_id":"{ID}"}}"#);
+    assert!(answer.contains(&expected), "{answer}");
 }
 
 /// AC8 of Story 10.2: what an AI process may do depends on what it does, for whom, with whose model and for which task:
@@ -431,7 +465,7 @@ fn a_token_that_is_spent_calls_nothing() {
     let budget = vilicus_types::CAPABILITY_TOKEN_DEFAULT_BUDGET as usize;
     for _ in 0..budget {
         client.list();
-        call(&mut client, "none", "{}");
+        call(&mut client, "refused", "{}");
     }
     let answer = call(&mut client, "echo", "{}");
     assert!(is_refused(&answer, "token.spent"), "{answer}");

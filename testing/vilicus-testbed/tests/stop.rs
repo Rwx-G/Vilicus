@@ -22,7 +22,7 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
-use vilicus_types::{ErrorCode, Id};
+use vilicus_types::{EVENT_DELIVERY_ATTEMPTS, ErrorCode, Id};
 
 const SIGABRT: i32 = 6;
 
@@ -554,4 +554,42 @@ fn an_event_that_the_reference_module_kept_failing_is_replayed_once() {
     for entry in replays {
         assert_eq!(entry.identifiers, of_the_letter);
     }
+}
+
+/// Story 10.3, AC9: a consumer that ends the process each time is given its event as often as it may. Then the event is a
+/// dead letter, and the next one is delivered.
+#[test]
+fn an_event_whose_consumer_ends_the_process_becomes_a_dead_letter() {
+    let directory = scratch("-ending-consumer");
+    let socket = directory.join("append.sock");
+    let writer = Writer::new(&socket);
+    for attempt in 1..=EVENT_DELIVERY_ATTEMPTS {
+        let mut ending = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
+            .args(["core", "--ending-consumer"])
+            .args([&directory, &socket])
+            .spawn()
+            .expect("started");
+        let begun = Instant::now();
+        let status = loop {
+            if let Some(status) = ending.try_wait().expect("asked") {
+                break status;
+            }
+            if begun.elapsed() > LONG {
+                let _ = ending.kill();
+                panic!("attempt {attempt}: the consumer did not run");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.signal(), Some(SIGABRT), "attempt {attempt}");
+    }
+    let mut core = Core::spawn("--ending-consumer", directory, Some(&socket));
+    let _ended = core.ends_within(Duration::from_secs(120));
+    while core.line() != "the later one is delivered" {}
+    let stored = testbed("--read-core-db", &core.directory);
+    assert!(stored.contains("DeadLetter"), "{stored}");
+    core.terminate();
+    assert_eq!(core.process.wait().expect("ended").code(), Some(0));
+    // That of the later event.
+    let reactions = writer.outcomes("reference.tally_item");
+    assert_eq!(reactions, [AuditOutcome::Done]);
 }

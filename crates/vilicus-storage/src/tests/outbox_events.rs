@@ -177,6 +177,65 @@ fn events_and_link_requests_join_the_callers_transaction_in_commit_order() {
     );
 }
 
+/// Story 10.3, AC9: an attempt counts from its beginning, once, whatever becomes of the process, and only one that began
+/// is given back.
+#[test]
+fn an_attempt_counts_from_its_beginning_and_can_be_given_back() {
+    const CONSUMER: &str = "meals.react";
+    let writer = new_writer("begun-deliveries");
+    let source = Source::Member(id(1));
+    let call = CallKey {
+        principal: Principal::Member,
+        source: &source,
+        call_id: id(9).into(),
+    };
+    in_transaction(&writer, || {
+        let appended = writer.append_event(&event(call, id(60), at(0)));
+        appended.expect("event");
+    });
+    let stands = || {
+        let delivery = writer.delivery(id(60), CONSUMER).expect("read");
+        delivery.map(|delivery| (delivery.state, delivery.attempts))
+    };
+    let start = |time| {
+        let begun = writer.start_delivery(id(60), CONSUMER, at(time), 3);
+        begun.map(|(_, is_begun)| is_begun)
+    };
+    let give_back = |time| writer.give_delivery_back(id(60), CONSUMER, at(time));
+
+    let of_none = writer.start_delivery(id(61), CONSUMER, at(1), 3);
+    assert!(matches!(of_none, Err(Error::OutboxRowNotFound)));
+    assert!(matches!(give_back(1), Err(Error::OutboxRowNotPending)));
+    assert!(start(1).expect("begun"));
+    assert_eq!(stands(), Some((DeliveryState::Started, 1)));
+    give_back(2).expect("given back");
+    assert_eq!(stands(), None);
+
+    // Its failure is the same attempt. That is not given back.
+    assert!(start(3).expect("begun"));
+    let failed = writer.record_failed_delivery(id(60), CONSUMER, at(4), 3, id(90));
+    assert_eq!(failed.expect("failed").attempts, 1);
+    assert_eq!(stands(), Some((DeliveryState::Failing, 1)));
+    assert!(matches!(give_back(5), Err(Error::OutboxRowNotPending)));
+
+    // The process ended in two, and the earlier failure stays when the last one is given back.
+    assert!(start(6).expect("begun"));
+    assert!(start(7).expect("begun"));
+    assert_eq!(stands(), Some((DeliveryState::Started, 3)));
+    give_back(8).expect("given back");
+    assert_eq!(stands(), Some((DeliveryState::Failing, 2)));
+    assert!(start(9).expect("begun"));
+    assert!(!start(10).expect("read"), "there is none left");
+    assert_eq!(stands(), Some((DeliveryState::Started, 3)));
+
+    // The last one is that of the dead letter, which nothing begins again.
+    let spent = writer.record_failed_delivery(id(60), CONSUMER, at(11), 3, id(90));
+    assert_eq!(spent.expect("spent").state, DeliveryState::DeadLetter);
+    assert_eq!(stands(), Some((DeliveryState::DeadLetter, 3)));
+    assert!(matches!(start(12), Err(Error::OutboxRowNotPending)));
+    assert!(matches!(give_back(12), Err(Error::OutboxRowNotPending)));
+}
+
 #[test]
 fn a_failing_delivery_moves_to_the_dead_letters_at_its_last_attempt() {
     let writer = new_writer("deliveries");

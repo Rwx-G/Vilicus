@@ -297,7 +297,7 @@ impl Core {
         self.runtime.block_on(run).expect("ran").value
     }
 
-    /// Adds a note, whose event waits for the next opening.
+    /// Adds a note, whose event is delivered as that of any call.
     fn announce(&self, title: &str) {
         let mut stamper = self.service.names.access.household().stamper();
         let title = Value::Text(title.into());
@@ -324,6 +324,7 @@ impl Core {
         });
         let announced = self.runtime.block_on(run).expect("ran").value;
         assert!(matches!(announced, Ok(CallResult::Committed(_))));
+        writer.has_mail();
     }
 
     /// Has `tasks` fail on the event of `title` until it is a dead letter, whose id it gives. The partition is open.
@@ -331,11 +332,27 @@ impl Core {
         set_broken(title, true);
         self.open();
         self.announce(title);
-        for _ in 0..EVENT_DELIVERY_ATTEMPTS {
+        // The note makes one attempt, and each opening another. The next one would come long after.
+        let read = || self.on("notes", |file| file.waiting_dead_letters(9).expect("read"));
+        let attempts = || {
+            self.on("notes", |file| {
+                let events = file.outbox_events().expect("read");
+                let last = events.last().expect("announced").id;
+                let delivery = file.delivery(last, "tasks.react").expect("read");
+                delivery.map_or(0, |one| match one.state {
+                    DeliveryState::Started => 0,
+                    _ => one.attempts,
+                })
+            })
+        };
+        until(|| attempts() == 1);
+        while read().1 == 0 {
+            let before = attempts();
             self.close();
             self.open();
+            until(|| attempts() > before);
         }
-        let (waiting, count) = self.on("notes", |file| file.waiting_dead_letters(9).expect("read"));
+        let (waiting, count) = read();
         assert_eq!((waiting.len(), count), (1, 1));
         assert_eq!(waiting[0].attempts, EVENT_DELIVERY_ATTEMPTS);
         assert_eq!(self.tasks(), Vec::<String>::new());
@@ -388,6 +405,13 @@ impl Core {
         entries
     }
 
+    /// How many entries of the consumer's calls the audit writer has.
+    fn reactions(&self) -> usize {
+        let entries = self.writer.entries();
+        let is_its = |entry: &&AuditEntry| entry.principal == Principal::Event;
+        entries.iter().filter(is_its).count()
+    }
+
     /// What a replay does until the consumer has the event.
     fn deliver(&self, letter: Id, within: Duration) -> Result<(), AdminRefused> {
         self.runtime.block_on(async {
@@ -435,6 +459,9 @@ fn says_nothing_of(entries: &[AuditEntry], title: &str) {
         assert_eq!(leaked(&line, title.as_bytes()), None, "{line}");
     }
 }
+
+/// The attempts of the bus on an event that became a dead letter.
+const ATTEMPTS: usize = EVENT_DELIVERY_ATTEMPTS as usize;
 
 const WAITS: (bool, DeliveryState, bool) = (false, DeliveryState::DeadLetter, false);
 const REPLAYED: (bool, DeliveryState, bool) = (true, DeliveryState::Delivered, true);
@@ -503,9 +530,7 @@ fn an_event_is_delivered_after_the_later_ones() {
     let core = Core::new("order");
     let letter = core.dead_letter("the first");
     core.announce("the second");
-    core.close();
-    core.open();
-    assert_eq!(core.tasks(), ["the second"]);
+    until(|| core.tasks() == ["the second"]);
     set_broken("the first", false);
     assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));
     assert_eq!(core.tasks(), ["the second", "the first"]);
@@ -565,6 +590,25 @@ fn a_module_that_panics_at_a_replay_is_out_of_use_and_its_event_stays() {
     }
     assert_eq!(core.stands(letter), WAITS);
     assert_eq!(core.tasks(), Vec::<String>::new());
+}
+
+/// AC3: that a dead letter was replayed is the answer also while its consumer is out of use. The other one would have root
+/// restart the target for nothing.
+#[test]
+fn a_replayed_dead_letter_is_told_as_such_while_its_consumer_is_out_of_use() {
+    const PANICS_ON: &str = "panics after the replay";
+    let core = Core::new("replayed-faulted");
+    let letter = core.dead_letter("replayed before the fault");
+    set_broken("replayed before the fault", false);
+    assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));
+    set_broken(PANICS_ON, true);
+    PANICS.lock().expect("held").push(PANICS_ON);
+    core.announce(PANICS_ON);
+    let states = core.execution.states();
+    let of_consumer = || states.state(&name("tasks"), Partition::Household);
+    until(|| of_consumer() == AvailabilityState::Faulted);
+    assert_eq!(core.replay(letter), Err(AdminRefused::AlreadyReplayed));
+    assert_eq!(core.stands(letter), REPLAYED);
 }
 
 /// A consumer that still fails leaves the event where it was, however often it is tried.
@@ -735,13 +779,6 @@ fn what_a_consumer_leaves_is_told_when_nobody_waits() {
     const TITLE: &str = "panics late";
     let core = Core::new("late");
     let letter = core.dead_letter(TITLE);
-    let reactions = |core: &Core| {
-        let entries = core.writer.entries();
-        entries
-            .iter()
-            .filter(|entry| entry.principal == Principal::Event)
-            .count()
-    };
     let until = |what: &dyn Fn() -> bool, of: &str| {
         let begun = std::time::Instant::now();
         while !what() {
@@ -749,8 +786,7 @@ fn what_a_consumer_leaves_is_told_when_nobody_waits() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    let attempts = usize::try_from(EVENT_DELIVERY_ATTEMPTS).expect("few");
-    until(&|| reactions(&core) == attempts, "the attempts of the bus");
+    until(&|| core.reactions() == ATTEMPTS, "the attempts of the bus");
     PANICS.lock().expect("held").push(TITLE);
     let (began, has_begun) = mpsc::channel();
     let (open, opened) = mpsc::channel::<()>();
@@ -789,7 +825,7 @@ fn what_a_consumer_leaves_is_told_when_nobody_waits() {
     };
     until(&is_told, "the alert");
     until(
-        &|| reactions(&core) == attempts + 1,
+        &|| core.reactions() == ATTEMPTS + 1,
         "the entry of the reaction",
     );
     assert_eq!(core.stands(letter), WAITS);
@@ -802,6 +838,9 @@ fn a_mark_that_comes_late_has_its_entry_sent() {
     let letter = core.dead_letter("marked late");
     set_broken("marked late", false);
     assert_eq!(core.deliver(letter, LONG), Ok(()));
+    until(|| core.reactions() == ATTEMPTS + 1);
+    // What sends the entries of the files comes to rest: it would find that of the mark by itself if it still ran.
+    std::thread::sleep(Duration::from_millis(300));
     let (began, has_begun) = mpsc::channel();
     let (open, opened) = mpsc::channel::<()>();
     let writers = core.execution.writers(Partition::Household).expect("open");
@@ -843,4 +882,13 @@ fn a_closed_partition_is_not_taken_for_one_that_has_nothing() {
     let letter = core.dead_letter("behind a closed door");
     core.close();
     assert_eq!(core.replay(letter), Err(AdminRefused::DeadLetterLocked));
+}
+
+/// Waits for `condition`, which the delivery of an event makes true.
+fn until(condition: impl Fn() -> bool) {
+    let begun = std::time::Instant::now();
+    while !condition() {
+        assert!(begun.elapsed() < LONG, "it never came true");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

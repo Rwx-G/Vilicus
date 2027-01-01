@@ -1,9 +1,10 @@
 //! The partitions that are unlocked (FR-11, FR-12, D113, D193, D198): what a member's keys open, and until when.
 //!
-//! An unlock opens the household's partition and the member's own, and keeps of the keys those of their files alone,
-//! which the writers hold. The files that are not there yet are made: those of a new member, and those that a crash
-//! left out as they were made. The unlock is done once it has the keys of the files and the window is stored. The files
-//! are opened after that, by a task that the caller runs ([`Openings`]; AD-54).
+//! An unlock opens the household's partition and the member's own, and keeps of the keys those of their files, which the
+//! writers hold, and what those of the state of their plugins derive from, which goes with the window. The files that
+//! are not there yet are made: those of a new member, and those that a crash left out as they were made. The unlock is
+//! done once it has the keys of the files and the window is stored. The files are opened after that, by
+//! a task that the caller runs ([`Openings`]; AD-54).
 //!
 //! # The window
 //!
@@ -50,11 +51,15 @@
 //! windows of the process before.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, os_random};
+use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
+use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, PluginStateRoot, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{DeadlineId, ModuleFile, Partition};
 use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
@@ -127,6 +132,8 @@ impl Window {
 #[derive(Default)]
 struct Windows {
     of: HashMap<Id, Window>,
+    /// What the keys of the state of the plugins of each member in `of` derive from.
+    plugin_state: HashMap<Id, PluginState>,
     openings: u64,
     /// How often each member was locked by somebody, whether or not they had a window.
     locks: HashMap<Id, u64>,
@@ -209,6 +216,40 @@ impl Asked {
     }
 }
 
+/// What the keys of the state of the plugins of a member derive from, and who has it still.
+struct PluginState {
+    lent: LentRoot,
+    given_back: mpsc::Receiver<Infallible>,
+}
+
+impl PluginState {
+    fn new(root: PluginStateRoot) -> Self {
+        let (user, given_back) = mpsc::channel(1);
+        let root = Arc::new(root);
+        let lent = LentRoot {
+            root,
+            _user: Some(user),
+        };
+        Self { lent, given_back }
+    }
+}
+
+/// What the keys of the state of the plugins of one owner derive from, for one job. That of a member is waited for as
+/// they are locked.
+#[derive(Clone)]
+pub(crate) struct LentRoot {
+    root: Arc<PluginStateRoot>,
+    _user: Option<mpsc::Sender<Infallible>>,
+}
+
+impl Deref for LentRoot {
+    type Target = PluginStateRoot;
+
+    fn deref(&self) -> &PluginStateRoot {
+        &self.root
+    }
+}
+
 /// Counts a member whose files close, until it is dropped.
 struct ClosingFiles(Household);
 
@@ -224,6 +265,8 @@ struct Shared {
     core_db: Arc<Opening>,
     trail: Trail,
     windows: Mutex<Windows>,
+    /// Told as each window goes, for the plugins of its member.
+    locked: watch::Sender<()>,
     /// Held while the files of a partition are looked for and made.
     making: tokio::sync::Mutex<()>,
     /// Held while a window is begun: a browser of a member and the host may both have the key at once, and the window that
@@ -257,6 +300,8 @@ pub(crate) struct Closing {
     member: Id,
     window: Window,
     files: PartitionClose,
+    /// Tells when no job at the state of a plugin has its key any more.
+    plugin_state: Option<mpsc::Receiver<Infallible>>,
     execution: Arc<Execution>,
     needs_household: ClosingFiles,
 }
@@ -361,6 +406,7 @@ impl Household {
             core_db,
             trail,
             windows: Mutex::default(),
+            locked: watch::Sender::default(),
             making: tokio::sync::Mutex::default(),
             beginning: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
@@ -384,6 +430,11 @@ impl Household {
     /// The time and the random bits of what the Core does in these partitions.
     pub(crate) fn stamper(&self) -> Box<dyn Stamper + Send> {
         Box::new(Stamps(Arc::clone(&self.0.clocks)))
+    }
+
+    /// The clocks that end the windows.
+    pub(crate) fn clocks(&self) -> &dyn Clocks {
+        &*self.0.clocks
     }
 
     /// The data directory, once it is known.
@@ -420,6 +471,37 @@ impl Household {
             };
             is_open && window.left(now).is_some()
         })
+    }
+
+    /// What the keys of the state stores of the plugins of `owner` derive from, the household without one. None while that
+    /// member is locked, or `core.db` is not open. For one opening of a store, not to be kept.
+    pub(crate) fn plugin_state_root(&self, owner: Option<Id>) -> Option<LentRoot> {
+        let Some(member) = owner else {
+            return self.0.core_db.get().map(|one| LentRoot {
+                root: Arc::clone(one.plugin_state_root()),
+                _user: None,
+            });
+        };
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        windows.of.get(&member)?.left(now)?;
+        let state = windows.plugin_state.get(&member)?;
+        Some(state.lent.clone())
+    }
+
+    /// Which opening of their partition `member` has now, if they are unlocked. Each unlock after a lock has another one:
+    /// what runs for a member ends with the opening it began in, also when they were unlocked again before anybody
+    /// looked.
+    pub(crate) fn opening_of(&self, member: Id) -> Option<u64> {
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        let window = windows.of.get(&member)?;
+        window.left(now).map(|_| window.opening)
+    }
+
+    /// Hears of each window that goes, once the member is locked.
+    pub(crate) fn locks(&self) -> watch::Receiver<()> {
+        self.0.locked.subscribe()
     }
 
     /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
@@ -501,6 +583,10 @@ impl Household {
             let household = self.clone();
             tokio::spawn(async move { household.close_files(former).await });
         }
+        let plugin_state = dek.plugin_state_root().map_err(|error| {
+            log::line(format_args!("the key of the state of plugins: {error}"));
+            StaysLocked::Unavailable
+        })?;
         let (household, own) = self.files(dek, household_key).await?;
         let owed = self.entry(member, asked.unlocked())?;
         let from = self.0.clocks.read();
@@ -520,6 +606,9 @@ impl Household {
                     has_household: household.is_some(),
                 };
                 windows.of.insert(member, window);
+                windows
+                    .plugin_state
+                    .insert(member, PluginState::new(plugin_state));
                 opening
             })
         };
@@ -810,6 +899,8 @@ impl Household {
         let mut windows = self.windows();
         let window = windows.of.get(&member).copied().filter(is_it)?;
         windows.of.remove(&member);
+        let plugin_state = windows.plugin_state.remove(&member);
+        self.0.locked.send_replace(());
         windows.left_out.remove(&Partition::Member(member));
         windows.closing += 1;
         let needs_household = ClosingFiles(self.clone());
@@ -818,6 +909,7 @@ impl Household {
             member,
             window,
             files,
+            plugin_state: plugin_state.map(|state| state.given_back),
             execution,
             needs_household,
         })
@@ -839,11 +931,19 @@ impl Household {
     async fn close_files(&self, closing: Closing) {
         let Closing {
             files,
+            plugin_state,
             execution,
             needs_household,
             ..
         } = closing;
         files.finished().await;
+        if let Some(mut given_back) = plugin_state
+            && timeout(CLOSE_BOUND, given_back.recv()).await.is_err()
+        {
+            log::line(format_args!(
+                "the key of the state of plugins: a request that runs still has it after the lock"
+            ));
+        }
         drop(needs_household);
         self.close_unused(&execution).await;
     }

@@ -5,6 +5,7 @@
 //! wrong is answered. Between two of them the Core sends the capability tokens it issues to the process, and each
 //! request has one ([`tokens`](crate::tokens)).
 
+use std::io;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,9 +15,12 @@ use tokio::time::timeout;
 use vilicus_proto::SocketKind;
 use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::mcp::{self, Arguments, Fault, Incoming, McpAnswer, McpRequest, Object, Tool};
+use vilicus_proto::plugin_state::{StateReply, StateRequest};
 use vilicus_types::{CallId, ClientError, ClientFacingError};
 
 use crate::instances::Instance;
+use crate::plugin_state::{OwnedPlugin, StateRefused};
+use crate::record::Consumed;
 use crate::tokens::{Admission, Ask, Caller, Held, Tokens};
 
 use super::connection::{Connection, NotServed, Protocol};
@@ -59,6 +63,18 @@ pub trait Tools: Sealed + Send + Sync + 'static {
         asked: Self::Read,
         call_id: Option<CallId>,
     ) -> impl Future<Output = Result<Object, ClientError>> + Send;
+
+    /// Does what the plugin `plugin` asks of its own state. Its process was given `consumed` until now; what it was given by
+    /// this comes with the reply. It is dropped as [`call`](Self::call) is, but for what it has begun.
+    fn state(
+        &self,
+        plugin: OwnedPlugin,
+        asked: StateRequest,
+        consumed: Consumed,
+    ) -> impl Future<Output = Result<(StateReply, Consumed), StateRefused>> + Send;
+
+    /// Removes the state of `plugin`, which stores nothing any more.
+    fn remove_state(&self, plugin: OwnedPlugin) -> impl Future<Output = io::Result<()>> + Send;
 }
 
 /// MCP with one AI process, and the tools it is given.

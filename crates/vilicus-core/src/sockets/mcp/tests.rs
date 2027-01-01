@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use vilicus_proto::frame;
-use vilicus_types::{ErrorCode, Id, MessageKey, Principal, RetryClass};
+use vilicus_proto::plugin_state::StateValue;
+use vilicus_types::{
+    DataType, EffectiveTaint, ErrorCode, Id, MessageKey, Principal, RetryClass, Taint,
+};
 
 use super::*;
 use crate::instances::{AiProcess, AiRole, Provider};
@@ -36,6 +39,8 @@ pub(crate) struct Counted {
     lists: AtomicUsize,
     /// The connections, the last one at the end.
     pub(crate) held: Mutex<Vec<Held>>,
+    /// What each value was stored with.
+    pub(crate) stored: Mutex<Vec<Consumed>>,
 }
 
 impl Counted {
@@ -77,7 +82,11 @@ impl Tools for Counted {
     }
 
     fn read(&self, name: &str, arguments: &Arguments) -> Result<Self::Read, Fault> {
-        if !["echo", "large", "who", "slow", "refused", "call_id"].contains(&name) {
+        if ![
+            "echo", "large", "who", "slow", "refused", "call_id", "health", "given",
+        ]
+        .contains(&name)
+        {
             return Err(Fault::InvalidParams);
         }
         Ok((name.to_owned(), arguments.read()?))
@@ -105,6 +114,18 @@ impl Tools for Counted {
                     .collect())
             }
             "slow" => std::future::pending().await,
+            "health" => {
+                let health = Consumed {
+                    data_types: vec![DataType::Health],
+                    taint: EffectiveTaint::Trusted,
+                };
+                caller.session().is_given(Taint::Trusted, &health);
+                Ok(Object::new())
+            }
+            "given" => {
+                let given = format!("{:?}", caller.session().consumed());
+                Ok([("given".to_owned(), given.into())].into_iter().collect())
+            }
             "refused" => Err(ClientError {
                 code: ErrorCode::from_static("policy.denied"),
                 message_key: MessageKey::from_static("error.policy.denied"),
@@ -112,6 +133,39 @@ impl Tools for Counted {
             }),
             _ => Ok(given),
         }
+    }
+
+    /// There is a value of a mail under each name, and no room for another under `full`.
+    async fn state(
+        &self,
+        plugin: OwnedPlugin,
+        asked: StateRequest,
+        consumed: Consumed,
+    ) -> Result<(StateReply, Consumed), StateRefused> {
+        match asked {
+            StateRequest::Get(_) => {
+                let value = StateValue::new(plugin.id.to_bytes().to_vec());
+                let mail = Consumed {
+                    data_types: vec![DataType::MailRaw],
+                    taint: EffectiveTaint::External,
+                };
+                Ok((StateReply::Found(value.expect("short")), mail))
+            }
+            StateRequest::Put { name, .. } if name.as_str() == "full" => Err(StateRefused::Full),
+            StateRequest::Put { name, .. } if name.as_str() == "broken" => {
+                Err(StateRefused::Unavailable)
+            }
+            StateRequest::Put { .. } => {
+                self.stored.lock().expect("held").push(consumed);
+                Ok((StateReply::Stored, Consumed::NOTHING))
+            }
+            StateRequest::Delete(_) => Ok((StateReply::Deleted, Consumed::NOTHING)),
+            StateRequest::Names => Ok((StateReply::Names(Vec::new()), Consumed::NOTHING)),
+        }
+    }
+
+    async fn remove_state(&self, _: OwnedPlugin) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

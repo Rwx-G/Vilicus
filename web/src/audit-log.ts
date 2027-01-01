@@ -97,6 +97,7 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "tool.list": "audit.did.tool.list",
   "tool.call": "audit.did.tool.call",
   "tool.request": "audit.did.tool.request",
+  "plugin.state": "audit.did.plugin.state",
   "events.replay": "audit.did.events.replay",
 };
 

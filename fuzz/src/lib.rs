@@ -22,9 +22,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, HostEnrollment, OpenStep, OpenedSinkRecord, PasskeyStatus,
-    PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus,
-    WrongCodes,
+    AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment, OpenStep, OpenedSinkRecord,
+    PairedCounts, PasskeyStatus, PendingDelay, PendingPairing, PendingSetup, SetupPage,
+    SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -37,13 +37,14 @@ use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
     Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
     ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
-    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
-    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, DeviceToPair, EnrollmentStep,
+    ExternalLink, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge,
+    LogoutScope, MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations,
+    NewMember, NewName, NewPasskey, NewPassphrase, PairedDevice, PairingState, PasskeyAlgorithm,
+    PasskeyAssertion, PasskeyCheck, PendingDevice, PushDestination, PushServer, ROUTES,
+    ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
     StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
@@ -66,6 +67,7 @@ use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::pairing::{PairingCode, PairingNumber};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
@@ -423,6 +425,14 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "signed::session_bytes",
         "writes what a device signs of the parts it is given",
+    ),
+    (
+        "pairing::number_bytes",
+        "writes what the number of a key is made of, from a key that was verified",
+    ),
+    (
+        "pairing::of",
+        "takes a MAC that the Core computed, all of which are a number",
     ),
     (
         "session::from_bytes",
@@ -1328,6 +1338,11 @@ closed_types!(
     AdminTokenState,
     AdminTokenStatus,
     HostEnrollment,
+    FoundMember,
+    PendingPairing,
+    PairedCounts,
+    PairingCode,
+    PairingNumber,
     WrongCodes,
     OpenStep,
     PasskeyStatus,
@@ -1426,6 +1441,10 @@ closed_types!(
     ReachedName,
     NewSetupSession,
     NewHostEnrollment,
+    DeviceToPair,
+    PendingDevice,
+    PairingState,
+    PairedDevice,
     NewPasskey,
     PasskeyAlgorithm,
     MadePasskey,
@@ -1485,6 +1504,7 @@ closed_types!(
     ByteString,
     bool,
     u16,
+    u32,
     u64,
     i64,
     String,

@@ -2,7 +2,7 @@
 title: 'Effective taint and session taint'
 epic: 10
 story: 5
-status: draft
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-20, FR-58, AD-7, D70, D37, D104, I21, I35]

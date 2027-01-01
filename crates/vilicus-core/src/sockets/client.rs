@@ -314,7 +314,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "admin.dead_letter_unknown" => {
             "no module file has a dead letter with that id. Nothing was changed. `sudo vilicus status` shows \
-             those that wait. One that was replayed goes with its event after a while."
+             those that wait."
         }
         "admin.dead_letter_locked" => {
             "nothing that is unlocked now has that dead letter, or can take its event. It may be in what a \
@@ -348,8 +348,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              marks it, and delivers nothing twice."
         }
         "admin.replay_unknown" => {
-            "the module did not end in time, or the disk failed. Whether it has the event is not known. Run the command again: \
-             nothing is delivered twice."
+            "the module did not end in time, or the disk failed. Nothing is ever delivered twice."
         }
         "admin.no_secret" => "the command came without the code it needs. Nothing was changed.",
         "admin.finish_not_begun" => {

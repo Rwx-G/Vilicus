@@ -772,24 +772,48 @@ fn dead_letters(host: &mut dyn Host, health: &InstanceHealth, report: &mut Repor
         return;
     };
     let mut lines = String::new();
+    let mut unshown: Vec<(String, u64)> = Vec::new();
     for letter in &letters.oldest {
-        let _ = writeln!(
-            lines,
-            "  {}: from {} to {}, of {}, failed last at {}",
-            letter.id,
+        let of = format!(
+            "from {} to {}, of {}",
             letter.module,
             letter.consumer,
-            whose(letter.partition),
-            host.local_time(letter.failed_at),
+            whose(letter.partition)
         );
+        if let (Some(id), Some(failed_at)) = (letter.id, letter.failed_at) {
+            let failed_at = host.local_time(failed_at);
+            let _ = writeln!(lines, "  {id}: {of}, failed last at {failed_at}");
+        } else if let Some((_, count)) = unshown.iter_mut().find(|(like, _)| *like == of) {
+            *count += 1;
+        } else {
+            unshown.push((of, 1));
+        }
+    }
+    for (of, count) in &unshown {
+        let _ = writeln!(lines, "  {count} {of}");
     }
     let told = u64::try_from(letters.oldest.len()).unwrap_or(u64::MAX);
     let more = letters.count.saturating_sub(told);
     if more > 0 {
         let _ = writeln!(lines, "  And {more} more.");
     }
+    if !unshown.is_empty() {
+        lines.push_str(
+            "  Their ids and times are shown at a terminal, while the audit log takes entries.\n",
+        );
+    }
     if letters.count == 0 && letters.unasked == 0 {
-        lines.push_str("  None waits. Files that are locked are not looked at.\n");
+        lines.push_str(
+            "  None waits in the files that are in use. Those that are locked are not looked at.\n",
+        );
+    }
+    if letters.unused > 0 {
+        // What is wrong with them is told there.
+        let _ = writeln!(
+            lines,
+            "  Files that are not in use, of which it is not known: {}. See \"Module files\".",
+            letters.unused
+        );
     }
     if letters.count > 0 {
         report.needs(format!(

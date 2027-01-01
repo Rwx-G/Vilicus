@@ -16,9 +16,12 @@ use vilicus_proto::health::{DeadLetters, PartitionKind};
 use vilicus_storage::{
     DeliveryState, Handle, KeyEpoch, MemberRow, ModuleFile, Partition, SqlValue, Write,
 };
-use vilicus_types::{ClientFacingError as _, EVENT_DELIVERY_ATTEMPTS, Language, TimeZoneName};
+use vilicus_types::{
+    ClientFacingError as _, EVENT_DELIVERY_ATTEMPTS, Language, Principal, TimeZoneName,
+};
 
 use super::*;
+use crate::alert::{Alert, InstanceAdminAlert};
 use crate::audit::Bounds;
 use crate::audit::tests::{Mode, PATIENT, SPOOLING, Writer, hash_of, instance_key};
 use crate::availability::ModuleStates;
@@ -399,8 +402,7 @@ impl Core {
         })
     }
 
-    fn told(&self) -> DeadLetters {
-        let is_at_terminal = false;
+    fn told(&self, is_at_terminal: bool) -> DeadLetters {
         let asked = self.service.answer(AdminRequest::Health { is_at_terminal });
         match self.runtime.block_on(asked) {
             Ok(AdminReply::Health(health)) => health.dead_letters.expect("asked"),
@@ -444,21 +446,31 @@ fn an_event_is_delivered_once_and_its_dead_letter_marked() {
     let core = Core::new("once");
     let letter = core.dead_letter(TITLE);
     assert_eq!(core.stands(letter), WAITS);
-    let told = core.told();
+    let told = core.told(true);
     assert_eq!((told.count, told.unasked, told.oldest.len()), (1, 0, 1));
     let one = &told.oldest[0];
-    assert_eq!((one.id, one.partition), (letter, PartitionKind::Household));
+    assert_eq!(
+        (one.id, one.partition),
+        (Some(letter), PartitionKind::Household)
+    );
     assert_eq!(
         (one.module.as_str(), one.consumer.as_str()),
         ("notes", "tasks.react")
     );
     assert_eq!(leaked(&format!("{told:?}"), TITLE.as_bytes()), None);
+    assert!(one.failed_at.is_some());
+    // Elsewhere neither the id nor the time, which say when somebody unlocked.
+    let elsewhere = core.told(false);
+    assert_eq!((elsewhere.count, elsewhere.oldest.len()), (1, 1));
+    let same = &elsewhere.oldest[0];
+    assert_eq!((same.id, same.failed_at), (None, None));
+    assert_eq!((&same.module, &same.consumer), (&one.module, &one.consumer));
 
     set_broken(TITLE, false);
     assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));
     assert_eq!(core.tasks(), [TITLE]);
     assert_eq!(core.stands(letter), REPLAYED);
-    assert_eq!(core.told().count, 0);
+    assert_eq!(core.told(true).count, 0);
 
     // AC3: another one changes nothing.
     assert_eq!(core.replay(letter), Err(AdminRefused::AlreadyReplayed));
@@ -606,7 +618,7 @@ fn two_replays_at_the_same_time_have_one_effect() {
     let writers = core.execution.writers(Partition::Household).expect("open");
     let owed = crate::audit::tests::owed(1);
     let notes = name("notes");
-    let marked = mark(&writers, &notes, letter, &owed);
+    let marked = mark(&writers, &notes, letter, &owed, LONG);
     let marked = core.runtime.block_on(marked);
     assert_eq!(marked, Err(AdminRefused::AlreadyReplayed));
     assert_eq!(core.tasks(), ["asked twice"]);
@@ -644,7 +656,7 @@ fn a_lock_before_the_mark_is_told_apart_from_a_failure() {
     core.close();
     let owed = crate::audit::tests::owed(1);
     let notes = name("notes");
-    let marked = mark(&writers, &notes, letter, &owed);
+    let marked = mark(&writers, &notes, letter, &owed, LONG);
     let marked = core.runtime.block_on(marked);
     assert_eq!(marked, Err(AdminRefused::ReplayNotNoted));
 }
@@ -667,7 +679,7 @@ fn a_consumer_that_hangs_is_not_waited_for() {
     );
     has_started.recv_timeout(LONG).expect("it runs");
     // The file of the consumer says nothing meanwhile, and that is told; the other one does.
-    let told = core.told();
+    let told = core.told(true);
     assert_eq!((told.count, told.unasked), (1, 1));
     open.send(()).expect("it waits");
     assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));
@@ -703,7 +715,7 @@ fn an_event_that_nobody_can_be_given_is_refused() {
             .expect("written");
     });
     assert_eq!(core.replay(gone), Err(AdminRefused::NoConsumer));
-    assert_eq!(core.told().count, 2);
+    assert_eq!(core.told(true).count, 2);
     let file = core.files[1].file.clone();
     // Its call cannot be made any more, and then its row cannot be read either.
     for damage in ["provenance = x'00'", "version = NULL"] {
@@ -714,4 +726,121 @@ fn an_event_that_nobody_can_be_given_is_refused() {
         assert_eq!(core.stands(letter), WAITS, "{damage}");
     }
     assert_eq!(core.tasks(), Vec::<String>::new());
+}
+
+/// The consumer panics once nobody waits for it any more: the instance admin is told all the same that the module is out
+/// of use, and the entry of the reaction is sent.
+#[test]
+fn what_a_consumer_leaves_is_told_when_nobody_waits() {
+    const TITLE: &str = "panics late";
+    let core = Core::new("late");
+    let letter = core.dead_letter(TITLE);
+    let reactions = |core: &Core| {
+        let entries = core.writer.entries();
+        entries
+            .iter()
+            .filter(|entry| entry.principal == Principal::Event)
+            .count()
+    };
+    let until = |what: &dyn Fn() -> bool, of: &str| {
+        let begun = std::time::Instant::now();
+        while !what() {
+            assert!(begun.elapsed() < LONG, "{of}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let attempts = usize::try_from(EVENT_DELIVERY_ATTEMPTS).expect("few");
+    until(&|| reactions(&core) == attempts, "the attempts of the bus");
+    PANICS.lock().expect("held").push(TITLE);
+    let (began, has_begun) = mpsc::channel();
+    let (open, opened) = mpsc::channel::<()>();
+    let writers = core.execution.writers(Partition::Household).expect("open");
+    let busy = core.runtime.spawn(async move {
+        let writer = writers.writer(&name("tasks")).expect("open");
+        let held = writer.run(move |_| {
+            began.send(()).expect("the test waits");
+            let _ = opened.recv();
+        });
+        held.await.map(drop)
+    });
+    has_begun.recv_timeout(LONG).expect("busy");
+    let within = Duration::from_millis(50);
+    assert_eq!(
+        core.deliver(letter, within),
+        Err(AdminRefused::ReplayUnknown)
+    );
+    open.send(()).expect("it waits");
+    core.runtime.block_on(busy).expect("ran").expect("ran");
+    let is_told = || {
+        let raised = core.execution.alerts().raised();
+        let stored = {
+            let core_db = core.service.core_db.get().expect("open");
+            let kept = core_db.passkeys(|tables| tables.alerts());
+            core.runtime.block_on(kept).expect("read")
+        };
+        let mut kinds = stored.iter().map(|alert| alert.kind.as_str());
+        let is_fault = |alert: &Alert| {
+            matches!(
+                alert,
+                Alert::InstanceAdmin(InstanceAdminAlert::ModuleFaulted { .. })
+            )
+        };
+        raised.iter().any(is_fault) || kinds.any(|kind| kind == "module_faulted")
+    };
+    until(&is_told, "the alert");
+    until(
+        &|| reactions(&core) == attempts + 1,
+        "the entry of the reaction",
+    );
+    assert_eq!(core.stands(letter), WAITS);
+}
+
+/// The mark is made once nobody waits for it any more: the entry that it left in the file is sent.
+#[test]
+fn a_mark_that_comes_late_has_its_entry_sent() {
+    let core = Core::new("late-mark");
+    let letter = core.dead_letter("marked late");
+    set_broken("marked late", false);
+    assert_eq!(core.deliver(letter, LONG), Ok(()));
+    let (began, has_begun) = mpsc::channel();
+    let (open, opened) = mpsc::channel::<()>();
+    let writers = core.execution.writers(Partition::Household).expect("open");
+    let of = Arc::clone(&writers);
+    let busy = core.runtime.spawn(async move {
+        let writer = of.writer(&name("notes")).expect("open");
+        let held = writer.run(move |_| {
+            began.send(()).expect("the test waits");
+            let _ = opened.recv();
+        });
+        held.await.map(drop)
+    });
+    has_begun.recv_timeout(LONG).expect("busy");
+    let (owed, notes) = (crate::audit::tests::owed(1), name("notes"));
+    let marked = mark(&writers, &notes, letter, &owed, Duration::from_millis(50));
+    assert_eq!(
+        core.runtime.block_on(marked),
+        Err(AdminRefused::ReplayUnknown)
+    );
+    open.send(()).expect("it waits");
+    core.runtime.block_on(busy).expect("ran").expect("ran");
+    let begun = std::time::Instant::now();
+    while !core
+        .writer
+        .entries()
+        .iter()
+        .any(|entry| entry.id == owed.entry().id)
+    {
+        assert!(begun.elapsed() < LONG, "the entry is not sent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(core.stands(letter), REPLAYED);
+}
+
+/// A partition that is closed is not looked at, also when no member is locked.
+#[test]
+fn a_closed_partition_is_not_taken_for_one_that_has_nothing() {
+    let core = Core::new("closed");
+    let letter = core.dead_letter("behind a closed door");
+    core.close();
+    assert_eq!(core.replay(letter), Err(AdminRefused::DeadLetterLocked));
 }

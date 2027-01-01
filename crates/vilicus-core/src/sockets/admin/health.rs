@@ -9,6 +9,7 @@
 //! never told as well. What the Core tells the household in alerts is asked here where it is known, and not in the list of
 //! the alerts, which has room for some of them alone.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use vilicus_proto::health::{
 };
 use vilicus_storage::{AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables};
 use vilicus_types::{
-    ActionName, AvailabilityState, ClientFacingError as _, Id, Partition, UtcMillis,
+    ActionName, AvailabilityState, ClientFacingError as _, Id, ModuleName, Partition, UtcMillis,
 };
 
 use super::files::ask_each;
@@ -176,8 +177,11 @@ impl AdminService {
             oldest: Vec::new(),
             count: 0,
             unasked: 0,
+            unused: 0,
         };
+        let mut looked_at = HashSet::new();
         for one in asked.await {
+            looked_at.insert((one.module.clone(), one.writers.partition()));
             let (letters, count) = match one.answer {
                 Some(Ok(answer)) => answer,
                 Some(Err(error)) => {
@@ -194,17 +198,24 @@ impl AdminService {
             let partition = kind_of(one.writers.partition());
             told.oldest.extend(letters.into_iter().filter_map(|letter| {
                 Some(DeadLetterHealth {
-                    id: letter.id,
+                    id: Some(letter.id),
                     module: one.module.clone(),
                     partition,
                     // One of no form that a consumer can have is counted, and not repeated.
                     consumer: ActionName::parse(&letter.consumer).ok()?,
-                    failed_at: letter.failed_at,
+                    failed_at: Some(letter.failed_at),
                 })
             }));
         }
+        let files = execution.states().known().into_iter();
+        let is_unused =
+            |(module, partition, state): &(ModuleName, Partition, AvailabilityState)| {
+                *state != AvailabilityState::Locked
+                    && !looked_at.contains(&(module.clone(), *partition))
+            };
+        told.unused = u64::try_from(files.filter(is_unused).count()).unwrap_or(u64::MAX);
         told.oldest
-            .sort_by_key(|letter| (letter.failed_at, letter.id.to_bytes()));
+            .sort_by_key(|letter| (letter.failed_at, letter.id.map(Id::to_bytes)));
         told.oldest.truncate(TOLD_LETTERS);
         Some(told)
     }
@@ -247,6 +258,12 @@ pub(super) fn without_secrets(mut health: InstanceHealth) -> InstanceHealth {
     if let Some(kept) = &mut health.kept {
         kept.unreached.iter_mut().for_each(|one| one.name = None);
         kept.members.iter_mut().for_each(|one| one.name = None);
+    }
+    // When a dead letter failed is when its partition was opened, and its id has that time too.
+    let letters = health.dead_letters.iter_mut();
+    for letter in letters.flat_map(|letters| &mut letters.oldest) {
+        letter.id = None;
+        letter.failed_at = None;
     }
     health
 }

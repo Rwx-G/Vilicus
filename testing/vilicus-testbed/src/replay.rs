@@ -112,7 +112,7 @@ async fn replay(host: &Host, execution: &Execution, directory: &Path) {
         letters.count,
         tallies(execution).await
     );
-    let first = letters.oldest[0].id;
+    let first = letters.oldest[0].id.expect("shown at a terminal");
     println!("id: {first}");
     println!("replay: {}", answer(host, first).await);
     IS_MENDED.store(true, Ordering::SeqCst);
@@ -219,7 +219,7 @@ fn stamps() -> Stamps {
 }
 
 async fn waiting(host: &Host) -> DeadLetters {
-    let is_at_terminal = false;
+    let is_at_terminal = true;
     match host.ask(AdminRequest::Health { is_at_terminal }).await {
         Ok(AdminReply::Health(health)) => health.dead_letters.expect("asked"),
         other => panic!("{other:?}"),

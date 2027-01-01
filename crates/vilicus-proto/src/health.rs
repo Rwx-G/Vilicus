@@ -704,6 +704,8 @@ pub struct DeadLetters {
     pub count: u64,
     /// How many files that are open gave no answer.
     pub unasked: u64,
+    /// How many files are not in use, though their partition is not locked, so that nobody looked at them.
+    pub unused: u64,
 }
 
 impl Wire for DeadLetters {
@@ -712,6 +714,7 @@ impl Wire for DeadLetters {
             ("oldest", self.oldest.to_cbor()),
             ("count", self.count.to_cbor()),
             ("unasked", self.unasked.to_cbor()),
+            ("unused", self.unused.to_cbor()),
         ])
     }
 
@@ -721,6 +724,7 @@ impl Wire for DeadLetters {
             oldest: fields.required("oldest")?,
             count: fields.required("count")?,
             unasked: fields.required("unasked")?,
+            unused: fields.required("unused")?,
         };
         fields.finish()?;
         Ok(read)
@@ -730,37 +734,43 @@ impl Wire for DeadLetters {
 /// An event that a consumer kept failing. Nothing of what it says is here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeadLetterHealth {
-    /// What a replay names it by.
-    pub id: Id,
+    /// What a replay names it by. It has the time of the last failure in it, so it is there only where that is.
+    pub id: Option<Id>,
     /// The module that emitted the event.
     pub module: ModuleName,
     /// Whose partition it is in.
     pub partition: PartitionKind,
     /// The consumer, with its module.
     pub consumer: ActionName,
-    /// When it failed last.
-    pub failed_at: UtcMillis,
+    /// When it failed last, where that is shown. An event is delivered as its partition opens, so this is about when a
+    /// member unlocked.
+    pub failed_at: Option<UtcMillis>,
 }
 
 impl Wire for DeadLetterHealth {
     fn to_cbor(&self) -> Cbor {
-        wire::record([
-            ("id", self.id.to_cbor()),
+        let mut fields = vec![
             ("module", self.module.to_cbor()),
             ("partition", self.partition.to_cbor()),
             ("consumer", self.consumer.to_cbor()),
-            ("failed_at", self.failed_at.to_cbor()),
-        ])
+        ];
+        if let Some(id) = &self.id {
+            fields.push(("id", id.to_cbor()));
+        }
+        if let Some(failed_at) = &self.failed_at {
+            fields.push(("failed_at", failed_at.to_cbor()));
+        }
+        wire::record(fields)
     }
 
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "DeadLetterHealth")?;
         let read = Self {
-            id: fields.required("id")?,
+            id: fields.optional("id")?,
             module: fields.required("module")?,
             partition: fields.required("partition")?,
             consumer: fields.required("consumer")?,
-            failed_at: fields.required("failed_at")?,
+            failed_at: fields.optional("failed_at")?,
         };
         fields.finish()?;
         Ok(read)
@@ -853,15 +863,25 @@ pub(crate) mod tests {
                 state: AvailabilityState::FailedMigration,
             }],
             dead_letters: Some(DeadLetters {
-                oldest: vec![DeadLetterHealth {
-                    id: Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c073900").expect("an id"),
-                    module: ModuleName::from_static("notes"),
-                    partition: PartitionKind::Household,
-                    consumer: ActionName::from_static("tasks.react"),
-                    failed_at: at(9),
-                }],
-                count: 2,
+                oldest: vec![
+                    DeadLetterHealth {
+                        id: Some(Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c073900").expect("an id")),
+                        module: ModuleName::from_static("notes"),
+                        partition: PartitionKind::Household,
+                        consumer: ActionName::from_static("tasks.react"),
+                        failed_at: Some(at(9)),
+                    },
+                    DeadLetterHealth {
+                        id: None,
+                        module: ModuleName::from_static("notes"),
+                        partition: PartitionKind::Member,
+                        consumer: ActionName::from_static("tasks.react"),
+                        failed_at: None,
+                    },
+                ],
+                count: 3,
                 unasked: 1,
+                unused: 2,
             }),
         }
     }

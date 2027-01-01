@@ -25,7 +25,7 @@ use super::files::ask_each;
 use super::{AdminRefused, AdminService};
 use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Unrecorded, outcome};
 use crate::bus::{Attempt, Attempting, FailureCause};
-use crate::execution::{Execution, PartitionWriters};
+use crate::execution::{Execution, OpenFile, PartitionWriters};
 use crate::log;
 use crate::record::{RecordError, record_replayed};
 use crate::registry::Registry;
@@ -137,7 +137,7 @@ impl AdminService {
             outcome: AuditOutcome::Done,
         });
         let owed = owed.map_err(|_| AdminRefused::ReplayNotNoted)?;
-        mark(&writers, &module, dead_letter, &owed).await?;
+        mark(&writers, &module, dead_letter, &owed, MARK).await?;
         Ok((writers, module, owed))
     }
 
@@ -178,14 +178,15 @@ impl AdminService {
                 None => is_all_known = false,
             }
         }
+        let files = execution.states().known();
+        let is_closed = |state| matches!(state, AvailabilityState::Locked);
+        let is_one_closed = files.iter().any(|(_, _, state)| is_closed(*state));
         // Nothing outside a locked partition says what is in it: neither that it has this one, nor that it has not.
-        if self.is_somebody_locked().await? {
+        if is_one_closed || self.is_somebody_locked().await? {
             return Err(AdminRefused::DeadLetterLocked);
         }
-        let files = execution.states().known();
-        let is_looked_at =
-            |state| matches!(state, AvailabilityState::Ready | AvailabilityState::Locked);
-        is_all_known &= files.iter().all(|(_, _, state)| is_looked_at(*state));
+        let is_in_use = |state| matches!(state, AvailabilityState::Ready);
+        is_all_known &= files.iter().all(|(_, _, state)| is_in_use(*state));
         Err(if is_all_known {
             AdminRefused::DeadLetterUnknown
         } else {
@@ -218,10 +219,12 @@ impl AdminService {
             _ => AdminRefused::ConsumerNotReady,
         };
         let state = execution.states().state(&name, writers.partition());
-        let writer = writers.writer(&name).ok_or_else(|| not_ready(state))?;
+        if writers.writer(&name).is_none() {
+            return Err(not_ready(state));
+        }
         let mut code = execution.handlers();
         let mut stamper = self.names.access.household().stamper();
-        let consumed = writer.run(move |file| {
+        let job = move |file: &OpenFile<'_>| {
             let mut alerts = Vec::new();
             let mut attempting = Attempting {
                 emitter,
@@ -231,19 +234,29 @@ impl AdminService {
             };
             let attempt = attempting.consume(file.handle, module, consumer, &event, &mut code);
             (attempt, alerts)
+        };
+        let (its, raised) = (Arc::clone(writers), Arc::clone(execution.alerts()));
+        // A task of its own: the consumer runs to its end when nobody waits for it any more, and what it leaves is told
+        // then too. That its module is faulted is told once.
+        let consumed = tokio::spawn(async move {
+            let writer = its.writer(&name)?;
+            let mut consumed = writer.run(job).await.ok()?;
+            for alert in consumed.value.1.drain(..) {
+                raised.raise(alert);
+            }
+            // The reaction has an entry of its own, in the file of the consumer.
+            its.owe_entries();
+            Some(consumed)
         });
         let Ok(consumed) = timeout(within, consumed).await else {
             return Err(AdminRefused::ReplayUnknown);
         };
-        // It was not begun: the file closed, or its queue is full.
-        let consumed = consumed.map_err(|_| AdminRefused::ConsumerNotReady)?;
-        // The reaction has an entry of its own, in the file of the consumer.
-        writers.owe_entries();
+        // It was not begun: the file closed, or its queue is full. The task ends otherwise only with the runtime, or by a
+        // panic, which aborts (D131).
+        let consumed = consumed.ok().flatten();
+        let consumed = consumed.ok_or(AdminRefused::ConsumerNotReady)?;
         let is_in_doubt = consumed.timing.commits.is_one_in_doubt;
-        let (attempt, alerts) = consumed.value;
-        for alert in alerts {
-            execution.alerts().raise(alert);
-        }
+        let (attempt, _) = consumed.value;
         match attempt {
             Attempt::Done(_) => Ok(()),
             _ if is_in_doubt => Err(AdminRefused::ReplayUnknown),
@@ -274,20 +287,31 @@ fn receiver(
 }
 
 /// Records in the file of `module` that `dead_letter` was replayed, with the entry of the command. The event was
-/// delivered by now.
+/// delivered by now, and nobody waits for longer than `within`.
 async fn mark(
-    writers: &PartitionWriters,
+    writers: &Arc<PartitionWriters>,
     module: &ModuleName,
     dead_letter: Id,
     owed: &OwedEntry,
+    within: Duration,
 ) -> Result<(), AdminRefused> {
-    let writer = writers.writer(module).ok_or(AdminRefused::ReplayNotNoted)?;
-    let its = owed.clone();
-    let marked = writer.run(move |file| record_replayed(file.handle, dead_letter, &its));
-    let Ok(marked) = timeout(MARK, marked).await else {
+    let (of, name, its) = (Arc::clone(writers), module.clone(), owed.clone());
+    let mut marking = tokio::spawn(async move {
+        let writer = of.writer(&name)?;
+        let marked = writer.run(move |file| record_replayed(file.handle, dead_letter, &its));
+        marked.await.ok()
+    });
+    let Ok(marked) = timeout(within, &mut marking).await else {
+        // The file has the entry once it is marked, and nobody else sends it then.
+        let of = Arc::clone(writers);
+        tokio::spawn(async move {
+            if marking.await.is_ok() {
+                of.owe_entries();
+            }
+        });
         return Err(AdminRefused::ReplayUnknown);
     };
-    let marked = marked.map_err(|_| AdminRefused::ReplayNotNoted)?;
+    let marked = marked.ok().flatten().ok_or(AdminRefused::ReplayNotNoted)?;
     match marked.value {
         Ok(()) => Ok(()),
         // Another replay, which ran at the same time, did.

@@ -142,6 +142,7 @@ fn well() -> InstanceHealth {
             oldest: Vec::new(),
             count: 0,
             unasked: 0,
+            unused: 0,
         }),
     }
 }
@@ -209,7 +210,7 @@ fn an_instance_that_is_well_needs_nobody() {
         "It is good for the name of the instance, until <8>.",
         "Nobody is known not to get them.",
         "No migration waits or failed.",
-        "None waits. Files that are locked are not looked at.",
+        "None waits in the files that are in use. Those that are locked are not looked at.",
         "This instance is set up.",
     ] {
         assert!(said.contains(line), "no '{line}' in {said}");
@@ -225,22 +226,23 @@ fn an_event_that_a_module_did_not_take_is_told_with_its_id() {
         Id::parse(&format!("0198c5a0-0000-7000-8000-0000000000{last:02x}")).expect("an id")
     };
     let letter = |last| DeadLetterHealth {
-        id: id(last),
+        id: Some(id(last)),
         module: ModuleName::parse("notes").expect("a name"),
         partition: PartitionKind::Member,
         consumer: ActionName::parse("tasks.react").expect("a name"),
-        failed_at: at(7),
+        failed_at: Some(at(7)),
     };
-    let with = |oldest, count, unasked| {
+    let with = |oldest, count, unasked, unused| {
         but(|on| {
             on.dead_letters = Some(DeadLetters {
                 oldest,
                 count,
                 unasked,
+                unused,
             });
         })
     };
-    let (said, status) = with(vec![letter(1), letter(2)], 5, 0);
+    let (said, status) = with(vec![letter(1), letter(2)], 5, 0, 0);
     assert_eq!(status, 5, "{said}");
     let (first, rest) = said.split_once("\n\n").expect("sections");
     assert!(first.starts_with("TO SEE TO\n"), "{said}");
@@ -255,10 +257,36 @@ fn an_event_that_a_module_did_not_take_is_told_with_its_id() {
     }
     assert!(rest.contains("And 3 more."), "{said}");
 
-    let (said, status) = with(Vec::new(), 0, 2);
+    let (said, status) = with(Vec::new(), 0, 2, 0);
     assert_eq!(status, 5, "{said}");
     assert!(said.contains("Of 2 files it is not known"), "{said}");
     assert!(!said.contains("None waits"), "{said}");
+
+    // What is wrong with those is told with the module files.
+    let (said, status) = with(Vec::new(), 0, 0, 3);
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("None waits in the files that are in use"));
+    assert!(said.contains("Files that are not in use, of which it is not known: 3."));
+
+    let unshown = |last| DeadLetterHealth {
+        id: None,
+        failed_at: None,
+        ..letter(last)
+    };
+    let of_household = DeadLetterHealth {
+        partition: PartitionKind::Household,
+        ..unshown(3)
+    };
+    let (said, status) = with(vec![unshown(1), of_household, unshown(2)], 3, 0, 0);
+    assert_eq!(status, 5, "{said}");
+    for line in [
+        "  2 from notes to tasks.react, of a member\n",
+        "  1 from notes to tasks.react, of the household\n",
+        "shown at a terminal",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+    assert!(!said.contains("failed last at"), "{said}");
 
     let (said, status) = but(|on| on.dead_letters = None);
     assert_eq!(status, 5, "{said}");

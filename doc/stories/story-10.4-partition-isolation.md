@@ -2,7 +2,7 @@
 title: 'Partition isolation'
 epic: 10
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-19, I5, AD-5]

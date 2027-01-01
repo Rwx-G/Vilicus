@@ -917,7 +917,7 @@ client_type! {
         Delay(AdditionDelay) => "delay",
         /// The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest.
         Unreached(AdditionDelay) => "unreached",
-        /// The delay goes on since an adult was suspended after it began: until they are not any more, and then at the latest.
+        /// The delay goes on since an adult is suspended: until they are not any more, and then at the latest.
         AdultSuspended(AdditionDelay) => "adult_suspended",
         /// They are suspended. The delay begins anew once that is lifted.
         Suspended => "suspended",
@@ -937,7 +937,8 @@ client_type! {
         member: Id,
         /// Their name, as it was given at the server.
         name: String,
-        /// The name of the adult whose passphrase added them. Absent when they are no member any more.
+        /// The name of the adult who answers for them. Absent for whoever waits themselves, and when that adult is no
+        /// member any more.
         added_by: Option<String>,
         /// Whether the reader is that adult.
         is_own: bool,

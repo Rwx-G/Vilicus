@@ -1395,8 +1395,6 @@ fn a_suspended_member_loses_their_devices_and_nothing_else() {
         assert!(!tables.suspend_member(subject(7), at(5))?, "no member");
         assert!(tables.suspend_member(subject(1), at(5))?);
         assert!(!tables.suspend_member(subject(1), at(6))?, "already");
-        let now = tables.moment(at(5))?;
-        assert_eq!(tables.suspended_since()?, [(subject(1), now)]);
         let unchecked = tables.administrator()?.and_then(|row| row.unchecked_member);
         assert_eq!(unchecked, Some(subject(2)), "of another member");
         assert!(!tables.is_suspended(subject(2))?);

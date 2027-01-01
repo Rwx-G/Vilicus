@@ -5,8 +5,8 @@
 //!
 //! It begins as the account of the new member is stored ([`super::enrolling`]), in the same transaction: a day, as a durable
 //! deadline that both clocks have to agree on. Once it is over it goes on while one of the adults is not reached, however
-//! short a time: the message that failed may have been the one of this addition. It goes on, too, while an adult is suspended
-//! who was not as it began, since they cannot refuse. Both hold it until [`ADULT_VETO_CAP`](vilicus_types::ADULT_VETO_CAP)
+//! short a time: the message that failed may have been the one of this addition. It goes on, too, while an adult is suspended,
+//! whenever that was, since they cannot refuse. Both hold it until [`ADULT_VETO_CAP`](vilicus_types::ADULT_VETO_CAP)
 //! is over at the latest. Nobody is admitted whom root did not check.
 //! [`standing`] is the one place that says how far somebody is.
 //!
@@ -35,7 +35,7 @@ use vilicus_proto::client::{
 };
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
-use vilicus_storage::{DeadlineRow, Moment, Refused};
+use vilicus_storage::{DeadlineRow, Refused};
 use vilicus_types::DeadlineKind;
 
 use super::adding::{CannotAdd, NotWritten};
@@ -59,7 +59,7 @@ pub(crate) enum Standing {
     Delay { ends_at: UtcMillis },
     /// It goes on for an adult who is not reached, until then at the latest.
     Unreached { ends_at: UtcMillis },
-    /// It goes on for an adult who was suspended since it began, until then at the latest.
+    /// It goes on for an adult who is suspended, until then at the latest.
     AdultSuspended { ends_at: UtcMillis },
     /// It is over, and root did not say that they are the person who was named.
     Unchecked,
@@ -94,9 +94,9 @@ pub(crate) fn standing(
         return Ok(Some(Standing::Suspended));
     }
     let has_adult = queue::active_adults(tables)?.contains(&row.added_by);
-    let Some(since) = row.waits_since.filter(|_| has_adult) else {
+    if row.waits_since.is_none() || !has_adult {
         return Ok(Some(Standing::Orphaned));
-    };
+    }
     let delay = deadline_of(tables, row.member, DeadlineKind::AdultVeto)?;
     if !delay.is_over {
         let ends_at = delay.deadline.wall_deadline;
@@ -105,7 +105,7 @@ pub(crate) fn standing(
     let cap = deadline_of(tables, row.member, DeadlineKind::AdultVetoCap)?;
     if !cap.is_over {
         let ends_at = cap.deadline.wall_deadline;
-        if is_one_suspended_after(tables, since)? {
+        if is_one_suspended(tables)? {
             return Ok(Some(Standing::AdultSuspended { ends_at }));
         }
         if is_one_unreached(tables)? {
@@ -132,17 +132,13 @@ fn is_one_unreached(tables: &CoreTables<'_>) -> vilicus_storage::Result<bool> {
         .any(|one| one.state != push::DestinationState::Working && is_theirs(one.recipient)))
 }
 
-/// Whether an adult of the household is suspended who was not at `since`: they could have refused, and cannot any more.
-fn is_one_suspended_after(tables: &CoreTables<'_>, since: Moment) -> vilicus_storage::Result<bool> {
+/// Whether an adult of the household is suspended, who would refuse otherwise. Since when does not count: whoever adds
+/// somebody chooses whether the suspension comes first.
+fn is_one_suspended(tables: &CoreTables<'_>) -> vilicus_storage::Result<bool> {
     let (adults, additions) = (queue::adults(tables)?, tables.additions()?);
     let is_admitted =
         |member: &Id| adults.contains(member) && !additions.iter().any(|row| row.member == *member);
-    // The uptime, which nobody sets back, is saved now and then: of two moments with the same one, the wall clock tells.
-    let is_after = |at: Moment| (at.uptime, at.wall) > (since.uptime, since.wall);
-    let suspended = tables.suspended_since()?;
-    Ok(suspended
-        .iter()
-        .any(|(member, at)| is_admitted(member) && is_after(*at)))
+    Ok(tables.suspended_members()?.iter().any(is_admitted))
 }
 
 fn addition_of(
@@ -367,15 +363,23 @@ impl Access {
                 }
                 let state = match standing(tables, &row)? {
                     None | Some(Standing::Refused) => continue,
+                    // Whoever waits hears the latest end from the beginning, and no reason: an end that moves would say that
+                    // something is the matter with an adult.
+                    Some(
+                        Standing::Delay { .. }
+                        | Standing::Unreached { .. }
+                        | Standing::AdultSuspended { .. },
+                    ) if !may_refuse => {
+                        let cap = deadline_of(tables, row.member, DeadlineKind::AdultVetoCap)?;
+                        AdditionState::Delay(AdditionDelay {
+                            ends_at: cap.deadline.wall_deadline,
+                        })
+                    }
                     Some(Standing::Suspended) => AdditionState::Suspended,
                     Some(Standing::Orphaned) => AdditionState::Orphaned,
                     Some(Standing::Delay { ends_at }) => {
                         AdditionState::Delay(AdditionDelay { ends_at })
                     }
-                    // Whoever waits hears no reason: it says of an adult that they do not know of them yet.
-                    Some(
-                        Standing::Unreached { ends_at } | Standing::AdultSuspended { ends_at },
-                    ) if !may_refuse => AdditionState::Delay(AdditionDelay { ends_at }),
                     Some(Standing::Unreached { ends_at }) => {
                         AdditionState::Unreached(AdditionDelay { ends_at })
                     }
@@ -391,7 +395,8 @@ impl Access {
                 told.push(PendingAddition {
                     member: row.member,
                     name,
-                    added_by: name_of(row.added_by),
+                    // To whoever waits without an adult the name would say who was suspended.
+                    added_by: name_of(row.added_by).filter(|_| may_refuse),
                     is_own: row.added_by == reader,
                     may_refuse,
                     enrolled_at: enrolled.wall,

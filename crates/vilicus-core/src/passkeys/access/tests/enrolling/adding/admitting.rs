@@ -153,6 +153,17 @@ impl Waiting {
         told.expect("told").additions
     }
 
+    /// What Noah, who waits, reads of themselves.
+    fn told_to_noah(&self) -> PendingAddition {
+        let own = self.core().login_on(&self.noah.device, &self.noah.soft);
+        let told = self.pending(&own);
+        let [one] = &*told else {
+            panic!("they read of themselves alone");
+        };
+        assert!(!one.may_refuse);
+        one.clone()
+    }
+
     fn begin_refusal(&self, session: &SessionSecret, member: Id) -> Result<StepUpPrompt, ApiError> {
         let by = self.core().admitted(session)?;
         let asked = AdditionToSettle { member };
@@ -321,6 +332,7 @@ fn an_adult_whose_message_of_the_addition_failed_has_more_time() {
     let waiting = Waiting::new("admitting-first-failure");
     waiting.check();
     waiting.pass(MINUTE);
+    let before = waiting.told_to_noah();
     let (ella, at) = (waiting.home.ella.member, waiting.core().clocks.read().wall);
     let fails = move |tables: &CoreTables<'_>, is_failing: bool| {
         let since = is_failing.then_some(tables.moment(at)?);
@@ -342,41 +354,38 @@ fn an_adult_whose_message_of_the_addition_failed_has_more_time() {
     let delay = AdditionDelay { ends_at };
     let told = waiting.pending(&session);
     assert_eq!(told[0].state, AdditionState::Unreached(delay.clone()));
-    let own = waiting
-        .core()
-        .login_on(&waiting.noah.device, &waiting.noah.soft);
-    let told = waiting.pending(&own);
-    assert_eq!(told[0].state, AdditionState::Delay(delay));
+    let now = waiting.told_to_noah();
+    assert_eq!(now, before);
+    assert_eq!(now.state, AdditionState::Delay(delay));
+    assert_eq!(now.added_by, None);
 
     waiting.home.wizard.read(move |tables| fails(tables, false));
     waiting.ella_unlocks();
     waiting.admits();
 }
 
-/// D212: an adult who is suspended during the delay could have refused, and cannot any more. The delay lasts as long as it
-/// may then. One who was suspended before it began holds nobody up.
+/// D212: an adult who is suspended cannot refuse. The delay lasts as long as it may then, whether they were suspended before
+/// the addition or during its delay.
 #[test]
-fn a_suspension_of_an_adult_who_could_refuse_makes_the_delay_longer() {
+fn a_suspended_adult_makes_the_delay_longer() {
     let _alone = alone();
     for is_before in [false, true] {
         let (waiting, _) = Waiting::admitted("admitting-objector");
         let (home, noah) = (&waiting.home, waiting.noah.member);
         let ella = home.ella.member;
-        if is_before {
+        let suspends = || {
             home.suspend(noah, ella, PASSPHRASE).expect("suspended");
             waiting.pass(MINUTE);
+        };
+        if is_before {
+            suspends();
         }
         let zoe = waiting.adds_zoe();
         home.checks(zoe.member).expect("checked");
-        waiting.pass(MINUTE);
         if !is_before {
-            home.suspend(noah, ella, PASSPHRASE).expect("suspended");
+            suspends();
         }
         waiting.pass(ADULT_VETO_DELAY);
-        if is_before {
-            assert_eq!(waiting.standing(), Some(Standing::Due));
-            continue;
-        }
         let session = waiting.ella_unlocks();
         waiting.settles();
         let held_back = waiting.standing();
@@ -423,10 +432,15 @@ fn nothing_of_who_was_refused_goes_on() {
         loop {
             let known = access.0.known.lock().await;
             let core_db = access.core_db().expect("open");
-            let additions = core_db.passkeys(|tables| tables.additions()).await;
-            let is_refused = |row: &AdditionRow| row.member == noah && row.refused.is_some();
-            if additions.expect("read").iter().any(is_refused) {
-                return access.state().endings;
+            let looker = access.clone();
+            // Both in one job: what is committed, and how many sessions had ended by then.
+            let looked = core_db.passkeys(move |tables| {
+                let is_refused = |row: &AdditionRow| row.member == noah && row.refused.is_some();
+                let is_refused = tables.additions()?.iter().any(is_refused);
+                Ok(is_refused.then(|| looker.state().endings))
+            });
+            if let Some(endings) = looked.await.expect("read") {
+                return endings;
             }
             drop(known);
             tokio::task::yield_now().await;
@@ -579,10 +593,12 @@ fn an_addition_whose_adult_is_gone_waits_for_another() {
     assert_eq!(home.told(&told.into()), 1);
     let begun = waiting.standing();
     assert!(matches!(begun, Some(Standing::Delay { .. })));
-    waiting.pass(ADULT_VETO_DELAY - MINUTE);
+    // The one who was suspended could have refused, and cannot.
+    waiting.pass(ADULT_VETO_CAP - MINUTE);
     waiting.unlocked(noah, THEIRS);
     waiting.settles();
-    assert_eq!(waiting.standing(), begun);
+    let held_back = waiting.standing();
+    assert!(matches!(held_back, Some(Standing::AdultSuspended { .. })));
     waiting.pass(2 * MINUTE);
     waiting.unlocked(noah, THEIRS);
     home.turns_until(|| home.additions().is_empty());

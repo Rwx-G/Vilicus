@@ -215,7 +215,7 @@ words! {
         Delay => "delay",
         /// It goes on, since the alerts do not reach an adult.
         Unreached => "unreached",
-        /// It goes on, since an adult was suspended who could have refused them.
+        /// It goes on, since an adult is suspended, who cannot refuse them.
         AdultSuspended => "adult_suspended",
         /// They are suspended.
         Suspended => "suspended",

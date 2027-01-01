@@ -295,8 +295,7 @@ const SCHEMA: &str = "
     CREATE TABLE suspended_members (
         seq INTEGER PRIMARY KEY,
         member BLOB NOT NULL CHECK (length(member) = 16),
-        suspended_at INTEGER NOT NULL,
-        suspended_uptime INTEGER NOT NULL
+        suspended_at INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE enrollment_intent (
         one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -2036,19 +2035,6 @@ impl CoreTables<'_> {
         )
     }
 
-    /// The same, with since when each is.
-    pub fn suspended_since(&self) -> Result<Vec<(Id, Moment)>> {
-        let column = |column| malformed("suspended_members", column);
-        self.rows(
-            "SELECT member, suspended_at, suspended_uptime FROM suspended_members ORDER BY seq",
-            [],
-            |row| {
-                let since = moment(row.get(1)?, row.get(2)?, column("suspended_at"))?;
-                Ok((id_of(row.get(0)?, || column("member"))?, since))
-            },
-        )
-    }
-
     /// Suspends `member` at `at`: their devices are gone, and nobody has to say any more whether they are who they
     /// should be. Their passkeys and all else that is stored of them stays. Whoever was added and has no key of the household
     /// is unchecked again, and the delay ends of them and of all whom the suspended one added. False, and nothing changes,
@@ -2058,13 +2044,9 @@ impl CoreTables<'_> {
         if !is_member || self.is_suspended(member)? {
             return Ok(false);
         }
-        let uptime = signed(
-            self.clock()?.uptime,
-            malformed("suspended_members", "suspended_uptime"),
-        )?;
         self.change_one(
-            "INSERT INTO suspended_members (member, suspended_at, suspended_uptime) VALUES (?1, ?2, ?3)",
-            rusqlite::params![member.to_bytes(), at.as_millis(), uptime],
+            "INSERT INTO suspended_members (member, suspended_at) VALUES (?1, ?2)",
+            rusqlite::params![member.to_bytes(), at.as_millis()],
         )?;
         let devices = self.devices()?;
         let own = devices.iter().filter(|row| row.member == member);

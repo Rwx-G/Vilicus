@@ -60,3 +60,18 @@ So that I can stop every assistant and plugin activity at once when something lo
 - `doc/ai-safety.md` P8, I10, I12
 - `doc/capability-matrix.md` section 1 (trigger the kill switch, resume)
 - `doc/decisions.md` D31, D86, D101
+- `doc/decisions.md` D218 (the choices of this story)
+
+## What was built
+
+- The kill switch is state of the tokens (`crates/vilicus-core/src/tokens.rs`): one lock bars new tokens and instances and ends those there are. `passkeys/access/kill_switch.rs` has the order, what is stored and the resume, and `core.db` a table for it. The instances hear of it and are cut off and stopped (`instances.rs`).
+- Three routes of the client API, `vilicus killswitch` on the administration socket, and two alerts to every adult. In the client, a button with one question on the first page of every member and of the instance admin (`web/src/stop-everything.ts`), and a notice on every page while it holds, from which an adult resumes (`web/src/kill-switch.ts`).
+- `Tokens::goes_on` says whether a task is still there, for the requests that wait (Story 10.6).
+
+## What is not there yet
+
+- **Requests that wait** (AC4): there is no queue before Story 10.6, which cancels them and refuses an approval whose task is over.
+- **Detectors** (AC6): the first one comes with Story 10.8, and its test with it.
+- **Every plugin is stopped**, since no manifest says which has a network effect (R277). None is exempt: the plugin that mails home alerts does not exist.
+- **`vilicus status`** does not say that the kill switch holds. The pages and the alert do.
+- **The reference host** (AC3): the time was taken in the build container. Story 14.1 takes it there.

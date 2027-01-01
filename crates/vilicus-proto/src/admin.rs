@@ -56,6 +56,18 @@ pub enum AdminRequest {
     },
     /// Make an admin token, for who has the admin recovery code, which comes with this as its secret (Story 8.5).
     Recover,
+    /// Who has this name, before a command that is for one member asks for their passphrase (Story 9.4).
+    FindMember {
+        /// As root typed it.
+        name: String,
+    },
+    /// Unlock a member's data, or set another end to their window. Their own passphrase comes with this as its secret.
+    Unlock {
+        /// The [`FoundMember::id`] the operator was shown.
+        member: Id,
+        /// For how long, from now on.
+        minutes: u16,
+    },
     /// Whether the first member can be enrolled now: asked before anything is asked of the operator (Story 9.2).
     MayEnrollFirst,
     /// Make an enrollment token for the first member, for who has the admin recovery code, which comes with this as its
@@ -135,6 +147,7 @@ impl RequestBody for AdminRequest {
             | Self::MayEnrollFirst
             | Self::Members
             | Self::Health { .. }
+            | Self::FindMember { .. }
             | Self::ClockState
             | Self::AuditLossState
             | Self::OpenSinkRecords { .. } => false,
@@ -148,6 +161,7 @@ impl RequestBody for AdminRequest {
             | Self::FinishCopied { .. }
             | Self::BootstrapRestart
             | Self::Recover
+            | Self::Unlock { .. }
             | Self::EnrollFirst(_)
             | Self::SuspendMember(_)
             | Self::FirstMemberSignOut
@@ -164,7 +178,7 @@ impl RequestBody for AdminRequest {
     fn carries_secret(&self) -> bool {
         matches!(
             self,
-            Self::Recover | Self::EnrollFirst(_) | Self::SuspendMember(_)
+            Self::Recover | Self::EnrollFirst(_) | Self::Unlock { .. } | Self::SuspendMember(_)
         )
     }
 }
@@ -190,6 +204,13 @@ impl Wire for AdminRequest {
             Self::FinishWithoutSignIn => Cbor::from("finish_without_sign_in"),
             Self::FinishCopied { groups } => wire::tagged("finish_copied", groups.to_cbor()),
             Self::Recover => Cbor::from("recover"),
+            Self::FindMember { name } => {
+                wire::tagged("find_member", wire::record([("name", name.to_cbor())]))
+            }
+            Self::Unlock { member, minutes } => wire::tagged(
+                "unlock",
+                wire::record([("member", member.to_cbor()), ("minutes", minutes.to_cbor())]),
+            ),
             Self::MayEnrollFirst => Cbor::from("may_enroll_first"),
             Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
             Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
@@ -268,6 +289,21 @@ impl Wire for AdminRequest {
             "finish_copied" => RetypedGroups::from_cbor(read.payload(TYPE)?)
                 .map(|groups| Self::FinishCopied { groups }),
             "recover" => read.no_payload(TYPE).map(|()| Self::Recover),
+            "find_member" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let name = fields.required("name")?;
+                fields.finish()?;
+                Ok(Self::FindMember { name })
+            }
+            "unlock" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::Unlock {
+                    member: fields.required("member")?,
+                    minutes: fields.required("minutes")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
             "may_enroll_first" => read.no_payload(TYPE).map(|()| Self::MayEnrollFirst),
             "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
             "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
@@ -360,6 +396,13 @@ pub enum AdminReply {
     AdminToken(AdminToken),
     /// To the same two: it is not, or was not looked at.
     AdminCodeRefused(WrongCodes),
+    /// To [`AdminRequest::FindMember`].
+    MemberFound(FoundMember),
+    /// To [`AdminRequest::Unlock`]: they are unlocked.
+    Unlocked {
+        /// When their window ends, unless they lock before.
+        until: UtcMillis,
+    },
     /// To [`AdminRequest::MayEnrollFirst`]: it can. What keeps it from that is a refusal.
     FirstMemberDue(HostEnrollment),
     /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
@@ -485,6 +528,10 @@ impl Wire for AdminReply {
             Self::AdminCodeKept => Cbor::from("admin_code_kept"),
             Self::AdminToken(token) => wire::tagged("admin_token", token.to_cbor()),
             Self::AdminCodeRefused(wrong) => wire::tagged("admin_code_refused", wrong.to_cbor()),
+            Self::MemberFound(found) => wire::tagged("member_found", found.to_cbor()),
+            Self::Unlocked { until } => {
+                wire::tagged("unlocked", wire::record([("until", until.to_cbor())]))
+            }
             Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
             Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
             Self::Members(members) => wire::tagged("members", members.to_cbor()),
@@ -552,6 +599,13 @@ impl Wire for AdminReply {
             "admin_code_refused" => {
                 WrongCodes::from_cbor(read.payload(TYPE)?).map(Self::AdminCodeRefused)
             }
+            "member_found" => FoundMember::from_cbor(read.payload(TYPE)?).map(Self::MemberFound),
+            "unlocked" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let until = fields.required("until")?;
+                fields.finish()?;
+                Ok(Self::Unlocked { until })
+            }
             "first_member_due" => {
                 HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
             }
@@ -602,6 +656,44 @@ impl Wire for AdminReply {
             }
             _ => Err(read.unknown(TYPE)),
         }
+    }
+}
+
+/// A member whom root named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundMember {
+    /// Their id.
+    pub id: Id,
+    /// Their name as it is stored.
+    pub name: String,
+    /// When their unlock window ends, if they are unlocked.
+    pub unlocked_until: Option<UtcMillis>,
+    /// How long the household proposes that a window lasts.
+    pub proposed_minutes: u16,
+}
+
+impl Wire for FoundMember {
+    fn to_cbor(&self) -> Cbor {
+        let until = self.unlocked_until.as_ref();
+        let until = until.map(|until| ("unlocked_until", until.to_cbor()));
+        let fields = [
+            ("id", self.id.to_cbor()),
+            ("name", self.name.to_cbor()),
+            ("proposed_minutes", self.proposed_minutes.to_cbor()),
+        ];
+        wire::record(fields.into_iter().chain(until))
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "FoundMember")?;
+        let found = Self {
+            id: fields.required("id")?,
+            name: fields.required("name")?,
+            unlocked_until: fields.optional("unlocked_until")?,
+            proposed_minutes: fields.required("proposed_minutes")?,
+        };
+        fields.finish()?;
+        Ok(found)
     }
 }
 
@@ -1446,6 +1538,19 @@ mod tests {
             (AdminRequest::FinishSignedIn, true),
             (AdminRequest::FinishWithoutSignIn, true),
             (AdminRequest::Recover, true),
+            (
+                AdminRequest::FindMember {
+                    name: "Ella".to_owned(),
+                },
+                false,
+            ),
+            (
+                AdminRequest::Unlock {
+                    member: difference().log,
+                    minutes: 60,
+                },
+                true,
+            ),
             (AdminRequest::MayEnrollFirst, false),
             (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::FirstMemberSignOut, true),
@@ -1511,6 +1616,7 @@ mod tests {
                 request,
                 AdminRequest::Recover
                     | AdminRequest::EnrollFirst(_)
+                    | AdminRequest::Unlock { .. }
                     | AdminRequest::SuspendMember(_)
             );
             assert_eq!(request.carries_secret(), takes_secret);
@@ -1586,7 +1692,18 @@ mod tests {
             first_seen_at: UtcMillis::UNIX_EPOCH,
             last_seen_at: UtcMillis::from_millis(5).expect("in range"),
         };
+        let found = [None, Some(UtcMillis::UNIX_EPOCH)].map(|unlocked_until| {
+            AdminReply::MemberFound(FoundMember {
+                id: difference().log,
+                name: "Ella".to_owned(),
+                unlocked_until,
+                proposed_minutes: 720,
+            })
+        });
         let kept = [
+            AdminReply::Unlocked {
+                until: UtcMillis::UNIX_EPOCH,
+            },
             AdminReply::AuditCheckKept,
             AdminReply::AuditLossState {
                 losses: Vec::new(),
@@ -1738,7 +1855,8 @@ mod tests {
             ])
             .chain(refused)
             .collect();
-        for reply in states.chain(acknowledged).chain(kept).chain(setups) {
+        let replies = states.chain(acknowledged).chain(kept).chain(found);
+        for reply in replies.chain(setups) {
             let bytes = encode(&reply).expect("in the profile");
             assert_eq!(decode::<AdminReply>(&bytes), Ok(reply));
         }

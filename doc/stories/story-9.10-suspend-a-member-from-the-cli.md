@@ -86,7 +86,6 @@ stores it.
 
 | Story | What it needs |
 |---|---|
-| 9.4 | `FirstFactor::at_host`, and a word for `StaysLocked::Suspended` |
 | 9.7 | Nothing in the Core: `register_device` refuses. The command says it before it gives a token |
 | 9.9 | A passkey is refused already. A changed passphrase and a new destination have to ask |
 | 9.11 | It removes the row. `queue::active_adults` says who may ask, approve or veto. What the command, the README of the package and R248 say of the way back changes then |
@@ -95,12 +94,13 @@ stores it.
 
 ## Deviations
 
-- **AC1, `vilicus member suspend <member>`:** the member is chosen at the prompt, as no command takes an argument (AD-22, D208).
+- **AC1, `vilicus member suspend <member>`:** the member is chosen from a list at the prompt, and is not named on the command line, where other users
+  of the host read it (R229, D208).
 - **AC1, "the passphrase of an adult":** of one who is not suspended themselves.
 - **AC2, channel bindings and capability tokens (FR-107):** neither exists yet. The stories that bring them revoke them in the job of
   `store_suspension`.
-- **AC3, re-enroll and unlock from the host:** neither command exists yet (Stories 9.12 and 9.4). The window of an unlock is refused
-  whoever asks for it.
+- **AC3, re-enroll:** the command does not exist yet (Story 9.12). The unlock from the host is that of Story 9.4, and root is told that
+  the member is suspended.
 - **AC3, a login after the suspension:** the devices are gone, so it is refused as one of a browser that is not paired, before the
   passkey is looked at. The check of the passkey refuses it as well, which a test shows with a device that was put back.
 - **AC4, the primary channel:** the alert is in the list of each adult. The pages do not show that list yet. The suspended member cannot
@@ -108,6 +108,7 @@ stores it.
 
 ## Known limits
 
+- Two members of one name look alike in the list. Whoever has to tell them apart suspends nobody here before one of them has another name.
 - An unlock of the member whose passphrase is typed runs at the same moment: the command answers that the Core is busy, and is run
   again.
 - If the commit fails after the sessions were ended, the member is signed out and locked, and not suspended. The operator is told that
@@ -126,10 +127,10 @@ For the owner, each Proposed in D208:
 
 | Criterion | Test |
 |---|---|
-| AC1: the passphrase of another adult, or their own, and a failure is audited | `an_adult_suspends_another_with_their_passphrase_alone`, `everything_ends_at_once_and_the_keys_stay`, `a_wrapper_that_does_not_open_the_household_suspends_nobody`, `who_may_suspend_whom_is_what_core_db_says_then`, `nobody_is_suspended_without_a_record`; at the terminal `a_member_is_suspended_with_another_adult`, `the_last_adult_reads_that_nobody_could_lift_it`, `nobody_is_suspended_who_was_not_chosen`, `a_refusal_and_a_late_entry_say_what_became_of_it` |
+| AC1: the passphrase of another adult, or their own, and a failure is audited | `an_adult_suspends_another_with_their_passphrase_alone`, `another_adult_with_keys_of_their_own_suspends_the_first_member`, `everything_ends_at_once_and_the_keys_stay`, `a_wrapper_that_does_not_open_the_household_suspends_nobody`, `who_may_suspend_whom_is_what_core_db_says_then`, `nobody_is_suspended_without_a_record`; at the terminal `a_member_is_suspended_with_another_adult`, `the_last_adult_reads_that_nobody_could_lift_it`, `nobody_is_suspended_who_was_not_chosen`, `a_refusal_and_a_late_entry_say_what_became_of_it` |
 | AC2: sessions, devices, window and keys end at once; what is theirs stays | `everything_ends_at_once_and_the_keys_stay`, `an_unlocked_member_is_locked_when_the_command_answers`, `an_unlock_under_way_opens_nothing`, `no_window_is_stored_for_a_suspended_member`, `a_suspended_member_loses_their_devices_and_nothing_else` |
 | AC2: a clock jump | `a_suspended_member_acknowledges_nothing` |
-| AC3: refused and audited after it | `a_suspended_member_comes_in_nowhere`; re-enroll and the unlock from the host: open (Deviations) |
+| AC3: refused and audited after it | `a_suspended_member_comes_in_nowhere`, `a_suspended_member_is_not_unlocked_at_the_host`; re-enroll: open (Deviations) |
 | AC4: every adult is told, the member too | `everything_ends_at_once_and_the_keys_stay` for the alert, `a_suspended_adult_is_told_and_counts_for_nothing_else` for the pushes |
 | AC5: what is under way | `a_login_under_way_opens_no_session`, `a_registration_under_way_stores_no_passkey`, `a_step_up_under_way_does_nothing_after_it` |
 

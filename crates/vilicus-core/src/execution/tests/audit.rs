@@ -77,6 +77,8 @@ kinds!(
     FinishWithoutSignIn,
     FinishCopied,
     Recover,
+    FindMember,
+    UnlockAtHost,
     MayEnrollFirst,
     EnrollFirst,
     FirstMemberSignOut,
@@ -122,6 +124,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
+            Some(AdminRequest::FindMember { .. }) => Kind::FindMember,
+            Some(AdminRequest::Unlock { .. }) => Kind::UnlockAtHost,
             Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
@@ -386,6 +390,19 @@ impl Core {
                 self.wait(asked).expect_err("no administrator");
                 "administrator.recover"
             }
+            Kind::FindMember => {
+                let name = "Ella".to_owned();
+                let asked = self.admin.answer(AdminRequest::FindMember { name });
+                self.wait(asked).expect_err("no member");
+                "member.find"
+            }
+            Kind::UnlockAtHost => {
+                let (member, minutes) = (ella(), 60);
+                let asked = AdminRequest::Unlock { member, minutes };
+                let asked = self.admin.answer_to(asked, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "member.unlock_at_host"
+            }
             Kind::MayEnrollFirst => {
                 let asked = self.admin.answer(AdminRequest::MayEnrollFirst);
                 self.wait(asked).expect_err("no administrator");
@@ -602,6 +619,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
+            | Kind::FindMember
+            | Kind::UnlockAtHost
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
             | Kind::FirstMemberSignOut

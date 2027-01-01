@@ -214,7 +214,7 @@ impl Writer {
     }
 
     /// Has it serve the next connection at once, as the product writer does while an earlier one waits for the disk.
-    fn serve_in_parallel(&self) {
+    pub(crate) fn serve_in_parallel(&self) {
         self.log().is_parallel = true;
     }
 

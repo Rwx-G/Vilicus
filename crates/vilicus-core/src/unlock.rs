@@ -51,7 +51,7 @@
 //! }
 //! ```
 //!
-//! The web client unlocks this way (`passkeys/access/unlocking.rs`); the host path is of Story 9.4.
+//! The web client and `vilicus unlock` at the host both unlock this way (`passkeys/access/unlocking.rs`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -82,8 +82,8 @@ mod tests;
 /// passphrase begins the count anew (D198).
 pub const PASSPHRASE_TRIES: u8 = 5;
 
-/// The first factor an unlock request carries, once it succeeded: a passkey in a web session, or
-/// the host CLI path (story 9.4), for the member it authenticated. Only those paths make one. Not `Clone`:
+/// The first factor an unlock request carries, once it succeeded: a passkey in a web session, for the member
+/// it authenticated, or root at the host, for the member they named. Only those paths make one. Not `Clone`:
 /// [`UnlockGate::begin`] spends it, and whoever makes them counts them.
 pub struct FirstFactor {
     member: Id,
@@ -97,7 +97,7 @@ pub struct FirstFactor {
 pub enum FirstFactorKind {
     /// A passkey in the web client.
     PasskeyLogin,
-    /// The member at the host's console, through the admin socket.
+    /// Root at the host, through the admin socket: that a member sits there, their passphrase alone says.
     HostCli,
 }
 
@@ -122,8 +122,8 @@ impl FirstFactor {
         }
     }
 
-    /// That of `member` at the console of the host, where root runs a command for which they type their passphrase. The
-    /// delays after wrong ones are counted for the host as for one device.
+    /// That of root at the host, who has a member type the passphrase of `member`, for one try. The administration
+    /// socket alone leads here. Every try there has one delay, which is no browser's (D203).
     pub(crate) const fn at_host(member: Id) -> Self {
         Self {
             member,

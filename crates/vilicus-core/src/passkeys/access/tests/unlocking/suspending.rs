@@ -3,8 +3,8 @@
 use vilicus_proto::admin::{AdminReply, AdminRequest, HostMember, MemberToSuspend};
 use vilicus_proto::health::InstanceHealth;
 
+use super::at_host::NOES;
 use super::*;
-use crate::bootstrap::name::NameSetup;
 use crate::deadlines::UnlockWindowLength;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::suspending::CannotSuspend;
@@ -33,10 +33,7 @@ impl Home {
     }
 
     fn admin(&self) -> AdminService {
-        let core = self.core();
-        let bootstrap = self.wizard.made.first.bootstrap.clone();
-        let names = NameSetup::new(bootstrap, core.access.clone(), Arc::default());
-        AdminService::new(Arc::clone(&core.core_db), core.trail.clone(), names)
+        self.wizard.admin_service()
     }
 
     /// `vilicus member suspend`, as the Core answers it.
@@ -478,6 +475,49 @@ fn an_unlocked_member_is_locked_when_the_command_answers() {
     let ended = |action: &str| action == "member.unlock_ended";
     // The one of their enrollment ended as the Core started again.
     assert_eq!(home.wizard.entries_like(member, ended, 2).len(), 2);
+}
+
+/// AC1: an adult who has the keys of the household suspends the first member, who is unlocked and signed in.
+#[test]
+fn another_adult_with_keys_of_their_own_suspends_the_first_member() {
+    let _alone = alone();
+    let mut home = Home::locked("suspend-by-noe");
+    home.has_noe();
+    home.core().register(noe(), OF_NOE);
+    let member = home.ella.member;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    assert_eq!(home.suspend(by(member, noe()), NOES), Ok(()));
+    assert_eq!(home.wizard.rooms.are_open(member), [false, false]);
+    assert!(home.core().session(&home.session).is_err());
+    assert_eq!(home.suspended(), [member]);
+    let last = home.audited("member.suspend").pop().expect("recorded");
+    assert_eq!(last.member, Some(noe()));
+    assert_eq!(last.identifiers.as_slice(), [member]);
+}
+
+/// AC3: nor does the host unlock a suspended member, with the right passphrase, and root is told why. One whose
+/// passphrase is looked at while the suspension is stored is not unlocked either.
+#[test]
+fn a_suspended_member_is_not_unlocked_at_the_host() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("suspend-at-host");
+    let member = home.ella.member;
+    let is_locked = || {
+        assert_eq!(home.wizard.rooms.are_open(member), [false, false]);
+        let deadlines = home.wizard.read(|tables| tables.deadlines());
+        assert!(deadlines.is_empty(), "{deadlines:?}");
+    };
+    let under_way = home.at_host_while(|| {
+        let stored = home.core().wait(home.stores(by(member, member)));
+        assert_eq!(stored, Ok(()));
+    });
+    assert_eq!(under_way, Err(AdminRefused::LockedMeanwhile));
+    is_locked();
+    let after = home.at_host(PASSPHRASE, HOUR);
+    assert_eq!(after, Err(AdminRefused::MemberSuspended));
+    assert_eq!(home.refusal_of("member.unlock"), Some(member));
+    is_locked();
 }
 
 /// The entry is stored with the suspension, so that a crash before the audit log has it loses none, and nothing is stored

@@ -130,6 +130,10 @@ fn the_instance_admin_hears_of_each_change_of_the_list_they_read() {
     assert_eq!(pages.shown(), [row("Ella", false, false), noe_is(false)]);
     home.unlock(PASSPHRASE, HOUR).expect("unlocked");
     assert!(pages.hears(admin), "unlocked");
+    home.lock_in(&home.session);
+    assert!(pages.hears(admin), "locked again");
+    home.at_host(PASSPHRASE, HOUR).expect("unlocked");
+    assert!(pages.hears(admin), "unlocked at the host");
     home.wizard.has_partitions(member, true);
 
     // Refused, it changes nothing.

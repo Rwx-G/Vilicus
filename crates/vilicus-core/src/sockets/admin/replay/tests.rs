@@ -582,6 +582,25 @@ fn a_module_that_panics_at_a_replay_is_out_of_use_and_its_event_stays() {
     assert_eq!(core.tasks(), Vec::<String>::new());
 }
 
+/// AC3: that a dead letter was replayed is the answer also while its consumer is out of use. The other one would have root
+/// restart the target for nothing.
+#[test]
+fn a_replayed_dead_letter_is_told_as_such_while_its_consumer_is_out_of_use() {
+    const PANICS_ON: &str = "panics after the replay";
+    let core = Core::new("replayed-faulted");
+    let letter = core.dead_letter("replayed before the fault");
+    set_broken("replayed before the fault", false);
+    assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));
+    set_broken(PANICS_ON, true);
+    PANICS.lock().expect("held").push(PANICS_ON);
+    core.announce(PANICS_ON);
+    let states = core.execution.states();
+    let of_consumer = || states.state(&name("tasks"), Partition::Household);
+    until(|| of_consumer() == AvailabilityState::Faulted);
+    assert_eq!(core.replay(letter), Err(AdminRefused::AlreadyReplayed));
+    assert_eq!(core.stands(letter), REPLAYED);
+}
+
 /// A consumer that still fails leaves the event where it was, however often it is tried.
 #[test]
 fn a_consumer_that_fails_again_leaves_the_dead_letter() {

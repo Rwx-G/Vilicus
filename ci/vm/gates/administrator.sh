@@ -515,6 +515,8 @@ sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /us
 sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
   front "$work/$sink.chain" "$work/$sink.key" 8443 8080
 wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+browser=("${of_administration[@]}")
+gets "the administrator signs in again" 200 '"kind":"administrator"' sign-in
 since=$(date '+%Y-%m-%d %H:%M:%S')
 kept() { sudo cat "$records" 2>/dev/null | wc -l; }
 has_more_than() { test "$(kept)" -gt "$1"; }

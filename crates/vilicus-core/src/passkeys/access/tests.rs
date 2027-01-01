@@ -1,6 +1,7 @@
 //! Story 7.6: a member logs in with a passkey (AC1), each ceremony is good once and for a time (AC8), and an
 //! action runs when its member confirmed that very action, and never otherwise (AC2, AC3, AC6).
 
+use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rand::SystemRandom;
@@ -50,6 +51,17 @@ const CONTEXT: &[u8] = b"a pairing";
 
 fn instance_name() -> InstanceName {
     InstanceName::new(INSTANCE).expect("a name")
+}
+
+/// Polls `unlock` until the one of `member` is in flight, past all that is looked at before the passphrase: what the
+/// test does next comes during the derivation, as long as the slots of the limiter are held.
+fn in_flight<F: Future>(runtime: &Runtime, access: &Access, member: Id, unlock: F) -> Pin<Box<F>> {
+    let mut unlock = Box::pin(unlock);
+    while !access.0.unlocks.is_in_flight_for_tests(member) {
+        let waits = async { tokio::time::timeout(MOMENT, &mut unlock).await.is_err() };
+        assert!(runtime.block_on(waits), "it ended");
+    }
+    unlock
 }
 
 /// What ran, in order.
@@ -770,7 +782,7 @@ fn a_passkey_nobody_registered_is_refused_without_the_writer() {
     assert_eq!(core.runtime.block_on(of_known), Ok(()));
 }
 
-fn is_waiting(work: std::pin::Pin<&mut impl Future>) -> bool {
+fn is_waiting(work: Pin<&mut impl Future>) -> bool {
     let polled = work.poll(&mut Context::from_waker(Waker::noop()));
     matches!(polled, Poll::Pending)
 }

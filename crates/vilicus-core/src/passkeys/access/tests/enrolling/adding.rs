@@ -8,7 +8,6 @@ use vilicus_storage::{AdditionRow, HouseholdAccess};
 use vilicus_types::{ARGON2ID_CONCURRENCY_LIMIT, ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
 
 use super::*;
-use crate::execution::tests::begun;
 use crate::keys::tests::secret_text;
 use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, LastConfirmedVersion, receive_with_set};
 use crate::passkeys::access::adding::{Adding, CannotAdd, is_taken};
@@ -708,7 +707,7 @@ fn a_lock_while_the_passphrase_is_looked_at_gives_no_token() {
     });
     let (access, by) = (core.access.clone(), home.ella.member);
     let (typed, owed) = (secret_text(PASSPHRASE), home.wizard.made.entry());
-    let added = begun(&home.wizard.rooms.runtime, async move {
+    let added = in_flight(&home.wizard.rooms.runtime, &core.access, by, async move {
         access.add_adult(by, noah_by_name(), typed, owed).await
     });
     home.lock(&home.ella.session);

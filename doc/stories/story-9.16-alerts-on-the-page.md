@@ -1,0 +1,116 @@
+---
+title: 'The alerts on the page'
+epic: 9
+story: 16
+status: in-progress
+author: Rwx-G
+created: 2027-01-01
+implements: [FR-8, FR-56, FR-107, FR-110, AD-32, AD-56, D105, D135, D181, D187, D188, D189, D213]
+---
+
+# Story 9.16: The alerts on the page
+
+As a member, or as the instance admin in their own account,
+I want to read in Vilicus what each alert is about,
+So that a push that says only that something happened leads to what happened and to what I can do.
+
+Story 8.1 left the list of the alerts to the story where a member first needs it, and named 9.1. Story 11.7 says the same. Story 9.1 did not build it, so a push says that there is something and no page says what (the review of Story 9.5, W2). Story 9.6 needs it: nobody can veto what they do not know of.
+
+**Acceptance Criteria:**
+
+**AC1 (FR-56, D188, D189)**
+**Given** alerts in the queue for the adults and for the instance admin
+**When** a member, or the instance admin, opens the page of the alerts
+**Then** they see those that are for their account, the one raised last first, each with what happened, when, how many times, since when it is over where the Core knows that, and what they can do
+**And** an alert that is for another account is neither listed nor counted for them, and a request that names it as seen changes nothing and does not say that it exists
+
+**AC2 (AD-32, D189)**
+**Given** an alert with parameters
+**When** it is given to a client
+**Then** it is a kind of a closed set and typed fields, and never a sentence or markup of the server
+**And** what somebody typed, the name of a member or of a server, stands apart from the sentences as text of somebody else, with a mark for each character that nobody sees
+
+**AC3 (FR-110, D181)**
+**Given** a kind of alert that the Core can raise
+**When** it has no form for the client, or no text of what happened or of what to do in French or in English
+**Then** the build or the tests of the client fail, without anybody having to list the kind in a test
+**And** a page that is older than the server says of a kind it does not know that it has to be loaded again, and does not hide the alert
+
+**AC4 (D198, R175)**
+**Given** a member whose data is locked
+**When** they are signed in
+**Then** they have the page, the count and the mark as when it is unlocked
+
+**AC5 (AD-56, D187)**
+**Given** an open page of somebody who is signed in
+**When** an alert for them is raised, raised again or over, or they mark one as seen in another browser
+**Then** the change stream has their pages read again, within seconds and without a push
+**And** the stream of an account that the alert is not for is told nothing
+
+**AC6 (FR-56)**
+**Given** alerts that somebody did not mark as seen
+**When** any page is shown on which they are signed in
+**Then** it says how many there are, and whether one is about security, and leads to the page of the alerts
+
+**AC7 (D75, D188, D194)**
+**Given** an alert that is shown
+**When** its reader marks it as seen
+**Then** it stays in the list as seen, for their account alone and in each of their browsers, over a restart of the Core
+**And** one that is raised again is not seen any more, also when that happened between the reading and the mark
+**And** nothing else changes: no clock jump is acknowledged, no loss of the audit log, and no wait of a recovery becomes shorter
+
+**AC8 (D188, R145)**
+**Given** more alerts than an answer has or the queue holds
+**When** the list is read, or room is made
+**Then** the answer has those that are not seen before the others, those about security first, and says how many it leaves out and how many of them are about security
+**And** an alert about security leaves the queue only once everybody it was for, and who still has an account, marked it as seen
+
+**AC9 (Story 8.1, AC8)**
+**Given** the page of the alerts
+**When** it is shown
+**Then** it says how many passkeys and paired browsers the account has now
+
+**Dependencies:**
+- Story 8.1 (the queue, `CoreDb::alerts_of`)
+- Story 11.7 (whom the alerts for the adults go to while there is none)
+- Story 9.1 (members with a name)
+- Story 9.3 (a member who is signed in and locked)
+- Story 7.8 (the change stream)
+
+**References:**
+- `doc/prd.md` FR-8, FR-56, FR-107, FR-110
+- `doc/architecture-spine.md` AD-32, AD-56
+- `doc/decisions.md` D75, D105, D135, D178, D187, D188, D189, D193, D194, D213
+
+## For a story that adds a kind of alert
+
+The compiler and the tests lead through it, in this order:
+
+1. `alert/shown.rs` of the Core does not compile: the kind needs a variant in `crates/vilicus-proto/src/client/alert.rs`, under the same name as in the queue, with typed fields.
+2. The test `generated` of `vilicus-proto` fails until the TypeScript is printed again.
+3. `web/src/alert-words.ts` does not compile until both catalogs have `alert.<audience>.<kind>` and `alert.<audience>.<kind>.do`, and, for a field that no other kind has, until it is said how the field is shown.
+
+A text has no place for a value: what an alert carries stands beside it. A `.do` says only what the version can do.
+
+## Implementation Notes
+
+| Where | What |
+|---|---|
+| `vilicus-proto`, `client/alert.rs` | What a client is given: the kinds, their fields, the list and the count |
+| `vilicus-storage`, `core_db.rs` | The table `alerts_seen`, and which alert leaves a full queue |
+| `vilicus-core`, `alert/queue.rs` | For whom an alert is, what an account saw, and a mark for each account that changes with its alerts |
+| `vilicus-core`, `alert/shown.rs` | The form of each kind for a client, and the bound of an answer |
+| `vilicus-core`, `core_db.rs` and `passkeys/access/streams.rs` | After each write, which accounts have other alerts, and their pages told |
+| `web/`, `alert-words.ts`, `alerts.ts`, `shell.ts` | The words, the page, and the count in the header |
+| `web/catalogs.mjs` | That each kind of the generated types has its two texts in each language |
+
+`CoreDb::alerts_of` is gone: nothing but tests used it.
+
+**What the next stories connect:** Story 9.6 adds the alert of a new adult as any other kind, and its page of the veto as where the alert leads. An alert leads to a page only for the instance admin today (`leadOf`), since no page of a member acts on one yet.
+
+## Deviations
+
+- **AC6, "any page":** the pages on which somebody is signed in and that have the header of the client. Those of a ceremony that runs alone (an enrollment, a recovery, a passkey that is checked after one) do not have it.
+- **The instance admin before their passkey was checked (D196)** gets no alert, as they get nothing else.
+- **The recovery code of the instance admin** is the recovery paper in the alerts, which have no word of codes (D213).
+- **An alert whose count could not be read:** the header keeps the number it had, or has the link without a number, and reads it again at the next notice. The page says that it failed.

@@ -151,7 +151,10 @@ fn the_right_passphrase_gives_a_token_for_the_page() {
     assert!(!questions.contains("Who adds them?"));
     let said = host.said();
     assert!(!said.contains(PASSPHRASE) && !said.contains(&token));
-    assert!(said.starts_with("Noe is a member: they signed in"), "{said}");
+    assert!(
+        said.starts_with("Noe is a member: they signed in"),
+        "{said}"
+    );
     assert_eq!(ADD_COMMAND, format!("vilicus {ADD}"));
 }
 

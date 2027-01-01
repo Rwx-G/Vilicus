@@ -975,7 +975,8 @@ fn of_two_whom_nobody_checked_each_is_checked_as_themselves() {
             };
             assert!(tables.insert_member(&row)? && tables.insert_addition(lou, by, noon())?);
             let enrolled = tables.additions()?.iter().find_map(|row| row.enrolled);
-            tables.set_addition_enrolled(lou, enrolled.expect("Noah's"))
+            let enrolled = enrolled.expect("Noah's");
+            tables.set_addition_enrolled(lou, enrolled, enrolled)
         });
         let of_lou = core.register(lou, 7);
         home.forgets_what_is_known();

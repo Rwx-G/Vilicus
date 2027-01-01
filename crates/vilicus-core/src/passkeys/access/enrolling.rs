@@ -461,9 +461,9 @@ fn make_account(
     let devices = count(devices.iter().filter(|row| row.member == member).count());
     let additions = tables.additions()?;
     if let Some(addition) = additions.iter().find(|row| row.member == member) {
-        tables.set_addition_enrolled(member, intent.passkey().registered_at)?;
-        // The delay before they are admitted counts from here ([`admitting`]).
-        delays.start_addition(tables, member, addition.added_by)?;
+        // The delay before they are admitted counts from now on, as the adults are told now ([`admitting`]).
+        let registered = intent.passkey().registered_at;
+        delays.enroll_addition(tables, member, addition.added_by, registered)?;
         let added = AdultsAlert::AdultAdded {
             member,
             by: addition.added_by,

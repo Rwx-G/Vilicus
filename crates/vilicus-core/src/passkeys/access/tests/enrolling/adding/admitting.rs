@@ -452,7 +452,11 @@ fn who_is_suspended_is_not_admitted_and_can_still_be_refused() {
     waiting.waits(Some(Standing::Suspended));
     assert_eq!(waiting.told_to_root(), [AdditionStage::Suspended]);
     let deadlines = waiting.home.wizard.read(|tables| tables.deadlines());
-    assert!(!deadlines.iter().any(|row| row.deadline.subject == noah.member));
+    assert!(
+        !deadlines
+            .iter()
+            .any(|row| row.deadline.subject == noah.member)
+    );
     let [shown] = &*waiting.pending(&session) else {
         panic!("one waits");
     };
@@ -466,7 +470,10 @@ fn who_is_suspended_is_not_admitted_and_can_still_be_refused() {
         .home
         .turns_until(|| waiting.home.additions().is_empty());
     waiting.home.has_nothing_of(noah.member, false);
-    let suspended = waiting.home.wizard.read(|tables| tables.suspended_members());
+    let suspended = waiting
+        .home
+        .wizard
+        .read(|tables| tables.suspended_members());
     assert_eq!(suspended, []);
     let token = waiting.home.add_by(ella.member, noah_by_name(), PASSPHRASE);
     token.expect("a token");
@@ -551,7 +558,10 @@ fn a_refusal_wins_over_a_wrap_that_core_db_does_not_know() {
     waiting.wraps_alone();
     waiting.refuse(ella, &ella.session, noah.member);
     let stored = waiting.core().access.admit_as_wrapped(noah.member);
-    assert!(matches!(waiting.core().wait(stored), Ok(Admission::Refused)));
+    assert!(matches!(
+        waiting.core().wait(stored),
+        Ok(Admission::Refused)
+    ));
     waiting.is_shut_out(noah);
     waiting.ella_unlocks();
     waiting

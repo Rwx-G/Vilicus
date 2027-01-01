@@ -453,17 +453,6 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "another member has that name, one who is suspended perhaps, and the household could not tell the two apart. Add \
              them under another name. Nothing was changed."
         }
-        "admin.passphrase_refused" => {
-            "that is not their passphrase. Nothing was changed, and the audit log has the attempt."
-        }
-        "admin.passphrase_too_soon" => {
-            "the passphrase was not looked at: a wrong one was typed too short a time ago, here or in a browser, or \
-             another one is looked at now. Nothing was changed. Wait a while, and run the command again."
-        }
-        "admin.keys_refused" => {
-            "the keys of the household are not what the Core wrote, so nobody is added or refused. Every adult is told. The journal \
-             of the Core says more: `journalctl -u vilicus-core`."
-        }
         "admin.adult_locked" => {
             "whoever adds the new adult was locked meanwhile, so nobody was added. Run the command again."
         }

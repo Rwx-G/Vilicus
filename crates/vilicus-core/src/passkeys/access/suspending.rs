@@ -134,12 +134,14 @@ impl Access {
                     additions.any(|row| row.member == member && row.refused.is_some())
                 };
                 let members = tables.members()?.into_iter();
-                let members = members.filter(|row| !is_refused(row.id)).map(|row| HostMember {
-                    is_suspended: suspended.contains(&row.id),
-                    is_adult: adults.contains(&row.id),
-                    id: row.id,
-                    name: row.name,
-                });
+                let members = members
+                    .filter(|row| !is_refused(row.id))
+                    .map(|row| HostMember {
+                        is_suspended: suspended.contains(&row.id),
+                        is_adult: adults.contains(&row.id),
+                        id: row.id,
+                        name: row.name,
+                    });
                 Ok(members.collect())
             })
             .await

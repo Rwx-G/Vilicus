@@ -645,8 +645,25 @@ pub(crate) struct Delays<'a> {
 }
 
 impl Delays<'_> {
-    /// Starts that of `member`, whom the adult `by` added. Their id is new, so neither of its deadlines is there.
-    pub(crate) fn start_addition(&self, tables: &CoreTables<'_>, member: Id, by: Id) -> Result<()> {
+    /// Stores that `member`, whom the adult `by` added, enrolled at `enrolled`, and starts their delay. It does not start
+    /// where `by` was suspended meanwhile: another adult has to answer for them first.
+    pub(crate) fn enroll_addition(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        by: Id,
+        enrolled: Moment,
+    ) -> Result<()> {
+        let now = tables.moment(self.now.wall)?;
+        tables.set_addition_enrolled(member, enrolled, now)?;
+        if tables.is_suspended(by)? {
+            return Ok(());
+        }
+        self.start_addition(tables, member, by)
+    }
+
+    /// Both deadlines of `member`, neither of which is there.
+    fn start_addition(&self, tables: &CoreTables<'_>, member: Id, by: Id) -> Result<()> {
         let is_started = self.time.start_addition(tables, self.now, member, by)?;
         let is_there = || std::io::Error::other("the delay of an addition is there already");
         is_started
@@ -663,11 +680,7 @@ impl Delays<'_> {
         by: Id,
     ) -> Result<()> {
         end_addition(tables, member)?;
-        let since = Moment {
-            wall: self.now.wall,
-            uptime: self.time.uptime(self.now),
-        };
-        tables.set_addition_adder(member, by, since)?;
+        tables.set_addition_adder(member, by, tables.moment(self.now.wall)?)?;
         self.start_addition(tables, member, by)
     }
 }

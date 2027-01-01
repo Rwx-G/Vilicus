@@ -8,6 +8,7 @@
 use vilicus_core::host_cli::{AdminReply, AdminRequest, AdultsWhoWait, Server};
 
 use super::HostCommand;
+use super::finish::is_refused;
 use super::host::{Failure, Host};
 use super::member_add::who;
 
@@ -45,7 +46,7 @@ fn veto(host: &mut dyn Host) -> Result<(), Failure> {
     };
     let answer = host.ask_with_secret(request, &passphrase);
     drop(passphrase);
-    let AdminReply::AdultRefused { are_keys_gone } = answer? else {
+    let AdminReply::AdultRefused { are_keys_gone } = answer.map_err(in_words)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
     let keys = if are_keys_gone {
@@ -62,6 +63,31 @@ fn veto(host: &mut dyn Host) -> Result<(), Failure> {
         Failure::Output(error) => Failure::OutputAfter("the adult is refused", error),
         other => other,
     })
+}
+
+/// The refusals of a passphrase, which an unlock at the host has too, said of a veto.
+const WORDS: [(&str, &str); 3] = [
+    (
+        "admin.wrong_passphrase",
+        "that is not their passphrase. Nobody was refused, and the audit log has the attempt. The next try at this host \
+         waits: a second at first, twice as long each time, five minutes at most.",
+    ),
+    (
+        "admin.passphrase_too_soon",
+        "a wrong passphrase was typed for that member just before, or another one is looked at now, so this one was not \
+         looked at: it may be right. Nobody was refused. Wait, five minutes at most, and run the command again.",
+    ),
+    (
+        "admin.keys_refused",
+        "the keys of the household are not what the Core wrote, so nobody is refused here. Every adult is told. An adult can \
+         still refuse them in Vilicus, with a passkey. The journal of the Core says more: `journalctl -u vilicus-core`.",
+    ),
+];
+
+/// `failure` in the words of this command, where it has some.
+fn in_words(failure: Failure) -> Failure {
+    let words = WORDS.iter().find(|(code, _)| is_refused(&failure, code));
+    words.map_or(failure, |(_, words)| Failure::Nothing(words))
 }
 
 #[cfg(test)]

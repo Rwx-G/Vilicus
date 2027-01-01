@@ -52,6 +52,19 @@ fn an_adult_refuses_one_with_their_passphrase() {
     }
 }
 
+/// A refusal of the passphrase says that nobody was refused, and nothing of an addition or an unlock.
+#[test]
+fn a_passphrase_that_is_not_taken_refuses_nobody() {
+    for (code, _) in WORDS {
+        let replies = [noah_waits(&[(1, "Ella")]), refused(code)];
+        let mut host = Scripted::new(&[Some("yes"), Some(PASSPHRASE)], replies);
+        let told = veto(&mut host).expect_err("refused").to_string();
+        assert!(told.to_lowercase().contains("nobody"), "{told}");
+        assert!(!told.contains("unlocked") && !told.contains("added"));
+        assert!(!(host.questions() + &told).contains(PASSPHRASE));
+    }
+}
+
 /// Without a yes nothing is asked of the Core, and no passphrase of anybody.
 #[test]
 fn without_a_yes_nobody_is_refused() {

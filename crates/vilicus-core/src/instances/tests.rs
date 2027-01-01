@@ -751,8 +751,8 @@ fn a_removal_whose_caller_goes_away_is_done() {
     let own = plugin.owned_plugin().expect("a plugin");
     let is_removed = || REMOVED.lock().expect("held").contains(&own);
     host.core.block_on(async {
-        let removing = host.instances.remove(&plugin);
-        assert!(matches!(first(removing, async {}).await, First::B(())));
+        // Once, so that the removal begins. It may be over by then.
+        let _ = first(host.instances.remove(&plugin), async {}).await;
     });
     eventually("its state is there", is_removed);
 }

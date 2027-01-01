@@ -102,6 +102,8 @@ The last round, with the base `1a38ac57` taken in, in `rust:1.99-trixie`:
 | Clippy of the workspace and `cargo fmt --check` | Clean |
 | The unit tests of `ci/` and its checks: workspace, supply chain with `vendor/`, SQLCipher, packaging, units, release gates, the wording on HPKE, web | Pass |
 | The release build | Done on `7ec2bbec`, but for the line breaks of one import |
+| The gate `package-setup-makes-the-administrator`, in a new Debian 13 VM, with the package of that build | Passes, with the line of the gate that `f045f0cf` corrected: it expected the old words on a wrong passphrase |
+| The seven tests that depend on a wait or an order, on `4296945c`, 100 rounds | 100 pass, none fails. Three to six processes ran them at once on three CPUs, the first rounds beside three busy loops. The longest round took 382 s |
 
 Before that, each mutation alone, and each makes a test fail: 14 on `38c88691`, and on the repairs of the review the five that are new with them and three of the 14 again.
 

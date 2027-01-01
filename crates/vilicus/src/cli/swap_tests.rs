@@ -179,7 +179,14 @@ fn a_file_on_btrfs_is_as_all_of_its_devices() {
     // As many that encrypt as make it unlikely that the one that does not is listed first.
     for number in 0..16 {
         let device = format!("dm-{number}");
-        tree.device(&device, &["sda5"], &[("dm/uuid", "CRYPT-LUKS2-x"), ("dm/name", &format!("root{number}"))]);
+        tree.device(
+            &device,
+            &["sda5"],
+            &[
+                ("dm/uuid", "CRYPT-LUKS2-x"),
+                ("dm/name", &format!("root{number}")),
+            ],
+        );
         tree.has(&format!("sys/fs/btrfs/0a1b/devices/{device}"), "");
     }
     assert_eq!(tree.clear(), []);

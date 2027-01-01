@@ -230,6 +230,7 @@ stored! {
         SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
+        WrongPassphrasesAtHost = "wrong_passphrases_at_host" { member },
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},

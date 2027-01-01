@@ -279,6 +279,13 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             AdminRequest::Status,
             AdminRequest::BootstrapToken,
             AdminRequest::BootstrapRestart,
+            AdminRequest::FindMember {
+                name: "Ella".to_owned(),
+            },
+            AdminRequest::Unlock {
+                member: ella(),
+                minutes: 60,
+            },
             AdminRequest::ClockState,
             AdminRequest::ClockAcknowledge {
                 suspension: 1,

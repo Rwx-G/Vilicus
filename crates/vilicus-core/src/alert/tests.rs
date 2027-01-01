@@ -76,6 +76,7 @@ fn samples() -> Vec<Alert> {
         .into(),
         AdultsAlert::WrappersMissing.into(),
         AdultsAlert::PasskeyCounter { member: ella() }.into(),
+        AdultsAlert::WrongPassphrasesAtHost { member: ella() }.into(),
         AdultsAlert::WrappersUnchecked.into(),
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),

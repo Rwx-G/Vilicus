@@ -58,7 +58,9 @@ kinds!(
     SinkAcknowledge,
     InstanceCreation,
     Unlock,
+    UnlockFromHost,
     Extended,
+    ExtendedFromHost,
     WindowEnded,
     Lock,
     Recovery,
@@ -81,6 +83,8 @@ kinds!(
     FinishWithoutSignIn,
     FinishCopied,
     Recover,
+    FindMember,
+    UnlockAtHost,
     MayEnrollFirst,
     EnrollFirst,
     FirstMemberSignOut,
@@ -127,6 +131,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
+            Some(AdminRequest::FindMember { .. }) => Kind::FindMember,
+            Some(AdminRequest::Unlock { .. }) => Kind::UnlockAtHost,
             Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
@@ -144,7 +150,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Authentication { how, .. } => match how {
             Authentication::Unlock => Kind::Unlock,
+            Authentication::UnlockAtHost => Kind::UnlockFromHost,
             Authentication::Extended => Kind::Extended,
+            Authentication::ExtendedAtHost => Kind::ExtendedFromHost,
             Authentication::WindowEnded => Kind::WindowEnded,
             Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
@@ -362,6 +370,13 @@ impl Core {
                 "member.recover"
             }
             Kind::Extended => self.authenticate(Authentication::Extended, "member.extend_unlock"),
+            Kind::UnlockFromHost => {
+                self.authenticate(Authentication::UnlockAtHost, "member.unlock_from_host")
+            }
+            Kind::ExtendedFromHost => {
+                let how = Authentication::ExtendedAtHost;
+                self.authenticate(how, "member.extend_unlock_from_host")
+            }
             Kind::WindowEnded => {
                 self.authenticate(Authentication::WindowEnded, "member.unlock_ended")
             }
@@ -389,6 +404,19 @@ impl Core {
                 let asked = self.admin.answer_to(AdminRequest::Recover, secret);
                 self.wait(asked).expect_err("no administrator");
                 "administrator.recover"
+            }
+            Kind::FindMember => {
+                let name = "Ella".to_owned();
+                let asked = self.admin.answer(AdminRequest::FindMember { name });
+                self.wait(asked).expect_err("no member");
+                "member.find"
+            }
+            Kind::UnlockAtHost => {
+                let (member, minutes) = (ella(), 60);
+                let asked = AdminRequest::Unlock { member, minutes };
+                let asked = self.admin.answer_to(asked, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "member.unlock_at_host"
             }
             Kind::MayEnrollFirst => {
                 let asked = self.admin.answer(AdminRequest::MayEnrollFirst);
@@ -584,7 +612,9 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Action
             | Kind::Refusal
             | Kind::Unlock
+            | Kind::UnlockFromHost
             | Kind::Extended
+            | Kind::ExtendedFromHost
             | Kind::WindowEnded
             | Kind::Lock
             | Kind::Recovery
@@ -620,6 +650,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
+            | Kind::FindMember
+            | Kind::UnlockAtHost
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
             | Kind::FirstMemberSignOut

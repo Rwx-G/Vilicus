@@ -143,6 +143,32 @@ pub(crate) struct Asked {
     locks: u64,
     /// Which opening they had, if they were unlocked.
     opening: Option<u64>,
+    /// Whether they ask at the terminal of root, and not in a browser.
+    is_at_host: bool,
+}
+
+impl Asked {
+    /// The same, asked at the terminal of root, which the entry says.
+    pub(crate) fn at_host(self) -> Self {
+        Self {
+            is_at_host: true,
+            ..self
+        }
+    }
+
+    const fn unlocked(self) -> Authentication {
+        match self.is_at_host {
+            true => Authentication::UnlockAtHost,
+            false => Authentication::Unlock,
+        }
+    }
+
+    const fn extended(self) -> Authentication {
+        match self.is_at_host {
+            true => Authentication::ExtendedAtHost,
+            false => Authentication::Extended,
+        }
+    }
 }
 
 /// Counts a member whose files close, until it is dropped.
@@ -331,6 +357,7 @@ impl Household {
             opening: window
                 .filter(|one| one.left(now).is_some())
                 .map(|one| one.opening),
+            is_at_host: false,
         }
     }
 
@@ -392,7 +419,7 @@ impl Household {
             tokio::spawn(async move { household.close_files(former).await });
         }
         let (household, own) = self.files(dek, household_key).await?;
-        let owed = self.entry(member, Authentication::Unlock)?;
+        let owed = self.entry(member, asked.unlocked())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
         self.record(owed);
@@ -460,7 +487,7 @@ impl Household {
         length: UnlockWindowLength,
         asked: Asked,
     ) -> Result<(), StaysLocked> {
-        let owed = self.entry(member, Authentication::Extended)?;
+        let owed = self.entry(member, asked.extended())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
         self.record(owed);

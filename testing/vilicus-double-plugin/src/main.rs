@@ -19,7 +19,8 @@
 //!   and `<what>: not refused` otherwise.
 //!
 //! Where the Core gives it a capability token, `stay` calls the tool it is for, another one and none with it, then the
-//! first without, and prints what it is answered (Stories 10.2 and 10.3).
+//! first without, and prints what it is answered (Stories 10.2 and 10.3). Before that it calls the tool until its member is
+//! unlocked.
 
 #![forbid(unsafe_code)]
 
@@ -48,6 +49,9 @@ const SOCKET: &str = "/run/vilicus/peer/core.sock";
 
 /// The tool the testbed lets it call.
 const TOOL: &str = "reference.list_items";
+
+/// How often it asks again, a second apart: well within the calls its token is good for.
+const CALLS_BEFORE_THE_UNLOCK: u32 = 30;
 
 /// What an MCP client says first, as JSON-RPC 2.0.
 const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
@@ -196,6 +200,16 @@ fn stay(socket: &str, unit: &str) -> ! {
                 _ => None,
             });
             if given.is_some() {
+                if let Ok(answer) = call(&mut stream, TOOL, given.clone()) {
+                    println!("before the unlock: {answer}");
+                }
+                for _ in 0..CALLS_BEFORE_THE_UNLOCK {
+                    let answer = call(&mut stream, TOOL, given.clone());
+                    if !answer.is_ok_and(|answer| answer == "module_unavailable") {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
                 for (what, tool, token) in [
                     ("call", TOOL, given.clone()),
                     ("another tool", "reference.add_item", given.clone()),

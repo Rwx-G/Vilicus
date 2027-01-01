@@ -42,8 +42,8 @@ of_core() { sudo -u vilicus-core -g vilicus-core "$@" 2>/dev/null; }
 
 # --- AC1: started by the Core
 sudo mkdir -p $gate
-# `stop` lies outside what the Core sees of /run.
-override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --instances $gate/stop double" BindReadOnlyPaths=$gate
+# Both files lie outside what the Core sees of /run.
+override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --instances $gate/unlock $gate/stop double" BindReadOnlyPaths=$gate
 override $ai ExecStart= "ExecStart=$opt/vilicus-double-ai stay $peers/core.sock"
 sudo systemctl start vilicus.target
 wait_for "the Core started the plugin" said $core "^vilicus core: $plugin: started\$"
@@ -59,6 +59,10 @@ is "the modes" "$(cd / && sudo stat -c '%a %U %G' $peers $peers/$plugin $peers/$
 # --- AC2 and AC5
 wait_for "the plugin is served" said $plugin '^served$'
 echo "ok: the plugin is greeted and served"
+# Story 10.3: nothing is done for a member who is locked, and both go on once they are unlocked.
+wait_for "the plugin is refused before the unlock" said $plugin '^before the unlock: module_unavailable$'
+wait_for "and so is the AI process" said $ai '^before the unlock: "module_unavailable"$'
+sudo touch $gate/unlock
 wait_for "the AI process is served" said $ai '^served$'
 # The numbers are those the protocol gives.
 is "what the AI process is answered" "$(journal_of $ai | sed -n '/^discover: /,/^an unknown method: /p')" 'discover: "2026-07-28"

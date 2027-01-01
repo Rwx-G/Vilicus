@@ -219,7 +219,7 @@ client_errors! {
         /// work. Nothing changed.
         PasskeyConfirmsItself: "passkey.confirms_itself", NotRetryable;
         /// Root is about to check the passkey there is, so none is added or removed before that is over.
-        PasskeyBeingChecked: "passkey.being_checked", NotRetryable;
+        AccountBeingChecked: "account.being_checked", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
         /// Root has yet to see who signs in there, and that check did not come so far.

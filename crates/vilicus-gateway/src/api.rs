@@ -113,7 +113,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DestinationsFull
         | ApiError::OtherHousehold
         | ApiError::PasskeyLast
-        | ApiError::PasskeyBeingChecked
+        | ApiError::AccountBeingChecked
         | ApiError::PasskeyConfirmsItself
         | ApiError::NoRoomForKeys
         | ApiError::NotAdmitted

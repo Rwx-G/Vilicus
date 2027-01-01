@@ -478,7 +478,7 @@ fn the_administrator_changes_no_passkey_while_root_looks() {
         let refused = core.step_up(&secret, &confirm(prompt, &made.soft));
         assert_eq!(refused, Err(ApiError::StepUpFailed));
     }
-    let is_checked = Err(ApiError::PasskeyBeingChecked);
+    let is_checked = Err(ApiError::AccountBeingChecked);
     assert_eq!(core.asks_to_remove(&secret, &second).map(drop), is_checked);
     assert_eq!(core.asks_to_add(&secret, &mut third).map(drop), is_checked);
     assert_eq!(core.held_by(ella()).len(), 2);

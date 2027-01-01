@@ -401,10 +401,9 @@ impl Access {
         Ok(self.lasts(session) && !tables.is_suspended(member)?)
     }
 
-    /// The same for their passkeys, which stay as they are while root checks something: that of the administrator, whom
-    /// root replaces (D196), or the passkey that is there of whoever it has yet to see. What is added in a browser that
-    /// root has yet to see would outlive it, as a no takes the browser alone away ([`Unchecked`]).
-    fn may_change_passkeys(
+    /// The same for what would outlive a no of root: nothing of it changes while root has yet to see who the member is, or
+    /// the browser that `session` is in, which that no takes away alone ([`Unchecked`]; D207).
+    pub(super) fn may_change_account(
         &self,
         tables: &CoreTables<'_>,
         member: Id,
@@ -417,9 +416,37 @@ impl Access {
         let Some(session) = self.state().sessions.look(session, now) else {
             return Ok(Err(ApiError::SessionEnded));
         };
-        let is_replaced = |own: AdministratorRow| own.member == member && own.replacing_at.is_some();
-        let is_checked = !tables.administrator()?.is_some_and(is_replaced)
-            && Unchecked::of(tables, &session.device)?.is_empty();
-        Ok(is_checked.then_some(()).ok_or(ApiError::PasskeyBeingChecked))
+        let is_checked = Unchecked::of(tables, &session.device)?.is_empty();
+        Ok(is_checked
+            .then_some(())
+            .ok_or(ApiError::AccountBeingChecked))
+    }
+
+    /// The same, as whoever is in the session `by` was let into begins it, so that they are told before they do their part.
+    pub(super) async fn may_begin_to_change_account(&self, by: &Admitted) -> Result<(), ApiError> {
+        let (access, member, session) = (self.clone(), by.member, by.handle);
+        let read = self
+            .core_db()?
+            .passkeys(move |tables| access.may_change_account(tables, member, session));
+        read.await.map_err(|_| ApiError::StorageUnavailable)?
+    }
+
+    /// The same for their passkeys, which stay as they are as well while root replaces that of the administrator (D196). An
+    /// administrator whom root did not check yet does not get here: [`Access::is_checked`] stops what they ask for.
+    fn may_change_passkeys(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        session: SessionHandle,
+    ) -> Result<Result<(), ApiError>, vilicus_storage::Error> {
+        if let Err(refused) = self.may_change_account(tables, member, session)? {
+            return Ok(Err(refused));
+        }
+        let is_replaced =
+            |own: AdministratorRow| own.member == member && own.replacing_at.is_some();
+        let is_replaced = tables.administrator()?.is_some_and(is_replaced);
+        Ok((!is_replaced)
+            .then_some(())
+            .ok_or(ApiError::AccountBeingChecked))
     }
 }

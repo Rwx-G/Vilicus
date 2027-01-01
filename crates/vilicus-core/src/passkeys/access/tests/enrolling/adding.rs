@@ -704,7 +704,7 @@ fn an_adult_whom_nobody_checked_keeps_their_passkey() {
     home.ends(&noah).expect("enrolled");
     let by = core.admitted(&noah.session).expect("let in");
     let begun = || core.wait(core.access.begin_passkey(&by)).map(drop);
-    let being_checked = Err(ApiError::PasskeyBeingChecked);
+    let being_checked = Err(ApiError::AccountBeingChecked);
     assert_eq!(begun(), being_checked);
     let removed = core.asks_to_remove(&noah.session, &noah.soft);
     assert_eq!(removed.map(drop), being_checked);

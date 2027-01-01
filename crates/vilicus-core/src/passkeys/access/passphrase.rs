@@ -285,6 +285,7 @@ impl Access {
             return Err(ApiError::NotFound);
         }
         self.may_write_keys(member).await?;
+        self.may_begin_to_change_account(by).await?;
         if !since.is_unlocked() {
             return Err(ApiError::OwnDataLocked);
         }
@@ -628,8 +629,8 @@ impl Access {
         }
         let access = self.clone();
         let stored = core_db.passkeys(move |tables| {
-            if !access.may_change(tables, intent.member, by)? {
-                return Ok(Err(ApiError::SessionEnded));
+            if let Err(refused) = access.may_change_account(tables, intent.member, by)? {
+                return Ok(Err(refused));
             }
             tables.insert_passphrase_intent(&intent).map(Ok)
         });

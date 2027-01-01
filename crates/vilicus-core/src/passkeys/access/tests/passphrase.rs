@@ -40,7 +40,7 @@ impl Home {
     }
 
     /// What is to be confirmed of a change of the passphrase alone.
-    fn asks_plainly(&self) -> StepUpPrompt {
+    pub(super) fn asks_plainly(&self) -> StepUpPrompt {
         match self.asks(PASSPHRASE, NEXT, false).expect("asked") {
             PassphraseNext::Confirmed(prompt) => prompt,
             PassphraseNext::RecoverySecret(_) => panic!("no key changes"),
@@ -52,6 +52,11 @@ impl Home {
             PassphraseNext::RecoverySecret(shown) => shown,
             PassphraseNext::Confirmed(_) => panic!("the keys change"),
         }
+    }
+
+    pub(super) fn asks_with_keys_refused(&self) -> ApiError {
+        let refused = self.asks(PASSPHRASE, NEXT, true).map(drop);
+        refused.expect_err("refused")
     }
 
     pub(super) fn writes_down(&self, typed: &RetypedGroups) -> Result<StepUpPrompt, ApiError> {
@@ -123,7 +128,7 @@ impl Home {
     }
 
     /// `passphrase` unlocks, or does not, whatever the tries before it.
-    fn opens(&self, passphrase: &str) -> bool {
+    pub(super) fn opens(&self, passphrase: &str) -> bool {
         let access = &self.core().access;
         access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
         match self.unlock(passphrase, HOUR) {
@@ -304,11 +309,6 @@ fn a_change_that_cannot_be_is_refused_at_once() {
     assert_eq!(refused.map(drop), Err(ApiError::NotFound));
 }
 
-/// What waits to be confirmed goes with a lock, with the session, with its time and with another change.
-#[test]
-fn a_change_that_waits_does_not_outlive_its_reason() {
-    let _alone = alone();
-    let mut home = Home::locked("passphrase-waits");
 /// D207, point 6: what waits has keys of the member, and goes with a window that ends by itself: for an unlock after its time
 /// that comes before any turn finds it, or since its files do not open.
 #[test]
@@ -344,6 +344,11 @@ fn a_change_that_waits_goes_with_a_window_that_ends_by_itself() {
     assert_eq!(home.minutes(), None);
 }
 
+/// What waits to be confirmed goes with a lock, with the session, with its time and with another change.
+#[test]
+fn a_change_that_waits_does_not_outlive_its_reason() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-waits");
     let waiting = |home: &Home| home.core().access.state().changing.len();
     let unlock = |home: &mut Home| {
         home.core()

@@ -704,6 +704,7 @@ impl Access {
         by: &Admitted,
         given: PushDestination,
     ) -> Result<DestinationNext, ApiError> {
+        self.may_begin_to_change_account(by).await?;
         let (recipient, is_first) = self.place_of(by.member).await?;
         let destinations = self.destinations();
         let new = destination_of(recipient, &given);
@@ -791,9 +792,9 @@ impl Access {
         let (at, entry) = (self.0.clocks.read().wall, owed.clone());
         let (access, session) = (self.clone(), by.handle);
         let along = Box::new(move |tables: &CoreTables<'_>| {
-            if !access.may_change(tables, member, session)? {
-                let ended = std::io::Error::other("the session that asked is over");
-                return Err(vilicus_storage::Error::Io(ended));
+            if access.may_change_account(tables, member, session)?.is_err() {
+                let refused = std::io::Error::other("whoever asked may not change it now");
+                return Err(vilicus_storage::Error::Io(refused));
             }
             if is_admin {
                 tables.set_destination_confirmed(at)?;
@@ -803,11 +804,9 @@ impl Access {
         let destinations = self.destinations();
         let kept = destinations.confirm_with(recipient, false, &typed.reference, along);
         if let Err(why) = kept.await {
-            return Err(if self.lasts(by.handle) {
-                told_of(why)
-            } else {
-                ApiError::SessionEnded
-            });
+            // What the transaction refused for is there still.
+            self.may_begin_to_change_account(by).await?;
+            return Err(told_of(why));
         }
         if is_admin {
             // The step is done, and is read again.

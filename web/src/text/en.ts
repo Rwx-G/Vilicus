@@ -1136,8 +1136,8 @@ export const en = {
     "You can only change your passphrase once another adult has let you into what the household shares. Nothing has changed.",
   "error.passphrase.no_room":
     "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
-  "error.passkey.being_checked":
-    "Your passkey is about to be checked at the server. Finish that first, then come back.",
+  "error.account.being_checked":
+    "Your passkey, or this browser, is still to be checked at the server. Finish that there first, then come back.",
   "error.audit_log.unread": "Vilicus could not read its audit log just now. This does not mean that it is empty. Try again in a moment.",
   "error.audit_log.in_flight": "The audit log is being read for you already, in another tab or browser. Try again in a moment.",
   "error.audit_log.locked": "Your data is locked, and what the audit log says about you with it. Unlock it on the home page.",

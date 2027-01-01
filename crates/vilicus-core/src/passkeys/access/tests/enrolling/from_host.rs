@@ -131,7 +131,7 @@ fn the_first_member_keeps_their_passkey_until_root_checked() {
     let secret = core.login_on(&ella.device, &ella.soft);
     let by = core.admitted(&secret).expect("let in");
     let begun = || core.wait(core.access.begin_passkey(&by)).map(drop);
-    assert_eq!(begun(), Err(ApiError::PasskeyBeingChecked));
+    assert_eq!(begun(), Err(ApiError::AccountBeingChecked));
     let checked = core.access.first_member_is_checked(wizard.made.entry());
     assert_eq!(core.wait(checked), Ok(true));
     assert_eq!(begun(), Ok(()));

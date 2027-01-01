@@ -2,7 +2,7 @@
 title: 'Unencrypted swap guard'
 epic: 11
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [NFR-5, FR-3, D131]

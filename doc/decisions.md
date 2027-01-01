@@ -134,7 +134,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D128 | Argon2id parameters and unlock concurrency | Accepted, amended by D156, D160, D163 and D198 |
 | D129 | Exception to D28 for the `argon2` crate, without its `parallel` feature | Accepted, amended by D153 and D156 |
 | D130 | Canonical CBOR profile and libraries | Accepted, amended by D161 |
-| D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156, D165 and D170 |
+| D131 | Key memory rules from E16 | Accepted, amended by D151, D154, D156, D165, D170 and D202 |
 | D132 | Deletion is `secure_delete` ON plus a TRUNCATE checkpoint | Accepted, amended by D148 |
 | D133 | Egress proxy budgets in tunnels, ranged private destinations, allowlist before lookup | Accepted, amended by D168 |
 | D134 | Domain fronting: SNI check, IP-range fallback not adopted, Host-header fronting a named risk | Accepted, amended by D168 |
@@ -210,6 +210,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
+| D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1728,6 +1729,26 @@ Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11
 Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
 
 Risks R251 to R254 and threats T250 to T253.
+
+## D202. Swap that is not encrypted, and hibernation
+
+Made by Story 11.4. Amends D131, which has swap disabled or encrypted and hibernation disabled. Point 5 is decided by the owner on 2026-12-31; the others are proposed.
+
+Context, measured on Debian 13 (systemd 257, a swap file that is not encrypted, too little memory). With `MemorySwapMax=0`, nothing of a unit was in swap or on the disk, that of its tmpfs neither. With `cgroup_disable=memory` the line did nothing, and systemd showed it all the same. A hibernation image had every page, locked ones and those of a tmpfs included, and they were still in the swap file after the host was back; a host with a swap file can hibernate by default. Not measured: a disk with swap that is encrypted, and zram in use.
+
+**1. The kernel is asked, and what is not known counts as not encrypted.** Decision: each area of `/proc/swaps`, a file too, is followed through partitions, volumes, loop devices and btrfs to what is below. It is encrypted if every way down passes a mapping of cryptsetup that encrypts. Alternative: to read `/etc/fstab` and `/etc/crypttab`. It gives up what was turned on by hand.
+
+**2. zram is no disk** unless it has a backing device, which is then judged as any other. Alternative: to count each zram as not encrypted. It gives up starting without a question on hosts where nothing leaves the memory.
+
+**3. Two risks, each acknowledged by name.** Hibernation, if the kernel can; and the memory of the units, if the kernel does not hold it back. What a command of root has in memory is told in the guide and holds nothing back (R227). An acknowledgement is of the areas and risks that root was shown: with another area, or another risk, it does not hold, and with less it does. An area is told by the identity of its mapping, or by its disk and partition number, and a file by its path and what that is on, since the kernel may name a device otherwise after a restart; where there is no such name, the acknowledgement is for every device without one, or for the path alone, and says so. It stands until root removes its file, and `vilicus status` shows it as long. The entry in the audit log has the risks and the number of areas, and no path, which can have the name of a person in it. Alternative: one acknowledgement for everything, for good. It gives up that root knows what they accepted. Alternative: to drop it once the swap is encrypted. It gives up a check that writes nothing of root's.
+
+**4. The check is a unit of its own before the Core, and the one view.** `vilicus-swap.service`, by the pattern of D197: it fails only to hold the start back. `ProcSubset=all` and `ProtectHome=read-only` are what the look differs in from the profile. Alternative: the Core looks by itself. It gives up that the Core sees no more than processes of `/proc`. What it judges was found by a second unit, `vilicus-swap-look.service`, which refuses nothing: the command and `vilicus status` have systemd run it too and take what it left in `/run/vilicus/swap`, without a failed unit or a line in the journal. A shell of root sees more than a unit, and could say that all is well where the start is held back. Alternative: capabilities for the unit, so that it sees what root sees. It gives up its sandbox, and the limit it looks at would still be another one than that of a shell.
+
+**5. The Core refuses to start only when its memory can reach the disk in the clear.** Decision of the owner: swap that is not encrypted is active, and the host can hibernate or its kernel does not enforce the limit of the units. Without those two nothing of a unit reached the swap. It amends NFR-5 (section 7 of the PRD, host hygiene) and AC1 of the story. Alternative: to refuse with any swap that is not encrypted, as the story first had it. It gives up starting without a question on a host where that swap is no risk to the Core; what is given up here is the memory of a command of root at a terminal (R227).
+
+**6. The acknowledgement is a file of root,** `/var/lib/vilicus-host/swap-acknowledged`, since the Core cannot be asked before it starts. The command writes it after a question at a terminal, starts Vilicus, and has the Core put it in the audit log. If that fails, the command and `vilicus status` say so, and the command run again does the rest. Alternative: a flag in place of the question. It gives up that the one who acknowledges was shown the risks. The check leaves an empty file for the Core while the acknowledgement is in force, by which the setup page tells of it; the areas and the risks go no further than root, so the page sends to `vilicus status` for them. Alternative: to tell them there. It gives up that the Gateway knows nothing of the disks of the host.
+
+**7. What becomes possible after the start is not seen while the Core runs:** swap that is turned on, or hibernation. `vilicus status` looks again each time and has it as something to see to (R225); the Core is not ended. Alternative: to end it. It gives up the open partitions of the household for a risk that root just made.
 
 ## D208. A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in
 

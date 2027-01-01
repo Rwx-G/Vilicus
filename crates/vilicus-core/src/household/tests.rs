@@ -629,6 +629,31 @@ fn nothing_opens_of_a_member_who_gets_other_keys() {
     assert_eq!(home.rooms.are_open(ella()), [true, true]);
 }
 
+/// Who asked for an unlock while the keys changed may have the key that is given up by then. The copies that wait for their
+/// place are not those of that key, and are all that opens the files with the next one.
+#[test]
+fn an_unlock_from_during_a_change_opens_nothing_after_it() {
+    let home = Home::new("rekeying-during");
+    home.unlock(&home.dek, 60 * MINUTE);
+    let asked = home.household.asked(ella());
+    let begun = home.household.begin_to_rekey(ella(), asked);
+    let (closing, mut rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(home.core.wait(done));
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    let during = home.household.asked(ella());
+    // The exchange comes to nothing.
+    home.household.leave_copies_for_tests();
+    home.core.wait(rekeying.settle(true, next.version()));
+    let late = home.begin_since(&home.dek, MINUTE, during).err();
+    assert_eq!(late, Some(StaysLocked::LockedMeanwhile));
+    assert!(home.core.data.join(format!("{}.rekeyed", ella())).exists());
+    home.unlock(&next, MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
 /// An unlock that waited for another one looks once more as its turn comes.
 #[test]
 fn an_unlock_that_waited_leaves_the_copies_alone() {

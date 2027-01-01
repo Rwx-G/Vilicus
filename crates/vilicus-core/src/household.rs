@@ -235,7 +235,10 @@ impl Drop for Rekeying {
     fn drop(&mut self) {
         // Before anybody opens them.
         drop(self.held.take());
-        self.household.windows().rekeying.remove(&self.member);
+        let mut windows = self.household.windows();
+        windows.rekeying.remove(&self.member);
+        // Whoever asked for an unlock meanwhile may have opened the key that is given up.
+        *windows.locks.entry(self.member).or_default() += 1;
     }
 }
 
@@ -540,7 +543,7 @@ impl Household {
             let household = self.clone();
             tokio::spawn(async move { household.close_files(former).await });
         }
-        let (household, own) = self.files(dek, household_key).await?;
+        let (household, own) = self.files(dek, household_key, asked).await?;
         let owed = self.entry(member, Authentication::Unlock)?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
@@ -642,10 +645,17 @@ impl Household {
         &self,
         dek: Arc<MemberDek>,
         household_key: HouseholdKey,
+        asked: Asked,
     ) -> Result<(Vec<ScopeFile>, Vec<ScopeFile>), StaysLocked> {
         let alone = Arc::clone(&self.0.making).lock_owned().await;
-        // Looked at here, where the other side waits for whoever came before it.
-        if self.windows().rekeying.contains(&dek.member()) {
+        // Looked at here, where the other side waits for whoever came before it, and together: a change of the keys that
+        // ends in between counts as a lock.
+        let may_open = {
+            let (member, now) = (dek.member(), self.0.clocks.read());
+            let windows = self.windows();
+            !windows.rekeying.contains(&member) && windows.is_as_asked(member, asked, now)
+        };
+        if !may_open {
             return Err(StaysLocked::LockedMeanwhile);
         }
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;

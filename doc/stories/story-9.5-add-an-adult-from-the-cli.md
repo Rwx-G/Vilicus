@@ -83,6 +83,7 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 - `write_added` writes `core.db` first, in one transaction with the version of the household key (D121), then `wrappers.db`. `settle_enrollment` decides by `wrappers.db` after a crash, as for the first member.
 - `crates/vilicus/src/cli/member_add.rs` is the command. Its end is that of `enroll_first.rs` (`signs_in`), which takes what differs as `ToCheck`.
 - With Story 9.10: `queue::active_adults` leaves out everybody in `additions`, so who waits neither suspends, nor acknowledges a clock jump, nor counts as an adult who is left. `suspend_member` in `core_db.rs` takes back the check and the delay in its own transaction. `AddedMemberSignOut` and `AddedMemberSignedIn` name their member, and `added_member_is_checked` asks in the transaction that stores the yes whether that one is suspended.
+- With Story 10.3: `Household::serves` takes the partition, and says no for that of the household when the window came without its key. The pipeline asks it before a call and once more on the thread of the file, for a token and for a member.
 - The page shows the time left with `web/src/time-left.ts`, on the page of the token and at each step after it.
 
 ## Deviations
@@ -98,7 +99,6 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 - R230: who was added and is not checked yet can sign in before the command ends their sessions, and a signature of a passkey made before that stays good after it. So the sign-in that the command waits for does not prove that it began after the Gateway was started again. Story 9.2 has the same for the first member. Story 9.7 closes it for both with one rule, and connects `sign_added_member_out` and the additions to it.
 - R232: an adult who is not the person who was named cannot be removed before the veto of Story 9.6. They can be suspended, and hold up nobody else then; their name stays taken.
 - A suspension clears `waits_since` of the member and of everybody the suspended one added. The lift (Story 9.11) has to begin it anew, and Story 9.6 is to admit nobody without it. No command lifts a suspension yet, so the test with two unchecked members makes the second one by hand.
-- Story 10.3 adds `Household::serves(member, partition)`, which says yes for every open window. A window without the household key is not to be served in `household`. Whichever of the two stories is merged second changes `serves`, with the test: a member who is enrolled and not admitted calls a tool on `household` and is refused, with its entry; on `own` it is done. Nothing fails to build without it.
 - A member who is unlocked as they are admitted stays without the household until they lock, for Story 9.6.
 - `vilicus status` does not say that an added adult was not checked. The command says so when it is run again.
 - The unlock of a member who waits cannot check the set of `wrappers.db`: they have no household key for it.
@@ -118,4 +118,5 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 | AC7 | To come | `an_addition_ends_with_its_time`, `a_lock_ends_the_addition`, `an_added_adult_is_not_stored_after_a_lock`, `a_restart_ends_the_addition`, `one_adult_is_added_at_a_time` |
 | No two members have one name (D204, point 1) | To come | `only_a_member_adds_an_adult`, `the_name_of_an_added_adult_is_of_nobody_else` |
 | A suspension of who adds, or of who was added (D204, point 10) | To come | `a_suspended_addition_stays_and_holds_nobody_up`, `of_two_whom_nobody_checked_each_is_checked_as_themselves`, `who_waits_for_the_household_suspends_nobody`, `a_suspension_of_who_adds_ends_the_addition`, `an_added_adult_is_not_stored_for_a_suspended_one`, `a_suspension_has_an_addition_checked_and_waited_for_again`, `whom_nobody_checked_is_checked_when_the_command_is_run_again` |
+| Who is not admitted is served in their own partition alone (D204, D211) | To come | `nothing_is_done_in_the_household_for_a_member_who_is_not_admitted`, `a_call_that_waited_is_not_done_once_its_member_lacks_the_household` |
 | The member is the person who was named (D204, point 6) | To come | `the_adult_who_was_added_signs_in_once_more`, `a_member_who_cannot_sign_in_may_be_somebody_else`; `administrator.sh` |

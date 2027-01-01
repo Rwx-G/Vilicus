@@ -131,7 +131,7 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 
 ## Results
 
-2027-01-01, before the review. What ran and what did not is below the table.
+2027-01-01, after the repairs of both looks of the review. What ran and what did not is below the table.
 
 | Criterion | Tests |
 |---|---|
@@ -152,3 +152,26 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 | Review, F5 and F6 | "the alerts of one account are gone before the next one is shown anything, and a count that was not read is no zero" in `client.test.mjs` |
 | Review, F7 | "an alert that comes while others can be marked waits for a button, and is not marked with them" in `client.test.mjs` |
 | Review, F8 | `an_administrator_who_comes_back_has_what_is_new_alone`. The order by the wall clock is an open point |
+
+**Ran on the merge with the epic's head b8a7abc9 (9fb97b94), and passed:**
+
+- Clippy over the workspace with all targets and features, without a warning.
+- The library tests of `vilicus-proto`.
+- The tests of `vilicus-core` for alerts, push, the change stream, the audit view, `core.db`, the Gateway's calls, adding, suspending, recovery, the kill switch and pairing, its tests of the audit of executions, and then the others of unlocking. One failed at first, `the_instance_admin_hears_of_a_new_member` of Story 11.8: the alert of an enrolment has the pages of the instance admin read everything again, and the test expected the record of the member list alone. It expects both now (48f35f2e), and passed 10 times in a row and with the other tests of suspending. The rest of the list was not run again after that change, which is of that test alone.
+- All of `setup.test.mjs` and `passkeys.test.mjs` in the current Chrome and Firefox.
+
+**Ran on the merge before it, with bd17822a (fd2707a6), and passed.** What they test did not change after it:
+
+- The library tests of `vilicus-storage` and `vilicus-gateway`, and the tests of the fuzz crate.
+- All of `client.test.mjs` in the current Chrome and Firefox.
+- The mutations that the second look left open and those for the alerts of Stories 9.7 and 10.9: each was caught.
+
+`web/check.sh` passed on the merge with be32257a (1fbc58de). The merges after it changed no source of the page, only browser tests.
+
+**Ran on the base 9c0a4aa9 (12802108):** the other mutations of the rules that the review brought. Each was caught, but for the one that now has `what_was_raised_before_an_admission_stays_unseen_when_nobody_had_it_yet` and the one that did not compile; both are among those above. The browser tests of this story also passed in the previous Chrome and Firefox there.
+
+**Ran on the base f70f8176 (1db94a50):** `web/src/alert-words.ts` does not compile without the entry of a kind, without the words of a field, with a field that the kind does not have, and with a member shown as who did it.
+
+**Ran on the base 56ed835a alone (109e8bdd):** the tests of the change stream 100 times under load without a failure, and the mutations of the checks that were there before the review. Each was caught.
+
+**Not run yet:** the 100 runs under load on the new base, the mutations from before the review on the new base, the tests of the whole workspace, the gates in the VM, and the fuzzers themselves.

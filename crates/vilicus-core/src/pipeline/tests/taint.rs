@@ -1,6 +1,8 @@
 //! Story 10.5: what of a record an AI process, a plugin and a member are given, and what it does to the calls that come
 //! after.
 
+use vilicus_proto::plugin_state::{StateName, StateValue};
+
 use super::isolation::{askers, every_tool, in_partition};
 use super::*;
 use crate::tokens::{Caller, Process};
@@ -52,6 +54,15 @@ impl Home {
 
     fn asked(&self, name: &str, given: String) -> Asked {
         self.pipeline.read(name, &arguments(given)).expect("a call")
+    }
+
+    /// What the plugin `instance`, whose process is `process`, asks of its state, as its socket does it.
+    fn state_of(&self, process: &Process, instance: &Instance, asked: StateRequest) {
+        let plugin = instance.owned_plugin().expect("a plugin");
+        let stored_with = process.stores_with(plugin.owner);
+        let done = self.pipeline.state(plugin, asked, stored_with);
+        let (reply, given) = self.house.rooms.runtime.block_on(done).expect("done");
+        process.is_given_back(plugin.owner, &reply, given);
     }
 
     fn adds(&self, by: &Asker, partition: &str, number: u8) -> Result<(), String> {
@@ -274,6 +285,83 @@ fn a_process_sees_a_text_as_each_of_its_members_does() {
     assert_eq!(read.taint, Taint::External);
     assert_eq!(read.consumed.taint, EffectiveTaint::Member);
     assert_eq!(home.adds(&of_noe, "household", 11), needs_approval());
+}
+
+fn stored() -> StateName {
+    StateName::parse("kept").expect("a name")
+}
+
+fn puts() -> StateRequest {
+    StateRequest::Put {
+        name: stored(),
+        value: StateValue::new(b"of what it read".to_vec()).expect("short"),
+    }
+}
+
+/// D104, over a start of the plugin of a member: what it stored may be a text of their own partition.
+#[test]
+fn a_personal_text_is_not_washed_by_the_state_of_a_plugin() {
+    let home = Home::new("state-personal");
+    home.note_by(ella(), "own", "Poires");
+    let of_ella = Instance::plugin_of("of-ella", id(91), ella()).expect("a plugin");
+    let first = Process::default();
+    let reads = home.asker_in(&first, of_ella.clone(), 41, ella());
+    home.one_note(&reads, "own");
+    home.state_of(&first, &of_ella, puts());
+    for (number, asked) in (20..)
+        .step_by(10)
+        .zip([StateRequest::Get(stored()), StateRequest::Names])
+    {
+        let started_again = Process::default();
+        let by = home.asker_in(&started_again, of_ella.clone(), number, ella());
+        assert_eq!(home.adds(&by, "household", number), Ok(()));
+        home.state_of(&started_again, &of_ella, asked);
+        assert_eq!(by.session.taint(), Taint::Trusted);
+        assert_eq!(home.adds(&by, "household", number + 1), needs_approval());
+        assert_eq!(home.adds(&by, "own", number + 2), Ok(()));
+    }
+}
+
+/// D70, over a start of a plugin of the household: what Ella wrote is that of another member in a task of Noé, and the store
+/// does not say who wrote it.
+#[test]
+fn a_text_of_another_member_is_not_washed_by_the_state_of_a_plugin() {
+    let home = Home::of_both("state-of-another");
+    home.note_by(ella(), "household", "Poires");
+    let first = Process::default();
+    let of_ella = home.asker_in(&first, plugin(), 41, ella());
+    home.one_note(&of_ella, "household");
+    assert_eq!(of_ella.session.taint(), Taint::Trusted);
+    home.state_of(&first, &plugin(), puts());
+    for (number, asked) in (20..)
+        .step_by(10)
+        .zip([StateRequest::Get(stored()), StateRequest::Names])
+    {
+        let started_again = Process::default();
+        let of_noe = home.asker_in(&started_again, plugin(), number, noe());
+        assert_eq!(home.adds(&of_noe, "household", number), Ok(()));
+        home.state_of(&started_again, &plugin(), asked);
+        assert_eq!(of_noe.session.taint(), Taint::External);
+        assert_eq!(
+            home.adds(&of_noe, "household", number + 1),
+            needs_approval()
+        );
+        // It goes on with what does not write.
+        let listed = home.call(&of_noe, LIST, in_partition("own", ""), None);
+        assert_eq!(listed.map(drop), Ok(()));
+    }
+}
+
+/// A value of a plugin of the household that was given nothing holds nothing back: a cursor, say.
+#[test]
+fn a_state_that_comes_from_nobody_holds_nothing_back() {
+    let home = Home::new("state-of-nobody");
+    let process = Process::default();
+    let by = home.asker_in(&process, plugin(), 41, ella());
+    home.state_of(&process, &plugin(), puts());
+    home.state_of(&process, &plugin(), StateRequest::Get(stored()));
+    assert_eq!(by.session.has_read(), HasRead::NOTHING);
+    assert_eq!(home.adds(&by, "household", 10), Ok(()));
 }
 
 /// AC5 (I21): a member is held back by nothing that they read, and neither is the consumer of an event. Both store what

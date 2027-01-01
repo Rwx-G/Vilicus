@@ -34,6 +34,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use vilicus_crypto::{os_random, sha256};
 use vilicus_proto::capability_token::{CAPABILITY_TOKEN_LEN, CapabilityToken};
+use vilicus_proto::plugin_state::StateReply;
 use vilicus_types::{
     ActionName, CAPABILITY_TOKEN_DEFAULT_BUDGET, CAPABILITY_TOKEN_LIFETIME, ClientError,
     ClientFacingError, EffectiveTaint, ErrorCode, Id, MessageKey, ModuleName, RetryClass,
@@ -45,6 +46,7 @@ use crate::clock::Clocks;
 use crate::instances::{AiProcess, AiRole, Instance, Provider};
 use crate::log;
 use crate::passkeys::access::{ENTRIES_AT_ONCE, ENTRY_EVERY, Entries, Entry};
+use crate::plugin_state::StateRefused;
 use crate::record::Consumed;
 use crate::sockets::race::{First, first};
 use crate::sockets::{Connection, PeerUnit, Stop};
@@ -161,8 +163,7 @@ impl HasRead {
         if other.taint == Taint::External {
             self.taint = Taint::External;
         }
-        self.consumed.taint = self.consumed.taint.max(other.consumed.taint);
-        join_each(&mut self.consumed.data_types, &other.consumed.data_types);
+        self.consumed.join(&other.consumed);
         join_each(&mut self.written_by, &other.written_by);
         join_each(&mut self.texts_by, &other.texts_by);
         join_each(&mut self.own_of, &other.own_of);
@@ -179,6 +180,42 @@ impl HasRead {
             self.taint = Taint::External;
         }
         self
+    }
+
+    /// What a value goes with that a plugin of `owner` stores, or one of the household, after all this. The store has no
+    /// place for an author, so what any member wrote is not `trusted` any more once a plugin of the household stored it:
+    /// whoever it acts for when it reads that back may be another one.
+    fn stored_for(self, owner: Option<Id>) -> Consumed {
+        let is_by_a_member = !self.written_by.is_empty();
+        let mut read = match owner {
+            Some(owner) => self.seen_by(owner),
+            None => self,
+        };
+        if owner.is_none() && is_by_a_member {
+            read.consumed.taint = read.consumed.taint.max(EffectiveTaint::Member);
+        }
+        read.consumed.taint = read.consumed.taint.max(read.taint.into());
+        read.consumed
+    }
+
+    /// What a plugin of `owner` is given by `reply`, which was stored with `consumed`. The store does not say either whether
+    /// a text from the own partition of its owner is in a value: it counts as one (D104).
+    fn given_back(owner: Option<Id>, reply: &StateReply, consumed: Consumed) -> Self {
+        let is_any = match reply {
+            StateReply::Found(_) => true,
+            StateReply::Names(names) => !names.is_empty(),
+            StateReply::Absent | StateReply::Stored | StateReply::Deleted => false,
+        };
+        let taint = match consumed.taint {
+            EffectiveTaint::Trusted => Taint::Trusted,
+            EffectiveTaint::Member | EffectiveTaint::External => Taint::External,
+        };
+        Self {
+            taint,
+            consumed,
+            has_personal_text: owner.is_some() && is_any,
+            ..Self::NOTHING
+        }
     }
 
     /// Whether any of it is from the own partition of another member than `member`.
@@ -233,6 +270,18 @@ impl Process {
         self.given().is_given(task, &HasRead::NOTHING);
     }
 
+    /// What a value goes with that the process stores now, as a plugin of `owner`, or of the household.
+    pub(crate) fn stores_with(&self, owner: Option<Id>) -> Consumed {
+        self.given().all.clone().stored_for(owner)
+    }
+
+    /// Notes what the process, a plugin of `owner` or of the household, is given by `reply`, which was stored with
+    /// `consumed`. It is of no task, so it counts for each of them.
+    pub(crate) fn is_given_back(&self, owner: Option<Id>, reply: &StateReply, consumed: Consumed) {
+        let more = HasRead::given_back(owner, reply, consumed);
+        self.given().is_marked(&more);
+    }
+
     fn given(&self) -> MutexGuard<'_, Given> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -242,14 +291,18 @@ impl Given {
     /// Notes `more`, and what `task` was given before, for the process and for each of its tasks. What a task is marked
     /// with stays with it when the process is gone.
     fn is_given(&mut self, task: &Arc<Mutex<HasRead>>, more: &HasRead) {
+        self.all.join(&locked(task).clone());
+        let is_it = |one: &Weak<_>| std::ptr::eq(one.as_ptr(), Arc::as_ptr(task));
+        if !self.tasks.iter().any(is_it) {
+            self.tasks.push(Arc::downgrade(task));
+        }
+        self.is_marked(more);
+    }
+
+    /// Notes `more` for the process and for each of its tasks.
+    fn is_marked(&mut self, more: &HasRead) {
         let Self { all, tasks } = self;
         all.join(more);
-        let before = locked(task).clone();
-        all.join(&before);
-        let is_it = |one: &Weak<_>| std::ptr::eq(one.as_ptr(), Arc::as_ptr(task));
-        if !tasks.iter().any(is_it) {
-            tasks.push(Arc::downgrade(task));
-        }
         tasks.retain(|one| match one.upgrade() {
             Some(one) => {
                 locked(&one).join(all);
@@ -379,7 +432,7 @@ pub enum NotIssued {
     Suspended,
     /// `core.db` did not say yet who is suspended: it is not open, or nobody read it since the Core started.
     NotKnown,
-    /// The AI process is that of another member.
+    /// The AI process, or the plugin, is that of another member.
     OtherMember,
     /// The task is that of another instance.
     OtherTask,
@@ -400,7 +453,7 @@ impl fmt::Display for NotIssued {
         formatter.write_str(match self {
             Self::Suspended => "its member is suspended",
             Self::NotKnown => "nobody knows yet who is suspended",
-            Self::OtherMember => "the AI process acts for another member",
+            Self::OtherMember => "the instance acts for another member",
             Self::OtherTask => "the task is another instance's",
             Self::NoTools => "the instance may have no tool",
             Self::TaskOver => "the tokens of its member were revoked since its task began",
@@ -436,6 +489,8 @@ pub(crate) enum TokenRefused {
     Malformed,
     /// It calls no tool, or with other arguments than those of the tool.
     Invalid,
+    /// It is for the state of the plugin, and needs no token: it was refused for what it asks.
+    State(StateRefused),
 }
 
 impl TokenRefused {
@@ -452,6 +507,7 @@ impl TokenRefused {
             Self::Revoked => "token.revoked",
             Self::Malformed => "request.malformed",
             Self::Invalid => "call.invalid",
+            Self::State(why) => why.audited(),
         }
     }
 }
@@ -467,6 +523,7 @@ impl ClientFacingError for TokenRefused {
 
     fn message_key(&self) -> MessageKey {
         MessageKey::from_static(match self {
+            Self::State(why) => return why.message_key(),
             Self::Missing => "error.token.missing",
             Self::Unknown | Self::OtherPeer | Self::OtherConnection => "error.token.unknown",
             Self::Expired => "error.token.expired",
@@ -482,6 +539,7 @@ impl ClientFacingError for TokenRefused {
         match self {
             // What it had begun may be done.
             Self::Revoked => RetryClass::UnknownOutcome,
+            Self::State(why) => why.retry_class(),
             _ => RetryClass::NotRetryable,
         }
     }
@@ -496,6 +554,8 @@ pub(crate) enum Ask {
     Call,
     /// Something that breaks the protocol.
     Malformed,
+    /// For the state of the plugin itself. It takes nothing from the budget.
+    State,
 }
 
 /// A request that goes on.
@@ -737,6 +797,17 @@ impl Tokens {
             .await;
     }
 
+    /// Records that a request of the plugin `instance` for its state was refused, and gives what it is told.
+    pub(crate) async fn state_refused(
+        &self,
+        instance: &Arc<Instance>,
+        why: StateRefused,
+    ) -> ClientError {
+        let why = TokenRefused::State(why);
+        self.record(instance, None, Ask::State, why).await;
+        why.to_client_error()
+    }
+
     async fn record(
         &self,
         instance: &Arc<Instance>,
@@ -844,6 +915,13 @@ impl Held {
             if matches!(process.role, AiRole::Researcher { task } if task != grant.task) {
                 return Err(NotIssued::OtherTask);
             }
+        }
+        if self
+            .instance
+            .owner()
+            .is_some_and(|owner| owner != grant.member)
+        {
+            return Err(NotIssued::OtherMember);
         }
         if !may_have_tools(&self.instance) && !grant.actions.is_empty() {
             return Err(NotIssued::NoTools);

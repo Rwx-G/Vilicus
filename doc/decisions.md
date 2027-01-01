@@ -211,6 +211,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D209 | What a member reads of the audit log | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
+| D216 | The state of a plugin: the Core keeps it, under a key of its owner | Proposed |
 | D217 | What a tool gives of what it read, and in which partitions a call reads | Proposed |
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 | D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
@@ -1862,6 +1863,32 @@ Made by Story 10.3. **Proposed**, the choice of the author on every point. Compl
 Not in this version: the queue (Story 10.6), the results of tools that read (Story 10.4), the taint they bring (Story 10.5), the caps (Story 10.8).
 
 Risks R255 to R259 and threats T254 to T258.
+
+## D216. The state of a plugin: the Core keeps it, under a key of its owner
+
+Made by Story 10.13. **Proposed**, the choice of the author on every point. D95 and D111 stand as they are: a store for each plugin, under the instance key or the key of the member who owns it, and a plugin of a member that runs while they are unlocked alone.
+
+**1. The Core keeps the store, and the plugin asks.** A plugin gets a value, stores one, deletes one and lists the names, over its socket. It has no directory and no key. The alternative, a file the plugin opens with a key it is given, puts a key outside the Core and leaves it in the memory of a process that the lock has to end first. It gives up that a plugin can query what it stored.
+
+**2. A root for each owner.** What the keys of the stores derive from is a key of its own, from the instance key for the household and from the DEK for a member. The Core keeps it, in memory, for as long as it runs or the member is unlocked, and not the instance key or the DEK. So what a plugin of the household stored of the partition of the household can be read while everybody is locked, when that partition cannot: D95 chose that key (R270). The alternative, to derive from the DEK at each request, would keep the DEK for it.
+
+**3. A file like those of the modules,** in `plugins/<plugin id>.<owner>/` of the data directory, opened for each request and closed after it. So it has their key epoch, creation, overwriting and copies. The alternative, a format of its own, is smaller and needs all of that again. What it costs is some milliseconds for each request, and Core tables that stay empty.
+
+**4. No token, and not the pipeline.** AD-8 has every data write go through the pipeline. The state of a plugin is not a record: nobody else reads it, no undo or event is for it, and it is for no task and no member, so nothing says what a token for it would be good for. What the pipeline would give is kept in another way: closed types, a refusal with its entry, the origin of each value, and limits of its own in the place of the budget. Whether the owner is unlocked is asked as the file is opened. The alternative, a tool with a token, would leave a plugin without its cursor or its settings until a task begins.
+
+**5. A value keeps its origin, and a process all it was given.** The data types and the taint of all that the process had been given go with each value and its name. They count as read by each of its next tasks as well, stored or not, until the process starts again. The alternative, no mark, lets a plugin carry what it read in one task into the next as content from nowhere. What this costs: a plugin that once stored something external reads it at each start and is tainted again, for good, unless the value is deleted or the plugin starts without reading it. Until the queue of Story 10.6 exists, all writes of its tasks that need an approval are refused then (R258). Whether a name is there, and whether the store is full, has no origin.
+
+**A plugin of the household stores nothing personal.** Once its process called a tool with a token for the own partition of a member, it may store nothing until it starts again (`state.personal`). Its store opens while that member is locked, and its next task may be for somebody else. The alternative, a column with the members each value came from, needs a rule for each reader, and no plugin needs it yet. This can be relaxed later, and a plugin of a member is not touched by it.
+
+**6. The limits** (`PLUGIN_STATE_*` in `vilicus-types`, `[ASSUMPTION]`): a name of 64 characters of a small set, a value of 64 KiB, 256 values, 1 MiB in all, 120 requests a minute. The store is for cursors, settings and tokens of a service; what a plugin brings in goes into records.
+
+**7. The lock.** The plugin of a member is not started while they are locked. As they are locked, by themselves, by the end of their window or by a suspension, it is cut off at once, and its process is stopped after the changes of other instances that were asked for before (R271). It ends with the opening of the partition it began in, also when its owner was unlocked again before anybody looked. The alternative, to let it go on after a quick unlock, would have a process outlive a lock. A plugin of a member is given no token to act for another.
+
+**8. What is audited** is each refusal (`plugin.state`), under the limit of D210 for an instance. A request whose outcome nobody knows is recorded as failed. A get, a put, a delete and a list that are done have no entry: it is the plugin's own, and it would fill the log.
+
+**9. Removal** deletes the directory of this plugin of this owner: the same plugin of another owner is another one, with its own store and limits. Whoever calls it records it, with the member. It does not destroy a key, since that derives from the key of the owner (R270).
+
+Risks R270 and R271 and threats T269 and T270.
 
 ## D217. What a tool gives of what it read, and in which partitions a call reads
 

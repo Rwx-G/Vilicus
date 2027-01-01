@@ -46,6 +46,20 @@
 //!     ) -> Result<vilicus_proto::mcp::Object, vilicus_types::ClientError> {
 //!         Ok(Default::default())
 //!     }
+//!     async fn state(
+//!         &self,
+//!         _: vilicus_core::plugin_state::OwnedPlugin,
+//!         _: vilicus_proto::plugin_state::StateRequest,
+//!         given: vilicus_core::record::Consumed,
+//!     ) -> Result<
+//!         (vilicus_proto::plugin_state::StateReply, vilicus_core::record::Consumed),
+//!         vilicus_core::plugin_state::StateRefused,
+//!     > {
+//!         Ok((vilicus_proto::plugin_state::StateReply::Absent, given))
+//!     }
+//!     async fn remove_state(&self, _: vilicus_core::plugin_state::OwnedPlugin) -> std::io::Result<()> {
+//!         Ok(())
+//!     }
 //! }
 //! ```
 
@@ -55,6 +69,7 @@ use vilicus_module_api::{
 };
 use vilicus_proto::canonical::CanonicalBytes;
 use vilicus_proto::mcp::{self, Arguments, Fault, Object, Property, Scalar, Shown, ShownField};
+use vilicus_proto::plugin_state::{StateReply, StateRequest};
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Wire};
 use vilicus_storage::Partition;
@@ -70,6 +85,7 @@ use crate::boundary::{Boundary, HandlerError};
 use crate::execution::{ActionError, ActionTimer, OpenFile, Refusal};
 use crate::household::Household;
 use crate::passkeys::access::{Access, Admitted};
+use crate::plugin_state::{OwnedPlugin, PluginStates, StateRefused};
 use crate::record::{
     Authority, Call, CallResult, Consumed, Given, GivenRecord, Invocation, RecordChange,
     RecordError, RecordProvenance, repeated_call,
@@ -87,6 +103,7 @@ pub trait Issuer: Send + Sync + 'static {
 /// The tools of the registered modules, for whoever may call them.
 pub struct Pipeline<I> {
     household: Household,
+    states: PluginStates,
     issuer: I,
 }
 
@@ -356,8 +373,10 @@ fn check_taint(tier: Tier, reach: Reach, read: &HasRead) -> Result<(), Denied> {
 impl<I> Pipeline<I> {
     /// The tools of the modules of the Core whose logins are `access`, once it runs. `issuer` gives the tokens.
     pub fn new(access: &Access, issuer: I) -> Self {
+        let household = access.household().clone();
         Self {
-            household: access.household().clone(),
+            states: PluginStates::new(household.clone()),
+            household,
             issuer,
         }
     }
@@ -723,6 +742,20 @@ impl<I: Issuer> Tools for Pipeline<I> {
         call_id: Option<CallId>,
     ) -> Result<Object, ClientError> {
         self.run(By::Token(caller), asked, call_id).await
+    }
+
+    /// It is no action on the data of a member or of the household: none of the steps but the first is for it (D216).
+    async fn state(
+        &self,
+        plugin: OwnedPlugin,
+        asked: StateRequest,
+        consumed: Consumed,
+    ) -> Result<(StateReply, Consumed), StateRefused> {
+        self.states.act(plugin, asked, consumed).await
+    }
+
+    async fn remove_state(&self, plugin: OwnedPlugin) -> std::io::Result<()> {
+        self.states.remove(plugin).await
     }
 }
 

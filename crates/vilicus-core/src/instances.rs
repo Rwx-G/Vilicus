@@ -15,14 +15,17 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 use vilicus_types::Id;
 
+use crate::household::Household;
 use crate::log;
+use crate::passkeys::access::Access;
+use crate::plugin_state::OwnedPlugin;
 use crate::sockets::{
     Change, Changed, Limits, PeerUnit, Running, SocketError, Sockets, Tools, UnitCgroups,
     UnitsHelper,
@@ -119,8 +122,8 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Ai(AiProcess),
-    /// By the id that what it writes has as its source.
-    Plugin(Id),
+    /// By the id that what it writes has as its source, with whose it is.
+    Plugin(OwnedPlugin),
 }
 
 impl Instance {
@@ -135,9 +138,17 @@ impl Instance {
         Self::named(AI, &process.name(), Kind::Ai(process))
     }
 
-    /// The plugin `name`, `vilicus-plugin@<name>.service`, whose id is `id`; `None` for a name the units helper refuses.
+    /// The plugin `name` of the household, `vilicus-plugin@<name>.service`, whose id is `id`; `None` for a name the units
+    /// helper refuses.
     pub fn plugin(name: &str, id: Id) -> Option<Self> {
-        Self::named(PLUGIN, name, Kind::Plugin(id))
+        Self::named(PLUGIN, name, Kind::Plugin(OwnedPlugin { id, owner: None }))
+    }
+
+    /// The plugin `name` of `member`, as [`plugin`](Self::plugin) has one of the household. It runs while they are
+    /// unlocked, and acts for nobody else (D95, D111).
+    pub fn plugin_of(name: &str, id: Id, member: Id) -> Option<Self> {
+        let owner = Some(member);
+        Self::named(PLUGIN, name, Kind::Plugin(OwnedPlugin { id, owner }))
     }
 
     fn named(template: &str, name: &str, kind: Kind) -> Option<Self> {
@@ -162,10 +173,20 @@ impl Instance {
 
     /// The id of the plugin it is; `None` for an AI process.
     pub fn plugin_id(&self) -> Option<Id> {
+        self.owned_plugin().map(|plugin| plugin.id)
+    }
+
+    /// The plugin it is, with whose it is; `None` for an AI process.
+    pub(crate) fn owned_plugin(&self) -> Option<OwnedPlugin> {
         match self.kind {
             Kind::Ai(_) => None,
-            Kind::Plugin(id) => Some(id),
+            Kind::Plugin(plugin) => Some(plugin),
         }
+    }
+
+    /// The member whose plugin it is; `None` for an AI process and for a plugin of the household.
+    pub fn owner(&self) -> Option<Id> {
+        self.owned_plugin()?.owner
     }
 }
 
@@ -230,6 +251,8 @@ impl Bounds {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum NotStarted {
+    /// It is a plugin of a member who is locked: nothing was done.
+    OwnerLocked,
     /// The units helper refused it: nothing was done.
     Refused,
     /// Its name is that of another instance, which runs: nothing was done. Neither is ever given the other's process.
@@ -247,6 +270,7 @@ pub enum NotStarted {
 impl fmt::Display for NotStarted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::OwnerLocked => formatter.write_str("the member whose plugin it is is locked"),
             Self::Refused => formatter.write_str("the units helper refused to start it"),
             Self::NameTaken => formatter.write_str("another instance has its name"),
             Self::Unknown => formatter.write_str("nobody says whether its name is free"),
@@ -290,7 +314,32 @@ impl fmt::Display for NotStopped {
 
 impl std::error::Error for NotStopped {}
 
+/// Why a plugin is not known to be removed. What was not done is done by another removal.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum NotRemoved {
+    /// It is not known to have ended. Its state is removed, unless its name is another's.
+    Stop(NotStopped),
+    /// Its state could not be removed.
+    State(std::io::Error),
+}
+
+impl fmt::Display for NotRemoved {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stop(error) => error.fmt(formatter),
+            Self::State(error) => write!(formatter, "its state: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NotRemoved {}
+
 /// Starts and stops the instances, one change at a time, each with its socket.
+///
+/// A plugin of a member is started while they are unlocked alone, and is stopped as they are locked (D111), also when
+/// they were unlocked again since: it ends with the opening of their partition that it began in. It is cut off at once,
+/// whatever change is under way, and its process is stopped when that change is done.
 ///
 /// What it serves is what it started, as the instance it was started as. Anything else that runs under the name of
 /// an instance is stopped, as soon as it is seen: what an earlier Core left, what somebody else started, and what did
@@ -304,14 +353,27 @@ struct Changes<T> {
     helper: Arc<UnitsHelper>,
     tools: Arc<T>,
     tokens: Tokens,
+    household: Household,
     /// The instances that are served. Locked for as long as a change lasts.
     served: Mutex<HashMap<PeerUnit, Served>>,
+    /// The plugins of members that have a socket or are about to, each with the opening it runs in: what a lock cuts off
+    /// without waiting for a change.
+    of_members: StdMutex<HashMap<PeerUnit, OfMember>>,
     bounds: Bounds,
+}
+
+/// Whose plugin runs, and in which opening of their partition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OfMember {
+    member: Id,
+    opening: u64,
 }
 
 /// An instance that is served.
 struct Served {
     instance: Instance,
+    /// For a plugin of a member.
+    of_member: Option<OfMember>,
     /// Of this start of it, and no other.
     start: Arc<()>,
     /// How many asked for it, and heard that they have it or may still.
@@ -319,15 +381,16 @@ struct Served {
 }
 
 impl<T: Tools> Instances<T> {
-    /// With the sockets of the Core, the units helper of the host, the tools of the instances, and the tokens they
-    /// call them with.
+    /// With the sockets of the Core, the units helper of the host, the tools of the instances, and the logins of the Core,
+    /// which have the tokens they call them with and say who is unlocked.
     pub fn new(
         sockets: Arc<Sockets>,
         helper: Arc<UnitsHelper>,
         tools: Arc<T>,
-        tokens: Tokens,
+        access: &Access,
     ) -> Self {
-        Self::within(sockets, helper, tools, tokens, Bounds::CORE)
+        let (tokens, household) = (access.tokens().clone(), access.household().clone());
+        Self::within(sockets, helper, tools, tokens, household, Bounds::CORE)
     }
 
     fn within(
@@ -335,6 +398,7 @@ impl<T: Tools> Instances<T> {
         helper: Arc<UnitsHelper>,
         tools: Arc<T>,
         tokens: Tokens,
+        household: Household,
         bounds: Bounds,
     ) -> Self {
         let runtime = sockets.runtime().clone();
@@ -343,10 +407,13 @@ impl<T: Tools> Instances<T> {
             helper,
             tools,
             tokens,
+            household,
             served: Mutex::default(),
+            of_members: StdMutex::default(),
             bounds,
         });
         runtime.spawn(stop_strangers(Arc::downgrade(&changes)));
+        runtime.spawn(stop_locked(Arc::downgrade(&changes)));
         Self { changes }
     }
 
@@ -383,6 +450,15 @@ impl<T: Tools> Instances<T> {
         let stopping = tokio::spawn(async move { changes.stop(&instance).await });
         stopping.await.unwrap_or(Err(NotStopped::MayRun))
     }
+
+    /// [Stops](Self::stop) the plugin that `instance` is, and removes its state, whether or not its owner is unlocked. It
+    /// stores nothing any more. It goes on when its caller goes away. Whoever calls it records it, with the member.
+    pub async fn remove(&self, instance: &Instance) -> Result<(), NotRemoved> {
+        let (changes, instance) = (Arc::clone(&self.changes), instance.clone());
+        let removing = tokio::spawn(async move { changes.remove(&instance).await });
+        let gone = || Err(NotRemoved::Stop(NotStopped::MayRun));
+        removing.await.unwrap_or_else(|_| gone())
+    }
 }
 
 impl<T: Tools> Changes<T> {
@@ -402,11 +478,23 @@ impl<T: Tools> Changes<T> {
         instance: &Instance,
     ) -> Result<Arc<()>, NotStarted> {
         let unit = &instance.unit;
+        let of_member = match instance.owner() {
+            Some(member) => {
+                let opening = self.household.opening_of(member);
+                let opening = opening.ok_or(NotStarted::OwnerLocked)?;
+                Some(OfMember { member, opening })
+            }
+            None => None,
+        };
         let running = self.running(unit).await.ok_or(NotStarted::Unknown)?;
         if running != Running::No {
             match served.get_mut(unit) {
                 Some(other) if other.instance != *instance => return Err(NotStarted::NameTaken),
-                Some(same) if running == Running::Yes && self.sockets.is_listening(unit) => {
+                Some(same)
+                    if running == Running::Yes
+                        && same.of_member == of_member
+                        && self.sockets.is_listening(unit) =>
+                {
                     same.askers += 1;
                     return Ok(Arc::clone(&same.start));
                 }
@@ -423,7 +511,7 @@ impl<T: Tools> Changes<T> {
             return Err(NotStarted::Refused);
         }
         let started = if self.becomes(unit, Running::Yes, self.bounds.start).await {
-            self.listen(instance).map_err(NotStarted::Socket)
+            self.listen_for(instance, of_member).await
         } else {
             Err(NotStarted::DoesNotRun)
         };
@@ -435,6 +523,7 @@ impl<T: Tools> Changes<T> {
         let start = Arc::default();
         let one = Served {
             instance: instance.clone(),
+            of_member,
             start: Arc::clone(&start),
             askers: 1,
         };
@@ -456,6 +545,7 @@ impl<T: Tools> Changes<T> {
         if one.askers == 0 {
             log::line(format_args!("{unit}: whoever started it went away"));
             served.remove(unit);
+            self.of_members().remove(unit);
             self.sockets.cut_off(unit).await;
             // Said by the log.
             let _ = self.end(unit).await;
@@ -470,8 +560,21 @@ impl<T: Tools> Changes<T> {
             return Err(NotStopped::NameTaken);
         }
         served.remove(unit);
+        self.of_members().remove(unit);
         self.sockets.cut_off(unit).await;
         self.end(unit).await
+    }
+
+    async fn remove(&self, instance: &Instance) -> Result<(), NotRemoved> {
+        let stopped = self.stop(instance).await;
+        if stopped == Err(NotStopped::NameTaken) {
+            return Err(NotRemoved::Stop(NotStopped::NameTaken));
+        }
+        if let Some(plugin) = instance.owned_plugin() {
+            let removed = self.tools.remove_state(plugin).await;
+            removed.map_err(NotRemoved::State)?;
+        }
+        stopped.map_err(NotRemoved::Stop)
     }
 
     /// Has systemd stop `unit`, which was cut off.
@@ -488,6 +591,63 @@ impl<T: Tools> Changes<T> {
             Err(error) => log::line(format_args!("{unit}: not stopped: {error}")),
         }
         ended
+    }
+
+    fn of_members(&self) -> MutexGuard<'_, HashMap<PeerUnit, OfMember>> {
+        self.of_members
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the partition of `one` closed since, whether or not it was opened again.
+    fn is_over(&self, one: OfMember) -> bool {
+        self.household.opening_of(one.member) != Some(one.opening)
+    }
+
+    /// Gives `instance` its socket, unless its owner was locked since it was asked for.
+    async fn listen_for(
+        &self,
+        instance: &Instance,
+        of_member: Option<OfMember>,
+    ) -> Result<(), NotStarted> {
+        // Known before there is a socket, and the owner looked at after: a lock finds it, or it finds the lock.
+        match of_member {
+            Some(one) => self.of_members().insert(instance.unit.clone(), one),
+            None => self.of_members().remove(&instance.unit),
+        };
+        self.listen(instance).map_err(NotStarted::Socket)?;
+        if of_member.is_some_and(|one| self.is_over(one)) {
+            self.sockets.cut_off(&instance.unit).await;
+            return Err(NotStarted::OwnerLocked);
+        }
+        Ok(())
+    }
+
+    /// Cuts off the plugins of the members who were locked since they started, whatever change is under way, and has
+    /// systemd stop them when that change is done. It waits for none of it, so that the next lock is heard.
+    fn stop_locked(self: &Arc<Self>) {
+        let mut of_members = self.of_members();
+        for (unit, was) in of_members.extract_if(|_, one| self.is_over(*one)) {
+            log::line(format_args!("{unit}: its owner was locked"));
+            // Here, and not in the task: a start that comes next makes another socket, once it has `of_members`.
+            let cut = self.sockets.cut_off(&unit);
+            let changes = Arc::clone(self);
+            tokio::spawn(async move {
+                cut.await;
+                changes.end_locked(&unit, was).await;
+            });
+        }
+    }
+
+    /// Has systemd stop `unit`, which was cut off as its owner was locked.
+    async fn end_locked(&self, unit: &PeerUnit, was: OfMember) {
+        let mut served = self.served.lock().await;
+        // It may have been stopped since, or be another start of it.
+        if served.get(unit).and_then(|one| one.of_member) == Some(was) {
+            served.remove(unit);
+            // Said by the log, and what runs still is stopped as one that is not served.
+            let _ = self.end(unit).await;
+        }
     }
 
     /// Has systemd stop the instances that run and are not served. It does not wait for their end, which would
@@ -561,5 +721,21 @@ async fn stop_strangers<T: Tools>(changes: Weak<Changes<T>>) {
     }
 }
 
+/// Stops the plugins of a member as they are locked, for as long as somebody has the instances.
+async fn stop_locked<T: Tools>(changes: Weak<Changes<T>>) {
+    let Some(mut locks) = changes.upgrade().map(|changes| changes.household.locks()) else {
+        return;
+    };
+    while let Some(changes) = changes.upgrade() {
+        changes.stop_locked();
+        let pause = changes.bounds.strangers;
+        drop(changes);
+        // Nobody says that the instances are gone: it looks.
+        if let Ok(Err(_)) = timeout(pause, locks.changed()).await {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

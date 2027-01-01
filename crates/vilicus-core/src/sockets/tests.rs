@@ -217,6 +217,18 @@ pub(crate) struct Core {
 }
 
 impl Core {
+    /// A household where nobody is unlocked.
+    pub(crate) fn household(&self) -> crate::household::Household {
+        let trail = crate::audit::tests::trail_to(
+            self.runtime.handle(),
+            &self.writer,
+            Arc::default(),
+            crate::audit::tests::PATIENT,
+        );
+        let clocks = Arc::new(SetClocks::at(crate::record::tests::noon()));
+        crate::household::Household::new(clocks, Arc::default(), trail.0)
+    }
+
     pub(crate) fn new(limits: Limits) -> Self {
         Self::on(runtime(), limits)
     }

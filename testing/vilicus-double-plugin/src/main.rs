@@ -145,7 +145,10 @@ fn break_the_protocol(socket: &str, unit: &str) {
         let stream = UnixStream::connect(socket).expect("connected");
         tell_whether_closed(what, stream, &sent);
     }
-    let stream = greeted(socket, unit, PEER_PROTOCOL).expect("a Hello accepted");
+    let mut stream = greeted(socket, unit, PEER_PROTOCOL).expect("a Hello accepted");
+    // The Core gives a token as the connection begins, before it closes it.
+    let given = read_message(&mut stream, KIND).expect("a token");
+    assert!(matches!(given, PluginMessage::Token(_)), "{given:?}");
     tell_whether_closed("MCP after a Hello", stream, &framed(MCP));
 }
 

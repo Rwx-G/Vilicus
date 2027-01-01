@@ -49,6 +49,7 @@
 //! }
 //! ```
 
+mod arguments;
 mod fts5;
 mod matrix;
 mod migrate;
@@ -71,6 +72,7 @@ use vilicus_types::{ActionName, ModuleName};
 
 use crate::alert::InstanceAdminAlert;
 
+pub use arguments::read_arguments;
 pub use matrix::{
     CapabilityMatrix, MatrixCheckError, MatrixDifference, MatrixEntry, MatrixError, MatrixSection,
     RegisteredTool, RowClass, RowTier,

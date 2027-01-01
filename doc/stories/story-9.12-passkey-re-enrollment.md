@@ -53,6 +53,7 @@ So that I regain access without the waiting period of a recovery.
 **Then** every one of them is still in their list and still goes out: no look of the push stage finds the member without a passkey, or the alerts are addressed to them again, since the stage forgets what waits for somebody who has none (`queue::forget_gone`)
 
 **Dependencies:**
+- Story 10.2: the completion calls `end_sessions_of(member)`, which revokes every capability token of the member; a test issues one before and finds it gone
 - Story 9.9 (passkey management and destination)
 - Story 9.3 (once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
 

@@ -49,6 +49,21 @@ So that a compromised Gateway or web session can never expose the instance to th
 - AC5 makes the address of the overlay private for FR-4 too. The setup page on port 8444 is not on it: the owner decided that on 2026-12-31 (D201, point 8), which amends FR-4 and D137. Who reaches the host through the overlay alone opens it with `ssh -L`. The setup goes on over the overlay once the instance has its name.
 - What is private is said from what the kernel has open, never from what was written: a file or a socket unit of somebody else can open more, and the command, the alert and `vilicus status` then say so (D201, points 3 and 10).
 
+**Results (2026-12-31 and 2027-01-01, on `49da1d32`, with `56ed835a` taken in):**
+
+| Criterion | Result | What fails without it |
+|---|---|---|
+| AC1 | **Pass** | `the_words_after_the_command_are_read`, `the_core_is_asked_before_anything_changes`, `private_addresses_are_listened_on_under_the_rules_of_the_package`; `listen.sh` |
+| AC2 | **Pass** | `a_public_address_is_refused_until_it_is_acknowledged`, `nothing_changes_unless_the_core_says_that_it_may`, `a_setting_that_does_not_serve_is_put_back`; `listen.sh` |
+| AC3 | **Pass** | `no_route_changes_where_the_instance_listens` |
+| AC4 | **Pass** | `every_adult_is_told_where_vilicus_listens_after_each_change`, `what_opens_is_told_before_it_does`, `what_the_host_cannot_do_is_recorded_as_refused`; `administrator.sh`, where the push server of the household gets the alert |
+| AC5 | **Pass**, but for the setup page, which is not on the overlay network (D201, point 8) | `the_units_of_an_overlay_are_bound_to_its_interface`, `the_shared_address_space_is_for_the_overlay_alone`, `the_address_of_an_overlay_is_found_or_asked_for`; `listen.sh` |
+
+- Clippy of the workspace, the checks of `ci/` and cargo vet pass. So do the tests of the workspace: on `a772572c` all but one, which asks that each type on the wire is fuzzed, and after that was repaired in `49da1d32` those of `vilicus-fuzz` and the doc tests, not the whole again.
+- In a guest with a TPM, five gates of `ci/release_gates.toml` pass on the release build of `a772572c`, which has the same shipped code: `package-listens-where-root-says`, `package-gateway`, `package-setup-is-opened-with-a-code`, `package-setup-makes-the-administrator` and `package-purge-erases-once-confirmed`. The other gates, and those without a TPM, were not run for this story.
+- On `af801a93`, before the base was taken in: 12 tests of this story passed 100 times of 100 under load. On an earlier state of the branch, each of 24 changes that break a rule of it made a test fail. Neither was repeated with the base.
+- This story changes no page, so the browser tests were not run.
+
 **Dependencies:**
 - Story 11.1 (status reports the active listening addresses)
 

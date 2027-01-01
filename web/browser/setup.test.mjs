@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS } from "../src/instance.ts";
@@ -42,6 +42,8 @@ const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
 const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
+/** The requests that have no answer yet. */
+const underWay = new Set();
 
 before(async () => {
   launched = await launchForPasskeys(browser);
@@ -56,6 +58,10 @@ before(async () => {
       faults.push(...[message.text()].filter(isFault));
     }
   });
+  page.on("request", (request) => underWay.add(request));
+  for (const over of ["requestfinished", "requestfailed"]) {
+    page.on(over, (request) => underWay.delete(request));
+  }
   page.on("response", async (response) => {
     if (new URL(response.url()).pathname.startsWith("/api/")) {
       answers.push(await response.text().catch(() => ""));
@@ -63,6 +69,15 @@ before(async () => {
   });
   held = await authenticators(browser.engine, page);
   await held.plug();
+});
+/** What the page showed as a test failed. */
+afterEach(async (ended) => {
+  if (!ended.passed) {
+    const asked = [...underWay].map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
+    const shown = await page.locator("main").innerText({ timeout: 5_000 }).catch(String);
+    console.error(`${ended.name}: at ${page.url()}, with ${asked.join(", ") || "no request"} under way, the page shows:\n${shown}`);
+    await shoot("failed").catch(() => {});
+  }
 });
 after(async () => {
   await launched.close();

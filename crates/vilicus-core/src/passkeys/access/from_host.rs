@@ -364,8 +364,14 @@ impl Access {
         self.is_named_due(member).await?;
         // The time to make it is counted from here. How often it is asked for is bounded by what the browser holds.
         let confirmed = (Word::AtHost(session), self.now());
-        self.begin_with_passkey(confirmed, (member, new.name, new.language))
-            .await
+        let begun = self.begin_with_passkey(confirmed, (member, new.name, new.language));
+        let asked = begun.await?;
+        // For a page that was loaded again, or that learns here that somebody else was named.
+        let left = self.state().adding.left(member, self.now());
+        Ok(NewPasskey {
+            seconds_left: left.map(seconds),
+            ..asked
+        })
     }
 
     /// Takes the passkey of whom root named and the key of their browser, the one that shows `secret`, and opens the

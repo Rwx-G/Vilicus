@@ -31,6 +31,7 @@ import { proofView, sessionView, signedOut, signInView, unproven } from "../src/
 import {
   administratorErrorKey,
   codeErrorKey,
+  enrollStepErrorKey,
   firstSignInView,
   mayHaveOpened,
   newTopic,
@@ -292,7 +293,7 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
     kind: "member",
     value: { name: "Ella", language: "fr", window_minutes: 720, has_household: true, ...more },
   });
-  const viewOfIt =(answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, ...answer } });
+  const viewOfIt = (answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, ...answer } });
   const server = { host: "push.example.org", port: 443 };
   for (const [enrollment, title, offer] of [
     [{ kind: "passphrase" }, "enroll.passphrase", "enroll_passphrase"],
@@ -470,6 +471,26 @@ test("Story 8.5: what fails on the way back leads to the command that helps, and
   assert.ok(isRecoveryStep({ kind: "recovered", newer: 1 }));
   for (const other of [null, {}, { kind: "newer" }, { kind: "toString" }, { kind: null }]) {
     assert.ok(!isRecoveryStep(other), JSON.stringify(other));
+  }
+});
+
+test("Story 9.5: whoever is enrolled is not sent to sign in, nor to the command of a setup", () => {
+  const failed = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
+  for (const [outcome, key] of [
+    [failed("setup.code_expired"), "enroll.too_late"],
+    [failed("session.ended"), "enroll.elsewhere"],
+    [{ kind: "unsigned", why: "no_session" }, "enroll.elsewhere"],
+    [{ kind: "unsigned", why: "busy" }, "device.busy.explanation"],
+    [failed("passphrase.too_short"), errorTextKey(failed("passphrase.too_short").error)],
+  ]) {
+    assert.equal(enrollStepErrorKey(outcome), key);
+  }
+  for (const catalog of [en, fr]) {
+    // The clock of a device does not know what Vilicus stored.
+    for (const key of ["enroll.time_over", "enroll_host.time_over", "enroll.elsewhere"]) {
+      assert.notEqual(catalog[key], catalog["enroll.too_late"]);
+      assert.doesNotMatch(catalog[key], /stored|gardé/, key);
+    }
   }
 });
 

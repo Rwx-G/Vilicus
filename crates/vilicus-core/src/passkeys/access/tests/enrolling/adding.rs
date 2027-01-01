@@ -284,6 +284,16 @@ fn an_adult_is_added_whole() {
         seconds_left: Some(left),
     };
     assert_eq!(opened.named, named);
+    // A page that is loaded again is told the same.
+    let access = &home.core().access;
+    let asked = home
+        .core()
+        .wait(access.begin_host_enrollment(&opened.secret));
+    let asked = asked.expect("asked");
+    assert_eq!(
+        (asked.name.as_deref(), asked.seconds_left),
+        (Some("Noah"), Some(left))
+    );
     assert_eq!(home.stands(), Ok(HostEnrollment::InUse));
     let noah = home.wizard.newcomer_on(&opened.secret, 3);
     assert_eq!(noah.member, member);

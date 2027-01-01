@@ -745,7 +745,19 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
     const where = await other.newPage();
     const own = await authenticators(browser.engine, where);
     await own.plug();
-    await addAdult(where, (typed) => give(where, typed), given);
+    // The tokens of the tests before count too: the Gateway gives an address so many tries at once, and one more in each
+    // while. The page says to wait, and that the token stays good.
+    const gives = async (typed) => {
+      const answer = where.waitForResponse((response) => new URL(response.url()).pathname === routes.openHostEnrollment.path);
+      await give(where, typed);
+      if ((await (await answer).json()).code !== "setup.too_many_tries") {
+        return;
+      }
+      await where.getByRole("status").getByText(text("recovery.too_many_tries"), { exact: true }).waitFor();
+      await new Promise((resolve) => setTimeout(resolve, 30_000));
+      await gives(typed);
+    };
+    await addAdult(where, gives, given);
     await own.unplug();
   } finally {
     await other.close();
@@ -768,10 +780,17 @@ async function addAdult(where, give, token) {
   };
   await give("000G-40R4-0M30-E209-185G-R38E-1XHC");
   await told("enroll_host.token.refused");
-  await give(token);
-  await where.getByRole("heading", { level: 2, name: text("enroll_host.passkey", { name: "Bob" }), exact: true }).waitFor();
-  // AC6: how long all of it may take still, from here to the last step.
-  await timeLeft();
+  // Somebody stopped at the last step in this tab before, with a topic that their phone has.
+  await where.evaluate(() => {
+    sessionStorage.setItem("vilicus-topic-member", "topic-of-somebody-else");
+    sessionStorage.setItem("vilicus-test-sent-member", "");
+  });
+  // AC6: how long all of it may take still, from here to the last step, and for a page that is loaded again.
+  for (const _ of ["first", "again"]) {
+    await give(token);
+    await where.getByRole("heading", { level: 2, name: text("enroll_host.passkey", { name: "Bob" }), exact: true }).waitFor();
+    await timeLeft();
+  }
   await shootThere("passkey");
   await pressed("enroll_host.make").click();
   await title("enroll.passphrase", where).waitFor();
@@ -798,10 +817,36 @@ async function addAdult(where, give, token) {
   const before = (await host({ pushed: {} })).length;
   await where.getByRole("radio", { name: text("alerts.server.offered"), exact: true }).check();
   const topic = await where.locator("code").textContent();
+  assert.notEqual(topic, "topic-of-somebody-else");
   await pressed("alerts.send").click();
-  await where.getByRole("textbox", { name: text("alerts.reference"), exact: true }).fill(await arrivedAt(topic, before + 1));
+  const reference = where.getByRole("textbox", { name: text("alerts.reference"), exact: true });
+  await reference.waitFor();
+  await reference.fill(await arrivedAt(topic, before + 1));
+
+  // Another tab stands at the same step, on a device whose clock goes ahead. It asks Vilicus, and the step stays.
+  const tab = await where.context().newPage();
+  await tab.clock.install();
+  const opens = async () => {
+    await tab.goto(`${ORIGIN}/`);
+    await title("enroll.destination", tab).waitFor();
+  };
+  const runsOut = async () => {
+    const asked = tab.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
+    await tab.clock.fastForward("16:00");
+    await asked;
+  };
+  await opens();
+  await runsOut();
+  await tab.locator("vilicus-time-left p").getByText(text("enroll.time_over"), { exact: true }).waitFor();
+  await title("enroll.destination", tab).waitFor();
+  await opens();
   await pressed("alerts.check").click();
   await title("session.signed_in", where).waitFor();
+  // The time runs out there once they are a member by the first tab: nobody is told that nothing is stored.
+  await runsOut();
+  await title("session.signed_in", tab).waitFor();
+  assert.equal(await tab.locator("vilicus-time-left").count(), 0);
+  await tab.close();
   // AC4: they have their own data, and none of the household's. The time is over with the enrollment.
   await where.getByText(text("member.no_household"), { exact: true }).waitFor();
   assert.equal(await where.locator("vilicus-time-left").count(), 0);

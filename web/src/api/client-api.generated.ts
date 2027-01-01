@@ -396,6 +396,8 @@ export interface NewPasskey {
   readonly device: Id;
   /** What the new member is called, as it was confirmed. The administrator has no name. */
   readonly name?: string;
+  /** How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`]. */
+  readonly seconds_left?: Uint16;
   /** How long the browser may ask the person, in seconds. */
   readonly timeout_seconds: Uint16;
 }

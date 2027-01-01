@@ -324,7 +324,7 @@ class Shell extends Component {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
 
-  /** What is unlocked is over, or may be, as far as the page knows. */
+  /** What is unlocked is over, or may be, as far as the page knows. The same for an enrollment, which stays when it is not. */
   private readonly timeIsOver = (): void => {
     void this.lookAgain({ everything: true, records: [] });
   };
@@ -701,7 +701,7 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
-      ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt}></vilicus-time-left>`}
+      ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
         ? nothing

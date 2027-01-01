@@ -239,10 +239,17 @@ export async function ownDevices(): Promise<
   }
 }
 
-/** Whether this browser has the key of a member who was enrolled in the end. */
-export async function hasEnrolledMember(): Promise<boolean> {
+/**
+ * Whether this browser has the key of a member: of one who is `enrolled`, or of whom it is not known here, or why it cannot
+ * say.
+ */
+export async function memberHere(): Promise<Unsigned | { readonly kind: "none" | "unsettled" | "enrolled" }> {
   const own = await ownDevices();
-  return own.kind === "read" && own.devices.member !== undefined && own.devices.member.isUnsettled !== true;
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  const { member } = own.devices;
+  return { kind: member === undefined ? "none" : member.isUnsettled ? "unsettled" : "enrolled" };
 }
 
 /** The session this browser has, as far as it knows. */

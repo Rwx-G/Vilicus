@@ -376,6 +376,8 @@ client_type! {
         device: Id,
         /// What the new member is called, as it was confirmed. The administrator has no name.
         name: Option<String>,
+        /// How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`].
+        seconds_left: Option<u16>,
         /// How long the browser may ask the person, in seconds.
         timeout_seconds: u16,
     }

@@ -47,7 +47,7 @@ const INTRODUCTION: &str = "\
 This lets another adult enroll. You need:
   - an adult of the household, who types their own passphrase here and lets nobody see it;
   - the person to add, with the device they want to sign in with, on which a passkey can be made;
-  - for them, pen and paper, and the phone that their notifications go to.
+  - for them, pen and paper, a dictionary, and the phone that their notifications go to.
 It has to be done within 15 minutes, and without the adult who adds them locking their data meanwhile.
 
 The name of the new adult, as the household sees it: ";
@@ -91,7 +91,7 @@ fn add(host: &mut dyn Host) -> Result<(), Failure> {
     let new = member(host, INTRODUCTION, "passphrase")?;
     let by = who(host, &adults.adults)?;
     let passphrase = host.secret(&format!(
-        "\n{} is to be added as an adult, with their pages in {}. Every adult is told.\n\n\
+        "\n{} is to be added as an adult, with their pages in {}. Every adult gets a notification of it.\n\n\
          {} types their own passphrase now. It is not shown: ",
         new.name,
         language_name(new.language),
@@ -260,8 +260,9 @@ fn check(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<(), Fail
         )));
     };
     host.say(&format!(
-        "{who} is a member of the household: they signed in with the passkey they made. Every adult is told. They have \
-         their own data, and none of the household's yet.\n{entry}"
+        "{who} is a member of the household: they signed in with the passkey they made. They have their own data, and \
+         none of the household's yet. Every adult gets a notification that something happened, which does not say what: \
+         tell them yourself.\n{entry}"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the new adult is enrolled", error),

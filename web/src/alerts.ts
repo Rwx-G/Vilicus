@@ -44,6 +44,9 @@ class Alerts extends Component {
       :host {
         display: block;
       }
+      button {
+        margin-bottom: 0.75rem;
+      }
       ul {
         margin: 1.25rem 0;
         padding: 0;

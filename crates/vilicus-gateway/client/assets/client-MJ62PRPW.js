@@ -2272,7 +2272,7 @@ var en = {
     by: "all",
     cases: {
       one: "{all:number} new alert, about security",
-      other: "{all:number} new alerts, with security among them"
+      other: "{all:number} new alerts, at least one about security"
     }
   },
   "alerts.own": "Your account now",
@@ -3137,8 +3137,8 @@ var fr = {
     by: "all",
     cases: {
       one: "{all:number} nouvelle alerte, sur la sécurité",
-      many: "{all:number} de nouvelles alertes, dont la sécurité",
-      other: "{all:number} nouvelles alertes, dont la sécurité"
+      many: "{all:number} de nouvelles alertes, dont une au moins sur la sécurité",
+      other: "{all:number} nouvelles alertes, dont une au moins sur la sécurité"
     }
   },
   "alerts.own": "Ton compte en ce moment",
@@ -5499,6 +5499,9 @@ var Alerts = class extends Component {
     i`
       :host {
         display: block;
+      }
+      button {
+        margin-bottom: 0.75rem;
       }
       ul {
         margin: 1.25rem 0;

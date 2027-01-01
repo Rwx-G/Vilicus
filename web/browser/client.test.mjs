@@ -1331,10 +1331,10 @@ for (const browser of BROWSERS) {
         const unseen = { all: "1234", security: "1" };
         const list = json(200, { alerts, left_out: unseen, left_out_seen: "7", passkeys: "1", devices: "2" });
         answer = json(200, { bootstrap_complete: true });
-        session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
         for (const language of languages) {
           const said = (key, ...given) => page.getByText(textIn(language, key, ...given), { exact: true });
           await open({ locale: language, viewport: { width: 320, height: 568 } });
+          session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
           ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = json(200, unseen);
           ofAdministrator[routes.alerts.path] = list;
           await page.goto(`${ANSWERED}/alerts`);
@@ -1355,7 +1355,8 @@ for (const browser of BROWSERS) {
           // Every link leads inside the client.
           const links = await page.locator("a").evaluateAll((all) => all.map(({ origin }) => origin));
           assert.deepEqual([...new Set(links)], [new URL(ANSWERED).origin]);
-          await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-alerts.png`, fullPage: true });
+          // Of its beginning: the whole of it is higher than Firefox takes a picture of.
+          await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-alerts.png` });
           assert.deepEqual(await page.evaluate(withLargeLetters), [], language);
         }
       });

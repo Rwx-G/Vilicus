@@ -672,7 +672,7 @@ export const en = {
     by: "all",
     cases: {
       one: "{all:number} new alert, about security",
-      other: "{all:number} new alerts, with security among them",
+      other: "{all:number} new alerts, at least one about security",
     },
   },
   "alerts.own": "Your account now",

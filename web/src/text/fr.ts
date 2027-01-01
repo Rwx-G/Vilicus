@@ -718,8 +718,8 @@ export const fr = {
     by: "all",
     cases: {
       one: "{all:number}\u00a0nouvelle alerte, sur la sécurité",
-      many: "{all:number}\u00a0de nouvelles alertes, dont la sécurité",
-      other: "{all:number}\u00a0nouvelles alertes, dont la sécurité",
+      many: "{all:number}\u00a0de nouvelles alertes, dont une au moins sur la sécurité",
+      other: "{all:number}\u00a0nouvelles alertes, dont une au moins sur la sécurité",
     },
   },
   "alerts.own": "Ton compte en ce moment",

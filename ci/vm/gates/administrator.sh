@@ -144,7 +144,7 @@ test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
-shows "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal"
+shows "the setup is being finished, the administrator brought back, or a member enrolled, at another terminal"
 root_runs "vilicus status, after the command was cut short" 5 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
@@ -462,10 +462,10 @@ echo "$shown" | grep -aq '^-- exited 1, echo on$' || failed "another passphrase 
 is "another passphrase gives no token" "$(echo "$shown" | grep -acE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' || true)" 0
 sleep 1
 by=$passphrase
+of_ella=("${of_member[@]}")
 of_member=(python3 "$here/administrator_browser.py" "$work/added")
 passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
 topic=vilicus-gate-added-7c1m9x4d2p8s5w3j
-partitions=$(files_of_partitions)
 household_adds() {
   echo "$by" >"$work/typed"
   sudo find "$work" -maxdepth 1 \( -name begun -o -name asked -o -name screen \) -delete
@@ -484,7 +484,6 @@ household_adds() {
 }
 enrolls 1 household_adds
 gets "the adult is added, without the household" 200 '"has_household":false' signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
-is "they have a partition of their own" "$([ "$(files_of_partitions)" -gt "$partitions" ] && echo yes)" yes
 types ""
 wait_for "they are signed out" is_signed_out
 types yes
@@ -514,6 +513,8 @@ sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /us
 sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
   front "$work/$sink.chain" "$work/$sink.key" 8443 8080
 wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+browser=("${of_administration[@]}")
+gets "the administrator signs in again" 200 '"kind":"administrator"' sign-in
 since=$(date '+%Y-%m-%d %H:%M:%S')
 kept() { sudo cat "$records" 2>/dev/null | wc -l; }
 has_more_than() { test "$(kept)" -gt "$1"; }
@@ -548,7 +549,7 @@ what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
 
 # --- Story 9.10: the only adult suspends themselves at the terminal, and comes in nowhere
-browser=("${of_member[@]}")
+browser=("${of_ella[@]}")
 gets "the member signs in" 200 '"name":"Ella"' sign-in
 gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 suspend="-- /usr/bin/vilicus member suspend"

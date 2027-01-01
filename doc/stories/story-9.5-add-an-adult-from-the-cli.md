@@ -2,7 +2,7 @@
 title: 'Add an adult from the CLI'
 epic: 9
 story: 5
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-8, FR-3, AD-36, D34, D74, FR-56, UJ-2, D121]

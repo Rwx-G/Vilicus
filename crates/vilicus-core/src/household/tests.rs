@@ -18,7 +18,7 @@ use crate::record::tests_call::{ella, noe};
 pub(crate) struct Rooms {
     pub(crate) execution: Arc<Execution>,
     pub(crate) runtime: Runtime,
-    _writer: Writer,
+    pub(crate) writer: Writer,
     _threads: Joined,
 }
 
@@ -42,7 +42,7 @@ impl Rooms {
             _threads: Joined::of(&execution.threads_for_tests()),
             execution: Arc::new(execution),
             runtime,
-            _writer: writer,
+            writer,
         }
     }
 

@@ -12,12 +12,13 @@ use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
-use vilicus_types::{ClientError, UtcMillis};
+use vilicus_types::{CallId, ClientError, UtcMillis};
 
 use super::*;
+use crate::sockets::Sealed;
 use crate::sockets::race::{First, first};
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
-use crate::tokens::Caller;
+use crate::tokens::{Caller, Held};
 
 const QUICK: Bounds = Bounds {
     answer: Duration::from_secs(5),
@@ -30,23 +31,28 @@ const QUICK: Bounds = Bounds {
 fn plugin() -> Instance {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    Instance::plugin(&format!("played-{number}")).expect("a name")
+    Instance::plugin(&format!("played-{number}"), crate::tokens::tests::id(90)).expect("a name")
 }
 
 struct NoTools;
 
+impl Sealed for NoTools {}
+
 impl Tools for NoTools {
+    type Read = ();
+
+    fn connected(&self, _: Held) {}
+
     fn list(&self, _: &Caller) -> Vec<Tool> {
         Vec::new()
     }
 
-    async fn call(
-        &self,
-        _: &Caller,
-        _: &str,
-        _: Arguments,
-    ) -> Result<Result<Object, ClientError>, Fault> {
+    fn read(&self, _: &str, _: &Arguments) -> Result<(), Fault> {
         Err(Fault::InvalidParams)
+    }
+
+    async fn call(&self, _: &Caller, (): (), _: Option<CallId>) -> Result<Object, ClientError> {
+        Ok(Object::new())
     }
 }
 
@@ -655,11 +661,18 @@ fn every_name_of_an_instance_fits() {
     }
     let longest = "a".repeat(MAX_NAME_LEN);
     for name in ["tasks", "a-1", longest.as_str()] {
-        assert!(Instance::plugin(name).is_some(), "{name}");
+        assert!(
+            Instance::plugin(name, crate::tokens::tests::id(90)).is_some(),
+            "{name}"
+        );
     }
     let too_long = "a".repeat(MAX_NAME_LEN + 1);
     for name in ["", "-a", "A", "a.b", "a@b", "a/b", "*", too_long.as_str()] {
-        assert_eq!(Instance::plugin(name), None, "{name:?}");
+        assert_eq!(
+            Instance::plugin(name, crate::tokens::tests::id(90)),
+            None,
+            "{name:?}"
+        );
     }
 }
 

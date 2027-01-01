@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use vilicus_proto::SocketKind;
 use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::mcp::{self, Arguments, Fault, Incoming, McpAnswer, McpRequest, Object, Tool};
-use vilicus_types::{ClientError, ClientFacingError};
+use vilicus_types::{CallId, ClientError, ClientFacingError};
 
 use crate::instances::Instance;
 use crate::tokens::{Admission, Ask, Caller, Held, Tokens};
@@ -24,29 +24,41 @@ use super::frames::Frames;
 use super::race::{First, Stop, first};
 use super::refusal::Refusal;
 
-/// The tools an AI process or a plugin is given. Each method is told which one asks, and what its token is good for:
+mod sealed {
+    /// What only this crate can say of a type.
+    pub trait Sealed {}
+}
+
+pub(crate) use sealed::Sealed;
+
+/// The tools an AI process or a plugin is given, which are those of the [`Pipeline`](crate::pipeline::Pipeline): nothing
+/// outside this crate can implement it. Each method is told which one asks, and what its token is good for:
 /// the Core started it as that one, verified the connection and issued the token, so nothing it says of itself is
 /// needed.
-pub trait Tools: Send + Sync + 'static {
+pub trait Tools: Sealed + Send + Sync + 'static {
+    /// A call whose schema was read.
+    type Read: Send;
+
     /// An instance connected, which is given a token through `held`. It does not block.
-    fn connected(&self, held: Held) {
-        drop(held);
-    }
+    fn connected(&self, held: Held);
 
     /// All those of `caller`, which may have some.
     fn list(&self, caller: &Caller) -> Vec<Tool>;
 
-    /// Runs the tool `name`. A name that is none, and arguments that are not of its closed type, are a
-    /// [`Fault`]; what the tool or a policy refuses is its result.
+    /// Reads a call of the tool `name`, before anything else is looked at. A name that is none, and arguments that are not
+    /// of its closed type, are a [`Fault`].
+    fn read(&self, name: &str, arguments: &Arguments) -> Result<Self::Read, Fault>;
+
+    /// Runs a call that was read, of a caller whose token was good for it.
     ///
     /// It runs on the runtime, so it does not block, and is dropped, wherever it waits, when the connection ends or
     /// its token does, or it takes too long, as [`Service::handle`](super::Service::handle) is.
     fn call(
         &self,
         caller: &Caller,
-        name: &str,
-        arguments: Arguments,
-    ) -> impl Future<Output = Result<Result<Object, ClientError>, Fault>> + Send;
+        asked: Self::Read,
+        call_id: Option<CallId>,
+    ) -> impl Future<Output = Result<Object, ClientError>> + Send;
 }
 
 /// MCP with one AI process, and the tools it is given.
@@ -101,11 +113,22 @@ impl<T: Tools> Mcp<T> {
                 Ok(McpAnswer::Tools(tools))
             }
             McpRequest::CallTool { .. } if stop.has_begun() => Ok(not_served(NotServed::Stopping)),
-            McpRequest::CallTool { name, arguments } => {
+            McpRequest::CallTool {
+                call_id,
+                name,
+                arguments,
+            } => {
+                let asked = match self.tools.read(&name, &arguments) {
+                    Ok(asked) => asked,
+                    Err(fault) => {
+                        self.tokens.invalid(&self.instance, connection, token).await;
+                        return Err(fault);
+                    }
+                };
                 let admission = self.admit(connection, token, Ask::Call).await?;
-                let call = self.tools.call(&admission.caller, &name, arguments);
+                let call = self.tools.call(&admission.caller, asked, call_id);
                 match timeout(bound, admission.hold(call)).await {
-                    Ok(Ok(called)) => called.map(McpAnswer::Called),
+                    Ok(Ok(called)) => Ok(McpAnswer::Called(called)),
                     Ok(Err(revoked)) => Ok(McpAnswer::Called(Err(revoked))),
                     Err(_) => Ok(not_served(NotServed::NoAnswer)),
                 }

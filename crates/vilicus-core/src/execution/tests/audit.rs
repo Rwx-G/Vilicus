@@ -56,7 +56,9 @@ kinds!(
     SinkAcknowledge,
     InstanceCreation,
     Unlock,
+    UnlockFromHost,
     Extended,
+    ExtendedFromHost,
     WindowEnded,
     Lock,
     Recovery,
@@ -141,7 +143,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Authentication { how, .. } => match how {
             Authentication::Unlock => Kind::Unlock,
+            Authentication::UnlockAtHost => Kind::UnlockFromHost,
             Authentication::Extended => Kind::Extended,
+            Authentication::ExtendedAtHost => Kind::ExtendedFromHost,
             Authentication::WindowEnded => Kind::WindowEnded,
             Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
@@ -358,6 +362,13 @@ impl Core {
                 "member.recover"
             }
             Kind::Extended => self.authenticate(Authentication::Extended, "member.extend_unlock"),
+            Kind::UnlockFromHost => {
+                self.authenticate(Authentication::UnlockAtHost, "member.unlock_from_host")
+            }
+            Kind::ExtendedFromHost => {
+                let how = Authentication::ExtendedAtHost;
+                self.authenticate(how, "member.extend_unlock_from_host")
+            }
             Kind::WindowEnded => {
                 self.authenticate(Authentication::WindowEnded, "member.unlock_ended")
             }
@@ -564,7 +575,9 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Action
             | Kind::Refusal
             | Kind::Unlock
+            | Kind::UnlockFromHost
             | Kind::Extended
+            | Kind::ExtendedFromHost
             | Kind::WindowEnded
             | Kind::Lock
             | Kind::Recovery

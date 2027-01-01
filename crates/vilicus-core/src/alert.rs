@@ -190,6 +190,12 @@ pub enum AdultsAlert {
         /// The member.
         member: Id,
     },
+    /// Wrong passphrases were typed for a member at the host, several in a row, with `vilicus unlock` (Story 9.4). It is
+    /// raised for each one from there on, and told again once an hour at most, like any alert.
+    WrongPassphrasesAtHost {
+        /// The member.
+        member: Id,
+    },
     /// `core.db` knew no counter for `wrappers.db`, being new: an older `wrappers.db` put in its place
     /// before now would not have been found (D155).
     WrappersUnchecked,
@@ -321,6 +327,12 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "member {member}: a passkey was refused, since its counter did not go up; it may have been \
                  copied, and is to be removed and registered again"
+            ),
+            Self::WrongPassphrasesAtHost { member } => write!(
+                formatter,
+                "member {member}: several wrong passphrases in a row were typed for them at the host, with \
+                 `vilicus unlock`. If it was not them, somebody who is root there tries to guess it: find out who, and \
+                 have the member choose another passphrase if it could be guessed"
             ),
             Self::WrappersUnchecked => formatter.write_str(
                 "core.db is new: an older wrappers.db would not have been found until now",

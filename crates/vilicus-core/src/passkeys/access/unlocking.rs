@@ -17,7 +17,8 @@
 //!
 //! `vilicus unlock` has the member type their passphrase at the terminal of root, so that no Gateway sees it (D77). The
 //! steps are the same ([`Access::unlock_at_host`]) but for the first: there is no session and no passkey, so nothing counts
-//! the tries but the delay, which is one for the whole host and no browser's (D203).
+//! the tries but the delay, which is one for the whole host and no browser's (D203). From the fifth wrong one in a row on
+//! there is an alert that names the member.
 //!
 //! # A lock
 //!
@@ -54,6 +55,10 @@ use crate::unlock::{FirstFactor, UnlockRefused, UnlockTicket, prepare};
 /// How often the household key is looked at while others write `wrappers.db`, which has it read again. `[ASSUMPTION]`:
 /// a write of that file is rare, and takes a moment.
 const LOOKS: usize = 4;
+
+/// From how many wrong passphrases in a row at the host on there is an alert. `[ASSUMPTION]`: as many as a browser takes
+/// before it asks for the passkey.
+pub(super) const TOLD_FROM: u32 = crate::unlock::PASSPHRASE_TRIES as u32;
 
 /// What the client is told of an unlock that did not open the key.
 fn told_of(refused: &UnlockRefused) -> ApiError {
@@ -249,7 +254,7 @@ impl Access {
         passphrase: SecretText,
         minutes: u16,
     ) -> Result<UtcMillis, ApiError> {
-        let since = self.household().asked(member);
+        let since = self.household().asked(member).at_host();
         let length = window_of(minutes)?;
         // It ends the windows of the process before, too.
         let known = self.known().await?;
@@ -259,18 +264,27 @@ impl Access {
             return Err(ApiError::NotFound);
         }
         let opened = self.open_dek(member, FirstFactor::at_host(member), passphrase);
+        let mut of = Counted::AtHost(member);
         let unlocked = match opened.await {
             // No session can end under it.
             Ok(opened) => self.open_window(opened, length, since, || true).await,
-            Err(refused) => Err(self.not_opened(refused)),
+            Err(refused) => {
+                if matches!(refused, UnlockRefused::WrongPassphrase) {
+                    of = Counted::WrongAtHost(member);
+                    if self.0.unlocks.failures_at_host(member) >= TOLD_FROM {
+                        let alert = AdultsAlert::WrongPassphrasesAtHost { member };
+                        self.0.alerts.raise(alert);
+                    }
+                }
+                Err(self.not_opened(refused))
+            }
         };
         if let Err(failed) = unlocked {
             let failed = Failed {
                 member: Some(member),
                 ..failed
             };
-            let of = Counted::AtHost(member);
-            return Err(self.failed_among(of, Authentication::Unlock, failed));
+            return Err(self.failed_among(of, Authentication::UnlockAtHost, failed));
         }
         self.window_changed(member);
         self.unlocked_until(member).ok_or(ApiError::LockedMeanwhile)

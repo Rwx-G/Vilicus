@@ -412,6 +412,15 @@ impl UnlockGate {
         })
     }
 
+    /// How many wrong passphrases were typed for `member` at the host in a row, since the last right one there.
+    pub(crate) fn failures_at_host(&self, member: Id) -> u32 {
+        let members = self.members();
+        let delay = members
+            .get(&member)
+            .and_then(|state| state.delays.get(&None));
+        delay.map_or(0, |delay| delay.failures)
+    }
+
     /// Has `time` of every delay pass.
     #[cfg(test)]
     pub(crate) fn pass_for_tests(&self, time: Duration) {

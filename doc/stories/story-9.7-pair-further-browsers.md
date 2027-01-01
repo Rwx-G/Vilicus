@@ -28,6 +28,7 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 **Given** a valid code typed in the new browser
 **When** pairing runs
 **Then** the page makes the key of this browser, proves that it holds it, and shows a number made from the code and the key
+**And** the last four digits of the code never leave the browser, so that who holds up what it sends does not know the number
 **And** the Core stores the key it was sent only when that number is typed at the terminal; another key has another number and is not stored
 **And** the key a browser has for a member is overwritten only once the Core said that the new one is paired
 
@@ -35,6 +36,9 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 **Given** a browser that was paired
 **When** the member uses it
 **Then** it opens a session only with a passkey of theirs, and the page said before the code what somebody with a phone, a security key or a passkey that follows their account has to do
+
+**And** the command ends well only when root says that the member signed in there, through a Gateway that was started again, and the Core knows of that sign-in
+**And** a browser its member cannot sign in with is taken away with its sessions, and a command that was cut off before is asked to do the check when it is run again, before anything else is paired
 
 **AC4 (FR-56, D172)**
 **Given** a successful pairing
@@ -80,6 +84,8 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 
 - `crates/vilicus-proto/src/pairing.rs` has the code and the number. The client makes the number too (`web/src/pair-number.ts`), and both replay the vectors that the tests of `vilicus-proto` print.
 - `crates/vilicus-core/src/passkeys/access/pairing.rs` has the one pairing that is under way, in memory. The passphrase opens the key of the member and that the one of the household, as an unlock does, and both are dropped.
+- The check at the end is `SignInCheck` in `crates/vilicus/src/cli/enroll_first.rs`, which Story 9.2 built and both commands use. `core.db` keeps the device unchecked until then.
+- `ConfirmPairing` and `EndPairing` name no pairing, which is safe while the command holds the lock of the commands of the setup. Story 9.15 has to name the one it means.
 - `crates/vilicus/src/cli/device_pair.rs` is the command, and `web/src/pair.ts` the page, at `/pair`.
 - What Story 9.4 builds at the same time and this one needs has the names it has there, in the smallest form: `FindMember` and `MemberFound`, `Access::members_named`, `Access::not_opened`, `FirstFactor::at_host`, and the refusals of a passphrase in `AdminRefused`. The merge takes those of Story 9.4.
 - For Story 9.10: `may_be_paired` in `pairing.rs` is the one place where a suspension connects. It is asked when a code is to be given and in the transaction that stores the device, which is not that of `register_device`. `Access::end_sessions_of` ends the pairing of a member too.
@@ -92,7 +98,9 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 
 ## Open points
 
-- A false page that is there from the beginning shows the number of its own key (R238).
+- A false page that is there from the beginning shows the number of its own key. The sign-in at the end finds it, unless the Gateway is taken over again after both starts (R238).
+- No release ships this command without Story 9.8: until then only the browser that was just paired can be removed. Stories 9.8 and 13.6 say so.
+- For the trial on real devices (Story 14.4): the passkey of an old phone used in a new one, of an iPhone in an Android tablet, and Firefox on Linux, which may not offer a phone at all.
 - A member whose only passkey is bound to one computer can use no other until Story 9.9 (R240).
 - Two members of one name cannot be told apart, and the command refuses both; names are to be unique (Story 9.5).
 
@@ -103,8 +111,8 @@ Tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/unlockin
 | Criterion | Shown by |
 |---|---|
 | AC1 | `a_member_pairs_a_further_browser`, `only_their_own_passphrase_gives_a_code`, `a_wrong_passphrase_has_the_next_one_wait`, `keys_that_were_put_back_give_no_code`, `a_passphrase_from_before_the_end_gives_no_code`; the command: `a_browser_is_paired_by_the_passphrase_the_code_and_the_number`, `without_the_right_passphrase_there_is_no_code`, `a_command_that_ends_early_leaves_no_code`, `nothing_is_asked_for_where_no_browser_can_be_paired` |
-| AC2 | `a_key_with_another_number_is_not_paired`, `a_pairing_ends_with_its_time`, `a_pairing_ends_with_what_it_is_of`, `a_device_is_not_stored_past_the_end_of_its_member`; *the number a browser shows for its key is the one the Core has* (`web/test/signed.test.mjs`); the browser test |
-| AC3 | `a_member_pairs_a_further_browser` signs in with the passkey in the new browser, and not before the number; the browser test. What the page says of each passkey is text, and no test uses a phone or a security key |
-| AC4 | `a_member_pairs_a_further_browser` (counts, alert, entries), `a_device_is_stored_with_its_entries`, `each_kind_of_event_has_one_entry`; the command: `a_late_entry_does_not_hide_that_the_browser_is_paired` |
+| AC2 | `a_key_with_another_number_is_not_paired`, `the_digits_that_are_not_sent_change_the_number`, `a_pairing_ends_with_its_time`, `a_pairing_ends_with_what_it_is_of`, `a_device_is_not_stored_past_the_end_of_its_member`; *the number a browser shows for its key is the one the Core has* (`web/test/signed.test.mjs`); the browser test |
+| AC3 | `a_member_pairs_a_further_browser` signs in with the passkey in the new browser, and not before the number; the browser test. The check: `what_was_paired_waits_to_be_checked_or_is_taken_away`, `a_device_waits_to_be_checked` (storage); the command: `a_browser_its_member_cannot_sign_in_with_is_taken_back`, `a_sign_in_the_core_does_not_know_of_ends_nothing`, `a_check_that_was_cut_off_is_done_by_the_next_command`; the VM gate `administrator.sh`. What the page says of each passkey is text, and no test uses a phone or a security key |
+| AC4 | `a_member_pairs_a_further_browser` (counts, alert, entries), `a_device_is_stored_with_its_entries`, `each_kind_of_event_has_one_entry`, `a_device_that_was_paired_long_ago_is_not_told_of`; the command: `a_late_entry_does_not_hide_that_the_browser_is_paired` |
 | AC5 | The browser test opens the page before there is a code |
 | AC6 | `a_code_is_drawn_again_rather_than_made_likelier`, `a_code_ends_with_its_tries`, `the_tries_of_a_pairing_code_are_limited` (Gateway), the vectors of `vilicus-proto` |

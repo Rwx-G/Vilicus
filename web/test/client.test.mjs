@@ -115,7 +115,7 @@ test("the answers of a login are taken for ones only when they are of their type
 test("Story 9.9: the profile, another passkey and what comes next of a passphrase are taken when they are of their types", () => {
   const passkey = { credential: "AA", registered_at: "2026-12-31T00:00:00.000Z", is_synced: false };
   const profile = { passkeys: [passkey], devices: 1 };
-  const destination = { host: "push.example.org", port: 443, language: "fr", is_failing: false };
+  const destination = { host: "push.example.org", port: 443, language: "fr", confirmed_at: passkey.registered_at, is_failing: false };
   for (const good of [profile, { ...profile, destination }, { ...profile, passkeys: [{ ...passkey, signed_in_at: passkey.registered_at }] }]) {
     assert.ok(isProfile(good), JSON.stringify(good));
   }

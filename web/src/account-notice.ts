@@ -7,9 +7,13 @@ import { type TextKey, text } from "./text.ts";
 
 /** What is said of each. */
 const TEXTS = {
-  no_destination: { title: "notice.no_destination", why: "notice.no_destination.why", button: "notice.no_destination.go" },
-  one_passkey: { title: "notice.one_passkey", why: "notice.one_passkey.why", button: "notice.one_passkey.go" },
-} as const satisfies Record<AccountNotice["kind"], Record<"title" | "why" | "button", TextKey>>;
+  no_destination: { title: "notice.no_destination", button: "notice.no_destination.go" },
+  one_passkey: { title: "notice.one_passkey", button: "notice.one_passkey.go" },
+} as const satisfies Record<AccountNotice["kind"], Record<"title" | "button", TextKey>>;
+
+/** Why a second passkey is good: what is left without one is not the same for the administrator and for a member. */
+export const whyAnotherPasskey = (isAdmin: boolean): TextKey =>
+  isAdmin ? "notice.one_passkey.why.administrator" : "notice.one_passkey.why";
 
 /**
  * Says on every page what is wrong with the account of whoever is signed in, and leads to where they put it right (FR-10,
@@ -18,6 +22,7 @@ const TEXTS = {
 class AccountNotices extends Component {
   static override properties = {
     notices: { attribute: false },
+    isAdmin: { attribute: false },
   };
 
   static override styles = [
@@ -43,10 +48,13 @@ class AccountNotices extends Component {
   ];
 
   declare notices: ReadonlyArray<AccountNotice>;
+  /** Whether it is the administrator who is there. */
+  declare isAdmin: boolean;
 
   constructor() {
     super();
     this.notices = [];
+    this.isAdmin = false;
   }
 
   private readonly toProfile = (): void => {
@@ -56,10 +64,12 @@ class AccountNotices extends Component {
   protected override render(): TemplateResult {
     // One at a time: the Core gives the one that matters most first.
     const [notice] = this.notices;
-    return html`<div role="status">${notice === undefined ? nothing : this.shown(TEXTS[notice.kind])}</div>`;
+    return html`<div role="status">${notice === undefined ? nothing : this.shown(notice)}</div>`;
   }
 
-  private shown({ title, why, button }: (typeof TEXTS)[AccountNotice["kind"]]): TemplateResult {
+  private shown({ kind }: AccountNotice): TemplateResult {
+    const { title, button } = TEXTS[kind];
+    const why = kind === "one_passkey" ? whyAnotherPasskey(this.isAdmin) : "notice.no_destination.why";
     return html`<section>
       <h2>${text(title)}</h2>
       <p>${text(why)}</p>

@@ -889,7 +889,14 @@ async function changeAccount() {
   await passkeys.first().waitFor();
   assert.equal(await passkeys.count(), 1);
 
-  // AC6: the page is in the other language at once, and nothing is confirmed.
+  // AC6: the page is in the other language at once, and nothing is confirmed. One that Vilicus did not take is not chosen.
+  const [spokenNow, asked] = spoken === "fr" ? ["french", "english"] : ["english", "french"];
+  await page.route(`**${routes.setLanguage.path}`, (route) => route.abort());
+  await radio(`enroll.language.${asked}`).click();
+  await page.locator(".said .wrong").waitFor();
+  assert.equal(await radio(`enroll.language.${spokenNow}`).isChecked(), true);
+  assert.equal(await page.locator("html").getAttribute("lang"), spoken);
+  await page.unroute(`**${routes.setLanguage.path}`);
   await radio(other === "fr" ? "enroll.language.french" : "enroll.language.english").check();
   spoken = other;
   await shown("profile.title").waitFor();
@@ -899,13 +906,16 @@ async function changeAccount() {
   // AC2: another passphrase, in the place of the one there is.
   await unlock(ella.passphrase);
   await goToProfile();
-  const change = async (current, chosen, known) => {
+  const fill = async (current, chosen, known) => {
     await pressed("passphrase.title").click();
     await shown("passphrase.title").waitFor();
     await radio(known).check();
     await typed("passphrase.current", current);
     await typed("passphrase.chosen", chosen);
     await typed("enroll.passphrase.again", chosen);
+  };
+  const change = async (...given) => {
+    await fill(...given);
     await shoot("passphrase");
     await pressed("enroll.passphrase.give").click();
   };
@@ -913,33 +923,90 @@ async function changeAccount() {
   await change(ella.passphrase, ella.passphrase, "passphrase.known.no");
   await told("error.passphrase.unchanged");
   await back();
+  // Vilicus is away for a moment as the page looks again: what is typed stays.
+  await fill(ella.passphrase, next, "passphrase.known.no");
+  const isLooking = (url) => [routes.instance.path, routes.session.path].includes(url.pathname);
+  await page.route(isLooking, (route) => route.abort());
+  const looked = page.waitForEvent("requestfailed", (request) => isLooking(new URL(request.url())));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await looked;
+  // What the page makes of it is there with the next frame.
+  await page.evaluate(() => new Promise((seen) => requestAnimationFrame(() => setTimeout(seen))));
+  await shown("passphrase.title").waitFor();
+  assert.equal(await page.getByLabel(said("passphrase.chosen"), { exact: true }).inputValue(), next);
+  await page.unroute(isLooking);
+  // Nor does a passkey that is due take it away before they give it: then it is asked for.
+  const due = { code: "session.unproven", message_key: "error.session.unproven", retry_class: "not_retryable" };
+  const isDue = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(due) });
+  await page.route(`**${routes.session.path}`, isDue);
+  await page.route(`**${routes.changePassphrase.path}`, isDue);
+  const told403 = page.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await (await told403).finished();
+  await page.evaluate(() => new Promise((seen) => requestAnimationFrame(() => setTimeout(seen))));
+  assert.equal(await page.getByLabel(said("passphrase.chosen"), { exact: true }).inputValue(), next);
+  await pressed("enroll.passphrase.give").click();
+  await shown("session.unproven").waitFor();
+  await page.unroute(`**${routes.session.path}`);
+  await page.unroute(`**${routes.changePassphrase.path}`);
+  await goToProfile();
+  await fill(ella.passphrase, next, "passphrase.known.no");
+  // A lock is no such moment: the change is over, and the page says it.
+  await pressed("window.lock").click();
+  await told("passphrase.over");
+  await shown("profile.title").waitFor();
+  await unlock(ella.passphrase);
+  await goToProfile();
   await change(ella.passphrase, next, "passphrase.known.no");
   await confirms();
+  await page.getByText(said("passphrase.done"), { exact: true }).waitFor();
   await back();
   await pressed("window.lock").click();
   await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
   await unlock(next);
 
   // Somebody may know it: a new paper, and the data is locked until the new passphrase is given.
-  await goToProfile();
-  await change(next, last, "passphrase.known.yes");
-  await shown("passphrase.paper").waitFor();
-  await shoot("new-paper");
-  await pressed("enroll.secret.show").click();
-  const secret = await page.locator(".secret").textContent();
-  assert.match(secret, /^R/);
-  await pressed("setup.secret.written").click();
-  const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret))).value;
-  for (const right of [false, true]) {
-    for (const [each, group] of groups.entries()) {
-      await page.getByRole("textbox").nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
+  const writesPaper = async () => {
+    await change(next, last, "passphrase.known.yes");
+    await shown("passphrase.paper").waitFor();
+    await shoot("new-paper");
+    await pressed("enroll.secret.show").click();
+    const secret = await page.locator(".secret").textContent();
+    assert.match(secret, /^R/);
+    await pressed("setup.secret.written").click();
+    const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret))).value;
+    for (const right of [false, true]) {
+      for (const [each, group] of groups.entries()) {
+        await page.getByRole("textbox").nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
+      }
+      await pressed("setup.secret.confirm").click();
+      await (right ? shown("confirm.waiting").waitFor() : told("error.setup.secret_not_copied"));
     }
-    await pressed("setup.secret.confirm").click();
-    await (right ? shown("confirm.waiting").waitFor() : told("error.setup.secret_not_copied"));
+    await page.getByText(said("passphrase.confirm.keys"), { exact: true }).waitFor();
+    return secret;
+  };
+  // What becomes of the two papers is said for each end, and the former text, which was of a change to come, is gone.
+  const failed = { code: "step_up.failed", message_key: "error.step_up.failed", retry_class: "not_retryable" };
+  const ends = [
+    ["not_done", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify(failed) })],
+    ["in_doubt", (route) => route.abort()],
+  ];
+  for (const [end, answer] of ends) {
+    await goToProfile();
+    await writesPaper();
+    await page.route(`**${routes.stepUp.path}`, answer);
+    await pressed("action.confirm").click();
+    await shown(`confirm.${end}`).waitFor();
+    await page.getByText(said(`passphrase.${end}.keys`), { exact: true }).waitFor();
+    assert.equal(await page.getByText(said("passphrase.confirm.keys"), { exact: true }).count(), 0);
+    await shoot(`keys-${end}`);
+    await page.unroute(`**${routes.stepUp.path}`);
   }
-  await page.getByText(said("passphrase.confirm.keys"), { exact: true }).waitFor();
+  await goToProfile();
+  const secret = await writesPaper();
   await shoot("confirm-keys");
   await confirms();
+  await page.getByText(said("passphrase.done.keys"), { exact: true }).waitFor();
   await unlock(last);
 
   // AC5: where they are alerted, after a confirmation and a test that arrived.

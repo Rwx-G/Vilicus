@@ -122,6 +122,8 @@ export const en = {
     "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
   "alerts.nothing.back": "Go back and send another",
   "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.changed_in_doubt":
+    "Vilicus did not answer. Go back to your account: it says since when alerts go where they go.",
   "alerts.back": "Go back",
   "alerts.confirm":
     "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
@@ -336,7 +338,9 @@ export const en = {
   "action.administer": "Administer Vilicus",
   "notice.one_passkey": "You have only one passkey",
   "notice.one_passkey.why":
-    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more: somebody has to let you in again, or you need the code on your paper. With a second one on another device you go on.",
+    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more, and this version of Vilicus cannot let you in again yet. With a second one on another device you go on.",
+  "notice.one_passkey.why.administrator":
+    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more without the server and the code on your paper. With a second one on another device you go on.",
   "notice.one_passkey.go": "Add a second passkey",
   "notice.no_destination": "Alerts do not reach you",
   "notice.no_destination.why":
@@ -347,7 +351,7 @@ export const en = {
   "profile.back": "Back to your account",
   "profile.passkeys": "Your passkeys",
   "profile.passkey.since": "Passkey added on {when:instant}",
-  "profile.passkey.synced": "Whoever keeps it for you may copy it to your other devices.",
+  "profile.passkey.synced": "The service that keeps it for you may copy it to your other devices.",
   "profile.passkey.bound": "It stays on the device or the security key it was made on.",
   "profile.passkey.used": "Last used to sign in on {when:instant}",
   "profile.passkey.unused": "Not used to sign in yet",
@@ -356,12 +360,22 @@ export const en = {
   "profile.add.how":
     "Your browser asks where the new one is to be kept: choose another device or a security key. Then you confirm it with a passkey that you have already.",
   "profile.add.held": "The device you chose has a passkey of yours already. Choose another one.",
-  "profile.add.confirm": "From then on, whoever has the new passkey signs in as you.",
+  "profile.add.confirm": "If you confirm, whoever has the new passkey signs in as you.",
   "profile.add.confirm.with":
     "Use a passkey that you had before, not the new one. If you do not confirm, the new one opens nothing, and you can delete it from your device.",
-  "profile.remove.confirm": "This passkey does not sign you in any more. You can delete it from your device afterwards.",
-  "profile.remove.confirm.sessions": "You are signed out everywhere else. What is unlocked stays unlocked until its time is over.",
-  "profile.remove.confirm.with": "Better confirm with the passkey that you keep: it shows that you still have it.",
+  "profile.add.done": "You can sign in with the new passkey now.",
+  "profile.add.not_done": "The new passkey opens nothing: delete it from the device it is on.",
+  "profile.add.in_doubt":
+    "Go back to your account: if the new passkey is in the list, it is good. If not, it opens nothing: delete it from the device it is on.",
+  "profile.remove.confirm": "If you confirm, this passkey no longer signs you in:",
+  "profile.remove.confirm.sessions":
+    "You are then signed out everywhere else. What is unlocked stays unlocked until its time is over.",
+  "profile.remove.confirm.with":
+    "Confirm with a passkey that you keep, not with this one: it shows that you still have it.",
+  "profile.remove.done": "It opens nothing any more: delete it from your device too.",
+  "profile.remove.not_done": "This passkey is still good. Do not delete it from your device.",
+  "profile.remove.in_doubt":
+    "Do not delete it from your device yet. Go back to your account: as long as it is in the list, it is good.",
   "profile.devices": {
     by: "devices",
     cases: {
@@ -375,6 +389,9 @@ export const en = {
   "profile.destination.none": "There is no place where Vilicus can alert you.",
   "profile.destination.server": "Vilicus alerts you through this server:",
   "profile.destination.failing": "The last alert did not arrive there.",
+  "profile.destination.since": "Since {when:instant}",
+  "profile.destination.changed":
+    "Alerts go where the test arrived from now on. If that is another place than before, one last alert goes to the one before.",
   "profile.language.everywhere": "It changes on all your devices, and for the alerts too.",
   "passphrase.title": "Change your passphrase",
   "passphrase.known": "Could somebody else know the one you have now?",
@@ -392,12 +409,30 @@ export const en = {
   "passphrase.chosen": "New passphrase",
   "passphrase.paper": "Write down your new recovery secret",
   "passphrase.paper.why": "It takes the place of the one on your paper. Nothing has changed yet.",
-  "passphrase.paper.former": "The paper from before is good until you confirm. After that it opens nothing: destroy it.",
+  "passphrase.paper.former":
+    "Keep the paper from before until this page says that the change is done. Then it opens nothing any more, and you destroy it.",
   "passphrase.paper.once":
     "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, nothing changes, and this secret is good for nothing.",
-  "passphrase.confirm": "From then on, the new passphrase unlocks your data, and the one from before does not.",
-  "passphrase.confirm.keys": "Your key changes too. The recovery secret you just wrote down is the good one, and the paper from before opens nothing.",
-  "passphrase.confirm.locks": "Your data is locked, and you are signed out everywhere else.",
+  "passphrase.confirm":
+    "If you confirm, the new passphrase unlocks your data, and the one from before no longer does.",
+  "passphrase.confirm.keys":
+    "Your key changes too: then the paper you just wrote is the good one, and the one from before opens nothing. Keep both until this page says that it is done.",
+  "passphrase.confirm.locks": "Your data is then locked, and you are signed out everywhere else.",
+  "passphrase.done": "Use the new passphrase from now on.",
+  "passphrase.done.keys":
+    "The new paper is the good one. Destroy the one from before: it opens nothing any more. Your data is locked: unlock it on the home page, with the new passphrase.",
+  "passphrase.not_done": "Your passphrase is still the one from before.",
+  "passphrase.not_done.keys":
+    "This change was not made. Cross out the paper you wrote for it: it opens nothing. Keep the one you had. If your data is locked now, unlock it with the passphrase you had. Files that are damaged, or a server without room for a copy of them, can be the reason: another passphrase alone needs no copy.",
+  "passphrase.in_doubt": "Lock your data and unlock it: the passphrase that works is the one that counts.",
+  "passphrase.in_doubt.keys":
+    "Keep both papers. Lock your data and unlock it: if the new passphrase works, the new paper is the good one. If the one from before works, so does the paper from before.",
+  "passphrase.over":
+    "Your data was locked, so the change you began here was not made. If you wrote a new secret down for it, cross that one out. If you changed your passphrase in another window, what that window says counts.",
+  "passphrase.paper.over":
+    "The secret you were shown here is good for nothing any more: this took too long, Vilicus was restarted, or you began again in another window. Cross it out. Nothing was changed here. Start again.",
+  "passphrase.known.no.keys":
+    "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
   "member.locked": "Your data is locked",
@@ -852,6 +887,12 @@ export const en = {
   "error.passphrase.unchanged": "This is the passphrase you have already. Choose another one.",
   "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
   "error.passkey.last": "This is your only passkey. Add another one first.",
+  "error.passkey.confirms_itself":
+    "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.no_room":
+    "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
+  "error.passkey.being_checked":
+    "Your passkey is about to be checked at the server. Finish that first, then come back.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",

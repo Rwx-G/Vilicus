@@ -1328,7 +1328,7 @@ function isPassphraseNext(value) {
 }
 function isProfile(value) {
   const isPasskey = (one) => hasFields(one) && typeof one["credential"] === "string" && typeof one["registered_at"] === "string" && ["string", "undefined"].includes(typeof one["signed_in_at"]) && typeof one["is_synced"] === "boolean";
-  const isDestination = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["language"] === "string" && typeof one["is_failing"] === "boolean";
+  const isDestination = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["language"] === "string" && typeof one["confirmed_at"] === "string" && typeof one["is_failing"] === "boolean";
   return hasFields(value) && Array.isArray(value["passkeys"]) && value["passkeys"].every(isPasskey) && typeof value["devices"] === "number" && (value["destination"] === void 0 || isDestination(value["destination"]));
 }
 function isNamedDestinations(value) {
@@ -1824,6 +1824,7 @@ var en = {
   "alerts.nothing.explanation": "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
   "alerts.nothing.back": "Go back and send another",
   "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.changed_in_doubt": "Vilicus did not answer. Go back to your account: it says since when alerts go where they go.",
   "alerts.back": "Go back",
   "alerts.confirm": "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
@@ -1987,7 +1988,8 @@ var en = {
   "sign_in.two": "You have two passkeys here. The one that begins with “Member” and your name is yours in the household. The one that begins with “Administration” only administers Vilicus.",
   "action.administer": "Administer Vilicus",
   "notice.one_passkey": "You have only one passkey",
-  "notice.one_passkey.why": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more: somebody has to let you in again, or you need the code on your paper. With a second one on another device you go on.",
+  "notice.one_passkey.why": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more, and this version of Vilicus cannot let you in again yet. With a second one on another device you go on.",
+  "notice.one_passkey.why.administrator": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more without the server and the code on your paper. With a second one on another device you go on.",
   "notice.one_passkey.go": "Add a second passkey",
   "notice.no_destination": "Alerts do not reach you",
   "notice.no_destination.why": "For more than a day, Vilicus has had no place where it can alert you when no page is open. If somebody else used your account, you would not learn of it.",
@@ -1997,7 +1999,7 @@ var en = {
   "profile.back": "Back to your account",
   "profile.passkeys": "Your passkeys",
   "profile.passkey.since": "Passkey added on {when:instant}",
-  "profile.passkey.synced": "Whoever keeps it for you may copy it to your other devices.",
+  "profile.passkey.synced": "The service that keeps it for you may copy it to your other devices.",
   "profile.passkey.bound": "It stays on the device or the security key it was made on.",
   "profile.passkey.used": "Last used to sign in on {when:instant}",
   "profile.passkey.unused": "Not used to sign in yet",
@@ -2005,11 +2007,17 @@ var en = {
   "profile.add": "Add a passkey",
   "profile.add.how": "Your browser asks where the new one is to be kept: choose another device or a security key. Then you confirm it with a passkey that you have already.",
   "profile.add.held": "The device you chose has a passkey of yours already. Choose another one.",
-  "profile.add.confirm": "From then on, whoever has the new passkey signs in as you.",
+  "profile.add.confirm": "If you confirm, whoever has the new passkey signs in as you.",
   "profile.add.confirm.with": "Use a passkey that you had before, not the new one. If you do not confirm, the new one opens nothing, and you can delete it from your device.",
-  "profile.remove.confirm": "This passkey does not sign you in any more. You can delete it from your device afterwards.",
-  "profile.remove.confirm.sessions": "You are signed out everywhere else. What is unlocked stays unlocked until its time is over.",
-  "profile.remove.confirm.with": "Better confirm with the passkey that you keep: it shows that you still have it.",
+  "profile.add.done": "You can sign in with the new passkey now.",
+  "profile.add.not_done": "The new passkey opens nothing: delete it from the device it is on.",
+  "profile.add.in_doubt": "Go back to your account: if the new passkey is in the list, it is good. If not, it opens nothing: delete it from the device it is on.",
+  "profile.remove.confirm": "If you confirm, this passkey no longer signs you in:",
+  "profile.remove.confirm.sessions": "You are then signed out everywhere else. What is unlocked stays unlocked until its time is over.",
+  "profile.remove.confirm.with": "Confirm with a passkey that you keep, not with this one: it shows that you still have it.",
+  "profile.remove.done": "It opens nothing any more: delete it from your device too.",
+  "profile.remove.not_done": "This passkey is still good. Do not delete it from your device.",
+  "profile.remove.in_doubt": "Do not delete it from your device yet. Go back to your account: as long as it is in the list, it is good.",
   "profile.devices": {
     by: "devices",
     cases: {
@@ -2023,6 +2031,8 @@ var en = {
   "profile.destination.none": "There is no place where Vilicus can alert you.",
   "profile.destination.server": "Vilicus alerts you through this server:",
   "profile.destination.failing": "The last alert did not arrive there.",
+  "profile.destination.since": "Since {when:instant}",
+  "profile.destination.changed": "Alerts go where the test arrived from now on. If that is another place than before, one last alert goes to the one before.",
   "profile.language.everywhere": "It changes on all your devices, and for the alerts too.",
   "passphrase.title": "Change your passphrase",
   "passphrase.known": "Could somebody else know the one you have now?",
@@ -2038,11 +2048,20 @@ var en = {
   "passphrase.chosen": "New passphrase",
   "passphrase.paper": "Write down your new recovery secret",
   "passphrase.paper.why": "It takes the place of the one on your paper. Nothing has changed yet.",
-  "passphrase.paper.former": "The paper from before is good until you confirm. After that it opens nothing: destroy it.",
+  "passphrase.paper.former": "Keep the paper from before until this page says that the change is done. Then it opens nothing any more, and you destroy it.",
   "passphrase.paper.once": "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, nothing changes, and this secret is good for nothing.",
-  "passphrase.confirm": "From then on, the new passphrase unlocks your data, and the one from before does not.",
-  "passphrase.confirm.keys": "Your key changes too. The recovery secret you just wrote down is the good one, and the paper from before opens nothing.",
-  "passphrase.confirm.locks": "Your data is locked, and you are signed out everywhere else.",
+  "passphrase.confirm": "If you confirm, the new passphrase unlocks your data, and the one from before no longer does.",
+  "passphrase.confirm.keys": "Your key changes too: then the paper you just wrote is the good one, and the one from before opens nothing. Keep both until this page says that it is done.",
+  "passphrase.confirm.locks": "Your data is then locked, and you are signed out everywhere else.",
+  "passphrase.done": "Use the new passphrase from now on.",
+  "passphrase.done.keys": "The new paper is the good one. Destroy the one from before: it opens nothing any more. Your data is locked: unlock it on the home page, with the new passphrase.",
+  "passphrase.not_done": "Your passphrase is still the one from before.",
+  "passphrase.not_done.keys": "This change was not made. Cross out the paper you wrote for it: it opens nothing. Keep the one you had. If your data is locked now, unlock it with the passphrase you had. Files that are damaged, or a server without room for a copy of them, can be the reason: another passphrase alone needs no copy.",
+  "passphrase.in_doubt": "Lock your data and unlock it: the passphrase that works is the one that counts.",
+  "passphrase.in_doubt.keys": "Keep both papers. Lock your data and unlock it: if the new passphrase works, the new paper is the good one. If the one from before works, so does the paper from before.",
+  "passphrase.over": "Your data was locked, so the change you began here was not made. If you wrote a new secret down for it, cross that one out. If you changed your passphrase in another window, what that window says counts.",
+  "passphrase.paper.over": "The secret you were shown here is good for nothing any more: this took too long, Vilicus was restarted, or you began again in another window. Cross it out. Nothing was changed here. Start again.",
+  "passphrase.known.no.keys": "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
   "member.locked": "Your data is locked",
@@ -2416,6 +2435,9 @@ var en = {
   "error.passphrase.unchanged": "This is the passphrase you have already. Choose another one.",
   "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
   "error.passkey.last": "This is your only passkey. Add another one first.",
+  "error.passkey.confirms_itself": "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.no_room": "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
+  "error.passkey.being_checked": "Your passkey is about to be checked at the server. Finish that first, then come back.",
   "error.passphrase.too_long": "This passphrase is too long.",
   "error.passphrase.character": "This passphrase contains a character that is hard to type again. Remove it.",
   "error.passphrase.combining_marks": "One letter of this passphrase has too many accents. Remove some of them.",
@@ -2517,6 +2539,7 @@ var fr = {
   "alerts.nothing.explanation": "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
   "alerts.nothing.back": "Revenir et en envoyer un autre",
   "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit si cette étape est faite.",
+  "alerts.changed_in_doubt": "Vilicus n’a pas répondu. Reviens à ton compte : il dit depuis quand les alertes vont là où elles vont.",
   "alerts.back": "Revenir",
   "alerts.confirm": "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
@@ -2681,7 +2704,8 @@ var fr = {
   "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par « Membre » et ton nom est la tienne dans le foyer. Celle qui commence par « Administration » ne sert qu’à administrer Vilicus.",
   "action.administer": "Administrer Vilicus",
   "notice.one_passkey": "Tu n’as qu’une clé d’accès",
-  "notice.one_passkey.why": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter : il faut que quelqu’un te fasse revenir, ou que tu aies le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter, et cette version de Vilicus ne sait pas encore te faire revenir. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why.administrator": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter sans le serveur et le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
   "notice.one_passkey.go": "Ajouter une deuxième clé d’accès",
   "notice.no_destination": "Les alertes ne te parviennent pas",
   "notice.no_destination.why": "Depuis plus d’un jour, Vilicus n’a aucun endroit où t’alerter quand aucune page n’est ouverte. Si quelqu’un d’autre utilisait ton compte, tu ne l’apprendrais pas.",
@@ -2699,11 +2723,17 @@ var fr = {
   "profile.add": "Ajouter une clé d’accès",
   "profile.add.how": "Ton navigateur demande où garder la nouvelle : choisis un autre appareil ou une clé de sécurité. Ensuite, tu la confirmes avec une clé d’accès que tu as déjà.",
   "profile.add.held": "L’appareil choisi a déjà une clé d’accès à toi. Prends-en un autre.",
-  "profile.add.confirm": "À partir de là, qui a la nouvelle clé d’accès se connecte à ta place.",
+  "profile.add.confirm": "Si tu confirmes, qui a la nouvelle clé d’accès se connecte à ta place.",
   "profile.add.confirm.with": "Prends une clé d’accès que tu avais avant, pas la nouvelle. Si tu ne confirmes pas, la nouvelle n’ouvre rien, et tu peux l’effacer de ton appareil.",
-  "profile.remove.confirm": "Cette clé d’accès ne te connecte plus. Tu peux ensuite l’effacer de ton appareil.",
-  "profile.remove.confirm.sessions": "Toutes tes autres sessions prennent fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
-  "profile.remove.confirm.with": "Confirme plutôt avec la clé d’accès que tu gardes : cela montre que tu l’as encore.",
+  "profile.add.done": "Tu peux maintenant te connecter avec la nouvelle clé d’accès.",
+  "profile.add.not_done": "La nouvelle clé d’accès n’ouvre rien : efface-la de l’appareil où elle est.",
+  "profile.add.in_doubt": "Reviens à ton compte : si la nouvelle clé d’accès est dans la liste, elle est bonne. Sinon elle n’ouvre rien : efface-la de l’appareil où elle est.",
+  "profile.remove.confirm": "Si tu confirmes, cette clé d’accès ne te connecte plus :",
+  "profile.remove.confirm.sessions": "Toutes tes autres sessions prennent alors fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
+  "profile.remove.confirm.with": "Confirme avec une clé d’accès que tu gardes, pas avec celle-ci : cela montre que tu l’as encore.",
+  "profile.remove.done": "Elle n’ouvre plus rien : efface-la aussi de ton appareil.",
+  "profile.remove.not_done": "Cette clé d’accès est toujours bonne. Ne l’efface pas de ton appareil.",
+  "profile.remove.in_doubt": "Ne l’efface pas encore de ton appareil. Reviens à ton compte : tant qu’elle est dans la liste, elle est bonne.",
   "profile.devices": {
     by: "devices",
     cases: {
@@ -2718,6 +2748,8 @@ var fr = {
   "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
   "profile.destination.server": "Vilicus t’alerte par ce serveur :",
   "profile.destination.failing": "La dernière alerte n’y est pas arrivée.",
+  "profile.destination.since": "Depuis le {when:instant}",
+  "profile.destination.changed": "Les alertes vont maintenant là où le test est arrivé. Si ce n’est pas le même endroit qu’avant, une dernière alerte part vers celui d’avant.",
   "profile.language.everywhere": "Elle change sur tous tes appareils, et pour les alertes aussi.",
   "passphrase.title": "Changer ta phrase secrète",
   "passphrase.known": "Est-ce que quelqu’un d’autre peut connaître celle que tu as maintenant ?",
@@ -2733,11 +2765,20 @@ var fr = {
   "passphrase.chosen": "Nouvelle phrase secrète",
   "passphrase.paper": "Note ton nouveau secret de secours",
   "passphrase.paper.why": "Il remplace celui de ton papier. Rien n’a encore changé.",
-  "passphrase.paper.former": "Le papier d’avant est bon jusqu’à ce que tu confirmes. Après, il n’ouvre plus rien : détruis-le.",
+  "passphrase.paper.former": "Garde le papier d’avant tant que cette page ne dit pas que le changement est fait. Ensuite il n’ouvre plus rien, et tu le détruis.",
   "passphrase.paper.once": "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, rien ne change, et ce secret ne sert à rien.",
-  "passphrase.confirm": "À partir de là, la nouvelle phrase secrète déverrouille tes données, et celle d’avant non.",
-  "passphrase.confirm.keys": "Ta clé change aussi. Le secret de secours que tu viens de noter est le bon, et le papier d’avant n’ouvre plus rien.",
-  "passphrase.confirm.locks": "Tes données sont verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.confirm": "Si tu confirmes, la nouvelle phrase secrète déverrouille tes données, et celle d’avant ne le fait plus.",
+  "passphrase.confirm.keys": "Ta clé change aussi : le papier que tu viens d’écrire est alors le bon, et celui d’avant n’ouvre plus rien. Garde les deux tant que cette page ne dit pas que c’est fait.",
+  "passphrase.confirm.locks": "Tes données sont alors verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.done": "Utilise la nouvelle phrase secrète à partir de maintenant.",
+  "passphrase.done.keys": "Le nouveau papier est le bon. Détruis celui d’avant : il n’ouvre plus rien. Tes données sont verrouillées : déverrouille-les sur la page d’accueil, avec la nouvelle phrase secrète.",
+  "passphrase.not_done": "Ta phrase secrète est toujours celle d’avant.",
+  "passphrase.not_done.keys": "Ce changement n’a pas été fait. Raye le papier que tu as écrit pour lui : il n’ouvre rien. Garde celui que tu avais. Si tes données sont maintenant verrouillées, déverrouille-les avec la phrase secrète que tu avais. Des fichiers abîmés, ou un serveur sans place pour les copier, peuvent en être la cause : changer la phrase secrète seule ne demande pas de copie.",
+  "passphrase.in_doubt": "Verrouille tes données et déverrouille-les : la phrase secrète qui marche est la bonne.",
+  "passphrase.in_doubt.keys": "Garde les deux papiers. Verrouille tes données et déverrouille-les : si la nouvelle phrase secrète marche, le nouveau papier est le bon. Si c’est celle d’avant, le papier d’avant est le bon.",
+  "passphrase.over": "Tes données ont été verrouillées, donc le changement commencé ici n’a pas été fait. Si tu as noté un nouveau secret pour lui, raye-le. Si tu as changé ta phrase secrète dans une autre fenêtre, c’est ce que dit cette fenêtre qui compte.",
+  "passphrase.paper.over": "Le secret affiché ici ne sert plus à rien : cela a pris trop de temps, Vilicus a redémarré, ou tu as recommencé dans une autre fenêtre. Raye-le. Rien n’a été changé ici. Recommence.",
+  "passphrase.known.no.keys": "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
   "member.locked": "Tes données sont verrouillées",
@@ -3125,6 +3166,9 @@ var fr = {
   "error.passphrase.unchanged": "C’est la phrase secrète que tu as déjà. Choisis-en une autre.",
   "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
   "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
+  "error.passkey.confirms_itself": "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre : c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.no_room": "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
+  "error.passkey.being_checked": "Ta clé d’accès va être vérifiée sur le serveur. Termine d’abord cela, puis reviens.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",
@@ -3200,6 +3244,12 @@ function isErrorKey(key) {
 }
 
 // src/confirmation.ts
+function endOf({ title, isOpen }) {
+  if (isOpen) {
+    return null;
+  }
+  return title === "confirm.done" ? "done" : title === "confirm.in_doubt" ? "in_doubt" : "not_done";
+}
 var waiting = {
   title: "confirm.waiting",
   explanation: "confirm.waiting.explanation",
@@ -3220,7 +3270,16 @@ function confirmationView(outcome) {
         case "retryable":
           return { title: "confirm.not_done", explanation, isOpen: true };
         case "not_retryable":
-          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
+          switch (outcome.error.code) {
+            // The one refusal of what was done all the same.
+            case "step_up.unrecorded":
+              return { title: "confirm.done", explanation, isOpen: false };
+            // An earlier answer was lost, and nobody here knows what it said.
+            case "step_up.used":
+              return { title: "confirm.in_doubt", explanation, isOpen: false };
+            default:
+              return { title: "confirm.not_done", explanation, isOpen: false };
+          }
         default:
           return { title: "confirm.in_doubt", explanation, isOpen: false };
       }
@@ -3466,8 +3525,9 @@ async function checkPasskey() {
   return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
 }
 var algorithms = { es256: -7, rs256: -257 };
-async function madeBy(asked, label, held = []) {
+async function madeBy(asked, label, held = [], signal = null) {
   const credential = await navigator.credentials.create({
+    ...signal && { signal },
     publicKey: {
       challenge: bytesFromBase64Url(asked.challenge),
       rp: { id: asked.rp_id, name: "Vilicus" },
@@ -3483,44 +3543,46 @@ async function madeBy(asked, label, held = []) {
       authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
     }
   });
-  const isPasskey = credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
-  return isPasskey ? credential.response : { kind: "not_given" };
+  return credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse ? { id: credential.rawId, response: credential.response } : { kind: "not_given" };
 }
 var isCalled = (error, called) => error instanceof DOMException && error.name === called;
 var whyNone = (error) => ({ kind: isCalled(error, "SecurityError") ? "other_address" : "not_given" });
 async function created(asked, label) {
   try {
-    return await madeBy(asked, label);
+    const made = await madeBy(asked, label);
+    return "kind" in made ? made : made.response;
   } catch (error) {
     return whyNone(error);
   }
 }
-async function makeAnother(ofWhom) {
+async function makeAnother(ofWhom, signal) {
   if (typeof PublicKeyCredential === "undefined") {
-    return { kind: "no_passkeys" };
+    return { outcome: { kind: "no_passkeys" } };
   }
   const begun = await read(routes.beginPasskey, isAnotherPasskey);
   if (begun.kind !== "answered") {
-    return begun;
+    return { outcome: begun };
   }
   const asked = begun.answer;
   const host = asked.rp_id;
   const label = ofWhom === void 0 ? text("passkey.name.administration", { host }) : text("passkey.name.member", { name: ofWhom, host });
+  let passkey;
   try {
-    const passkey = await madeBy(asked, label, asked.held);
-    if ("kind" in passkey) {
-      return passkey;
-    }
-    const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
-    const made = {
-      registration: asked.registration,
-      client_data: encoded(passkey.clientDataJSON),
-      attestation_object: encoded(passkey.attestationObject)
-    };
-    return await change(routes.addPasskey, made, isStepUpPrompt);
+    passkey = await madeBy(asked, label, asked.held, signal);
   } catch (error) {
-    return isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error);
+    return { outcome: isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error) };
   }
+  if ("kind" in passkey) {
+    return { outcome: passkey };
+  }
+  const { id, response } = passkey;
+  const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+  const made = {
+    registration: asked.registration,
+    client_data: encoded(response.clientDataJSON),
+    attestation_object: encoded(response.attestationObject)
+  };
+  return { outcome: await change(routes.addPasskey, made, isStepUpPrompt), credential: encoded(id) };
 }
 async function makePasskey(owner, begin, nameIn) {
   if (typeof PublicKeyCredential === "undefined") {
@@ -3718,6 +3780,13 @@ var Confirm = class extends Component {
     this.shown = waiting;
     this.trying = null;
   }
+  /**
+   * Says what an end means for whoever confirmed. An action whose description is wrong, or harmful, once it was not done
+   * has a text of its own for each end.
+   */
+  describeEnd(what, _end) {
+    return this.describe(what);
+  }
   willUpdate(changed) {
     if (!changed.has("asked")) {
       return;
@@ -3770,6 +3839,10 @@ var Confirm = class extends Component {
       this.dispatchEvent(new Event("over"));
     }
   };
+  described({ what }) {
+    const end = endOf(this.shown);
+    return end === null ? this.describe(what) : this.describeEnd(what, end);
+  }
   render() {
     const { title, explanation, isOpen } = this.shown;
     return b2`
@@ -3777,7 +3850,7 @@ var Confirm = class extends Component {
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
       </div>
-      ${this.reading === null ? A : this.describe(this.reading.what)}
+      ${this.reading === null ? A : this.described(this.reading)}
       ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
       ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
     `;
@@ -4010,12 +4083,14 @@ customElements.define("vilicus-clock-notice", ClockNotice);
 
 // src/account-notice.ts
 var TEXTS = {
-  no_destination: { title: "notice.no_destination", why: "notice.no_destination.why", button: "notice.no_destination.go" },
-  one_passkey: { title: "notice.one_passkey", why: "notice.one_passkey.why", button: "notice.one_passkey.go" }
+  no_destination: { title: "notice.no_destination", button: "notice.no_destination.go" },
+  one_passkey: { title: "notice.one_passkey", button: "notice.one_passkey.go" }
 };
+var whyAnotherPasskey = (isAdmin) => isAdmin ? "notice.one_passkey.why.administrator" : "notice.one_passkey.why";
 var AccountNotices = class extends Component {
   static properties = {
-    notices: { attribute: false }
+    notices: { attribute: false },
+    isAdmin: { attribute: false }
   };
   static styles = [
     controls,
@@ -4041,15 +4116,18 @@ var AccountNotices = class extends Component {
   constructor() {
     super();
     this.notices = [];
+    this.isAdmin = false;
   }
   toProfile = () => {
     this.dispatchEvent(new Event("going"));
   };
   render() {
     const [notice] = this.notices;
-    return b2`<div role="status">${notice === void 0 ? A : this.shown(TEXTS[notice.kind])}</div>`;
+    return b2`<div role="status">${notice === void 0 ? A : this.shown(notice)}</div>`;
   }
-  shown({ title, why, button }) {
+  shown({ kind }) {
+    const { title, button } = TEXTS[kind];
+    const why = kind === "one_passkey" ? whyAnotherPasskey(this.isAdmin) : "notice.no_destination.why";
     return b2`<section>
       <h2>${text(title)}</h2>
       <p>${text(why)}</p>
@@ -5870,6 +5948,16 @@ var SetupSecret = class extends Component {
 customElements.define("vilicus-setup-secret", SetupSecret);
 
 // src/change-passphrase.ts
+var ENDS = {
+  done: "passphrase.done",
+  not_done: "passphrase.not_done",
+  in_doubt: "passphrase.in_doubt"
+};
+var ENDS_OF_KEYS = {
+  done: "passphrase.done.keys",
+  not_done: "passphrase.not_done.keys",
+  in_doubt: "passphrase.in_doubt.keys"
+};
 var ConfirmPassphrase = class extends Confirm {
   actionName = "member.change_passphrase";
   understand(parameters) {
@@ -5889,22 +5977,29 @@ var ConfirmPassphrase = class extends Confirm {
       <p>${text("private.confirm.told")}</p>
     `;
   }
+  describeEnd({ withKeys }, end) {
+    return b2`<p>${withKeys ? text(ENDS_OF_KEYS[end]) : text(ENDS[end])}</p>`;
+  }
 };
 customElements.define("vilicus-confirm-passphrase", ConfirmPassphrase);
-var DUE = /* @__PURE__ */ new Map([
-  ["unlock.tries_used", "exhausted"],
-  ["session.unproven", "unproven"],
-  ["unlock.needed", "over"],
-  ["unlock.locked_meanwhile", "over"]
-]);
+var LOCKED = ["unlock.needed", "unlock.locked_meanwhile"];
+function fieldOf(code) {
+  if (code === "passphrase.no_room") {
+    return null;
+  }
+  return code === "unlock.passphrase" ? "current" : code.startsWith("passphrase.") ? "chosen" : null;
+}
 var ChangePassphrase = class extends Component {
   static properties = {
     member: { attribute: false },
+    isLocked: { attribute: false },
+    whenOver: { attribute: false },
     isKnown: { state: true },
     isSeen: { state: true },
     secret: { state: true },
     asked: { state: true },
     error: { state: true },
+    wrong: { state: true },
     isTrying: { state: true }
   };
   static styles = [
@@ -5928,16 +6023,31 @@ var ChangePassphrase = class extends Component {
   constructor() {
     super();
     this.member = "";
+    this.isLocked = false;
+    this.whenOver = () => void 0;
     this.isKnown = null;
     this.isSeen = false;
     this.secret = null;
     this.asked = null;
     this.error = null;
+    this.wrong = null;
     this.isTrying = false;
   }
   disconnectedCallback() {
     super.disconnectedCallback();
     this.secret = null;
+  }
+  updated(changed) {
+    if (changed.has("isLocked") && this.isLocked && this.asked === null && !this.isTrying) {
+      this.whenOver("passphrase.over");
+    }
+  }
+  /** Has a reader begin at the title of the step. */
+  async focusTitle() {
+    await this.updateComplete;
+    const step = this.renderRoot.querySelector("vilicus-confirm-passphrase, vilicus-setup-secret");
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
   }
   turn = () => {
     this.isSeen = !this.isSeen;
@@ -5961,11 +6071,14 @@ var ChangePassphrase = class extends Component {
     const [current = "", chosen = "", again = ""] = fields.map((field) => field?.value);
     if (chosen !== again) {
       this.error = "enroll.passphrase.differ";
+      this.wrong = "chosen";
+      fields[1]?.focus();
       return;
     }
     this.isTrying = true;
     this.isSeen = false;
     this.error = null;
+    this.wrong = null;
     const outcome = await change(routes.changePassphrase, { current, chosen, with_keys: this.isKnown }, isPassphraseNext);
     this.isTrying = false;
     if (outcome.kind === "answered") {
@@ -5975,28 +6088,35 @@ var ChangePassphrase = class extends Component {
       } else {
         this.secret = answer.value;
       }
+      await this.focusTitle();
       return;
     }
-    const due = outcome.kind === "refused" ? DUE.get(outcome.error.code) : void 0;
-    if (due !== void 0) {
-      this.dispatchEvent(new Event(due));
+    const code = outcome.kind === "refused" ? outcome.error.code : "";
+    if (LOCKED.includes(code)) {
+      this.whenOver("passphrase.over");
+      return;
+    }
+    if (code === "unlock.tries_used" || code === "session.unproven") {
+      this.dispatchEvent(new Event(code === "session.unproven" ? "unproven" : "exhausted"));
       return;
     }
     this.error = outcome.kind === "no_answer" ? "error.retryable" : passphraseErrorKey(outcome);
+    this.wrong = fieldOf(code);
     await this.updateComplete;
-    fields[0]?.focus();
+    (this.wrong === "chosen" ? fields[1] : fields[0])?.focus();
   };
-  paperIsWritten = (asked) => {
+  paperIsWritten = async (asked) => {
     this.secret = null;
     this.asked = asked;
+    await this.focusTitle();
   };
-  /** What was typed is gone, and nothing changed. */
+  /** The new paper is good for nothing, what was typed is gone, and nothing changed. */
   startAgain = async () => {
     this.secret = null;
     this.asked = null;
-    this.error = null;
+    this.error = "passphrase.paper.over";
     await this.updateComplete;
-    this.renderRoot.querySelector("input")?.focus();
+    this.renderRoot.querySelector(".said")?.focus();
   };
   done = () => {
     this.dispatchEvent(new Event("changed"));
@@ -6037,9 +6157,10 @@ var ChangePassphrase = class extends Component {
               <li>${text("passphrase.keys.locks")}</li>
               <li>${text("passphrase.keys.copies")}</li>
             </ul>` : A}
+        ${this.isKnown === false ? b2`<p class="quiet">${text("passphrase.known.no.keys")}</p>` : A}
         <p>
           <label for="current">${text("passphrase.current")}</label>
-          <input id="current" type=${type} required autocomplete="off" autocapitalize="none" spellcheck="false" />
+          <input id="current" type=${type} required aria-invalid=${this.wrong === "current"} autocomplete="off" autocapitalize="none" spellcheck="false" />
         </p>
         <h2>${text("passphrase.next")}</h2>
         <ul>
@@ -6049,13 +6170,13 @@ var ChangePassphrase = class extends Component {
         </ul>
         <p>
           <label for="chosen">${text("passphrase.chosen")}</label>
-          <input id="chosen" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+          <input id="chosen" type=${type} required aria-invalid=${this.wrong === "chosen"} autocomplete="new-password" autocapitalize="none" spellcheck="false" />
         </p>
         <p>
           <label for="again">${text("enroll.passphrase.again")}</label>
           <input id="again" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
         </p>
-        <div class="said" role="status">${this.said()}</div>
+        <div class="said" role="status" tabindex="-1">${this.said()}</div>
         <button ?disabled=${this.isTrying}>${text("enroll.passphrase.give")}</button>
         <button type="button" class="other" @click=${this.turn}>
           ${this.isSeen ? text("enroll.passphrase.hide") : text("enroll.passphrase.see")}
@@ -6121,6 +6242,7 @@ var SetupDestination = class extends Component {
   static properties = {
     isEnrolling: {},
     ofMember: { attribute: false },
+    isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
@@ -6137,6 +6259,7 @@ var SetupDestination = class extends Component {
     super();
     this.isEnrolling = false;
     this.ofMember = false;
+    this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
     this.isSent = false;
@@ -6201,6 +6324,9 @@ var SetupDestination = class extends Component {
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
         this.asked = outcome.answer.value;
+        await this.updateComplete;
+        const step = this.renderRoot.querySelector("vilicus-confirm-own-destination, vilicus-confirm-destination");
+        await step?.focusTitle();
       } else {
         await this.testWent();
       }
@@ -6271,7 +6397,8 @@ var SetupDestination = class extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "push.over") {
       await this.startAgain();
     }
-    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : alertsErrorKey(outcome);
+    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
+    this.error = isInDoubt(outcome) ? inDoubt : alertsErrorKey(outcome);
     await this.showFrom("input");
   };
   render() {
@@ -6426,13 +6553,31 @@ customElements.define("vilicus-setup-destination", SetupDestination);
 // src/profile.ts
 var LANGUAGES2 = { fr: "enroll.language.french", en: "enroll.language.english" };
 var kindOf = (isSynced) => isSynced ? "profile.passkey.synced" : "profile.passkey.bound";
+var ADDED = {
+  done: "profile.add.done",
+  not_done: "profile.add.not_done",
+  in_doubt: "profile.add.in_doubt"
+};
+var REMOVED = {
+  done: "profile.remove.done",
+  not_done: "profile.remove.not_done",
+  in_doubt: "profile.remove.in_doubt"
+};
 var ConfirmPasskey = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    made: { attribute: false }
+  };
   actionName = "member.add_passkey";
+  constructor() {
+    super();
+    this.made = void 0;
+  }
   understand(parameters) {
     const field = fieldsOf(parameters, ["credential", "public_key", "user_handle", "sign_count", "backup_eligible", "backed_up"]);
     const isSynced = field("backup_eligible");
-    if (typeof isSynced !== "boolean") {
-      throw new RangeError("it does not say what passkey it is");
+    if (typeof isSynced !== "boolean" || base64UrlFromBytes(bytesOf(field("credential"))) !== this.made) {
+      throw new RangeError("it is not the passkey that was made");
     }
     return { isSynced };
   }
@@ -6443,6 +6588,9 @@ var ConfirmPasskey = class extends Confirm {
       <p>${text("profile.add.confirm.with")}</p>
       <p>${text("private.confirm.told")}</p>
     `;
+  }
+  describeEnd(_added, end) {
+    return b2`<p>${text(ADDED[end])}</p>`;
   }
 };
 customElements.define("vilicus-confirm-passkey", ConfirmPasskey);
@@ -6457,13 +6605,23 @@ var ConfirmPasskeyRemoval = class extends Confirm {
     this.held = void 0;
   }
   understand(parameters) {
-    return base64UrlFromBytes(bytesOf(fieldsOf(parameters, ["credential"])("credential")));
-  }
-  describe(credential) {
+    const credential = base64UrlFromBytes(bytesOf(fieldsOf(parameters, ["credential"])("credential")));
     const one = this.held?.find((held) => held.credential === credential);
+    if (one === void 0) {
+      throw new RangeError("it is none of the passkeys that were shown");
+    }
+    return one;
+  }
+  describeEnd(_one, end) {
+    return b2`<p>${text(REMOVED[end])}</p>`;
+  }
+  describe(one) {
     return b2`
       <p>${text("profile.remove.confirm")}</p>
-      ${one === void 0 ? A : b2`<p>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</p>`}
+      <p><strong>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong></p>
+      <p>
+        ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
+      </p>
       <p>${text("profile.remove.confirm.sessions")}</p>
       <p>${text("profile.remove.confirm.with")}</p>
       <p>${text("private.confirm.told")}</p>
@@ -6492,11 +6650,15 @@ function reasonOf3(outcome) {
 var OwnAccount = class extends Component {
   static properties = {
     member: { attribute: false },
+    own: { attribute: false },
     whenTold: { attribute: false },
     profile: { state: true },
     doing: { state: true },
     error: { state: true },
-    isTrying: { state: true }
+    note: { state: true },
+    isLeftOver: { state: true },
+    isTrying: { state: true },
+    chosen: { state: true }
   };
   static styles = [
     controls,
@@ -6511,51 +6673,100 @@ var OwnAccount = class extends Component {
       }
     `
   ];
+  stopListening;
+  gone = new AbortController();
   constructor() {
     super();
     this.member = void 0;
-    this.whenTold = () => void 0;
+    this.own = void 0;
+    this.whenTold = async () => void 0;
     this.profile = null;
     this.doing = null;
     this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
     this.isTrying = false;
+    this.chosen = null;
   }
   connectedCallback() {
     super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(this.hear);
     void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  /** Whether something was begun that is lost if this goes: what is typed, or half on paper, or asked of a passkey. */
+  get isUnderWay() {
+    return this.doing !== null || this.isTrying;
   }
   async readIt() {
     const outcome = await read(routes.profile, isProfile);
     if (outcome.kind === "answered") {
       this.profile = outcome.answer;
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
+      this.dispatchEvent(new Event("unproven"));
     } else {
       this.error = reasonOf3(outcome);
     }
   }
+  /** Another page changed something. What does not come leaves what is shown as it is. */
+  hear = async ({ everything, records }) => {
+    if (this.isUnderWay || !(everything || records.some(({ id }) => id === this.own))) {
+      return;
+    }
+    const outcome = await readAgain(this.gone.signal, routes.profile, isProfile);
+    if (outcome.kind === "answered" && !this.isUnderWay) {
+      this.profile = outcome.answer;
+    }
+  };
   /** Asks for something that is to be confirmed then. */
-  async begin(kind, ask2) {
+  async begin(ask2) {
     if (this.isTrying) {
       return;
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await ask2();
+    this.note = null;
+    this.isLeftOver = false;
+    const begun = await ask2();
     this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.doing = { kind, asked: outcome.answer };
-    } else {
-      this.error = reasonOf3(outcome);
+    if ("asked" in begun) {
+      await this.turnTo(begun);
+      return;
     }
+    this.error = reasonOf3(begun);
+    await this.updateComplete;
+    this.renderRoot.querySelector(".said")?.focus();
   }
-  add = () => this.begin("adding", () => makeAnother(this.member?.name));
-  takeAway = ({ credential }) => this.begin("removing", () => change(routes.removePasskey, { credential }, isStepUpPrompt));
+  add = () => this.begin(async () => {
+    const { outcome, credential } = await makeAnother(this.member?.name, this.gone.signal);
+    if (outcome.kind === "answered") {
+      return { kind: "adding", asked: outcome.answer, made: credential };
+    }
+    this.isLeftOver = credential !== void 0;
+    return outcome;
+  });
+  takeAway = ({ credential }) => this.begin(async () => {
+    const outcome = await change(routes.removePasskey, { credential }, isStepUpPrompt);
+    return outcome.kind === "answered" ? { kind: "removing", asked: outcome.answer } : outcome;
+  });
   changePassphrase = () => this.turnTo({ kind: "passphrase" });
   changeDestination = () => this.turnTo({ kind: "destination" });
   async turnTo(doing) {
     this.doing = doing;
     this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
     await this.updateComplete;
-    this.renderRoot.querySelector("h1")?.focus();
+    const step = this.renderRoot.querySelector(
+      "vilicus-confirm-passkey, vilicus-confirm-passkey-removal, vilicus-change-passphrase"
+    );
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
   }
   /** Back to the account, which says what there is now and nothing of what there was. */
   goBack = async () => {
@@ -6569,28 +6780,42 @@ var OwnAccount = class extends Component {
   destinationIsKept = async () => {
     this.hasChanged();
     await this.goBack();
+    this.note = "profile.destination.changed";
   };
-  /** What the page of the passphrase cannot go on with is for the one around this. */
-  isUnproven = () => this.passOn("unproven");
-  isExhausted = () => this.passOn("exhausted");
-  isOver = () => this.passOn("over");
-  passOn(what) {
+  /** The passphrase was wrong too often, and a passkey is due: that is for the page around this. */
+  isExhausted = () => {
     this.doing = null;
-    this.dispatchEvent(new Event(what));
-  }
+    this.dispatchEvent(new Event("exhausted"));
+  };
+  /** So is one, since the member was away: what they typed has to be typed again. */
+  isUnproven = () => {
+    this.doing = null;
+    this.dispatchEvent(new Event("unproven"));
+  };
+  isOver = async (why) => {
+    this.dispatchEvent(new Event("over"));
+    await this.goBack();
+    this.error = why;
+  };
   async setSpoken(chosen) {
     if (this.isTrying) {
       return;
     }
     this.isTrying = true;
+    this.chosen = chosen;
     this.error = null;
+    this.note = null;
     const outcome = await change(routes.setLanguage, { language: chosen }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
-      this.whenTold(outcome.answer);
+      await this.whenTold(outcome.answer);
     } else {
       this.error = reasonOf3(outcome);
+      if (isInDoubt(outcome)) {
+        this.hasChanged();
+      }
     }
+    this.chosen = null;
   }
   render() {
     return this.doing === null ? this.account() : this.done(this.doing);
@@ -6598,7 +6823,7 @@ var OwnAccount = class extends Component {
   done(doing) {
     switch (doing.kind) {
       case "adding":
-        return b2`<vilicus-confirm-passkey .asked=${doing.asked} @confirmed=${this.hasChanged}></vilicus-confirm-passkey>
+        return b2`<vilicus-confirm-passkey .asked=${doing.asked} .made=${doing.made} @confirmed=${this.hasChanged}></vilicus-confirm-passkey>
           ${this.wayBack()}`;
       case "removing":
         return b2`<vilicus-confirm-passkey-removal
@@ -6610,16 +6835,21 @@ var OwnAccount = class extends Component {
       case "passphrase":
         return b2`<vilicus-change-passphrase
             .member=${this.member?.name ?? ""}
+            .isLocked=${this.member?.unlocked_minutes === void 0}
+            .whenOver=${this.isOver}
             @changed=${this.hasChanged}
-            @exhausted=${this.isExhausted}
             @unproven=${this.isUnproven}
-            @over=${this.isOver}
+            @exhausted=${this.isExhausted}
           ></vilicus-change-passphrase>
           ${this.wayBack()}`;
       case "destination":
         return b2`<h1 tabindex="-1">${text("alerts.change")}</h1>
           <p>${text("alerts.change.explanation")}</p>
-          <vilicus-setup-destination .ofMember=${this.member !== void 0} @kept=${this.destinationIsKept}></vilicus-setup-destination>
+          <vilicus-setup-destination
+            .ofMember=${this.member !== void 0}
+            .isOnAccount=${true}
+            @kept=${this.destinationIsKept}
+          ></vilicus-setup-destination>
           ${this.wayBack()}`;
     }
   }
@@ -6630,9 +6860,11 @@ var OwnAccount = class extends Component {
     const { profile, member } = this;
     return b2`
       <h1 tabindex="-1">${text("profile.title")}</h1>
-      <div class="said" role="status">
+      <div class="said" role="status" tabindex="-1">
         ${this.isTrying ? b2`<p class="quiet">${text("profile.trying")}</p>` : A}
         ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+        ${this.note === null ? A : b2`<p>${text(this.note)}</p>`}
+        ${this.isLeftOver ? b2`<p>${text("profile.add.not_done")}</p>` : A}
       </div>
       ${profile === null ? A : b2`${this.passkeys(profile)} ${member === void 0 ? A : this.passphrase(member)}
           ${this.destination(profile.destination)}`}
@@ -6642,16 +6874,22 @@ var OwnAccount = class extends Component {
   passkeys({ passkeys, devices }) {
     return b2`
       <h2>${text("profile.passkeys")}</h2>
-      ${passkeys.length === 1 ? b2`<p><strong>${text("notice.one_passkey")}</strong></p><p>${text("notice.one_passkey.why")}</p>` : A}
+      ${passkeys.length === 1 ? b2`<p><strong>${text("notice.one_passkey")}</strong></p><p>${text(whyAnotherPasskey(this.member === void 0))}</p>` : A}
       <ul class="passkeys">
         ${passkeys.map(
-      (one) => b2`<li>
-            <strong>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong>
+      (one, place) => b2`<li>
+            <strong id=${`passkey-${place}`}>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong>
             <p>${text(kindOf(one.is_synced))}</p>
             <p class="quiet">
               ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
             </p>
-            ${passkeys.length === 1 ? A : b2`<button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.takeAway(one)}>
+            ${passkeys.length === 1 ? A : b2`<button
+                  type="button"
+                  class="other"
+                  aria-describedby=${`passkey-${place}`}
+                  ?disabled=${this.isTrying}
+                  @click=${() => this.takeAway(one)}
+                >
                   ${text("profile.passkey.remove")}
                 </button>`}
           </li>`
@@ -6674,6 +6912,7 @@ var OwnAccount = class extends Component {
       <h2>${text("profile.destination")}</h2>
       ${own === void 0 ? b2`<p>${text("profile.destination.none")}</p>` : b2`<p>${text("profile.destination.server")}</p>
             <vilicus-foreign-text .foreign=${{ foreign: own.host }}></vilicus-foreign-text>
+            <p class="quiet">${text("profile.destination.since", { when: new Date(own.confirmed_at) })}</p>
             ${own.is_failing ? b2`<p class="wrong">${text("profile.destination.failing")}</p>` : A}`}
       <button type="button" class="other" @click=${this.changeDestination}>${text("alerts.change")}</button>
     `;
@@ -6687,7 +6926,7 @@ var OwnAccount = class extends Component {
             <input
               type="radio"
               name="language"
-              .checked=${one === language()}
+              .checked=${one === (this.chosen ?? language())}
               ?disabled=${this.isTrying}
               @change=${() => this.setSpoken(one)}
             />
@@ -7652,7 +7891,7 @@ var Shell = class extends Component {
     }
     const { signings } = this;
     const view = await this.viewNow(isByItself);
-    if (signings === this.signings) {
+    if (signings === this.signings && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
     this.endSilence();
@@ -7667,6 +7906,14 @@ var Shell = class extends Component {
         await this.focusTitle();
       }
     }
+  }
+  /**
+   * Whether `view` would take a change of the account from the screen, with what is typed or half on paper, although nobody
+   * said that it is over: Vilicus is away for a moment, or asks for a passkey. What the member does next is told either.
+   */
+  wouldInterrupt({ again, offer }) {
+    const isUnderWay = this.renderRoot.querySelector("vilicus-profile")?.isUnderWay === true;
+    return isUnderWay && (again !== "when_seen" || offer === "prove");
   }
   /**
    * What there is to show: of the instance, or once it is known, of the setup or of the session. Nothing but a session
@@ -7698,7 +7945,7 @@ var Shell = class extends Component {
     const { signings } = this;
     const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
     const view = sessionView(await readAgain(signal, routes.session, isSessionState));
-    if (signings === this.signings && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen" && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
   };
@@ -7934,8 +8181,11 @@ var Shell = class extends Component {
     history.pushState(null, "", "/profile");
     void this.arrive();
   };
-  /** What the Core said of the session as something of the account changed, such as the language. */
-  hasTold = (answer) => this.showSetup(async () => sessionView({ kind: "answered", answer }));
+  /** What the Core said of the session as the language changed. Whoever chose it stays at their choice. */
+  hasTold = async (answer) => {
+    this.signings += 1;
+    await this.present(sessionView({ kind: "answered", answer }));
+  };
   updated() {
     const { offer } = this.instance;
     const isFollowing = this.isOfInstance ? FOLLOWING.includes(offer) : this.page === "not_found" && this.isOfMember;
@@ -7961,7 +8211,11 @@ var Shell = class extends Component {
           ></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? b2`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
-        ${this.isSignedIn && this.shown !== "profile" ? b2`<vilicus-account-notice .notices=${this.instance.notices ?? []} @going=${this.goToProfile}></vilicus-account-notice>` : A}
+        ${this.isSignedIn && this.shown !== "profile" ? b2`<vilicus-account-notice
+              .notices=${this.instance.notices ?? []}
+              .isAdmin=${this.isAdmin}
+              @going=${this.goToProfile}
+            ></vilicus-account-notice>` : A}
         ${this.pageShown()}
       </main>
     `;
@@ -8006,6 +8260,7 @@ var Shell = class extends Component {
         return b2`
           <vilicus-profile
             .member=${this.instance.member}
+            .own=${this.instance.own}
             .whenTold=${this.hasTold}
             @changed=${this.timeIsOver}
             @unproven=${this.passkeyIsDue}

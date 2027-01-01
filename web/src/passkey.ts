@@ -4,6 +4,7 @@
  */
 import {
   type AnotherPasskey,
+  type Base64Url,
   type CheckNumber,
   type LoginChallenge,
   type MadePasskey,
@@ -206,8 +207,10 @@ async function madeBy(
   asked: ToMake,
   label: string,
   held: AnotherPasskey["held"] = [],
-): Promise<AuthenticatorAttestationResponse | NoAssertion> {
+  signal: AbortSignal | null = null,
+): Promise<{ readonly id: ArrayBuffer; readonly response: AuthenticatorAttestationResponse } | NoAssertion> {
   const credential = await navigator.credentials.create({
+    ...(signal && { signal }),
     publicKey: {
       challenge: bytesFromBase64Url(asked.challenge),
       rp: { id: asked.rp_id, name: "Vilicus" },
@@ -223,9 +226,9 @@ async function madeBy(
       authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
     },
   });
-  const isPasskey =
-    credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
-  return isPasskey ? (credential.response as AuthenticatorAttestationResponse) : { kind: "not_given" };
+  return credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse
+    ? { id: credential.rawId, response: credential.response }
+    : { kind: "not_given" };
 }
 
 const isCalled = (error: unknown, called: string): boolean => error instanceof DOMException && error.name === called;
@@ -235,7 +238,8 @@ const whyNone = (error: unknown): NoAssertion => ({ kind: isCalled(error, "Secur
 
 async function created(asked: ToMake, label: string): Promise<AuthenticatorAttestationResponse | NoAssertion> {
   try {
-    return await madeBy(asked, label);
+    const made = await madeBy(asked, label);
+    return "kind" in made ? made : made.response;
   } catch (error) {
     return whyNone(error);
   }
@@ -248,37 +252,48 @@ export type AnotherFailure =
   /** The authenticator that was chosen has one of them. */
   | { readonly kind: "held" };
 
+/** What came of another passkey. */
+export interface Another {
+  /** What is to be confirmed, or why there is nothing. */
+  readonly outcome: Outcome<StepUpPrompt> | AnotherFailure;
+  /** The credential id of the passkey, once the authenticator has it. */
+  readonly credential?: Base64Url;
+}
+
 /**
  * Has whoever is signed in make another passkey (Story 9.9), and gives what they confirm then with one that they have. `ofWhom`
- * is the name of the member, and nothing for the administrator. The key of this browser stays as it is.
+ * is the name of the member, and nothing for the administrator. The key of this browser stays as it is. `signal` ends the
+ * dialog of the browser.
  */
-export async function makeAnother(ofWhom: string | undefined): Promise<Outcome<StepUpPrompt> | AnotherFailure> {
+export async function makeAnother(ofWhom: string | undefined, signal: AbortSignal): Promise<Another> {
   if (typeof PublicKeyCredential === "undefined") {
-    return { kind: "no_passkeys" };
+    return { outcome: { kind: "no_passkeys" } };
   }
   const begun = await read(routes.beginPasskey, isAnotherPasskey);
   if (begun.kind !== "answered") {
-    return begun;
+    return { outcome: begun };
   }
   const asked: AnotherPasskey = begun.answer;
   const host = asked.rp_id;
   const label =
     ofWhom === undefined ? text("passkey.name.administration", { host }) : text("passkey.name.member", { name: ofWhom, host });
+  let passkey;
   try {
-    const passkey = await madeBy(asked, label, asked.held);
-    if ("kind" in passkey) {
-      return passkey;
-    }
-    const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
-    const made = {
-      registration: asked.registration,
-      client_data: encoded(passkey.clientDataJSON),
-      attestation_object: encoded(passkey.attestationObject),
-    };
-    return await change(routes.addPasskey, made, isStepUpPrompt);
+    passkey = await madeBy(asked, label, asked.held, signal);
   } catch (error) {
-    return isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error);
+    return { outcome: isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error) };
   }
+  if ("kind" in passkey) {
+    return { outcome: passkey };
+  }
+  const { id, response } = passkey;
+  const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
+  const made = {
+    registration: asked.registration,
+    client_data: encoded(response.clientDataJSON),
+    attestation_object: encoded(response.attestationObject),
+  };
+  return { outcome: await change(routes.addPasskey, made, isStepUpPrompt), credential: encoded(id) };
 }
 
 /** A passkey and the key of this browser, which the Core has not stored yet. */

@@ -596,6 +596,7 @@ export function isProfile(value: unknown): value is Profile {
     typeof one["host"] === "string" &&
     typeof one["port"] === "number" &&
     typeof one["language"] === "string" &&
+    typeof one["confirmed_at"] === "string" &&
     typeof one["is_failing"] === "boolean";
   return (
     hasFields(value) &&

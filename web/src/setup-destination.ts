@@ -89,6 +89,7 @@ class SetupDestination extends Component {
   static override properties = {
     isEnrolling: {},
     ofMember: { attribute: false },
+    isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
@@ -106,6 +107,8 @@ class SetupDestination extends Component {
   declare isEnrolling: boolean;
   /** A member who is enrolled. They cannot name those servers either. */
   declare ofMember: boolean;
+  /** The page around it is that of the account, which says since when alerts go where they go. */
+  declare isOnAccount: boolean;
   /** The server that the administrator uses. */
   declare offered: PushServer | undefined;
   /** There is a place already, and the administrator, who came back, has to say whether it is still theirs. */
@@ -131,6 +134,7 @@ class SetupDestination extends Component {
     super();
     this.isEnrolling = false;
     this.ofMember = false;
+    this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
     this.isSent = false;
@@ -203,6 +207,9 @@ class SetupDestination extends Component {
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
         this.asked = outcome.answer.value;
+        await this.updateComplete;
+        const step = this.renderRoot.querySelector<ConfirmDestination>("vilicus-confirm-own-destination, vilicus-confirm-destination");
+        await step?.focusTitle();
       } else {
         await this.testWent();
       }
@@ -284,7 +291,8 @@ class SetupDestination extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "push.over") {
       await this.startAgain();
     }
-    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : alertsErrorKey(outcome);
+    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
+    this.error = isInDoubt(outcome) ? inDoubt : alertsErrorKey(outcome);
     await this.showFrom("input");
   };
 

@@ -5,6 +5,7 @@ import { routes, type ShownSecret, type StepUpPrompt } from "./api/client-api.ge
 import { change, isPassphraseNext } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { Confirm } from "./confirm.ts";
+import type { End } from "./confirmation.ts";
 import { controls } from "./controls.ts";
 import { passphraseErrorKey } from "./setup.ts";
 import { steps } from "./setup-style.ts";
@@ -14,6 +15,20 @@ import { type TextKey, text } from "./text.ts";
 interface Changing {
   readonly withKeys: boolean;
 }
+
+/** What each end means for the passphrase. */
+const ENDS = {
+  done: "passphrase.done",
+  not_done: "passphrase.not_done",
+  in_doubt: "passphrase.in_doubt",
+} as const satisfies Record<End, TextKey>;
+
+/** The same for the two papers, when the keys change too. */
+const ENDS_OF_KEYS = {
+  done: "passphrase.done.keys",
+  not_done: "passphrase.not_done.keys",
+  in_doubt: "passphrase.in_doubt.keys",
+} as const satisfies Record<End, TextKey>;
 
 /** Asks a member to confirm that another passphrase opens their data. */
 class ConfirmPassphrase extends Confirm<Changing> {
@@ -39,30 +54,41 @@ class ConfirmPassphrase extends Confirm<Changing> {
       <p>${text("private.confirm.told")}</p>
     `;
   }
+
+  protected override describeEnd({ withKeys }: Changing, end: End): TemplateResult {
+    return html`<p>${withKeys ? text(ENDS_OF_KEYS[end]) : text(ENDS[end])}</p>`;
+  }
 }
 customElements.define("vilicus-confirm-passphrase", ConfirmPassphrase);
 
-/** What it sends when the member has to do something else first, by what the answer says. */
-const DUE = new Map([
-  ["unlock.tries_used", "exhausted"],
-  ["session.unproven", "unproven"],
-  ["unlock.needed", "over"],
-  ["unlock.locked_meanwhile", "over"],
-]);
+/** The refusals that say that the data of the member is locked. */
+const LOCKED: ReadonlyArray<string> = ["unlock.needed", "unlock.locked_meanwhile"];
+
+/** The field that a refusal is about. */
+function fieldOf(code: string): "current" | "chosen" | null {
+  if (code === "passphrase.no_room") {
+    return null;
+  }
+  return code === "unlock.passphrase" ? "current" : code.startsWith("passphrase.") ? "chosen" : null;
+}
 
 /**
  * Has a member who is unlocked choose another passphrase (Story 9.9). Whoever fears that somebody knows the one there is has
- * their keys changed too, and writes the next recovery secret down. It sends `changed` once it is done, `exhausted` or
- * `unproven` when a passkey is due first, and `over` when their data is locked.
+ * their keys changed too, and writes the next recovery secret down. It sends `changed` once it is done, and `unproven` or
+ * `exhausted` when a passkey is due first. `whenOver` is told why nothing comes of it any more: a lock drops the change in
+ * the Core.
  */
 class ChangePassphrase extends Component {
   static override properties = {
     member: { attribute: false },
+    isLocked: { attribute: false },
+    whenOver: { attribute: false },
     isKnown: { state: true },
     isSeen: { state: true },
     secret: { state: true },
     asked: { state: true },
     error: { state: true },
+    wrong: { state: true },
     isTrying: { state: true },
   };
 
@@ -87,6 +113,9 @@ class ChangePassphrase extends Component {
 
   /** The name of the member, for their paper. */
   declare member: string;
+  /** Whether their data is locked. */
+  declare isLocked: boolean;
+  declare whenOver: (why: TextKey) => void;
   /** Whether somebody else may know the passphrase there is. `null` until they said it. */
   declare private isKnown: boolean | null;
   /** What is typed can be read. */
@@ -95,22 +124,42 @@ class ChangePassphrase extends Component {
   declare private secret: ShownSecret | null;
   declare private asked: StepUpPrompt | null;
   declare private error: TextKey | null;
+  /** The field that the error is about. */
+  declare private wrong: "current" | "chosen" | null;
   declare private isTrying: boolean;
 
   constructor() {
     super();
     this.member = "";
+    this.isLocked = false;
+    this.whenOver = () => undefined;
     this.isKnown = null;
     this.isSeen = false;
     this.secret = null;
     this.asked = null;
     this.error = null;
+    this.wrong = null;
     this.isTrying = false;
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.secret = null;
+  }
+
+  protected override updated(changed: ReadonlyMap<PropertyKey, unknown>): void {
+    // A change with other keys locks the data itself, once it is confirmed: then the page says what came of it.
+    if (changed.has("isLocked") && this.isLocked && this.asked === null && !this.isTrying) {
+      this.whenOver("passphrase.over");
+    }
+  }
+
+  /** Has a reader begin at the title of the step. */
+  private async focusTitle(): Promise<void> {
+    await this.updateComplete;
+    const step = this.renderRoot.querySelector<Component>("vilicus-confirm-passphrase, vilicus-setup-secret");
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
   }
 
   private readonly turn = (): void => {
@@ -138,11 +187,14 @@ class ChangePassphrase extends Component {
     const [current = "", chosen = "", again = ""] = fields.map((field) => field?.value);
     if (chosen !== again) {
       this.error = "enroll.passphrase.differ";
+      this.wrong = "chosen";
+      fields[1]?.focus();
       return;
     }
     this.isTrying = true;
     this.isSeen = false;
     this.error = null;
+    this.wrong = null;
     const outcome = await change(routes.changePassphrase, { current, chosen, with_keys: this.isKnown }, isPassphraseNext);
     this.isTrying = false;
     if (outcome.kind === "answered") {
@@ -152,31 +204,38 @@ class ChangePassphrase extends Component {
       } else {
         this.secret = answer.value;
       }
+      await this.focusTitle();
       return;
     }
-    const due = outcome.kind === "refused" ? DUE.get(outcome.error.code) : undefined;
-    if (due !== undefined) {
-      this.dispatchEvent(new Event(due));
+    const code = outcome.kind === "refused" ? outcome.error.code : "";
+    if (LOCKED.includes(code)) {
+      this.whenOver("passphrase.over");
+      return;
+    }
+    if (code === "unlock.tries_used" || code === "session.unproven") {
+      this.dispatchEvent(new Event(code === "session.unproven" ? "unproven" : "exhausted"));
       return;
     }
     // Nothing is done before it is confirmed.
     this.error = outcome.kind === "no_answer" ? "error.retryable" : passphraseErrorKey(outcome);
+    this.wrong = fieldOf(code);
     await this.updateComplete;
-    fields[0]?.focus();
+    (this.wrong === "chosen" ? fields[1] : fields[0])?.focus();
   };
 
-  private readonly paperIsWritten = (asked: StepUpPrompt): void => {
+  private readonly paperIsWritten = async (asked: StepUpPrompt): Promise<void> => {
     this.secret = null;
     this.asked = asked;
+    await this.focusTitle();
   };
 
-  /** What was typed is gone, and nothing changed. */
+  /** The new paper is good for nothing, what was typed is gone, and nothing changed. */
   private readonly startAgain = async (): Promise<void> => {
     this.secret = null;
     this.asked = null;
-    this.error = null;
+    this.error = "passphrase.paper.over";
     await this.updateComplete;
-    this.renderRoot.querySelector("input")?.focus();
+    this.renderRoot.querySelector<HTMLElement>(".said")?.focus();
   };
 
   private readonly done = (): void => {
@@ -221,9 +280,10 @@ class ChangePassphrase extends Component {
               <li>${text("passphrase.keys.copies")}</li>
             </ul>`
           : nothing}
+        ${this.isKnown === false ? html`<p class="quiet">${text("passphrase.known.no.keys")}</p>` : nothing}
         <p>
           <label for="current">${text("passphrase.current")}</label>
-          <input id="current" type=${type} required autocomplete="off" autocapitalize="none" spellcheck="false" />
+          <input id="current" type=${type} required aria-invalid=${this.wrong === "current"} autocomplete="off" autocapitalize="none" spellcheck="false" />
         </p>
         <h2>${text("passphrase.next")}</h2>
         <ul>
@@ -233,13 +293,13 @@ class ChangePassphrase extends Component {
         </ul>
         <p>
           <label for="chosen">${text("passphrase.chosen")}</label>
-          <input id="chosen" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+          <input id="chosen" type=${type} required aria-invalid=${this.wrong === "chosen"} autocomplete="new-password" autocapitalize="none" spellcheck="false" />
         </p>
         <p>
           <label for="again">${text("enroll.passphrase.again")}</label>
           <input id="again" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
         </p>
-        <div class="said" role="status">${this.said()}</div>
+        <div class="said" role="status" tabindex="-1">${this.said()}</div>
         <button ?disabled=${this.isTrying}>${text("enroll.passphrase.give")}</button>
         <button type="button" class="other" @click=${this.turn}>
           ${this.isSeen ? text("enroll.passphrase.hide") : text("enroll.passphrase.see")}

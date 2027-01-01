@@ -80,7 +80,7 @@ export const ALLOWED = {
     "vilicus-setup-destination", "vilicus-setup-name", "vilicus-setup-secret", "vilicus-unlock", "vilicus-unlocked",
   ],
   attributes: [
-    ".asked", ".checked", ".chosen", ".foreign", ".held", ".isAdmin", ".isAgain", ".isEnrolling", ".isLockedHere", ".isUnlocked", ".member",
+    ".asked", ".checked", ".chosen", ".foreign", ".held", ".isAdmin", ".isLocked", ".isOnAccount", ".own", ".made", ".whenOver", ".isAgain", ".isEnrolling", ".isLockedHere", ".isUnlocked", ".member",
     ".named", ".next", ".notices", ".ofMember", ".offered", ".place", ".proposed", ".whenTold", ".whenUnlocked", ".whenWritten", ".windowEnd",
     "?checked", "?disabled", "?hidden", "@change", "@changed", "@chosen", "@click", "@confirmed", "@exhausted", "@going", "@input", "@kept", "@locked", "@made", "@named", "@opened", "@over", "@renaming", "@submit",
     "@unproven", "alt", "aria-describedby",

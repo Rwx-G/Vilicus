@@ -129,6 +129,8 @@ export const fr = {
     "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
   "alerts.nothing.back": "Revenir et en envoyer un autre",
   "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit si cette étape est faite.",
+  "alerts.changed_in_doubt":
+    "Vilicus n’a pas répondu. Reviens à ton compte\u202f: il dit depuis quand les alertes vont là où elles vont.",
   "alerts.back": "Revenir",
   "alerts.confirm":
     "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
@@ -357,7 +359,9 @@ export const fr = {
   "action.administer": "Administrer Vilicus",
   "notice.one_passkey": "Tu n’as qu’une clé d’accès",
   "notice.one_passkey.why":
-    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter\u202f: il faut que quelqu’un te fasse revenir, ou que tu aies le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
+    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter, et cette version de Vilicus ne sait pas encore te faire revenir. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why.administrator":
+    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter sans le serveur et le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
   "notice.one_passkey.go": "Ajouter une deuxième clé d’accès",
   "notice.no_destination": "Les alertes ne te parviennent pas",
   "notice.no_destination.why":
@@ -377,12 +381,22 @@ export const fr = {
   "profile.add.how":
     "Ton navigateur demande où garder la nouvelle\u202f: choisis un autre appareil ou une clé de sécurité. Ensuite, tu la confirmes avec une clé d’accès que tu as déjà.",
   "profile.add.held": "L’appareil choisi a déjà une clé d’accès à toi. Prends-en un autre.",
-  "profile.add.confirm": "À partir de là, qui a la nouvelle clé d’accès se connecte à ta place.",
+  "profile.add.confirm": "Si tu confirmes, qui a la nouvelle clé d’accès se connecte à ta place.",
   "profile.add.confirm.with":
     "Prends une clé d’accès que tu avais avant, pas la nouvelle. Si tu ne confirmes pas, la nouvelle n’ouvre rien, et tu peux l’effacer de ton appareil.",
-  "profile.remove.confirm": "Cette clé d’accès ne te connecte plus. Tu peux ensuite l’effacer de ton appareil.",
-  "profile.remove.confirm.sessions": "Toutes tes autres sessions prennent fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
-  "profile.remove.confirm.with": "Confirme plutôt avec la clé d’accès que tu gardes\u202f: cela montre que tu l’as encore.",
+  "profile.add.done": "Tu peux maintenant te connecter avec la nouvelle clé d’accès.",
+  "profile.add.not_done": "La nouvelle clé d’accès n’ouvre rien\u202f: efface-la de l’appareil où elle est.",
+  "profile.add.in_doubt":
+    "Reviens à ton compte\u202f: si la nouvelle clé d’accès est dans la liste, elle est bonne. Sinon elle n’ouvre rien\u202f: efface-la de l’appareil où elle est.",
+  "profile.remove.confirm": "Si tu confirmes, cette clé d’accès ne te connecte plus\u202f:",
+  "profile.remove.confirm.sessions":
+    "Toutes tes autres sessions prennent alors fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
+  "profile.remove.confirm.with":
+    "Confirme avec une clé d’accès que tu gardes, pas avec celle-ci\u202f: cela montre que tu l’as encore.",
+  "profile.remove.done": "Elle n’ouvre plus rien\u202f: efface-la aussi de ton appareil.",
+  "profile.remove.not_done": "Cette clé d’accès est toujours bonne. Ne l’efface pas de ton appareil.",
+  "profile.remove.in_doubt":
+    "Ne l’efface pas encore de ton appareil. Reviens à ton compte\u202f: tant qu’elle est dans la liste, elle est bonne.",
   "profile.devices": {
     by: "devices",
     cases: {
@@ -397,6 +411,9 @@ export const fr = {
   "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
   "profile.destination.server": "Vilicus t’alerte par ce serveur\u202f:",
   "profile.destination.failing": "La dernière alerte n’y est pas arrivée.",
+  "profile.destination.since": "Depuis le {when:instant}",
+  "profile.destination.changed":
+    "Les alertes vont maintenant là où le test est arrivé. Si ce n’est pas le même endroit qu’avant, une dernière alerte part vers celui d’avant.",
   "profile.language.everywhere": "Elle change sur tous tes appareils, et pour les alertes aussi.",
   "passphrase.title": "Changer ta phrase secrète",
   "passphrase.known": "Est-ce que quelqu’un d’autre peut connaître celle que tu as maintenant\u202f?",
@@ -414,12 +431,31 @@ export const fr = {
   "passphrase.chosen": "Nouvelle phrase secrète",
   "passphrase.paper": "Note ton nouveau secret de secours",
   "passphrase.paper.why": "Il remplace celui de ton papier. Rien n’a encore changé.",
-  "passphrase.paper.former": "Le papier d’avant est bon jusqu’à ce que tu confirmes. Après, il n’ouvre plus rien\u202f: détruis-le.",
+  "passphrase.paper.former":
+    "Garde le papier d’avant tant que cette page ne dit pas que le changement est fait. Ensuite il n’ouvre plus rien, et tu le détruis.",
   "passphrase.paper.once":
     "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, rien ne change, et ce secret ne sert à rien.",
-  "passphrase.confirm": "À partir de là, la nouvelle phrase secrète déverrouille tes données, et celle d’avant non.",
-  "passphrase.confirm.keys": "Ta clé change aussi. Le secret de secours que tu viens de noter est le bon, et le papier d’avant n’ouvre plus rien.",
-  "passphrase.confirm.locks": "Tes données sont verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.confirm":
+    "Si tu confirmes, la nouvelle phrase secrète déverrouille tes données, et celle d’avant ne le fait plus.",
+  "passphrase.confirm.keys":
+    "Ta clé change aussi\u202f: le papier que tu viens d’écrire est alors le bon, et celui d’avant n’ouvre plus rien. Garde les deux tant que cette page ne dit pas que c’est fait.",
+  "passphrase.confirm.locks": "Tes données sont alors verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.done": "Utilise la nouvelle phrase secrète à partir de maintenant.",
+  "passphrase.done.keys":
+    "Le nouveau papier est le bon. Détruis celui d’avant\u202f: il n’ouvre plus rien. Tes données sont verrouillées\u202f: déverrouille-les sur la page d’accueil, avec la nouvelle phrase secrète.",
+  "passphrase.not_done": "Ta phrase secrète est toujours celle d’avant.",
+  "passphrase.not_done.keys":
+    "Ce changement n’a pas été fait. Raye le papier que tu as écrit pour lui\u202f: il n’ouvre rien. Garde celui que tu avais. Si tes données sont maintenant verrouillées, déverrouille-les avec la phrase secrète que tu avais. Des fichiers abîmés, ou un serveur sans place pour les copier, peuvent en être la cause\u202f: changer la phrase secrète seule ne demande pas de copie.",
+  "passphrase.in_doubt":
+    "Verrouille tes données et déverrouille-les\u202f: la phrase secrète qui marche est la bonne.",
+  "passphrase.in_doubt.keys":
+    "Garde les deux papiers. Verrouille tes données et déverrouille-les\u202f: si la nouvelle phrase secrète marche, le nouveau papier est le bon. Si c’est celle d’avant, le papier d’avant est le bon.",
+  "passphrase.over":
+    "Tes données ont été verrouillées, donc le changement commencé ici n’a pas été fait. Si tu as noté un nouveau secret pour lui, raye-le. Si tu as changé ta phrase secrète dans une autre fenêtre, c’est ce que dit cette fenêtre qui compte.",
+  "passphrase.paper.over":
+    "Le secret affiché ici ne sert plus à rien\u202f: cela a pris trop de temps, Vilicus a redémarré, ou tu as recommencé dans une autre fenêtre. Raye-le. Rien n’a été changé ici. Recommence.",
+  "passphrase.known.no.keys":
+    "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
   "member.locked": "Tes données sont verrouillées",
@@ -895,6 +931,11 @@ export const fr = {
   "error.passphrase.unchanged": "C’est la phrase secrète que tu as déjà. Choisis-en une autre.",
   "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
   "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
+  "error.passkey.confirms_itself":
+    "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre\u202f: c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.no_room":
+    "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
+  "error.passkey.being_checked": "Ta clé d’accès va être vérifiée sur le serveur. Termine d’abord cela, puis reviens.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
   "error.passphrase.character": "Ta phrase secrète contient un caractère difficile à retaper. Retire-le.",
   "error.passphrase.combining_marks": "Une lettre de ta phrase secrète porte trop d’accents. Retires-en quelques-uns.",

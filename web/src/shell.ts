@@ -31,6 +31,7 @@ import "./admin-recovery.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
+import type { OwnAccount } from "./profile.ts";
 import "./profile.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
@@ -267,7 +268,7 @@ class Shell extends Component {
     const { signings } = this;
     const view = await this.viewNow(isByItself);
     // What the member did meanwhile says more than an answer from before it.
-    if (signings === this.signings) {
+    if (signings === this.signings && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
     this.endSilence();
@@ -283,6 +284,15 @@ class Shell extends Component {
         await this.focusTitle();
       }
     }
+  }
+
+  /**
+   * Whether `view` would take a change of the account from the screen, with what is typed or half on paper, although nobody
+   * said that it is over: Vilicus is away for a moment, or asks for a passkey. What the member does next is told either.
+   */
+  private wouldInterrupt({ again, offer }: InstanceView): boolean {
+    const isUnderWay = this.renderRoot.querySelector<OwnAccount>("vilicus-profile")?.isUnderWay === true;
+    return isUnderWay && (again !== "when_seen" || offer === "prove");
   }
 
   /**
@@ -316,7 +326,7 @@ class Shell extends Component {
     const { signings } = this;
     const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
     const view = sessionView(await readAgain(signal, routes.session, isSessionState));
-    if (signings === this.signings && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen" && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
   };
@@ -603,9 +613,11 @@ class Shell extends Component {
     void this.arrive();
   };
 
-  /** What the Core said of the session as something of the account changed, such as the language. */
-  private readonly hasTold = (answer: SessionState): Promise<void> =>
-    this.showSetup(async () => sessionView({ kind: "answered", answer }));
+  /** What the Core said of the session as the language changed. Whoever chose it stays at their choice. */
+  private readonly hasTold = async (answer: SessionState): Promise<void> => {
+    this.signings += 1;
+    await this.present(sessionView({ kind: "answered", answer }));
+  };
 
   protected override updated(): void {
     const { offer } = this.instance;
@@ -636,7 +648,11 @@ class Shell extends Component {
       <main>
         ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
         ${this.isSignedIn && this.shown !== "profile"
-          ? html`<vilicus-account-notice .notices=${this.instance.notices ?? []} @going=${this.goToProfile}></vilicus-account-notice>`
+          ? html`<vilicus-account-notice
+              .notices=${this.instance.notices ?? []}
+              .isAdmin=${this.isAdmin}
+              @going=${this.goToProfile}
+            ></vilicus-account-notice>`
           : nothing}
         ${this.pageShown()}
       </main>
@@ -686,6 +702,7 @@ class Shell extends Component {
         return html`
           <vilicus-profile
             .member=${this.instance.member}
+            .own=${this.instance.own}
             .whenTold=${this.hasTold}
             @changed=${this.timeIsOver}
             @unproven=${this.passkeyIsDue}

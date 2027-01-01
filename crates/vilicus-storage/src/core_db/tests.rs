@@ -1210,6 +1210,14 @@ fn a_suspended_member_loses_their_devices_and_nothing_else() {
         assert_eq!(tables.suspended_members()?, [subject(1), subject(2)]);
         assert_eq!(tables.devices()?, []);
         assert_eq!(tables.members()?, [member(1), member(2)]);
+        // Nobody brings them back by leaving the question out.
+        let another = PasskeyRow {
+            member: subject(1),
+            ..passkey(3)
+        };
+        assert!(!tables.insert_passkey(&another)?);
+        assert!(!tables.insert_device(&device_of(1, 4))?);
+        assert_eq!(tables.devices()?, []);
         assert_eq!(tables.passkeys()?, [passkey(1), passkey(2)]);
         assert_eq!(tables.household_key_version(subject(1))?, Some(3));
         Ok(())

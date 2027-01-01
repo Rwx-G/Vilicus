@@ -131,3 +131,11 @@ For the owner, each Proposed in D208:
 | AC3: refused and audited after it | `a_suspended_member_comes_in_nowhere`; re-enroll and the unlock from the host: open (Deviations) |
 | AC4: every adult is told, the member too | `everything_ends_at_once_and_the_keys_stay` for the alert, `a_suspended_adult_is_told_and_counts_for_nothing_else` for the pushes |
 | AC5: what is under way | `a_login_under_way_opens_no_session`, `a_registration_under_way_stores_no_passkey`, `a_step_up_under_way_does_nothing_after_it` |
+
+**What ran**, in the pinned image: clippy over `vilicus-core`, `vilicus-proto` and `vilicus`; the tests of the suspension; those of the
+administration socket, the audit log, the alerts, the pushes and the clocks in the Core; the CLI; all of `vilicus-storage` and
+`vilicus-proto`. Mutations of each check of the suspension, one at a time: each is caught by a test. One that left the entry out of the
+transaction was not at first, and `the_entry_is_stored_with_the_suspension` was written for it. On the host: `check_workspace`,
+`check_supply_chain` and `check_packaging`.
+
+**What did not run:** the whole workspace, the runs under load, the other gates, the virtual machine, and the command at a real terminal.

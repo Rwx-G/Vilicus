@@ -23,8 +23,8 @@ use super::envelope::data_types_text;
 use super::tests::{content, module, noon, open_new, rows, text};
 use super::{
     Authority, Call, CallOutcome, CallResult, Consumed, EventDelivery, FOUND_BYTES, FOUND_RECORDS,
-    GIVEN_RECORDS, Given, GivenRecord, Invocation, RecordChange, RecordError, RecordProvenance,
-    Stamper, check_stored_rows, insert,
+    GIVEN_RECORDS, Given, Invocation, RecordChange, RecordError, RecordProvenance, Stamper,
+    check_stored_rows, insert,
 };
 use crate::audit::tests::{audited, keyed_hashes};
 use crate::pipeline::shown;
@@ -708,9 +708,8 @@ fn a_call_gives_no_more_than_an_answer_holds() {
     assert_eq!((given.has_more, given.after), (true, None));
 }
 
-/// Story 10.4: whatever the texts of a list are, each of its answers can be sent, and nothing on it hides what is older.
-#[test]
-fn a_long_record_ends_no_list() {
+/// A module whose records have a text that may fill more than an answer.
+fn letters_module() -> &'static ModuleDeclaration {
     const LETTER: &[Field] = &[
         NOTE_FIELDS[0],
         Field {
@@ -728,7 +727,13 @@ fn a_long_record_ends_no_list() {
         fields: LETTER,
         elevation_exempt: false,
     };
-    let module = module("letters", vec![letters], None);
+    module("letters", vec![letters], None)
+}
+
+/// Story 10.4: whatever the texts of a list are, each of its answers can be sent, and nothing on it hides what is older.
+#[test]
+fn a_long_record_ends_no_list() {
+    let module = letters_module();
     let (_, handle) = open_new(module, "give-long");
     let mut stamper = TestStamper::at(noon());
     let by = own_action(ella());
@@ -857,17 +862,14 @@ fn a_text_is_withheld_or_quoted_by_its_own_label() {
         seed(&handle, module, "notes", &record, &fields);
     }
     let mut stamper = TestStamper::at(noon());
-    let mut given = || {
-        given_by(&handle, module, &mut stamper, |records| {
+    let mut given = |by: &Call| {
+        let outcome = call(&handle, module, by, &mut stamper, |records| {
             let found = records.find("notes", &[], None)?.records;
             found.iter().rev().try_for_each(|one| records.give(one.id))
-        })
+        });
+        outcome.expect("the call commits").given
     };
-    let mut given_to_ai = given();
-    given_to_ai
-        .records
-        .iter_mut()
-        .for_each(GivenRecord::withhold);
+    let given_to_ai = given(&of_an_assistant());
     let tasks = given_to_ai
         .records
         .iter()
@@ -903,8 +905,68 @@ fn a_text_is_withheld_or_quoted_by_its_own_label() {
     assert_eq!(own["fields"]["quantity"].to_string(), quoted("7", "member"));
     assert_eq!(draft["fields"]["title"].to_string(), title);
     // Whoever is given everything has the stranger's text quoted.
-    let [.., stranger] = shown_to(ella(), given());
+    let [.., stranger] = shown_to(ella(), given(&own_action(ella())));
     assert_eq!(stranger["fields"]["title"].to_string(), title);
+}
+
+/// A call of an assistant of Ella.
+fn of_an_assistant() -> Call {
+    let authority = Authority::Unapproved {
+        author: Some(ella()),
+        acting_for: Some(ella()),
+    };
+    Call {
+        authority,
+        ..unapproved(Principal::AiTask, source_for(Principal::AiTask, ella()))
+    }
+}
+
+/// Story 10.5: a long text that an assistant is not given takes the room of nothing else. Whoever is given it has less
+/// beside it.
+#[test]
+fn a_withheld_text_takes_no_room() {
+    let module = letters_module();
+    let (_, handle) = open_new(module, "withheld-long");
+    let mut stamper = TestStamper::at(noon());
+    let long = "m".repeat(FREE_TEXT_MAX_LEN as usize);
+    for (number, labels, body) in [
+        (40, RecordLabels::TRUSTED, "short"),
+        (
+            41,
+            RecordLabels::of(Taint::External, TextTaint::External),
+            &long,
+        ),
+        (42, RecordLabels::TRUSTED, "short"),
+    ] {
+        let record = RecordProvenance {
+            id: member_id(number),
+            labels,
+            author: Some(ella()),
+            data_types: vec![DataType::Meals],
+            free_text: Vec::new(),
+        };
+        let fields = [
+            ("title", text("Cerises")),
+            ("body", text(body)),
+            ("quantity", Value::Integer(7)),
+        ];
+        seed(&handle, module, "letters", &record, &fields);
+    }
+    let mut given = |by: &Call| {
+        let outcome = call(&handle, module, by, &mut stamper, |records| {
+            let found = records.find("letters", &[], None)?.records;
+            found.iter().try_for_each(|one| records.give(one.id))
+        });
+        outcome.expect("the call commits").given
+    };
+    let to_ai = given(&of_an_assistant());
+    assert_eq!((to_ai.records.len(), to_ai.has_more), (3, false));
+    let of_a_stranger = &to_ai.records[1];
+    assert_eq!(of_a_stranger.withheld, ["title", "body"]);
+    assert!(of_a_stranger.left_out.is_empty());
+    assert_eq!(of_a_stranger.fields.len(), 1);
+    let to_ella = given(&own_action(ella()));
+    assert_eq!((to_ella.records.len(), to_ella.has_more), (1, true));
 }
 
 /// AC1 (FR-18, AD-6): the Core stamps the id, `source`, `author`, both times and `rev` of an

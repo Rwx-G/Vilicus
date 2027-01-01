@@ -174,15 +174,14 @@ impl By<'_> {
         }
     }
 
-    /// Takes out of `given` what it may not have, and notes the rest in the task and its process, before it has it.
-    fn is_given(&self, given: &mut Given) {
+    /// Notes what is in `given` in the task and its process, before it has it. `false` if it is not to have it
+    /// ([`Session::is_given`](crate::tokens::Session::is_given)).
+    fn is_given(&self, given: &Given) -> bool {
         let Self::Token(caller) = self else {
-            return;
+            return true;
         };
-        for record in &mut given.records {
-            if caller.process().is_some() {
-                record.withhold();
-            }
+        let mut all = HasRead::NOTHING;
+        for record in &given.records {
             let (seen, taint) = record.taint_for(self.member());
             let own_of = match record.partition {
                 Partition::Member(member) => vec![member],
@@ -193,7 +192,7 @@ impl By<'_> {
             let author = || author.iter().copied();
             let written_by = author().filter(|_| is_trusted(labels.taint()));
             let texts_by = author().filter(|_| record.has_text() && is_trusted(labels.overall()));
-            caller.session().is_given(&HasRead {
+            all.join(&HasRead {
                 written_by: written_by.collect(),
                 texts_by: texts_by.collect(),
                 taint,
@@ -205,6 +204,7 @@ impl By<'_> {
                 own_of,
             });
         }
+        caller.session().is_given(&all)
     }
 
     /// What it was given until now. Taint holds back an AI process and a plugin alone (I21).
@@ -520,9 +520,12 @@ impl<I> Pipeline<I> {
             (call, invocation),
             job,
         );
-        let mut given = acted.await.map(|(done, _)| done);
-        if let Ok(CallResult::Committed(outcome)) = &mut given {
-            by.is_given(&mut outcome.given);
+        let given = acted.await.map(|(done, _)| done);
+        // What a tool that writes gives is in no answer.
+        if let (Tier::Read, Ok(CallResult::Committed(outcome))) = (tool.tier, &given)
+            && !by.is_given(&outcome.given)
+        {
+            return Err(Denied::OtherMember.to_client_error());
         }
         answer(tool.tier, member, given)
     }

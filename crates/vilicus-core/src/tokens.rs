@@ -157,7 +157,7 @@ impl HasRead {
         has_personal_text: false,
     };
 
-    fn join(&mut self, other: &Self) {
+    pub(crate) fn join(&mut self, other: &Self) {
         if other.taint == Taint::External {
             self.taint = Taint::External;
         }
@@ -217,14 +217,35 @@ impl Default for Given {
 }
 
 impl Process {
+    /// [`is_given`](Given::is_given), unless the process has something of another member than `member`: one look and one
+    /// mark, with nothing between them.
+    fn is_given_for(&self, member: Id, task: &Arc<Mutex<HasRead>>, more: &HasRead) -> bool {
+        let mut given = self.given();
+        let is_free = !given.all.is_of_another(member);
+        if is_free {
+            given.is_given(task, more);
+        }
+        is_free
+    }
+
+    /// Notes what `task` was given before.
+    fn is_joined_by(&self, task: &Arc<Mutex<HasRead>>) {
+        self.given().is_given(task, &HasRead::NOTHING);
+    }
+
+    fn given(&self) -> MutexGuard<'_, Given> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Given {
     /// Notes `more`, and what `task` was given before, for the process and for each of its tasks. What a task is marked
     /// with stays with it when the process is gone.
-    fn is_given(&self, task: &Arc<Mutex<HasRead>>, more: &HasRead) {
-        let mut given = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        given.all.join(more);
+    fn is_given(&mut self, task: &Arc<Mutex<HasRead>>, more: &HasRead) {
+        let Self { all, tasks } = self;
+        all.join(more);
         let before = locked(task).clone();
-        given.all.join(&before);
-        let Given { all, tasks } = &mut *given;
+        all.join(&before);
         let is_it = |one: &Weak<_>| std::ptr::eq(one.as_ptr(), Arc::as_ptr(task));
         if !tasks.iter().any(is_it) {
             tasks.push(Arc::downgrade(task));
@@ -285,14 +306,17 @@ impl Session {
     /// What it was given until now, as a call that it makes now has it. What it was given in another instance is from here
     /// on with the process of this one.
     pub(crate) fn has_read(&self) -> HasRead {
-        self.0.process.is_given(&self.0.read, &HasRead::NOTHING);
+        self.0.process.is_joined_by(&self.0.read);
         let read = locked(&self.0.read).clone();
         read.seen_by(self.scope().member())
     }
 
-    /// Notes that it is given `what`. It is said before the task has it, and nothing takes it back.
-    pub(crate) fn is_given(&self, what: &HasRead) {
-        self.0.process.is_given(&self.0.read, what);
+    /// Notes that it is given `what`. It is said before the task has it, and nothing takes it back. `false`, with nothing
+    /// noted, if its process was given something of another member by now: two reads may be on their way at once, and the
+    /// task is not to have `what` then.
+    pub(crate) fn is_given(&self, what: &HasRead) -> bool {
+        let Task { process, read, .. } = &*self.0;
+        process.is_given_for(self.scope().member(), read, what)
     }
 }
 
@@ -830,7 +854,7 @@ impl Held {
             let revocations = table.revocations.get(&grant.member).copied();
             (revocations, table.read_by(grant.task))
         };
-        self.process.is_given(&read, &HasRead::NOTHING);
+        self.process.is_joined_by(&read);
         Ok(Session(Arc::new(Task {
             instance: Arc::clone(&self.instance),
             scope: Scope { grant, provider },

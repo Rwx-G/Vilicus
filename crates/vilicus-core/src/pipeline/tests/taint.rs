@@ -3,7 +3,7 @@
 
 use super::isolation::{askers, every_tool, in_partition};
 use super::*;
-use crate::tokens::Process;
+use crate::tokens::{Caller, Process};
 
 const LIST: &str = "notes.list";
 const ADD: &str = "notes.add";
@@ -40,6 +40,18 @@ impl Home {
         let read = listed.expect("listed")["read"].clone();
         assert_eq!(read.as_array().map(Vec::len), Some(1));
         read[0].clone()
+    }
+
+    /// A request of `by`, admitted.
+    fn admitted(&self, by: &Asker) -> Caller {
+        let tokens = self.house.core.access.tokens();
+        let admitted = tokens.admit(&by.instance, &by.connection, Some(&by.token), Ask::Call);
+        let admitted = self.house.rooms.runtime.block_on(admitted);
+        admitted.expect("admitted").caller
+    }
+
+    fn asked(&self, name: &str, given: String) -> Asked {
+        self.pipeline.read(name, &arguments(given)).expect("a call")
     }
 
     fn adds(&self, by: &Asker, partition: &str, number: u8) -> Result<(), String> {
@@ -161,16 +173,10 @@ fn what_one_task_is_given_counts_for_those_beside_it() {
     let writer = &home.house.rooms.writer;
     writer.set(Mode::Holds);
     let rooms = &home.house.rooms;
-    let caller = |by: &Asker| {
-        let tokens = home.house.core.access.tokens();
-        let admitted = tokens.admit(&by.instance, &by.connection, Some(&by.token), Ask::Call);
-        rooms.runtime.block_on(admitted).expect("admitted").caller
-    };
-    let (reader, other) = (caller(&reads), caller(&writes));
-    let asked = |name: &str, given| home.pipeline.read(name, &arguments(given)).expect("a call");
+    let (reader, other) = (home.admitted(&reads), home.admitted(&writes));
     let read = home
         .pipeline
-        .call(&reader, asked(LIST, in_partition("own", "")), None);
+        .call(&reader, home.asked(LIST, in_partition("own", "")), None);
     let mut read = std::pin::pin!(read);
     let is_done = rooms
         .runtime
@@ -180,7 +186,7 @@ fn what_one_task_is_given_counts_for_those_beside_it() {
     // It is made while the other reads, and waits as well.
     let before = home
         .pipeline
-        .call(&other, asked(ADD, added("own", "before")), call_id(12));
+        .call(&other, home.asked(ADD, added("own", "before")), call_id(12));
     let mut before = std::pin::pin!(before);
     let is_done = rooms
         .runtime
@@ -218,6 +224,38 @@ fn a_process_that_has_something_of_one_member_does_nothing_for_another() {
     assert_eq!(home.adds(&of_ella, "own", 13), Ok(()));
     let started_again = home.asker_in(&Process::default(), plugin(), 43, noe());
     assert_eq!(home.adds(&started_again, "own", 14), Ok(()));
+}
+
+/// Two reads on their way at once, each of the own partition of its member, in one process: each was let through, and only
+/// the first is answered. Its member is still served.
+#[test]
+fn two_reads_at_once_do_not_give_a_process_something_of_two_members() {
+    let home = Home::of_both("two-members-at-once");
+    home.note_by(ella(), "own", "Poires");
+    home.note_by(noe(), "own", "Prunes");
+    let process = Process::default();
+    let of_ella = home.asker_in(&process, plugin(), 41, ella());
+    let of_noe = home.asker_in(&process, plugin(), 42, noe());
+    let (for_ella, for_noe) = (home.admitted(&of_ella), home.admitted(&of_noe));
+    let rooms = &home.house.rooms;
+    let list = |caller| {
+        let asked = home.asked(LIST, in_partition("own", ""));
+        home.pipeline.call(caller, asked, None)
+    };
+    rooms.writer.set(Mode::Holds);
+    let mut first = std::pin::pin!(list(&for_ella));
+    let mut second = std::pin::pin!(list(&for_noe));
+    for held in [first.as_mut(), second.as_mut()] {
+        let is_done = rooms.runtime.block_on(async { timeout(SHORT, held).await });
+        assert!(is_done.is_err(), "it waits for its entry");
+    }
+    rooms.writer.set(Mode::Records);
+    assert!(rooms.runtime.block_on(first).is_ok());
+    let refused = rooms.runtime.block_on(second).map_err(|error| error.code);
+    let code = refused.expect_err("it is of another member");
+    assert_eq!(code.as_str(), "process.other_member");
+    assert_eq!(of_ella.session.has_read().own_of, [ella()]);
+    assert_eq!(home.adds(&of_ella, "own", 10), Ok(()));
 }
 
 /// What a member wrote in the household is trusted for their own task, and that of another adult for the next one that the

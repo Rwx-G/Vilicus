@@ -238,6 +238,7 @@ impl GivenRecord {
     /// The bytes that an answer has for it without its values.
     fn bare_len(&self) -> usize {
         let names = self.fields.iter().map(|(field, _)| field.name);
+        let names = names.chain(self.withheld.iter().copied());
         let names = names.map(|name| FIELD_ROOM + mcp::written_len(name));
         let kind = mcp::written_len(self.module) + mcp::written_len(self.table);
         RECORD_ROOM + kind + names.sum::<usize>()
@@ -268,7 +269,7 @@ impl GivenRecord {
 
     /// Takes out the free text of a stranger, which no AI process is given before a reader made typed values of it (D104).
     /// A draft of an assistant that a member approved stays. What is taken out taints nobody: nobody reads it.
-    pub(crate) fn withhold(&mut self) {
+    fn withhold(&mut self) {
         if self.provenance.labels.text_taint() != TextTaint::External {
             return;
         }
@@ -1509,10 +1510,14 @@ impl CallRecords<'_> {
             return Ok(());
         }
         let seen = self.seen.iter().find(is_it).ok_or(RecordError::NotRead)?;
-        let len = self.given_len + seen.written_len();
+        let mut record = seen.clone();
+        // Before its length counts: a text that is not given takes the room of nothing.
+        if self.call.principal == Principal::AiTask {
+            record.withhold();
+        }
+        let len = self.given_len + record.written_len();
         let fits = self.given.len() < GIVEN_RECORDS && len <= GIVEN_BYTES;
         if self.given.is_empty() || (fits && self.not_given.is_empty()) {
-            let mut record = seen.clone();
             if !fits {
                 record.shorten();
             }

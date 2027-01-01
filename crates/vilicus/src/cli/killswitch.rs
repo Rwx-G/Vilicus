@@ -3,7 +3,7 @@
 //! It asks nothing. A question would stand between somebody in a hurry and what has to stop, and what it takes away comes
 //! back: an adult resumes in Vilicus.
 
-use vilicus_core::host_cli::{AdminReply, AdminRequest, Server};
+use vilicus_core::host_cli::{AdminReply, AdminRequest, AskError, RetryClass, Server};
 
 use super::HostCommand;
 use super::finish::is_refused;
@@ -33,6 +33,9 @@ fn trigger(host: &mut dyn Host) -> Result<(), Failure> {
         Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
             format!("{failure}\n")
         }
+        Err(failure) if is_in_doubt(&failure) => {
+            return Err(Failure::StopInDoubt(Box::new(failure)));
+        }
         Err(failure) => return Err(failure),
     };
     host.say(&format!("{STOPPED}{late}"))
@@ -40,6 +43,17 @@ fn trigger(host: &mut dyn Host) -> Result<(), Failure> {
             Failure::Output(error) => Failure::OutputAfter("everything is stopped", error),
             other => other,
         })
+}
+
+/// Whether the request may have reached the Core, and nobody knows what came of it.
+fn is_in_doubt(failure: &Failure) -> bool {
+    match failure {
+        Failure::Asked(_, AskError::NoAnswer) => true,
+        Failure::Asked(_, AskError::Refused(refused)) => {
+            refused.retry_class == RetryClass::UnknownOutcome
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

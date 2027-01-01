@@ -794,13 +794,41 @@ fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
     report.section("Members", &lines);
 }
 
-/// Why the instance has no member.
+/// What is awaited of the first member.
 fn no_member(why: FirstMember, report: &mut Report) {
     match why {
         FirstMember::Due => report.needs(
             "There is no member yet: the administrator enrolls the first one in the browser. An enrollment that was left \
-             before its end left nothing behind, and begins anew.",
+             before its end left nothing behind, and begins anew. Where they cannot sign in, `sudo vilicus member enroll-first` lets \
+             the member begin.",
         ),
+        FirstMember::TokenWaits => report.needs(
+            "There is no member yet: an enrollment token waits for the browser of the person it was made for with `vilicus \
+             member enroll-first`. The one who ran that has it.",
+        ),
+        FirstMember::TokenInUse => report.needs(
+            "There is no member yet: a browser brought the enrollment token, and makes the passkey of the first one. If that \
+             browser is not theirs, run `sudo vilicus member enroll-first` again now, which takes it back.",
+        ),
+        FirstMember::Enrolling => report.needs(
+            "There is no member yet: a passkey was made with the enrollment token, and the page goes on. If it is not the \
+             page of the person the token was for, run `sudo vilicus member enroll-first` again now, which ends it.",
+        ),
+        FirstMember::Unchecked => {
+            report.needs_first(
+                "NOBODY CHECKED WHO THE FIRST MEMBER IS: they were enrolled from the host, and a false page could have \
+                 used their token for somebody else. Run `sudo vilicus member enroll-first` with the person beside you, \
+                 which goes straight to that check, and put nothing into this instance before.",
+            );
+            return;
+        }
+        FirstMember::NotKnown => {
+            report.needs(
+                "Whether the first member still has to be enrolled, or to be checked, could not be said now. Run `sudo \
+                 vilicus status` again. If it stays so, `journalctl -u vilicus-core` says why.",
+            );
+            return;
+        }
         FirstMember::Unsettled => report.needs_first(
             "THE FIRST MEMBER MAY NOT BE ENROLLED: the Core was cut short as it stored them, and wrappers.db cannot be \
              read to say whether it has their keys. Once it can, `sudo systemctl restart vilicus.target` settles it: they \

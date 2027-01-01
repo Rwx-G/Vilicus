@@ -453,7 +453,7 @@ impl Access {
         state.registering.clear();
         state.sessions.end_all(|_| true);
         state.forget_ended(now);
-        state.redemption.end();
+        state.end_tokens();
         state.finishing = Finishing {
             check: Some(Check::new(now)),
             refused_at: state.finishing.refused_at,
@@ -573,7 +573,7 @@ impl Access {
                 tables.set_sign_in_due(at)?;
             }
             // A token that the code before gave is over with it.
-            access.state().redemption.end();
+            access.state().end_tokens();
             Ok(true)
         });
         if !kept.await? {

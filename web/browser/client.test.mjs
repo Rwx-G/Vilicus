@@ -310,7 +310,7 @@ for (const browser of BROWSERS) {
       // No Core runs beside this Gateway. The page of the recovery asks nothing before somebody brings a token, nor
       // that of the check before somebody uses their passkey.
       // Those of the instance admin say what the home page does, until somebody is signed in.
-      const SHOWN = { admin_recovery: "recovery.title", check: "check.title", not_found: "page.not_found" };
+      const SHOWN = { admin_recovery: "recovery.title", enroll_from_host: "enroll_host.title", check: "check.title", not_found: "page.not_found" };
       for (const path of [...Object.keys(pages), "/?a=1", "/nothing/here"]) {
         test(`AC4: ${path} of the Gateway breaks no rule of its policy`, async () => {
           const asked = [];
@@ -1478,15 +1478,23 @@ for (const browser of BROWSERS) {
       });
 
       test("AC2: no page of another origin holds the client in a frame", async () => {
+        const ranIn = async () => {
+          const origins = await Promise.all(
+            page.frames().map(async (frame) => {
+              const has = await frame.evaluate(() => globalThis.probed !== undefined).catch(() => false);
+              return has ? new URL(frame.url()).origin : undefined;
+            }),
+          );
+          return origins.filter((origin) => origin !== undefined);
+        };
         await page.goto(`https://${NAME}:9444/around`);
+        const until = Date.now() + 30_000;
+        while (!(await ranIn()).includes(CONTROL)) {
+          assert.ok(Date.now() < until, "the frame that nothing refuses runs");
+          await page.waitForTimeout(100);
+        }
         await page.waitForTimeout(1500);
-        const ran = await Promise.all(
-          page.frames().map(async (frame) => {
-            const has = await frame.evaluate(() => globalThis.probed !== undefined).catch(() => false);
-            return has ? new URL(frame.url()).origin : undefined;
-          }),
-        );
-        assert.deepEqual(ran.filter((origin) => origin !== undefined), [CONTROL]);
+        assert.deepEqual(await ranIn(), [CONTROL]);
       });
 
       test("screenshots", async () => {

@@ -222,6 +222,10 @@ pub(crate) enum Authentication {
     SessionProof,
     /// They became a member of the household.
     Enrolled,
+    /// They did, and root had it begun at the host (D200).
+    EnrolledFromHost,
+    /// An enrollment token was given, which lets a browser make the passkey of the first member. Nobody is a member yet.
+    EnrollmentOpened,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -246,6 +250,8 @@ impl Authentication {
         Self::Request,
         Self::SessionProof,
         Self::Enrolled,
+        Self::EnrolledFromHost,
+        Self::EnrollmentOpened,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -267,6 +273,8 @@ impl Authentication {
             Self::Request => "member.use_session",
             Self::SessionProof => "member.prove_session",
             Self::Enrolled => "member.enroll",
+            Self::EnrolledFromHost => "member.enroll_from_host",
+            Self::EnrollmentOpened => "member.open_enrollment",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -290,6 +298,8 @@ impl Authentication {
             | Self::StepUp
             | Self::PasskeyAdded
             | Self::Enrolled
+            | Self::EnrolledFromHost
+            | Self::EnrollmentOpened
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck

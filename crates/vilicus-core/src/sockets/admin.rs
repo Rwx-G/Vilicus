@@ -33,6 +33,7 @@ use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
 use crate::passkeys::access::finishing::CannotFinish;
+use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 
 pub(crate) mod health;
@@ -98,6 +99,18 @@ pub(crate) enum AdminRefused {
     CodeNotCopied,
     /// No code could be made, or what stands for it. The one that was shown is good for nothing.
     NoAdminCode,
+    /// The instance has a member, and the first one is enrolled from the host alone.
+    HasMember,
+    /// It has one whom root had enrolled, and nobody checked yet who they are.
+    FirstUnchecked,
+    /// The setup waits for something else than its first member.
+    SetupOpen,
+    /// The data directory has a household that `core.db` does not know.
+    OtherHousehold,
+    /// No member can have that name.
+    NameRefused,
+    /// Nobody is the only member.
+    NoFirstMember,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
@@ -168,6 +181,21 @@ impl From<ApiError> for AdminRefused {
     }
 }
 
+impl From<CannotEnroll> for AdminRefused {
+    fn from(why: CannotEnroll) -> Self {
+        match why {
+            CannotEnroll::NotDue(NotDue::Unavailable) => Self::CoreDbFailed,
+            CannotEnroll::NotDue(NotDue::NoAdministrator) => Self::NoAdministrator,
+            CannotEnroll::NotDue(NotDue::OpenStep) => Self::SetupOpen,
+            CannotEnroll::NotDue(NotDue::HasMember) => Self::HasMember,
+            CannotEnroll::NotDue(NotDue::Unchecked) => Self::FirstUnchecked,
+            CannotEnroll::NotDue(NotDue::OtherHousehold) => Self::OtherHousehold,
+            CannotEnroll::Name => Self::NameRefused,
+            CannotEnroll::Code(why) => why.into(),
+        }
+    }
+}
+
 impl From<CoreDbError> for AdminRefused {
     fn from(error: CoreDbError) -> Self {
         match error {
@@ -214,6 +242,12 @@ impl ClientFacingError for AdminRefused {
             Self::SomebodySignedIn => "admin.somebody_signed_in",
             Self::CodeNotCopied => "admin.code_not_copied",
             Self::NoAdminCode => "admin.no_code",
+            Self::HasMember => "admin.has_member",
+            Self::FirstUnchecked => "admin.first_unchecked",
+            Self::SetupOpen => "admin.setup_open",
+            Self::OtherHousehold => "admin.other_household",
+            Self::NameRefused => "admin.name_refused",
+            Self::NoFirstMember => "admin.no_first_member",
             Self::NotRecorded => "admin.not_recorded",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
@@ -251,6 +285,12 @@ impl ClientFacingError for AdminRefused {
             Self::SomebodySignedIn => "error.admin.somebody_signed_in",
             Self::CodeNotCopied => "error.admin.code_not_copied",
             Self::NoAdminCode => "error.admin.no_code",
+            Self::HasMember => "error.admin.has_member",
+            Self::FirstUnchecked => "error.admin.first_unchecked",
+            Self::SetupOpen => "error.admin.setup_open",
+            Self::OtherHousehold => "error.admin.other_household",
+            Self::NameRefused => "error.admin.name_refused",
+            Self::NoFirstMember => "error.admin.no_first_member",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
@@ -289,6 +329,12 @@ impl ClientFacingError for AdminRefused {
             | Self::CheckRefused
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
+            | Self::HasMember
+            | Self::FirstUnchecked
+            | Self::SetupOpen
+            | Self::OtherHousehold
+            | Self::NameRefused
+            | Self::NoFirstMember
             | Self::DoneUnrecorded
             | Self::DoneConflict => RetryClass::NotRetryable,
         }
@@ -525,10 +571,48 @@ impl AdminService {
                     outcome: AuditOutcome::Done,
                 })?;
                 let redeemed = self.names.access.redeem(typed, owed.clone()).await?;
-                Ok(match redeemed {
-                    Redeemed::Token(token) => (AdminReply::AdminToken(token), Some(owed)),
-                    Redeemed::Refused(wrong) => (AdminReply::AdminCodeRefused(wrong), None),
-                })
+                Ok(answered(redeemed, owed))
+            }
+            AdminRequest::MayEnrollFirst => {
+                let due = self.names.access.first_member_due(None).await;
+                due.map_err(CannotEnroll::from)?;
+                let stands = self.names.access.host_enrollment();
+                Ok((AdminReply::FirstMemberDue(stands), None))
+            }
+            AdminRequest::FirstMemberSignOut => {
+                let signed_out = self.names.access.sign_first_member_out().await;
+                match signed_out.map_err(CannotEnroll::from)? {
+                    true => Ok((AdminReply::FirstMemberSignedOut, None)),
+                    false => Err(AdminRefused::NoFirstMember),
+                }
+            }
+            AdminRequest::FirstMemberSignedIn => {
+                let signed_in = self.names.access.is_first_member_signed_in().await;
+                let signed_in = signed_in.map_err(CannotEnroll::from)?;
+                if !signed_in.ok_or(AdminRefused::NoFirstMember)? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let checked = self.names.access.first_member_is_checked(owed.clone());
+                match checked.await.map_err(CannotEnroll::from)? {
+                    true => Ok((AdminReply::SignedIn(true), Some(owed))),
+                    false => Err(AdminRefused::NoFirstMember),
+                }
+            }
+            AdminRequest::EnrollFirst(new) => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let redeemed = access.enroll_first(new, typed, owed.clone()).await?;
+                Ok(answered(redeemed, owed))
             }
             AdminRequest::FindMember { name } => {
                 let mut found = self.names.access.members_named(&name).await?;
@@ -696,6 +780,14 @@ impl AdminService {
     }
 }
 
+/// What root is told of the admin recovery code they typed. A token has its entry `owed` in `core.db`.
+fn answered(redeemed: Redeemed, owed: OwedEntry) -> Answered {
+    match redeemed {
+        Redeemed::Token(token) => (AdminReply::AdminToken(token), Some(owed)),
+        Redeemed::Refused(wrong) => (AdminReply::AdminCodeRefused(wrong), None),
+    }
+}
+
 impl AdminService {
     /// Answers `request` in a task of its own.
     async fn to_its_end(
@@ -739,6 +831,10 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         // As in a browser, a member unlocks while the audit writer is away (architecture.md, section 17).
         AdminRequest::FindMember { .. } => ("member.find", Tier::Read, Emergency),
         AdminRequest::Unlock { .. } => ("member.unlock_at_host", Tier::HumanOnly, Emergency),
+        AdminRequest::MayEnrollFirst => ("member.may_enroll_first", Tier::Read, Ordinary),
+        AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
+        AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
+        AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -756,6 +852,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
         // Whoever reads the log could try names against the hash, and what was typed may be a passphrase by mistake.
         AdminRequest::FindMember { .. } => Audited::new(action, tier, &AdminRequest::Status),
+        // Nor whose name was typed, which the hash of a guess would show.
+        AdminRequest::EnrollFirst(_) => Audited::new(action, tier, &AdminRequest::MayEnrollFirst),
         _ => Audited::new(action, tier, request),
     };
     let audited = audited.ok()?;
@@ -809,7 +907,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 32] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 38] = [
     AdminRefused::SeveralMembers,
     AdminRefused::NoSuchMember,
     AdminRefused::WrongPassphrase,
@@ -839,6 +937,12 @@ pub(super) const ALL_REFUSED: [AdminRefused; 32] = [
     AdminRefused::LostAgain,
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
+    AdminRefused::HasMember,
+    AdminRefused::FirstUnchecked,
+    AdminRefused::SetupOpen,
+    AdminRefused::OtherHousehold,
+    AdminRefused::NameRefused,
+    AdminRefused::NoFirstMember,
     AdminRefused::NotRecorded,
     AdminRefused::DoneUnrecorded,
     AdminRefused::DoneConflict,

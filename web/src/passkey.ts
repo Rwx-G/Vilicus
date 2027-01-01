@@ -44,6 +44,12 @@ export type NoAssertion =
   /** The browser knows no passkeys. */
   | { readonly kind: "no_passkeys" };
 
+/** The passkey would be of a member with another name than the one that was shown. None was made. */
+export interface OtherName {
+  readonly kind: "other_name";
+  readonly name: string;
+}
+
 /** The passkey that was given is of the other account this browser has a key for. Nothing was sent. */
 export interface OtherAccount {
   readonly kind: "other_account";
@@ -225,7 +231,7 @@ export interface Made {
 /** Makes the passkey that `begin` asks for and the key of this browser for `owner`. */
 async function makePasskey(
   owner: Owner,
-  begin: () => Promise<Outcome<NewPasskey>>,
+  begin: () => Promise<Outcome<NewPasskey> | NoAssertion>,
   nameIn: (asked: NewPasskey) => string,
 ): Promise<Exclude<Outcome<never>, { kind: "answered" }> | NoAssertion | Made> {
   if (typeof PublicKeyCredential === "undefined") {
@@ -358,6 +364,50 @@ export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion
   };
   const opened = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
   return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
+}
+
+/**
+ * The same with the enrollment token of the server, in a browser that has no session (Story 9.2). The Core takes the passkey
+ * only while there is no member and as long as this browser has the token's place, of which another tab makes no passkey
+ * beside this one. So the new key takes the place of the one that was here for a member only when the Core said that the
+ * session is open, and before any other tab has its turn: a dialog that is answered late overwrites nothing. When that
+ * answer is lost the key is gone, and nothing was stored: the server gives another token.
+ */
+export async function enrollFromHost(shown: string | undefined): Promise<Outcome<SessionState> | NoAssertion | OtherName> {
+  const found: { name?: string } = {};
+  const made = await makePasskey(
+    "member",
+    async () => {
+      const begun = await read(routes.beginHostEnrollment, isNewPasskey);
+      if (begun.kind !== "answered" || begun.answer.name === undefined || begun.answer.name === shown) {
+        return begun;
+      }
+      found.name = begun.answer.name;
+      return { kind: "not_given" };
+    },
+    (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id }),
+  );
+  if (found.name !== undefined) {
+    return { kind: "other_name", name: found.name };
+  }
+  if (made.kind !== "made") {
+    return made;
+  }
+  const noStorage: Unsigned = { kind: "unsigned", why: "no_storage" };
+  try {
+    const opened = await openSession(
+      async () => {
+        const answer = await change(routes.enrollFromHost, made.passkey, isLoggedIn);
+        return answer.kind !== "answered" || (await made.keep()) ? answer : noStorage;
+      },
+      (outcome) => (outcome.kind === "answered" ? outcome.answer.session : null),
+      "member",
+    );
+    return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
+  } catch {
+    // The session cannot be kept.
+    return noStorage;
+  }
 }
 
 /** Has the member of the session show with their passkey that it is still them: the session goes on. */

@@ -124,9 +124,7 @@ impl AdminService {
             let kept = core_db.health(self.started.elapsed(), is_unlocked);
             let kept = timeout_at(until, kept).await;
             let setup = timeout_at(until, self.setup_status()).await;
-            // It fails with `wrappers.db`, which is told by itself.
             let first_member = timeout_at(until, self.names.access.first_member()).await;
-            looked.first_member = first_member.ok().and_then(Result::ok).flatten();
             // It is no fault of the file when the jobs before these took the time.
             let is_late = matches!(kept, Err(_) | Ok(Err(CoreDbError::Busy)))
                 || matches!(setup, Err(_) | Ok(Err(AdminRefused::Busy)));
@@ -146,6 +144,12 @@ impl AdminService {
             } else {
                 CoreDbState::Answers
             });
+            // `None` says that nothing is awaited.
+            looked.first_member = match first_member {
+                Ok(Ok(first_member)) => first_member,
+                _ if looked.core_db == Some(CoreDbState::Answers) => Some(FirstMember::NotKnown),
+                _ => None,
+            };
         }
         let wrappers = timeout_at(until, wrappers).await;
         looked.wrappers = wrappers.ok().and_then(Result::ok).flatten();

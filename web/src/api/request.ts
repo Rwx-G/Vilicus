@@ -14,6 +14,7 @@ import type {
   LoginChallenge,
   LogoutScope,
   MemberAccount,
+  NewMember,
   NewPasskey,
   NamedDestinations,
   ClockStatus,
@@ -491,6 +492,10 @@ const RECOVERY_KINDS = {
 
 export function isRecoveryStep(value: unknown): value is RecoveryStep {
   return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
+}
+
+export function isNewMember(value: unknown): value is NewMember {
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string";
 }
 
 export function isNewPasskey(value: unknown): value is NewPasskey {

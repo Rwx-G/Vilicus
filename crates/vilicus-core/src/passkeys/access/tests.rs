@@ -231,6 +231,16 @@ impl Core {
         self.runtime.block_on(work)
     }
 
+    /// Waits until the entries under way are recorded. What was run on another runtime than that of this Core records
+    /// its entries there: a task that still waits for the trail as this is dropped would keep `core.db` open for ever.
+    pub(crate) fn records_all(&self) {
+        let deadline = tokio::time::Instant::now() + LONG;
+        assert!(
+            self.wait(self.trail.actions().none(deadline)),
+            "an entry is not recorded"
+        );
+    }
+
     /// The service of another run of the Core, or of one whose trail waits as `bounds` says.
     pub(crate) fn again(&mut self, bounds: Bounds) {
         let core_db = Arc::clone(&self.core_db);
@@ -454,6 +464,8 @@ impl Access {
             entries: _,
             counters_told: _,
             enrolling,
+            // Nor is an enrollment token of these.
+            from_host: _,
             clock_news: _,
         } = &*state;
         (

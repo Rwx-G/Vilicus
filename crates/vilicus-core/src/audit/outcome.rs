@@ -72,6 +72,12 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::CheckRefused
         | AdminRefused::SomebodySignedIn
         | AdminRefused::CodeNotCopied
+        | AdminRefused::HasMember
+        | AdminRefused::FirstUnchecked
+        | AdminRefused::SetupOpen
+        | AdminRefused::OtherHousehold
+        | AdminRefused::NameRefused
+        | AdminRefused::NoFirstMember
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
     }
 }

@@ -9,7 +9,7 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, FoundMember, OpenStep, OpenedSinkRecord, PasskeyStatus,
+    AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment, OpenStep, OpenedSinkRecord, PasskeyStatus,
     PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus,
     WrongCodes,
 };
@@ -22,7 +22,9 @@ pub use vilicus_proto::audit_sink::SinkRecord;
 pub use vilicus_proto::audit_sink::{
     SINK_BATCH_MAX, SINK_RECORD_EVERY, SINK_RECORD_MAX, SinkNote, is_sink_record,
 };
-pub use vilicus_proto::client::{CertificateFinding, ReadyCertificate, RetypedGroups, ShownSecret};
+pub use vilicus_proto::client::{
+    CertificateFinding, NewMember, ReadyCertificate, RetypedGroups, ShownSecret,
+};
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
@@ -34,7 +36,7 @@ pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
-    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
+    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, Language,
     MessageKey, ModuleName, RetryClass, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
 };
 
@@ -42,6 +44,7 @@ pub use crate::audit::watch::UNCHECKED;
 pub use crate::bootstrap::TOKEN_COMMAND;
 pub use crate::bootstrap::administrator::FINISH_COMMAND;
 pub use crate::bootstrap::name::RESTART_COMMAND;
+pub use crate::passkeys::access::from_host::{ENROLL_FIRST_COMMAND, ENROLLMENT_PAGE, member_name};
 pub use crate::passkeys::access::recovery::{RECOVER_COMMAND, RECOVERY_PAGE};
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};
 pub use crate::unlock::characters::shown_at_terminal;

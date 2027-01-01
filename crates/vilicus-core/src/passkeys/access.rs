@@ -93,12 +93,14 @@ use crate::unlock::UnlockGate;
 
 use enrolling::Enrolling;
 use finishing::Finishing;
+use from_host::{FromHost, Word};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
 mod checking;
 mod devices;
 pub(crate) mod enrolling;
 pub(crate) mod finishing;
+pub(crate) mod from_host;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
@@ -250,6 +252,8 @@ enum Kept {
 enum Counted {
     /// The admin tokens, which anybody may send.
     Recoveries,
+    /// The enrollment tokens, for the same reason.
+    Enrollments,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
     /// The checks of the administrator's passkey, for the same reason. They take no room from the logins.
@@ -337,6 +341,7 @@ struct State {
     redemption: Redemption,
     wrong_codes: WrongInARow,
     enrolling: Enrolling,
+    from_host: FromHost,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -366,8 +371,18 @@ impl State {
         self.tickets.keep_of(|session| lasting.contains(session));
         self.streams.keep_of(|session| lasting.contains(session));
         self.finishing.keep_of(|session| lasting.contains(session));
-        self.enrolling
-            .keep_of(|session| lasting.contains(session), now);
+        let from_host = &mut self.from_host;
+        let lasts = |by| match by {
+            Word::InSession(session) => lasting.contains(&session),
+            Word::AtHost(session) => from_host.is_held_by(session, now),
+        };
+        self.enrolling.keep_of(lasts, now);
+    }
+
+    /// Whoever has a token that the admin recovery code gave, or brought one, does nothing with it any more.
+    fn end_tokens(&mut self) {
+        self.redemption.end();
+        self.from_host.end();
     }
 }
 
@@ -572,6 +587,7 @@ impl Access {
                 redemption: Redemption::default(),
                 wrong_codes: WrongInARow::default(),
                 enrolling: Enrolling::default(),
+                from_host: FromHost::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -898,6 +914,7 @@ impl Access {
             (Authentication::Login, _) => Counted::Logins,
             (Authentication::PasskeyCheck, _) => Counted::Checks,
             (Authentication::AdminRecovery, _) => Counted::Recoveries,
+            (Authentication::EnrollmentOpened, _) => Counted::Enrollments,
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use vilicus_crypto::{MemberDek, PartitionRoot, SecretText};
 use vilicus_proto::admin::{AdminReply, AdminRequest};
+use vilicus_proto::client::NewMember;
 use vilicus_types::{ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName};
 
 use crate::alert::queue::{self, QueuedAlert};
@@ -120,11 +121,24 @@ impl Host {
     ///
     /// Without room in the key memory.
     pub async fn recover(&self, code: &str) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::Recover, code).await
+    }
+
+    /// Has the Core look at `code`, which root types at `vilicus member enroll-first` for `new`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn enroll_first(&self, new: NewMember, code: &str) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::EnrollFirst(new), code).await
+    }
+
+    async fn ask_with(&self, request: AdminRequest, code: &str) -> Result<AdminReply, ErrorCode> {
         let mut incoming = SecretText::incoming(code.len()).expect("room for a secret");
         incoming.space().copy_from_slice(code.as_bytes());
         incoming.advance(code.len());
         let typed = incoming.finish().expect("a text");
-        let answered = self.service.answer_to(AdminRequest::Recover, Some(typed));
+        let answered = self.service.answer_to(request, Some(typed));
         answered.await.map_err(|refused| refused.code())
     }
 }

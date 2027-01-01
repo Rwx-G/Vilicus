@@ -229,6 +229,8 @@ pub enum AdultsAlert {
         passkeys: u32,
         /// How many devices they are paired with.
         devices: u32,
+        /// Whether root had it begun at the host, and not the administrator in a browser.
+        from_host: bool,
     },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
@@ -360,9 +362,11 @@ impl fmt::Display for AdultsAlert {
                 member,
                 passkeys,
                 devices,
+                from_host,
             } => write!(
                 formatter,
-                "member {member} was enrolled, with {passkeys} passkey(s) and {devices} paired device(s)"
+                "member {member} was enrolled{}, with {passkeys} passkey(s) and {devices} paired device(s)",
+                if *from_host { " from the host" } else { "" }
             ),
             Self::PrivateDestinationRemoved {
                 host,
@@ -648,6 +652,8 @@ pub enum InstanceAdminAlert {
     MemberEnrolled {
         /// The member.
         member: Id,
+        /// Whether root had it begun at the host, and not the administrator in a browser.
+        from_host: bool,
     },
     /// The keys in `wrappers.db`, or files of a household beside it, are of a household that `core.db` does not know, as after a
     /// restore that put back one of them alone. Nobody signs in as a member, and nobody is enrolled beside it.
@@ -971,14 +977,27 @@ impl fmt::Display for InstanceAdminAlert {
                 "the Gateway has no socket of the Core, and nobody is served over the network; see the logs of \
                  the Core and of vilicus-gateway-directory.service, then restart vilicus.target",
             ),
-            Self::MemberEnrolled { member } => {
+            Self::MemberEnrolled { member, from_host } => {
+                let how = if *from_host {
+                    "from the host, with the admin recovery code"
+                } else {
+                    "by the administrator"
+                };
                 write!(
                     formatter,
-                    "member {member} was enrolled by the administrator, and is the first of the household. This \
-                     cannot be undone. If it was not you, somebody has your session and your passkey: nothing that \
-                     this household gets is yours alone. Stop vilicus.target, take back your passkey, and set the \
-                     instance up again from an empty data directory"
-                )
+                    "member {member} was enrolled {how}, and is the first of the household. This cannot be undone. "
+                )?;
+                formatter.write_str(if *from_host {
+                    "If you did not run the command for it, somebody is root on this host and has your recovery code: \
+                     nothing that this household gets is yours alone. If you did, and the person you named cannot sign \
+                     in with the passkey they made, somebody else used their token: the page they were shown was false, \
+                     so trust neither the browser they used nor this Gateway. In both cases stop vilicus.target, find \
+                     out who it is, and set the instance up again from an empty data directory"
+                } else {
+                    "If it was not you, somebody has your session and your passkey: nothing that this household gets is \
+                     yours alone. Stop vilicus.target, take back your passkey, and set the instance up again from an \
+                     empty data directory"
+                })
             }
             Self::CertificateExpiring { not_after } => write!(
                 formatter,

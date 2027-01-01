@@ -13,7 +13,7 @@ use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditError, AuditFinding, AuditHash, AuditPosition, AuditReceipt,
 };
 use vilicus_proto::audit_sink::SinkNote;
-use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
+use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, SetupCode, sample};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::ByteString;
@@ -1064,12 +1064,24 @@ fn the_entry_of_a_code_says_nothing_of_what_was_typed() {
     assert_eq!(entry_of(&["ABCDE"]), entry_of(&["FGHJK", "00000"]));
 }
 
-/// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
+/// Story 9.2: nor is the name of a member that the operator typed.
 #[test]
-fn a_code_that_gives_no_token_is_recorded_as_refused() {
-    let _alone = crate::keys::tests::derives_alone();
+fn the_entry_of_an_enrollment_token_names_nobody() {
+    let entry_of = |name: &str| {
+        let request = AdminRequest::EnrollFirst(NewMember {
+            name: name.to_owned(),
+            ..sample::new_member()
+        });
+        audited(&request).expect("an entry").0
+    };
+    assert_eq!(entry_of("Ella"), entry_of("Noe"));
+}
+
+/// One whose administrator has a code, and signs in as the setup ends. With `is_set_up` the setup waits for the first
+/// member alone.
+fn with_a_code(label: &str, is_set_up: bool) -> Core {
     crate::keys::tests::key_memory();
-    let core = Core::new("admin-wrong-code");
+    let core = Core::new(label);
     let hash = core.runtime.block_on(async {
         let (shown, text) = NewAdminCode::generate()
             .and_then(|new| new.show(|text| String::from_utf8(text.to_vec()).expect("ASCII")))
@@ -1093,14 +1105,56 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         check_passed_over_at: None,
         sign_in_due_at: None,
         sign_in_passed_over_at: None,
+        unchecked_member: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;
         tables.set_recovery_code(&hash.to_bytes(), noon())?;
-        tables.set_sign_in_due(noon())?;
+        if is_set_up {
+            tables.set_destination_confirmed(noon())?;
+            tables.set_backup_key(&[7; 32], noon())?;
+        } else {
+            tables.set_sign_in_due(noon())?;
+        }
         tables.end_bootstrap(noon())
     });
     core.runtime.block_on(stored).expect("stored");
+    core
+}
+
+impl Core {
+    /// Has the operator type a code that is none of this instance for `request`, and looks at its entry.
+    fn is_refused_a_code(&self, request: AdminRequest, was_checked: bool) {
+        let (_, other) = NewAdminCode::generate()
+            .and_then(|new| new.show(<[u8]>::to_vec))
+            .expect("shown");
+        let other = String::from_utf8(other).expect("ASCII");
+        let action = audited(&request).expect("an entry").0.action().clone();
+        let typed = Some(crate::keys::tests::secret_text(&other));
+        match self
+            .runtime
+            .block_on(self.service.answer_to(request, typed))
+        {
+            Ok(AdminReply::AdminCodeRefused(wrong)) => assert_eq!(wrong.was_checked, was_checked),
+            other => panic!("{other:?}"),
+        }
+        let entries = self.entries();
+        let last = entries.last().expect("an entry");
+        assert_eq!(last.action, action);
+        let code = if was_checked {
+            "admin.wrong_code"
+        } else {
+            "admin.code_too_soon"
+        };
+        assert_eq!(last.outcome, outcome::refused(code));
+    }
+}
+
+/// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
+#[test]
+fn a_code_that_gives_no_token_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
+    let core = with_a_code("admin-wrong-code", false);
     // D196: the step ends by a session of theirs, and not by being asked about.
     let signed_in = core.answer(AdminRequest::FinishSignedIn);
     assert_eq!(signed_in, Ok(AdminReply::SignedIn(false)));
@@ -1108,24 +1162,33 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         panic!("it has an administrator");
     };
     assert_eq!(status.open, Some(OpenStep::SignIn));
-    let (_, other) = NewAdminCode::generate()
-        .and_then(|new| new.show(<[u8]>::to_vec))
-        .expect("shown");
-    let other = String::from_utf8(other).expect("ASCII");
-    for (was_checked, code) in [(true, "admin.wrong_code"), (false, "admin.code_too_soon")] {
-        let typed = Some(crate::keys::tests::secret_text(&other));
-        let answer = core
-            .runtime
-            .block_on(core.service.answer_to(AdminRequest::Recover, typed));
-        match answer {
-            Ok(AdminReply::AdminCodeRefused(wrong)) => assert_eq!(wrong.was_checked, was_checked),
-            other => panic!("{other:?}"),
-        }
-        let entries = core.entries();
-        let last = entries.last().expect("an entry");
-        assert_eq!(last.action.as_str(), "administrator.recover");
-        assert_eq!(last.outcome, outcome::refused(code));
+    // Story 9.2: the setup does not wait for its first member yet, and no code changes that.
+    let due = core.answer(AdminRequest::MayEnrollFirst);
+    assert_eq!(due, Err(AdminRefused::SetupOpen));
+    let new = AdminRequest::EnrollFirst(sample::new_member());
+    let typed = Some(crate::keys::tests::secret_text("x"));
+    let refused = core.runtime.block_on(core.service.answer_to(new, typed));
+    assert_eq!(refused, Err(AdminRefused::SetupOpen));
+    for was_checked in [true, false] {
+        core.is_refused_a_code(AdminRequest::Recover, was_checked);
     }
+}
+
+/// Story 9.2, AC4: every try of the code has its entry, as for a recovery, and the two commands have their tries together.
+#[test]
+fn a_code_that_enrolls_nobody_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
+    let core = with_a_code("admin-wrong-code-first", true);
+    let due = core.answer(AdminRequest::MayEnrollFirst);
+    let nothing = vilicus_proto::admin::HostEnrollment::Nothing;
+    assert_eq!(due, Ok(AdminReply::FirstMemberDue(nothing)));
+    let new = || AdminRequest::EnrollFirst(sample::new_member());
+    core.is_refused_a_code(new(), true);
+    core.is_refused_a_code(new(), false);
+    core.is_refused_a_code(AdminRequest::Recover, false);
+    core.clocks.pass(Duration::from_secs(1));
+    core.is_refused_a_code(AdminRequest::Recover, true);
+    core.is_refused_a_code(new(), false);
 }
 
 /// The end is read from `core.db` each time: another part of the Core wrote it.

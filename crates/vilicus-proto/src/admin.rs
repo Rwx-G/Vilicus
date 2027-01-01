@@ -13,6 +13,7 @@ use crate::gateway::ListenerAddress;
 use crate::health::InstanceHealth;
 use crate::message::RequestBody;
 use crate::one_time_token::OneTimeToken;
+use crate::pairing::{PairingCode, PairingNumber};
 use crate::swap::AcceptedSwap;
 use crate::value::Cbor;
 use crate::wire::{self, ByteString, DecodeError, Fields, Wire};
@@ -81,6 +82,38 @@ pub enum AdminRequest {
     /// Root saw the person they named signed in as the first member: whether that member has a session, which ends the wait
     /// for this check. The Core does not know who opened it.
     FirstMemberSignedIn,
+    /// Make a pairing code for a further browser of a member (Story 9.7). Their own passphrase comes with this as its
+    /// secret. A pairing that is under way is over then.
+    BeginPairing {
+        /// The [`FoundMember::id`] the operator was shown.
+        member: Id,
+    },
+    /// The browser in front of the member shows this number. If the key that came with the code has it, that browser is
+    /// paired.
+    ConfirmPairing {
+        /// The number.
+        number: PairingNumber,
+    },
+    /// No browser is to be paired with the code any more.
+    EndPairing,
+    /// Whether a browser was paired while nobody said yet that it is the one in front of its member.
+    DeviceToCheck,
+    /// End every session of that browser, once root had the Gateway started again: its member signs in there once more.
+    PairedSignOut {
+        /// The member whose browser it is, as [`AdminReply::DeviceToCheck`] says or the operator named them.
+        member: Id,
+    },
+    /// Root saw the member signed in in the browser they paired: whether the key that was paired has a session, which ends
+    /// the wait for this check. The Core does not know who opened it.
+    PairedSignedIn {
+        /// The member whose browser it is, as [`AdminReply::DeviceToCheck`] says or the operator named them.
+        member: Id,
+    },
+    /// The member cannot sign in there: take away the key that was paired, whosever it is.
+    RemovePaired {
+        /// The member whose browser it is, as [`AdminReply::DeviceToCheck`] says or the operator named them.
+        member: Id,
+    },
     /// Who may add another adult, asked before anything is asked of the operator (Story 9.5).
     MayAddAdult,
     /// Make an enrollment token for another adult, on the word of one there is, whose passphrase comes with this as its
@@ -107,6 +140,8 @@ pub enum AdminRequest {
     Members,
     /// Suspend a member (Story 9.10). The passphrase of the member `by` comes with this as its secret.
     SuspendMember(MemberToSuspend),
+    /// Trigger the kill switch (Story 10.9).
+    KillSwitch,
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -201,7 +236,8 @@ impl RequestBody for AdminRequest {
             | Self::FindMember { .. }
             | Self::ClockState
             | Self::AuditLossState
-            | Self::OpenSinkRecords { .. } => false,
+            | Self::OpenSinkRecords { .. }
+            | Self::DeviceToCheck => false,
             Self::BootstrapToken
             | Self::FinishBegin
             | Self::FinishNumber { .. }
@@ -215,8 +251,15 @@ impl RequestBody for AdminRequest {
             | Self::Unlock { .. }
             | Self::EnrollFirst(_)
             | Self::SuspendMember(_)
+            | Self::KillSwitch
             | Self::FirstMemberSignOut
             | Self::FirstMemberSignedIn
+            | Self::BeginPairing { .. }
+            | Self::ConfirmPairing { .. }
+            | Self::EndPairing
+            | Self::PairedSignOut { .. }
+            | Self::PairedSignedIn { .. }
+            | Self::RemovePaired { .. }
             | Self::AddAdult { .. }
             | Self::CancelAddition
             | Self::AddedMemberSignOut { .. }
@@ -242,6 +285,7 @@ impl RequestBody for AdminRequest {
                 | Self::AddAdult { .. }
                 | Self::Unlock { .. }
                 | Self::SuspendMember(_)
+                | Self::BeginPairing { .. }
         )
     }
 }
@@ -278,6 +322,28 @@ impl Wire for AdminRequest {
             Self::EnrollFirst(new) => wire::tagged("enroll_first", new.to_cbor()),
             Self::FirstMemberSignOut => Cbor::from("first_member_sign_out"),
             Self::FirstMemberSignedIn => Cbor::from("first_member_signed_in"),
+            Self::BeginPairing { member } => wire::tagged(
+                "begin_pairing",
+                wire::record([("member", member.to_cbor())]),
+            ),
+            Self::ConfirmPairing { number } => wire::tagged(
+                "confirm_pairing",
+                wire::record([("number", number.to_cbor())]),
+            ),
+            Self::EndPairing => Cbor::from("end_pairing"),
+            Self::DeviceToCheck => Cbor::from("device_to_check"),
+            Self::PairedSignOut { member } => wire::tagged(
+                "paired_sign_out",
+                wire::record([("member", member.to_cbor())]),
+            ),
+            Self::PairedSignedIn { member } => wire::tagged(
+                "paired_signed_in",
+                wire::record([("member", member.to_cbor())]),
+            ),
+            Self::RemovePaired { member } => wire::tagged(
+                "remove_paired",
+                wire::record([("member", member.to_cbor())]),
+            ),
             Self::MayAddAdult => Cbor::from("may_add_adult"),
             Self::AddAdult { by, new } => wire::tagged(
                 "add_adult",
@@ -294,6 +360,7 @@ impl Wire for AdminRequest {
             ),
             Self::Members => Cbor::from("members"),
             Self::SuspendMember(asked) => wire::tagged("suspend_member", asked.to_cbor()),
+            Self::KillSwitch => Cbor::from("kill_switch"),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -407,6 +474,38 @@ impl Wire for AdminRequest {
             "enroll_first" => NewMember::from_cbor(read.payload(TYPE)?).map(Self::EnrollFirst),
             "first_member_sign_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignOut),
             "first_member_signed_in" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedIn),
+            "begin_pairing" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::BeginPairing { member })
+            }
+            "confirm_pairing" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let number = fields.required("number")?;
+                fields.finish()?;
+                Ok(Self::ConfirmPairing { number })
+            }
+            "end_pairing" => read.no_payload(TYPE).map(|()| Self::EndPairing),
+            "device_to_check" => read.no_payload(TYPE).map(|()| Self::DeviceToCheck),
+            "paired_sign_out" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::PairedSignOut { member })
+            }
+            "paired_signed_in" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::PairedSignedIn { member })
+            }
+            "remove_paired" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::RemovePaired { member })
+            }
             "may_add_adult" => read.no_payload(TYPE).map(|()| Self::MayAddAdult),
             "add_adult" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -431,6 +530,7 @@ impl Wire for AdminRequest {
                 Ok(Self::AddedMemberSignedIn { member })
             }
             "members" => read.no_payload(TYPE).map(|()| Self::Members),
+            "kill_switch" => read.no_payload(TYPE).map(|()| Self::KillSwitch),
             "suspend_member" => {
                 MemberToSuspend::from_cbor(read.payload(TYPE)?).map(Self::SuspendMember)
             }
@@ -538,8 +638,8 @@ pub enum AdminReply {
     CheckClosed,
     /// To [`AdminRequest::FinishWithoutSignIn`].
     SignInPassedOver,
-    /// To [`AdminRequest::FinishSignedIn`], [`AdminRequest::FirstMemberSignedIn`] and
-    /// [`AdminRequest::AddedMemberSignedIn`]: whether they did.
+    /// To [`AdminRequest::FinishSignedIn`], [`AdminRequest::FirstMemberSignedIn`], [`AdminRequest::AddedMemberSignedIn`]
+    /// and [`AdminRequest::PairedSignedIn`]: whether they did.
     SignedIn(bool),
     /// To [`AdminRequest::FinishCopied`]: what stands for the code is stored.
     AdminCodeKept,
@@ -558,6 +658,21 @@ pub enum AdminReply {
     FirstMemberDue(HostEnrollment),
     /// To [`AdminRequest::FirstMemberSignOut`]: they have no session.
     FirstMemberSignedOut,
+    /// To [`AdminRequest::BeginPairing`]: the passphrase was right, and the code waits for a browser.
+    PairingBegun(PendingPairing),
+    /// To [`AdminRequest::ConfirmPairing`]: the browser is paired.
+    DevicePaired(PairedCounts),
+    /// To [`AdminRequest::EndPairing`]: none is under way.
+    PairingEnded,
+    /// To [`AdminRequest::DeviceToCheck`]: whose browser waits to be checked, if one does.
+    DeviceToCheck {
+        /// Its member.
+        member: Option<FoundMember>,
+    },
+    /// To [`AdminRequest::PairedSignOut`]: it has no session.
+    PairedSignedOut,
+    /// To [`AdminRequest::RemovePaired`]: it is no device of anybody.
+    PairedRemoved,
     /// To [`AdminRequest::MayAddAdult`]: who can add one. What keeps everybody from it is a refusal, but for an addition that
     /// is under way, or that nobody checked.
     AdultsWhoAdd(AdultsWhoAdd),
@@ -576,6 +691,8 @@ pub enum AdminReply {
     Members(Vec<HostMember>),
     /// To [`AdminRequest::SuspendMember`]: they are, and nothing of theirs is unlocked.
     MemberSuspended,
+    /// To [`AdminRequest::KillSwitch`]: no assistant may do anything any more, and nobody has anything unlocked.
+    KillSwitchTriggered,
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -765,6 +882,15 @@ impl Wire for AdminReply {
             }
             Self::FirstMemberDue(stands) => wire::tagged("first_member_due", stands.to_cbor()),
             Self::FirstMemberSignedOut => Cbor::from("first_member_signed_out"),
+            Self::PairingBegun(pending) => wire::tagged("pairing_begun", pending.to_cbor()),
+            Self::DevicePaired(counts) => wire::tagged("device_paired", counts.to_cbor()),
+            Self::PairingEnded => Cbor::from("pairing_ended"),
+            Self::DeviceToCheck { member } => {
+                let member = member.as_ref().map(|member| ("member", member.to_cbor()));
+                wire::tagged("device_to_check", wire::record(member))
+            }
+            Self::PairedSignedOut => Cbor::from("paired_signed_out"),
+            Self::PairedRemoved => Cbor::from("paired_removed"),
             Self::AdultsWhoAdd(adults) => wire::tagged("adults_who_add", adults.to_cbor()),
             Self::AdditionBegun { member, token } => wire::tagged(
                 "addition_begun",
@@ -774,6 +900,7 @@ impl Wire for AdminReply {
             Self::AddedMemberSignedOut => Cbor::from("added_member_signed_out"),
             Self::Members(members) => wire::tagged("members", members.to_cbor()),
             Self::MemberSuspended => Cbor::from("member_suspended"),
+            Self::KillSwitchTriggered => Cbor::from("kill_switch_triggered"),
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -852,6 +979,19 @@ impl Wire for AdminReply {
                 HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::FirstMemberDue)
             }
             "first_member_signed_out" => read.no_payload(TYPE).map(|()| Self::FirstMemberSignedOut),
+            "pairing_begun" => {
+                PendingPairing::from_cbor(read.payload(TYPE)?).map(Self::PairingBegun)
+            }
+            "device_paired" => PairedCounts::from_cbor(read.payload(TYPE)?).map(Self::DevicePaired),
+            "pairing_ended" => read.no_payload(TYPE).map(|()| Self::PairingEnded),
+            "device_to_check" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.optional("member")?;
+                fields.finish()?;
+                Ok(Self::DeviceToCheck { member })
+            }
+            "paired_signed_out" => read.no_payload(TYPE).map(|()| Self::PairedSignedOut),
+            "paired_removed" => read.no_payload(TYPE).map(|()| Self::PairedRemoved),
             "adults_who_add" => {
                 AdultsWhoAdd::from_cbor(read.payload(TYPE)?).map(Self::AdultsWhoAdd)
             }
@@ -868,6 +1008,7 @@ impl Wire for AdminReply {
             "added_member_signed_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedOut),
             "members" => Vec::from_cbor(read.payload(TYPE)?).map(Self::Members),
             "member_suspended" => read.no_payload(TYPE).map(|()| Self::MemberSuspended),
+            "kill_switch_triggered" => read.no_payload(TYPE).map(|()| Self::KillSwitchTriggered),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -987,6 +1128,63 @@ impl Wire for AdminToken {
         };
         fields.finish()?;
         Ok(token)
+    }
+}
+
+/// A pairing code that waits, for root on this host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingPairing {
+    /// What is typed into the page of the browser.
+    pub code: PairingCode,
+    /// How long it is good for.
+    pub seconds_left: u64,
+}
+
+impl Wire for PendingPairing {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("code", self.code.to_cbor()),
+            ("seconds_left", self.seconds_left.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "PendingPairing")?;
+        let pending = Self {
+            code: fields.required("code")?,
+            seconds_left: fields.required("seconds_left")?,
+        };
+        fields.finish()?;
+        Ok(pending)
+    }
+}
+
+/// How many ways in the member of a new device has now, that one included. One more than they know of is that of somebody
+/// else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairedCounts {
+    /// Their passkeys.
+    pub passkeys: u32,
+    /// The devices they are paired with.
+    pub devices: u32,
+}
+
+impl Wire for PairedCounts {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("passkeys", self.passkeys.to_cbor()),
+            ("devices", self.devices.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "PairedCounts")?;
+        let counts = Self {
+            passkeys: fields.required("passkeys")?,
+            devices: fields.required("devices")?,
+        };
+        fields.finish()?;
+        Ok(counts)
     }
 }
 
@@ -1819,6 +2017,38 @@ mod tests {
             (AdminRequest::EnrollFirst(sample::new_member()), true),
             (AdminRequest::FirstMemberSignOut, true),
             (AdminRequest::FirstMemberSignedIn, true),
+            (
+                AdminRequest::BeginPairing {
+                    member: difference().log,
+                },
+                true,
+            ),
+            (
+                AdminRequest::ConfirmPairing {
+                    number: PairingNumber::of(&[7; SHA256_LEN]),
+                },
+                true,
+            ),
+            (AdminRequest::EndPairing, true),
+            (AdminRequest::DeviceToCheck, false),
+            (
+                AdminRequest::PairedSignOut {
+                    member: difference().log,
+                },
+                true,
+            ),
+            (
+                AdminRequest::PairedSignedIn {
+                    member: difference().log,
+                },
+                true,
+            ),
+            (
+                AdminRequest::RemovePaired {
+                    member: difference().log,
+                },
+                true,
+            ),
             (AdminRequest::MayAddAdult, false),
             (
                 AdminRequest::AddAdult {
@@ -1841,6 +2071,7 @@ mod tests {
                 true,
             ),
             (AdminRequest::Members, false),
+            (AdminRequest::KillSwitch, true),
             (
                 AdminRequest::SuspendMember(MemberToSuspend {
                     member: difference().log,
@@ -1935,6 +2166,7 @@ mod tests {
                 request,
                 AdminRequest::Recover
                     | AdminRequest::EnrollFirst(_)
+                    | AdminRequest::BeginPairing { .. }
                     | AdminRequest::AddAdult { .. }
                     | AdminRequest::Unlock { .. }
                     | AdminRequest::SuspendMember(_)
@@ -2165,6 +2397,26 @@ mod tests {
                 AdminReply::FirstMemberDue(HostEnrollment::InUse),
                 AdminReply::FirstMemberDue(HostEnrollment::Enrolling),
                 AdminReply::FirstMemberSignedOut,
+                AdminReply::PairingBegun(PendingPairing {
+                    code: PairingCode::of(1_234_567_890).expect("a code"),
+                    seconds_left: 120,
+                }),
+                AdminReply::DevicePaired(PairedCounts {
+                    passkeys: 1,
+                    devices: 2,
+                }),
+                AdminReply::PairingEnded,
+                AdminReply::DeviceToCheck { member: None },
+                AdminReply::DeviceToCheck {
+                    member: Some(FoundMember {
+                        id: difference().log,
+                        name: "Ella".to_owned(),
+                        unlocked_until: None,
+                        proposed_minutes: 60,
+                    }),
+                },
+                AdminReply::PairedSignedOut,
+                AdminReply::PairedRemoved,
                 AdminReply::AdultsWhoAdd(AdultsWhoAdd {
                     adults: vec![Adult {
                         id: sample::member(),
@@ -2192,6 +2444,7 @@ mod tests {
                     is_adult: true,
                 }]),
                 AdminReply::MemberSuspended,
+                AdminReply::KillSwitchTriggered,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),
                     seconds_left: 900,

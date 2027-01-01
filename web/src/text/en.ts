@@ -432,6 +432,46 @@ export const en = {
   "enroll_host.time_over":
     "The time should be over. If this was not finished in another tab, whoever adds you starts again on the server.",
   "enroll_host.make": "Create my passkey",
+  "pair.title": "Pair this browser",
+  "pair.explanation":
+    "This page is for a member of the household who wants to use Vilicus in this browser too. Somebody has to be at the server for it. If that is not you, close this page.",
+  "pair.never_here": "Never type your passphrase on this page. You type it at the server only. This page asks for the code that the server then shows.",
+  "pair.keeps":
+    "Use the browser you want to keep, and no private window: a private window forgets its key as you close it.",
+  "pair.paired_already":
+    "This browser is paired with a member already. Whoever that is can no longer sign in here if you pair it with somebody else. Two members who share a computer each use a browser profile of their own.",
+  "pair.passkey": "Your passkey first",
+  "pair.passkey.needed": "A paired browser lets nobody in without a passkey. Make sure that you can use yours here:",
+  "pair.passkey.synchronised":
+    "If your passkeys follow you through an account or a password manager, sign in to it on this device first. If that is not possible here, use the phone that has your passkey.",
+  "pair.passkey.phone":
+    "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
+  "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
+  "pair.passkey.elsewhere":
+    "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+  "pair.steps": "Then at the server",
+  "pair.command": "sudo vilicus device pair",
+  "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
+  "pair.step.code": "The server then shows a pairing code for {minutes:number} minutes. Type that code here.",
+  "pair.code": "Pairing code",
+  "pair.code.hint": "Only the server gives this code. Vilicus sends none in a message, and nobody calls you with one.",
+  "pair.code.mistyped": "This is not a pairing code. Compare it with the one the server shows.",
+  "pair.code.refused":
+    "Vilicus does not accept this code: it is over, was used, or a digit is wrong. After a few wrong ones the right one is over too. “sudo vilicus device pair” gives a new one.",
+  "pair.too_many_tries":
+    "Too many tries came from the address of this device. Wait half a minute, then try again, with a new code if this one is over.",
+  "pair.in_doubt": "Vilicus did not answer. Try once more with the same code.",
+  "pair.give": "Go on",
+  "pair.trying": "Making the key of this browser.",
+  "pair.number": "Type this number at the server",
+  "pair.number.words": "{number:text}",
+  "pair.number.refused":
+    "If the server refuses this number, type “stop” there and begin again with a new code: the last four digits may have been mistyped here. If it refuses the number of a code you typed right, or did not ask for one, do not go on. Somebody may be between this browser and Vilicus.",
+  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed. Then look at the server: it has one step left.",
+  "pair.over":
+    "This browser was not paired: the time was over, the command was stopped, or the number was not the right one. Start again at the server.",
+  "pair.not_kept":
+    "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. At the server, go on and type “no” when it asks whether you are signed in: that takes this browser back. Allow this site to store data, then start again.",
   "enroll.time_left": {
     by: "minutes",
     cases: {
@@ -501,7 +541,7 @@ export const en = {
   "session.lost": "You have to sign in again",
   "device.not_paired": "Vilicus does not know this browser",
   "device.not_paired.explanation":
-    "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. This version of Vilicus cannot do that yet.",
+    "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. That is done at the server, with the command “sudo vilicus device pair” and the passphrase of the member. Nothing else gives a pairing code.",
   "device.no_storage": "This browser keeps nothing for Vilicus",
   "device.no_storage.explanation":
     "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
@@ -566,6 +606,34 @@ export const en = {
     "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told":
     "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "stop.open": "Stop all assistants",
+  "stop.question": "Stop all assistants and plugins?",
+  "stop.what": "They stop at once, for the whole household. What anybody unlocked is locked, and has to be unlocked again. Every adult is told that it was you.",
+  "stop.back": "An adult can have them act again, with their passkey. What they were doing is not taken up again. What they already sent or changed stays as it is.",
+  "stop.now": "Stop them now",
+  "stop.keep": "Do not stop them",
+  "stop.title": "All assistants and plugins are stopped",
+  "stop.done": "Nothing acts for the household by itself any more, until an adult allows it again. What was unlocked is locked.",
+  "stop.asking": "Vilicus is being asked to stop them. It is not done before this page says so.",
+  "stop.in_doubt": "Vilicus did not say that it is done. The assistants may still be running: try again. That does no harm, even if they are stopped by now.",
+  "stop.at_server": "If that does not help, this command stops them at the server:",
+  "stop.command": "sudo vilicus killswitch",
+  "stopped.explanation": "Nothing acts for the household by itself, until an adult allows it again.",
+  "stopped.since": "They were stopped on {when:instant}.",
+  "stopped.people": "You can go on using Vilicus yourself.",
+  "stopped.not_kept": "The server does not say that it stored it. If it did not, nobody was told, and the assistants may act again once Vilicus is started again. Try once more, it does no harm:",
+  "stopped.again": "Stop them once more",
+  "stopped.before": "Before you allow it again, find out why they were stopped.",
+  "stopped.who": "The alert says who did it.",
+  "stopped.resume": "Let them act again",
+  "stopped.not_yours": "An adult of the household can have them act again, on their own device.",
+  "stopped.not_yours.admin": "You cannot have them act again, neither here nor at the server. An adult of the household does it on their own device.",
+  "stopped.confirm": "If you confirm, the assistants and the plugins of the whole household may act again.",
+  "stopped.confirm.anew": "What they were doing will not be taken up again. Each begins anew when it is next needed.",
+  "stopped.confirm.told": "Every adult will be told that it was you. The audit log keeps it.",
+  "stopped.resumed": "The assistants and the plugins may act again. Every adult is told that it was you.",
+  "stopped.still": "All assistants and plugins are still stopped.",
+  "stopped.in_doubt": "Go back: this page then says whether they are stopped.",
   "clock.title": "The clock of the server has to be checked",
   "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
   "clock.cause.clock_jump.ahead":
@@ -634,6 +702,7 @@ export const en = {
   "audit.by.at_host": "Somebody at the server, with a passphrase typed as yours",
   "audit.by.itself": "Vilicus itself",
   "audit.by.administrator": "The administrator, at the time",
+  "audit.by.somebody_else": "Somebody else with an account",
   "audit.tier.0": "It only reads.",
   "audit.tier.1": "It can be undone.",
   "audit.tier.2": "It cannot be undone, or it reaches somebody outside.",
@@ -694,7 +763,16 @@ export const en = {
   "audit.did.member.first_signed_in": "Ask whether the first member has signed in",
   "audit.did.member.open_enrollment": "Begin to add a member",
   "audit.did.member.add_device": "Add a browser or a device",
+  "audit.did.member.open_pairing": "Bring a pairing code in a browser",
+  "audit.did.member.add_device_from_host": "Pair a browser from the server",
   "audit.did.member.remove_device": "Remove a browser or a device",
+  "audit.did.device.pair": "Ask at the server for a code to pair a browser",
+  "audit.did.device.confirm_pairing": "Pair the browser that brought the code",
+  "audit.did.device.end_pairing": "End the pairing of a browser",
+  "audit.did.device.to_check": "Look for a paired browser that is not checked yet",
+  "audit.did.device.sign_paired_out": "Sign out the browser that was paired",
+  "audit.did.device.paired_signed_in": "Check that the member has signed in on the paired browser",
+  "audit.did.device.remove_paired": "Remove the browser that was paired",
   "audit.did.bootstrap.open": "Open the setup with the setup code",
   "audit.did.bootstrap.name": "Choose a name for the instance",
   "audit.did.bootstrap.token": "Make a setup code",
@@ -727,6 +805,8 @@ export const en = {
   "audit.did.host.acknowledge_swap": "Accept swap that is not encrypted",
   "audit.did.clock.acknowledge_jump": "Confirm the time of the server",
   "audit.did.clock.acknowledge": "Confirm the time from the server",
+  "audit.did.kill_switch.trigger": "Stop all assistants and plugins",
+  "audit.did.kill_switch.resume": "Let the assistants and plugins act again",
   "audit.did.clock.state": "Ask how the clock is doing",
   "audit.did.audit.verify": "Check the audit log",
   "audit.did.audit.loss": "Ask whether the audit log lost entries",
@@ -856,6 +936,8 @@ export const en = {
   "alert.field.in_name_of": "By somebody at the server, with a passphrase typed as that of",
   "alert.field.kept_passkeys": "Passkeys they keep, which open nothing now: {count:number}",
   "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
+  "alert.field.passkeys_then": "Passkeys they had then: {count:number}",
+  "alert.field.devices_then": "Paired browsers then, with the new one: {count:number}",
   "alert.field.not_as_asked": "It is not as it was asked for.",
   "alert.field.public": "With an address that the internet may reach.",
   "alert.field.not_public": "Without an address that the internet can reach.",
@@ -973,6 +1055,15 @@ export const en = {
   "alert.adults.exposure_unknown": "Vilicus does not know from where it can be reached",
   "alert.adults.exposure_unknown.do":
     "Somebody changed it at the server. The internet may reach the page where one signs in. “sudo vilicus status” at the server looks again. If nobody told you, ask who has access to the server.",
+  "alert.adults.device_paired": "A browser was paired with a member at the server",
+  "alert.adults.device_paired.do":
+    "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
+  "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
+  "alert.adults.kill_switch_triggered.do":
+    "What each of you had unlocked was locked with it: unlock it again as usual. They stay stopped until an adult lets them act again, from the notice on each page. Ask first why they were stopped.",
+  "alert.adults.kill_switch_lifted": "An adult let the assistants and the plugins act again",
+  "alert.adults.kill_switch_lifted.do":
+    "It takes the passkey of that adult. If it was not them, stop everything once more, and look with them at who can use their devices.",
   "alert.administrator.migration_failed": "A file could not be brought to the new version",
   "alert.administrator.migration_failed.do":
     "The file is kept as it was, and that part of Vilicus does not run for this data. The log of the server says more: “sudo journalctl -u vilicus-core”.",
@@ -1166,6 +1257,8 @@ export const en = {
   "error.passkey.changed":
     "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.login.unchecked":
+    "Nobody signs in here before the check at the server. Go on there, and sign in when it says so. If the command there was ended, the operator has to run the same one again.",
   "error.check.of_member":
     "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
   "error.check.passkey_copied":
@@ -1184,6 +1277,8 @@ export const en = {
     "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
   "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters, and no code.",
+  "error.pairing.code_mistyped": "This is not a pairing code. Compare it with the one the server shows.",
+  "error.pairing.code_refused": "Vilicus does not accept this pairing code. The server gives a new one.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member":
     "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
@@ -1231,6 +1326,9 @@ export const en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.kill_switch.not_kept": "Everything is stopped, but the server could not store it: it lasts until Vilicus is started again, and nobody was told. Try once more.",
+  "error.kill_switch.changed": "This changed in the meantime. Look at it once more.",
+  "error.kill_switch.not_theirs": "Only an adult can have the assistants act again. Ask one of them.",
   "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
   "error.clock.moved_again":
     "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",

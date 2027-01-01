@@ -14,6 +14,9 @@
 //! ([`Tokens::revoke_all_of`]). A call that waits when its token is revoked is dropped where it waits; what it had
 //! begun to write goes on to its audit entry, as for a peer that leaves.
 //!
+//! The kill switch ([`Tokens::stop_all`], Story 10.9) bars new ones and takes all away under the same lock. Until it is
+//! [lifted](Tokens::lift) nobody gets one, and no task from before goes on after ([`Tokens::goes_on`]).
+//!
 //! No tool issues or revokes a token (I18): a module does not depend on this crate, and a [`Caller`] leads to neither.
 //!
 //! ```compile_fail,E0599
@@ -31,7 +34,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use vilicus_crypto::{os_random, sha256};
 use vilicus_proto::capability_token::{CAPABILITY_TOKEN_LEN, CapabilityToken};
 use vilicus_types::{
@@ -140,6 +143,8 @@ struct Task {
     scope: Scope,
     /// How often the tokens of its member had been revoked together as it began.
     began: u64,
+    /// It ends with this one.
+    run: Stop,
     /// That of each session of this task.
     read: Arc<Mutex<HasRead>>,
 }
@@ -256,13 +261,15 @@ pub enum NotIssued {
     Suspended,
     /// `core.db` did not say yet who is suspended: it is not open, or nobody read it since the Core started.
     NotKnown,
+    /// The kill switch was triggered, and nobody lifted it yet.
+    KillSwitch,
     /// The AI process, or the plugin, is that of another member.
     OtherMember,
     /// The task is that of another instance.
     OtherTask,
     /// Actions for an instance that may have no tool.
     NoTools,
-    /// The tokens of the member were revoked since the task began.
+    /// The tokens of the member, or all of them, were revoked since the task began.
     TaskOver,
     /// The connection ended.
     Ended,
@@ -277,6 +284,7 @@ impl fmt::Display for NotIssued {
         formatter.write_str(match self {
             Self::Suspended => "its member is suspended",
             Self::NotKnown => "nobody knows yet who is suspended",
+            Self::KillSwitch => "the kill switch was triggered",
             Self::OtherMember => "the instance acts for another member",
             Self::OtherTask => "the task is another instance's",
             Self::NoTools => "the instance may have no tool",
@@ -428,6 +436,10 @@ struct Table {
     issued: HashMap<Handle, Issued>,
     /// The members who get none. Nobody gets one before `core.db` said who they are.
     suspended: Option<HashSet<Id>>,
+    /// The last time the kill switch was triggered, until it is lifted. Nobody gets a token meanwhile.
+    stopped: Option<Id>,
+    /// Lasts from the start of the Core, or from a lifting of the kill switch, to the next time it is triggered.
+    run: Stop,
     /// What each task of an instance has read, for as long as the Core runs: a task that begins again has read it still.
     read: HashMap<(PeerUnit, Id), Arc<Mutex<HasRead>>>,
     /// How often the tokens of each member were revoked together.
@@ -471,6 +483,30 @@ impl Table {
     fn revoke_all_of(&mut self, member: Id) -> usize {
         *self.revocations.entry(member).or_default() += 1;
         self.revoke(|issued| issued.session.scope().member() == member)
+    }
+
+    fn stop_all(&mut self, id: Id) -> usize {
+        self.stopped = Some(id);
+        self.run.begin();
+        self.revoke(|_| true)
+    }
+
+    /// Whether the task `session` may have a token.
+    fn goes_on(&self, session: &Session) -> Result<(), NotIssued> {
+        let member = session.scope().member();
+        match &self.suspended {
+            _ if self.stopped.is_some() => return Err(NotIssued::KillSwitch),
+            None => return Err(NotIssued::NotKnown),
+            Some(suspended) if suspended.contains(&member) => {
+                return Err(NotIssued::Suspended);
+            }
+            Some(_) => {}
+        }
+        let revocations = self.revocations.get(&member).copied();
+        if revocations.unwrap_or_default() != session.0.began || session.0.run.has_begun() {
+            return Err(NotIssued::TaskOver);
+        }
+        Ok(())
     }
 
     /// Decides on `token`, and takes a call from its budget for one that is let through.
@@ -531,6 +567,8 @@ struct Shared {
     clocks: Arc<dyn Clocks>,
     trail: Trail,
     table: Mutex<Table>,
+    /// Told each time the kill switch is triggered, for the instances.
+    stops: watch::Sender<()>,
 }
 
 /// The capability tokens of this Core. Each clone is the same.
@@ -544,6 +582,7 @@ impl Tokens {
             clocks,
             trail,
             table: Mutex::default(),
+            stops: watch::Sender::default(),
         }))
     }
 
@@ -715,6 +754,73 @@ impl Tokens {
             suspended.remove(&member);
         }
     }
+
+    /// Triggers the kill switch for the time that `id` names: when this returns no token is good any more, every task is
+    /// over, and nobody gets a token before [`lift`](Self::lift). It waits for nothing. Says how many tokens there were.
+    ///
+    /// It stores nothing: whoever calls it has `core.db` keep it, for the next Core.
+    pub(crate) fn stop_all(&self, id: Id) -> usize {
+        let revoked = self.table().stop_all(id);
+        self.0.stops.send_replace(());
+        revoked
+    }
+
+    /// The same, unless everything is stopped already: that is of a later time.
+    pub(crate) fn stop_all_again(&self, id: Id) {
+        {
+            let mut table = self.table();
+            if table.stopped.is_some() {
+                return;
+            }
+            table.stop_all(id);
+        }
+        self.0.stops.send_replace(());
+    }
+
+    /// Takes over from `core.db`, before [`suspended_are`](Self::suspended_are) is told for the first time, that the kill
+    /// switch holds. What this Core was told since is newer, and stays.
+    pub(crate) fn was_stopped(&self, id: Id) {
+        let mut table = self.table();
+        if table.suspended.is_none() && table.stopped.is_none() {
+            table.stopped = Some(id);
+            table.run.begin();
+        }
+    }
+
+    /// Lifts the kill switch, unless it was triggered again since `id`. What was revoked stays so: each task begins anew.
+    pub(crate) fn lift(&self, id: Id) -> bool {
+        let mut table = self.table();
+        let is_it = table.stopped == Some(id);
+        if is_it {
+            table.stopped = None;
+            table.run = Stop::default();
+        }
+        is_it
+    }
+
+    /// The last time the kill switch was triggered, until it is lifted.
+    pub(crate) fn stopped(&self) -> Option<Id> {
+        self.table().stopped
+    }
+
+    /// What ends as the kill switch is triggered, for what begins now. `None` while it holds, and before `core.db` said
+    /// whether it does: nothing that it stops may begin then.
+    pub(crate) fn run(&self) -> Option<Stop> {
+        let table = self.table();
+        let may_begin = table.suspended.is_some() && table.stopped.is_none();
+        may_begin.then(|| table.run.clone())
+    }
+
+    /// Hears of each time the kill switch is triggered, once no token is good any more.
+    pub(crate) fn stops(&self) -> watch::Receiver<()> {
+        self.0.stops.subscribe()
+    }
+
+    /// Whether the task `session` goes on, or why not: a request of it that waits for a member (Story 10.6) is refused once
+    /// it does not. A task that is over never goes on again, whatever is lifted or begun after.
+    pub fn goes_on(&self, session: &Session) -> Result<(), NotIssued> {
+        self.table().goes_on(session)
+    }
 }
 
 /// A verified connection of an instance, over which the Core issues tokens to it.
@@ -762,6 +868,7 @@ impl Held {
             instance: Arc::clone(&self.instance),
             scope: Scope { grant, provider },
             began: revocations.unwrap_or_default(),
+            run: table.run.clone(),
             read,
         })))
     }
@@ -774,7 +881,6 @@ impl Held {
     /// Issues a token for the task `session` of this instance, and has it sent to the peer. Gives what the audit log calls
     /// it, by which it is [revoked](Tokens::revoke): nothing else in the Core has the token itself.
     pub fn issue_for(&self, session: &Session) -> Result<Id, NotIssued> {
-        let member = session.scope().member();
         if *session.0.instance != *self.instance {
             return Err(NotIssued::OtherTask);
         }
@@ -787,17 +893,7 @@ impl Held {
         let mut table = self.tokens.table();
         let reading = self.tokens.0.clocks.read();
         let id = Id::new_v7(reading.wall, random).map_err(|_| NotIssued::NoRandom)?;
-        match &table.suspended {
-            None => return Err(NotIssued::NotKnown),
-            Some(suspended) if suspended.contains(&member) => {
-                return Err(NotIssued::Suspended);
-            }
-            Some(_) => {}
-        }
-        let revocations = table.revocations.get(&member).copied();
-        if revocations.unwrap_or_default() != session.0.began {
-            return Err(NotIssued::TaskOver);
-        }
+        table.goes_on(session)?;
         // One that ends from now on revokes what is in the table, once this lock is free.
         if connection.has_ended() {
             return Err(NotIssued::Ended);

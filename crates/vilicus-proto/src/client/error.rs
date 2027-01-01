@@ -146,6 +146,10 @@ client_errors! {
         SetupCodeUsed: "setup.code_used", NotRetryable;
         /// Too many setup codes came from this address. The next one is looked at in a while.
         SetupTooManyTries: "setup.too_many_tries", Retryable;
+        /// What was typed is no pairing code: digits are missing, or there are too many.
+        PairingCodeMistyped: "pairing.code_mistyped", NotRetryable;
+        /// The pairing code is not one that waits. Whether it is wrong, over, used or never was one is not said.
+        PairingCodeRefused: "pairing.code_refused", NotRetryable;
         /// This browser does not have the setup any more: it takes a new setup code.
         SetupSessionEnded: "setup.session_ended", NotRetryable;
         /// The instance cannot have this name: it is no name of the DNS with a dot in it.
@@ -207,6 +211,8 @@ client_errors! {
         PasskeyChanged: "passkey.changed", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
+        /// Root has yet to see who signs in there, and that check did not come so far.
+        LoginUnchecked: "login.unchecked", NotRetryable;
         /// The passkey is that of the administrator, and no command at the host waits for its number.
         CheckNotAwaited: "check.not_awaited", NotRetryable;
         /// The passkey given to the check signed, and is that of a member, not of the administrator.
@@ -284,6 +290,13 @@ client_errors! {
         ClockMovedAgain: "clock.moved_again", NotRetryable;
         /// It is for another adult to acknowledge: the account of this one is being recovered.
         ClockNotTheirs: "clock.not_theirs", NotRetryable;
+        /// Everything is stopped, and that could not be stored: it lasts until the server restarts. Triggering again tries
+        /// to store it again.
+        KillSwitchNotKept: "kill_switch.not_kept", Retryable;
+        /// The kill switch was lifted, or triggered again, since it was shown.
+        KillSwitchChanged: "kill_switch.changed", NotRetryable;
+        /// It is for another adult to lift: this member is none, or their account is being recovered.
+        KillSwitchNotTheirs: "kill_switch.not_theirs", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

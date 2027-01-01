@@ -122,6 +122,13 @@ pub(super) fn samples() -> Vec<Alert> {
             from_host: true,
         }
         .into(),
+        AdultsAlert::DevicePaired {
+            member: ella(),
+            passkeys: 1,
+            devices: 2,
+            at: noon(),
+        }
+        .into(),
         AdultsAlert::AdultAdded {
             member: noe(),
             by: ella(),
@@ -147,6 +154,29 @@ pub(super) fn samples() -> Vec<Alert> {
             by: noe(),
             passkeys: 1,
             devices: 3,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: Some(ella()),
+            from_host: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: None,
+            from_host: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: None,
+            from_host: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchLifted {
+            by: ella(),
             at: noon(),
         }
         .into(),

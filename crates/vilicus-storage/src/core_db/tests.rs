@@ -733,6 +733,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         assert!(tables.suspend_member(member(1).id, at(9))?);
+        tables.set_kill_switch(&kill_switch(2))?;
         tables.set_push_destination(&push_destination(2))?;
         tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
         tables.set_audit_sink(&audit_sink("two.example.org"))?;
@@ -1404,6 +1405,33 @@ fn a_suspended_member_loses_their_devices_and_nothing_else() {
     });
 }
 
+fn kill_switch(number: u8) -> KillSwitchRow {
+    KillSwitchRow {
+        id: subject(number),
+        triggered_at: at(number.into()),
+    }
+}
+
+/// Story 10.9: the kill switch holds until it is lifted, over a restart, and names the last time it was triggered.
+#[test]
+fn the_kill_switch_is_kept_until_it_is_lifted() {
+    let (dir, mut store) = created("core-kill-switch");
+    within(&mut store, |tables| {
+        assert_eq!(tables.kill_switch()?, None);
+        tables.lift_kill_switch()?;
+        tables.set_kill_switch(&kill_switch(1))?;
+        tables.set_kill_switch(&kill_switch(2))
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.kill_switch()?, Some(kill_switch(2)));
+        tables.lift_kill_switch()?;
+        assert_eq!(tables.kill_switch()?, None);
+        Ok(())
+    });
+}
+
 /// Story 9.1: one account waits to be stored at a time,everything of it is of its member, and it is read back as it
 /// was stored.
 #[test]
@@ -1599,6 +1627,31 @@ fn push_destination(number: u8) -> PushDestinationRow {
         confirmed_at: at(i64::from(number)),
         failing_since: None,
     }
+}
+
+/// Story 9.7: the device that waits to be checked is kept over a restart, and goes with its row.
+#[test]
+fn a_device_waits_to_be_checked() {
+    let (dir, mut store) = created("core-unchecked-device");
+    within(&mut store, |tables| {
+        assert!(tables.insert_device(&device(1))? && tables.insert_device(&device(2))?);
+        assert_eq!(tables.unchecked_devices()?, []);
+        tables.set_device_unchecked(device(2).id, true)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.unchecked_devices()?, [device(2)]);
+        tables.set_device_unchecked(device(2).id, false)?;
+        assert_eq!(tables.unchecked_devices()?, []);
+        tables.set_device_unchecked(device(1).id, true)?;
+        assert!(tables.remove_device(device(1).id)?);
+        assert_eq!(tables.unchecked_devices()?, []);
+        Ok(())
+    });
+    let gone: Result<()> =
+        store.transaction(|tables| tables.set_device_unchecked(device(1).id, true));
+    assert!(matches!(gone, Err(Error::CoreDbMixed)));
 }
 
 /// Story 8.1: each recipient has one destination in each place, read back as it was stored.

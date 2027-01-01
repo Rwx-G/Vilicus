@@ -44,6 +44,7 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {
         AdminRefused::CoreDbFailed
         | AdminRefused::NoAdminCode
+        | AdminRefused::KillSwitchNotKept
         | AdminRefused::EventMalformed
         | AdminRefused::ReplayFailed
         | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(error.code()),
@@ -69,6 +70,12 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::PassphraseTooSoon
         | AdminRefused::UnlockInFlight
         | AdminRefused::UnlockBusy
+        | AdminRefused::NoPairing
+        | AdminRefused::NoBrowser
+        | AdminRefused::OtherPairingNumber
+        | AdminRefused::PairingNumbersUsed
+        | AdminRefused::DeviceUnchecked
+        | AdminRefused::NothingToCheck
         | AdminRefused::LockedMeanwhile
         | AdminRefused::WindowRefused
         | AdminRefused::KeysRefused
@@ -163,6 +170,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::InvalidEffect => "record.invalid_effect",
         RecordError::EffectConflict => "record.effect_conflict",
         RecordError::CallIdReused => "call.id_reused",
+        RecordError::TaskOver => "call.task_over",
         RecordError::NeedsApproval => "approval.needed",
         RecordError::UnknownTopic => "event.unknown_topic",
         RecordError::ForeignTopic => "event.foreign_topic",

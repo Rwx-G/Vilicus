@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use vilicus_proto::client::{
     AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer, AboutCutLog,
     AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
-    AboutExposureAsked, AboutFile, AboutMember, AboutMoment, AboutNamedServer, AboutNewMember,
-    AboutRecipient, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
-    AboutSuspension, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, ApiError,
-    SeenAlerts, ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+    AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
+    AboutNewMember, AboutPairedDevice, AboutRecipient, AboutRemovedServer, AboutReplacedLog,
+    AboutServer, AboutSocket, AboutSpace, AboutSuspension, AlertList, AlertSubject,
+    AlertToAdministrator, AlertToAdults, ApiError, SeenAlerts, ShownActor, ShownAlert, ShownMember,
+    ShownPartition, UnseenAlerts,
 };
 use vilicus_storage::{Acknowledger, CoreTables, Partition, Result};
 use vilicus_types::{Id, ModuleName, UtcMillis};
@@ -309,6 +310,35 @@ impl Names {
                 unpaired_devices: (*devices).into(),
                 at: *at,
             }),
+            AdultsAlert::DevicePaired {
+                member,
+                passkeys,
+                devices,
+                at,
+            } => AlertToAdults::DevicePaired(AboutPairedDevice {
+                member: self.member(*member),
+                passkeys_then: (*passkeys).into(),
+                devices_then: (*devices).into(),
+                at: *at,
+            }),
+            AdultsAlert::KillSwitchTriggered {
+                member,
+                from_host,
+                at,
+            } => AlertToAdults::KillSwitchTriggered(AboutKillSwitch {
+                by: match member {
+                    Some(member) => ShownActor::Member(self.member(*member)),
+                    None if *from_host => ShownActor::Host,
+                    None => ShownActor::Administrator,
+                },
+                at: *at,
+            }),
+            AdultsAlert::KillSwitchLifted { by, at } => {
+                AlertToAdults::KillSwitchLifted(AboutKillSwitch {
+                    by: ShownActor::Member(self.member(*by)),
+                    at: *at,
+                })
+            }
             AdultsAlert::ExposureChanging {
                 is_public,
                 has_overlay,

@@ -18,6 +18,8 @@ client_type! {
     ShownActor [
         /// The instance admin.
         Administrator => "administrator",
+        /// Root, with a command at the host.
+        Host => "host",
         /// A member.
         Member(ShownMember) => "member",
     ]
@@ -276,6 +278,30 @@ client_type! {
 }
 
 client_type! {
+    /// An alert about a further browser of a member, paired from the host.
+    AboutPairedDevice {
+        /// The member.
+        member: ShownMember,
+        /// How many passkeys they had then.
+        passkeys_then: u64,
+        /// How many devices they were paired with then, that one included.
+        devices_then: u64,
+        /// When.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// An alert about the kill switch, triggered or lifted.
+    AboutKillSwitch {
+        /// Who did it.
+        by: ShownActor,
+        /// When.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
     /// An alert about an audit log in the place of another.
     AboutReplacedLog {
         /// How many entries the one before had at least, when that is known.
@@ -352,6 +378,12 @@ client_type! {
         ExposureChanged(AboutExposure) => "exposure_changed",
         /// Root changed it, and nobody knows to what.
         ExposureUnknown(AboutMoment) => "exposure_unknown",
+        /// A further browser was paired with a member at the host.
+        DevicePaired(AboutPairedDevice) => "device_paired",
+        /// The kill switch was triggered.
+        KillSwitchTriggered(AboutKillSwitch) => "kill_switch_triggered",
+        /// An adult lifted it.
+        KillSwitchLifted(AboutKillSwitch) => "kill_switch_lifted",
     ]
 }
 

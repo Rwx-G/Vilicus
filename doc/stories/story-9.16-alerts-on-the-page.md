@@ -116,6 +116,7 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 - **The instance admin before their passkey was checked (D196)** gets no alert, as they get nothing else.
 - **The recovery code of the instance admin** is the recovery paper in the alerts, which have no word of codes (D213).
 - **Alerts that came with the base 8da4b33a** (an adult who is added, an addition that ended, a suspension, wrong tries at the host, a change of where Vilicus listens) have their fields and texts here. The `by` of the first three is `in_name_of` for a client: whose passphrase was typed, which does not say who typed it. The page tells it in the words of the audit log of Story 11.10. Whoever was not added in the end has no row in `core.db`, so the page says "somebody who is not a member now"; the other adult is named. The veto comes with Story 9.6, which adds it to the text.
+- **The alerts of Stories 9.7 and 10.9**, which came with the base be32257a, have their fields and texts here too: a browser that was paired at the server, and the kill switch, triggered and lifted. They follow D213 as all others. Each account that they are for marks them for itself, which lifts nothing: the kill switch is lifted on its notice alone. Who waits to be admitted is told of a browser paired with them, and of the kill switch when it was triggered from their own session. Of any other trigger, and of the lift, their page has no alert; the notice of the kill switch, which is on each page for whoever is signed in, still says that everything is stopped.
 - **New alerts wait for a button** while one on the page can be marked, so that none is marked by who did not read it (D213, point 6).
 - **While every adult is suspended** the instance admin has the alerts for the adults on their page too, as they have the pushes since Story 9.10.
 - **An alert whose count could not be read:** the header keeps the number it had, or says that they are not read yet, and reads it again at the next notice. The page says that it failed.
@@ -145,8 +146,9 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 | AC9 | `the_list_has_the_ways_in_of_its_account`, and the test of AC4 |
 | Review, F1 | `FIELDS` in `alert-words.ts` by the compiler, `an_addition_names_both`, and the test of AC2 in `client.test.mjs` |
 | The words of the audit log | "who acted at the server is told as the audit log tells it" in `client.test.mjs` |
+| The alerts of Stories 9.7 and 10.9 | `the_kill_switch_names_who_did_it_and_a_new_browser_whose_it_is`, and the test of AC2 in `client.test.mjs` |
 | Review, F2 | `the_administrator_has_it_while_every_adult_is_suspended`, `the_pages_of_the_administrator_are_told_while_every_adult_is_suspended`, `only_who_can_come_in_holds_a_security_alert`, `who_saw_an_alert_is_kept_for_each_recipient` |
-| Review, F3 | `whoever_is_not_admitted_has_what_is_about_them_alone` |
+| Review, F3 | `whoever_is_not_admitted_has_what_is_about_them_alone`, `what_was_raised_before_an_admission_stays_unseen_when_nobody_had_it_yet`, `whoever_waits_holds_no_alert_about_themselves` |
 | Review, F5 and F6 | "the alerts of one account are gone before the next one is shown anything, and a count that was not read is no zero" in `client.test.mjs` |
 | Review, F7 | "an alert that comes while others can be marked waits for a button, and is not marked with them" in `client.test.mjs` |
 | Review, F8 | `an_administrator_who_comes_back_has_what_is_new_alone`. The order by the wall clock is an open point |

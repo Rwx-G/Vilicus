@@ -240,10 +240,11 @@ pub mod sample;
 pub use alert::{
     AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer, AboutCutLog,
     AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
-    AboutExposureAsked, AboutFile, AboutMember, AboutMoment, AboutNamedServer, AboutNewMember,
-    AboutRecipient, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
-    AboutSuspension, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, SeenAlert,
-    SeenAlerts, ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+    AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
+    AboutNewMember, AboutPairedDevice, AboutRecipient, AboutRemovedServer, AboutReplacedLog,
+    AboutServer, AboutSocket, AboutSpace, AboutSuspension, AlertList, AlertSubject,
+    AlertToAdministrator, AlertToAdults, SeenAlert, SeenAlerts, ShownActor, ShownAlert,
+    ShownMember, ShownPartition, UnseenAlerts,
 };
 
 client_type! {
@@ -479,6 +480,47 @@ client_type! {
         token: ByteString,
         /// What the device signs, after a domain and its id.
         nonce: ByteString,
+    }
+}
+
+client_type! {
+    /// A browser that is to be paired with a member, by the code that the terminal of the host shows.
+    DeviceToPair {
+        /// The pairing code without its last group, which stays in the browser. Spaces and hyphens do not count.
+        code: String,
+        /// The public key of this browser, an uncompressed point of P-256.
+        device_key: ByteString,
+        /// That this browser holds its private half: its signature for this pairing, whose context is the digits of
+        /// `code`.
+        device_proof: ByteString,
+    }
+}
+
+client_type! {
+    /// That the code was right. The browser is paired with nobody before the number of its key was typed at the host.
+    PendingDevice {
+        /// The id this browser has as a device from then on.
+        device: Id,
+    }
+}
+
+client_type! {
+    /// What became of a browser that brought a pairing code.
+    PairingState [
+        /// Nobody typed its number yet.
+        Waiting => "waiting",
+        /// It is paired. Its member signs in with a passkey.
+        Paired(PairedDevice) => "paired",
+        /// It is not paired, and will not be with that code.
+        Over => "over",
+    ]
+}
+
+client_type! {
+    /// What a paired browser keeps beside its key.
+    PairedDevice {
+        /// What the passkeys of its member keep, to say whose they are. It opens nothing.
+        user_handle: ByteString,
     }
 }
 
@@ -951,6 +993,8 @@ client_type! {
         Nobody => "nobody",
         /// The instance admin did it, for the whole household.
         Administrator => "administrator",
+        /// Somebody else who has an account did it, to everybody. Who it was is not said.
+        SomebodyElse => "somebody_else",
     ]
 }
 
@@ -1078,6 +1122,44 @@ client_type! {
         suspension: u64,
         /// The last time the clocks came in doubt, which came with it.
         last_doubt: u64,
+    }
+}
+
+client_type! {
+    /// What the kill switch stops.
+    KillSwitchScope [
+        /// Every assistant, every plugin, and what every member unlocked.
+        Everything => "everything",
+    ]
+}
+
+client_type! {
+    /// The kill switch, while it holds.
+    KillSwitchInForce {
+        /// Names the last time it was triggered, for the one who lifts it.
+        switch: Id,
+        /// When that was. Absent when it is not stored.
+        since: Option<UtcMillis>,
+        /// Whether it is stored. If not, it holds until the server restarts, and no longer.
+        is_kept: bool,
+        /// Whether the member may lift it: an adult whose account is not being recovered.
+        may_lift: bool,
+    }
+}
+
+client_type! {
+    /// Whether the kill switch holds.
+    KillSwitchStatus {
+        /// The one that holds.
+        in_force: Option<KillSwitchInForce>,
+    }
+}
+
+client_type! {
+    /// The kill switch that an adult lifts, as they were shown it.
+    KillSwitchToLift {
+        /// Names the last time it was triggered.
+        switch: Id,
     }
 }
 

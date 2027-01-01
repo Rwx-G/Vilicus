@@ -326,6 +326,19 @@ impl Wire for u64 {
     }
 }
 
+impl Wire for u32 {
+    fn to_cbor(&self) -> Cbor {
+        u64::from(*self).to_cbor()
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        Self::try_from(u64::from_cbor(value)?).map_err(|_| DecodeError::Invalid {
+            type_name: "u32",
+            reason: "integer above 4294967295",
+        })
+    }
+}
+
 impl Wire for u16 {
     fn to_cbor(&self) -> Cbor {
         u64::from(*self).to_cbor()

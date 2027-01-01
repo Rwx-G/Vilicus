@@ -11,6 +11,7 @@ use super::*;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue, Word};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
+use crate::passkeys::access::unchecked::UNCHECKED_SESSION;
 
 /// The refusal of a browser that has no token, or none any more.
 const ENDED: ApiError = ApiError::SetupSessionEnded;
@@ -103,6 +104,13 @@ impl Wizard {
         self.test(newcomer).expect("sent");
     }
 
+    /// Root had the Gateway started again, and the sessions of the first member end.
+    fn signs_out(&self) {
+        let signed_out = self.core().wait(self.core().access.sign_first_member_out());
+        assert_eq!(signed_out, Ok(true));
+        self.core().clocks.pass(Duration::from_millis(1));
+    }
+
     fn ends(&self, newcomer: &Newcomer) {
         let done = self.finish(newcomer, &self.made.reference());
         done.expect("enrolled");
@@ -133,6 +141,7 @@ fn the_first_member_is_enrolled_from_the_host() {
     wizard.goes_on(&ella);
     assert!(wizard.members().is_empty() && wizard.has_no_keys());
     wizard.ends(&ella);
+    wizard.signs_out();
     wizard.login(&ella).expect("signed in");
     let mut actions = wizard.actions_of(ella.member);
     actions.sort();
@@ -181,16 +190,22 @@ fn the_first_member_signs_in_once_more() {
     assert_eq!(is_signed_in(), Ok(None), "nobody is a member yet");
     wizard.ends(&ella);
     assert_eq!(is_signed_in(), Ok(Some(true)));
-    assert_eq!(wizard.core().wait(access.sign_first_member_out()), Ok(true));
+    // Nobody signs in as them before, nor after with a signature from before.
+    let early = wizard.core().begin_login();
+    let refused = wizard.login(&ella).map(drop);
+    assert_eq!(refused, Err(ApiError::LoginUnchecked));
+    wizard.signs_out();
+    let login = login_for(&early, &ella.soft, wizard.core().proof_of(&ella.device));
+    let refused = wizard.core().wait(access.login(&login)).map(drop);
+    assert_eq!(refused, Err(ApiError::LoginExpired));
     assert!(wizard.core().session(&ella.session).is_err());
     assert!(wizard.core().session(&admin).is_ok(), "the other account");
     assert_eq!(is_signed_in(), Ok(Some(false)));
     // A false page used their token for another passkey: the one they made is not the one that is stored.
-    let theirs = Newcomer {
-        soft: SoftPasskey::new(INSTANCE, 9),
-        ..ella
-    };
-    assert!(wizard.login(&theirs).is_err());
+    let core = wizard.core();
+    let proof = core.proof_of(&ella.device);
+    let theirs = login_for(&core.begin_login(), &SoftPasskey::new(INSTANCE, 9), proof);
+    assert!(core.wait(access.login(&theirs)).is_err());
     assert_eq!(is_signed_in(), Ok(Some(false)));
     // Until root says that they saw it, a crash included, the command goes to the check, and status says so.
     let mut wizard = wizard;
@@ -199,16 +214,41 @@ fn the_first_member_signs_in_once_more() {
         wizard.status(false).first_member,
         Some(FirstMember::Unchecked)
     );
+    let refused = wizard.login(&ella).map(drop);
+    assert_eq!(refused, Err(ApiError::LoginUnchecked));
     let access = &wizard.core().access;
     let checked = |owed| wizard.core().wait(access.first_member_is_checked(owed));
     assert_eq!(checked(wizard.made.entry()), Ok(true));
     assert_eq!(checked(wizard.made.entry()), Ok(false));
     assert_eq!(wizard.due(), Err(NotDue::HasMember));
     assert_eq!(wizard.status(false).first_member, None);
+    wizard.login(&ella).expect("checked");
     assert_eq!(
         wizard.core().wait(access.sign_first_member_out()),
         Ok(false)
     );
+}
+
+/// Where no check comes, the session in which they were enrolled ends by itself, whatever is asked in it.
+#[test]
+fn the_session_of_an_enrollment_that_nobody_checked_ends_soon() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-cut");
+    let mut ella = wizard.newcomer_on(&wizard.brought(), 2);
+    wizard.goes_on(&ella);
+    wizard.ends(&ella);
+    let core = wizard.core();
+    let last = Duration::from_secs(1);
+    core.go_on(&mut ella.page, UNCHECKED_SESSION - last);
+    core.clocks.pass(last);
+    let refused = core.session(&ella.session).map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    // They come in once the command ran again, and as long as anybody from then on.
+    assert_eq!(wizard.login(&ella).map(drop), Err(ApiError::LoginUnchecked));
+    wizard.signs_out();
+    let session = core.login_on(&ella.device, &ella.soft);
+    core.clocks.pass(SESSION_IDLE - last);
+    assert!(core.session(&session).is_ok());
 }
 
 /// AC1 and AC2: a token is good once and for its time, and so is what its browser holds. The next one ends both.
@@ -409,6 +449,7 @@ fn a_crash_does_not_forget_that_root_began_it() {
     wizard.goes_on(&ella);
     wizard.has_keys(&ella);
     wizard.crash();
+    wizard.signs_out();
     wizard.login(&ella).expect("signed in");
     wizard.has_all(&ella, true);
     let actions = wizard.actions_of(ella.member);

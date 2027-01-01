@@ -77,6 +77,8 @@ export type ErrorCode =
   | "setup.code_expired"
   | "setup.code_used"
   | "setup.too_many_tries"
+  | "pairing.code_mistyped"
+  | "pairing.code_refused"
   | "setup.session_ended"
   | "setup.name_refused"
   | "setup.name_is_address"
@@ -106,6 +108,7 @@ export type ErrorCode =
   | "login.refused"
   | "passkey.changed"
   | "login.expired"
+  | "login.unchecked"
   | "check.not_awaited"
   | "check.of_member"
   | "check.passkey_copied"
@@ -143,6 +146,9 @@ export type ErrorCode =
   | "clock.not_suspended"
   | "clock.moved_again"
   | "clock.not_theirs"
+  | "kill_switch.not_kept"
+  | "kill_switch.changed"
+  | "kill_switch.not_theirs"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -174,6 +180,8 @@ export type ErrorMessageKey =
   | "error.setup.code_expired"
   | "error.setup.code_used"
   | "error.setup.too_many_tries"
+  | "error.pairing.code_mistyped"
+  | "error.pairing.code_refused"
   | "error.setup.session_ended"
   | "error.setup.name_refused"
   | "error.setup.name_is_address"
@@ -203,6 +211,7 @@ export type ErrorMessageKey =
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.login.expired"
+  | "error.login.unchecked"
   | "error.check.not_awaited"
   | "error.check.of_member"
   | "error.check.passkey_copied"
@@ -240,6 +249,9 @@ export type ErrorMessageKey =
   | "error.clock.not_suspended"
   | "error.clock.moved_again"
   | "error.clock.not_theirs"
+  | "error.kill_switch.not_kept"
+  | "error.kill_switch.changed"
+  | "error.kill_switch.not_theirs"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -562,6 +574,40 @@ export interface LoggedIn {
   /** Who is logged in. */
   readonly state: SessionState;
 }
+
+/** That the code was right. The browser is paired with nobody before the number of its key was typed at the host. */
+export interface PendingDevice {
+  /** The id this browser has as a device from then on. */
+  readonly device: Id;
+}
+
+/** A browser that is to be paired with a member, by the code that the terminal of the host shows. */
+export interface DeviceToPair {
+  /** The pairing code without its last group, which stays in the browser. Spaces and hyphens do not count. */
+  readonly code: string;
+  /** The public key of this browser, an uncompressed point of P-256. */
+  readonly device_key: Base64Url;
+  /**
+   * That this browser holds its private half: its signature for this pairing, whose context is the digits of
+   * `code`.
+   */
+  readonly device_proof: Base64Url;
+}
+
+/** What a paired browser keeps beside its key. */
+export interface PairedDevice {
+  /** What the passkeys of its member keep, to say whose they are. It opens nothing. */
+  readonly user_handle: Base64Url;
+}
+
+/** What became of a browser that brought a pairing code. */
+export type PairingState =
+  /** Nobody typed its number yet. */
+  | { readonly kind: "waiting" }
+  /** It is paired. Its member signs in with a passkey. */
+  | { readonly kind: "paired"; readonly value: PairedDevice }
+  /** It is not paired, and will not be with that code. */
+  | { readonly kind: "over" };
 
 /** What a browser gives `navigator.credentials.get` to log a member in, or to have them show that it is still them. */
 export interface LoginChallenge {
@@ -892,7 +938,9 @@ export type AuditedFor =
    */
   | { readonly kind: "nobody" }
   /** The instance admin did it, for the whole household. */
-  | { readonly kind: "administrator" };
+  | { readonly kind: "administrator" }
+  /** Somebody else who has an account did it, to everybody. Who it was is not said. */
+  | { readonly kind: "somebody_else" };
 
 export type Tier =
   | "0"
@@ -1055,6 +1103,8 @@ export interface AboutClocks {
 export type ShownActor =
   /** The instance admin. */
   | { readonly kind: "administrator" }
+  /** Root, with a command at the host. */
+  | { readonly kind: "host" }
   /** A member. */
   | { readonly kind: "member"; readonly value: ShownMember };
 
@@ -1182,6 +1232,26 @@ export interface AboutExposure {
   readonly at: Timestamp;
 }
 
+/** An alert about a further browser of a member, paired from the host. */
+export interface AboutPairedDevice {
+  /** The member. */
+  readonly member: ShownMember;
+  /** How many passkeys they had then. */
+  readonly passkeys_then: Uint64;
+  /** How many devices they were paired with then, that one included. */
+  readonly devices_then: Uint64;
+  /** When. */
+  readonly at: Timestamp;
+}
+
+/** An alert about the kill switch, triggered or lifted. */
+export interface AboutKillSwitch {
+  /** Who did it. */
+  readonly by: ShownActor;
+  /** When. */
+  readonly at: Timestamp;
+}
+
 /** What an alert to every adult is about. */
 export type AlertToAdults =
   /** What is stored of the keys of a member is not what the Core wrote. */
@@ -1237,7 +1307,13 @@ export type AlertToAdults =
   /** Root changed it. */
   | { readonly kind: "exposure_changed"; readonly value: AboutExposure }
   /** Root changed it, and nobody knows to what. */
-  | { readonly kind: "exposure_unknown"; readonly value: AboutMoment };
+  | { readonly kind: "exposure_unknown"; readonly value: AboutMoment }
+  /** A further browser was paired with a member at the host. */
+  | { readonly kind: "device_paired"; readonly value: AboutPairedDevice }
+  /** The kill switch was triggered. */
+  | { readonly kind: "kill_switch_triggered"; readonly value: AboutKillSwitch }
+  /** An adult lifted it. */
+  | { readonly kind: "kill_switch_lifted"; readonly value: AboutKillSwitch };
 
 /** Whose data a file holds. */
 export type ShownPartition =
@@ -1461,6 +1537,35 @@ export interface SeenAlerts {
   readonly alerts: ReadonlyArray<SeenAlert>;
 }
 
+/** The kill switch, while it holds. */
+export interface KillSwitchInForce {
+  /** Names the last time it was triggered, for the one who lifts it. */
+  readonly switch: Id;
+  /** When that was. Absent when it is not stored. */
+  readonly since?: Timestamp;
+  /** Whether it is stored. If not, it holds until the server restarts, and no longer. */
+  readonly is_kept: boolean;
+  /** Whether the member may lift it: an adult whose account is not being recovered. */
+  readonly may_lift: boolean;
+}
+
+/** Whether the kill switch holds. */
+export interface KillSwitchStatus {
+  /** The one that holds. */
+  readonly in_force?: KillSwitchInForce;
+}
+
+/** What the kill switch stops. */
+export type KillSwitchScope =
+  /** Every assistant, every plugin, and what every member unlocked. */
+  | { readonly kind: "everything" };
+
+/** The kill switch that an adult lifts, as they were shown it. */
+export interface KillSwitchToLift {
+  /** Names the last time it was triggered. */
+  readonly switch: Id;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -1545,6 +1650,13 @@ export const routes = {
    * but this enrollment until it is finished. Nothing is stored yet.
    */
   enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
+  /**
+   * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+   * same code and key again are answered as before. Any other code is refused in the same words.
+   */
+  openPairing: { method: "POST", path: "/api/v1/pairing/open", takesId: false, changesState: true, inSession: false },
+  /** Whether the number of that browser was typed at the host, by the id it was given. */
+  pairing: { method: "GET", path: "/api/v1/pairing", takesId: true, changesState: false, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -1665,6 +1777,12 @@ export const routes = {
   unseenAlerts: { method: "GET", path: "/api/v1/alerts/unseen", takesId: false, changesState: false, inSession: true },
   /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
   markAlertsSeen: { method: "POST", path: "/api/v1/alerts/seen", takesId: false, changesState: true, inSession: true },
+  /** Whether the kill switch holds. */
+  killSwitch: { method: "GET", path: "/api/v1/kill-switch", takesId: false, changesState: false, inSession: true },
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  triggerKillSwitch: { method: "POST", path: "/api/v1/kill-switch/trigger", takesId: false, changesState: true, inSession: true },
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  resume: { method: "POST", path: "/api/v1/kill-switch/resume", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -1709,6 +1827,11 @@ export interface Calls {
    * but this enrollment until it is finished. Nothing is stored yet.
    */
   readonly enrollFromHost: Call<MadePasskey>;
+  /**
+   * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+   * same code and key again are answered as before. Any other code is refused in the same words.
+   */
+  readonly openPairing: Call<DeviceToPair>;
   /** Logs a member in, on a device that is paired with them. The session is in a cookie no script reads. */
   readonly login: Call<Login>;
   /**
@@ -1771,6 +1894,10 @@ export interface Calls {
   readonly acknowledgeClock: Call<ClockToAcknowledge>;
   /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
   readonly markAlertsSeen: Call<SeenAlerts>;
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  readonly triggerKillSwitch: Call<KillSwitchScope>;
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  readonly resume: Call<KillSwitchToLift>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -1825,6 +1952,13 @@ export interface Answers {
    * but this enrollment until it is finished. Nothing is stored yet.
    */
   readonly enrollFromHost: LoggedIn;
+  /**
+   * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+   * same code and key again are answered as before. Any other code is refused in the same words.
+   */
+  readonly openPairing: PendingDevice;
+  /** Whether the number of that browser was typed at the host, by the id it was given. */
+  readonly pairing: PairingState;
   /** Begins a login. The server keeps nothing of it. */
   readonly loginChallenge: LoginChallenge;
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -1945,6 +2079,12 @@ export interface Answers {
   readonly unseenAlerts: UnseenAlerts;
   /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
   readonly markAlertsSeen: AlertList;
+  /** Whether the kill switch holds. */
+  readonly killSwitch: KillSwitchStatus;
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  readonly triggerKillSwitch: KillSwitchScope;
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  readonly resume: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -1966,6 +2106,15 @@ export const byItself = "by-itself";
 
 /** How many characters a one-time token has, without its hyphens. */
 export const oneTimeTokenLength = 28;
+
+/** How many digits a pairing code has, without its hyphens, how many of them are sent, and for how many minutes it is good. How many the number of a key that is to be paired has, and the domain that what it is made of starts with. */
+export const pairing = {
+  codeLength: 11,
+  sentLength: 7,
+  codeMinutes: 2,
+  numberLength: 12,
+  numberDomain: "vilicus/v1/pair-number",
+} as const;
 
 /** After how many minutes an enrollment is over: without a request of whoever is enrolled, and in all. */
 export const enrollmentMinutes = { idle: 15, whole: 60 } as const;

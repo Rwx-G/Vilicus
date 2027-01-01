@@ -228,6 +228,104 @@ fn an_addition_names_both() {
     assert_eq!((about.member.name, about.in_name_of.is_you), (None, true));
 }
 
+/// D213: what was raised, or raised again, while somebody waited stays unseen by them, also when nobody was sent it before
+/// they were admitted.
+#[test]
+fn what_was_raised_before_an_admission_stays_unseen_when_nobody_had_it_yet() {
+    let (_, mut store) = new_store("shown-unaddressed");
+    settle(&mut store, &[ella()], None);
+    raise(&mut store, &AdultsAlert::WrappersMissing.into());
+    settle(&mut store, &[noe()], None);
+    within(&mut store, |tables| {
+        assert!(tables.insert_addition(noe(), ella(), noon())?);
+        Ok(())
+    });
+    raise(&mut store, &AdultsAlert::WrappersMissing.into());
+    raise(&mut store, &refused(ella()));
+    within(&mut store, |tables| tables.remove_addition(noe()));
+    assert_eq!(listed(&mut store, noe()).alerts, []);
+    assert_eq!(listed(&mut store, ella()).alerts.len(), 2);
+}
+
+/// D213: who waits to be admitted holds no alert in the queue, also not the one about them, which they are shown.
+#[test]
+fn whoever_waits_holds_no_alert_about_themselves() {
+    let (_, mut store) = new_store("shown-own-hold");
+    settle(&mut store, &[ella(), noe()], None);
+    within(&mut store, |tables| {
+        assert!(tables.insert_addition(noe(), ella(), noon())?);
+        Ok(())
+    });
+    raise(&mut store, &refused(noe()));
+    let id = all(&mut store)[0].id;
+    within(&mut store, |tables| {
+        let adults = [ella(), noe()].map(AlertRecipient::Member);
+        queue::address(tables, id, &adults, noon())?.expect("addressed");
+        for adult in adults {
+            queue::begin(tables, id, adult, noon())?.expect("begun");
+            let outcome = queue::AttemptOutcome::Delivered;
+            queue::finish(tables, id, adult, outcome, noon())?.expect("ended");
+        }
+        queue::mark_seen(tables, ella(), [(queue::number_of(id), 1)].into_iter())
+    });
+    assert_eq!(listed(&mut store, noe()).alerts.len(), 1);
+    let given = within(&mut store, |tables| tables.oldest_delivered_alert());
+    assert_eq!(given, Some(id));
+}
+
+/// Story 10.9: who triggered the kill switch is a member, the instance admin or root, and never told as another. Whoever
+/// waits to be admitted is told of it when it was done from their session, and of a browser that is theirs.
+#[test]
+fn the_kill_switch_names_who_did_it_and_a_new_browser_whose_it_is() {
+    let (_, mut store) = new_store("shown-kill-switch");
+    settle(&mut store, &[ella(), noe()], None);
+    let triggered = |member, from_host| -> Alert {
+        AdultsAlert::KillSwitchTriggered {
+            member,
+            from_host,
+            at: noon(),
+        }
+        .into()
+    };
+    for (member, from_host) in [(Some(ella()), false), (None, false), (None, true)] {
+        raise(&mut store, &triggered(member, from_host));
+        let subject = listed(&mut store, noe()).alerts.remove(0).subject;
+        let AlertSubject::Adults(AlertToAdults::KillSwitchTriggered(about)) = subject else {
+            panic!("another kind");
+        };
+        assert!(match about.by {
+            ShownActor::Member(by) => member.is_some() && !by.is_you,
+            ShownActor::Administrator => member.is_none() && !from_host,
+            ShownActor::Host => from_host,
+        });
+    }
+
+    let paired = |member| -> Alert {
+        AdultsAlert::DevicePaired {
+            member,
+            passkeys: 1,
+            devices: 2,
+            at: noon(),
+        }
+        .into()
+    };
+    let lifted = AdultsAlert::KillSwitchLifted {
+        by: ella(),
+        at: noon(),
+    };
+    for (alert, is_told) in [
+        (triggered(Some(noe()), false), true),
+        (triggered(Some(ella()), false), false),
+        (triggered(None, false), false),
+        (triggered(None, true), false),
+        (lifted.into(), false),
+        (paired(noe()), true),
+        (paired(ella()), false),
+    ] {
+        assert_eq!(alert.is_about(noe()), is_told, "{alert:?}");
+    }
+}
+
 /// D213 and R234: whoever is added reads what is about themselves until they are admitted, and nothing else of what was
 /// told meanwhile after it either. What is raised from then on they have as the others do.
 #[test]

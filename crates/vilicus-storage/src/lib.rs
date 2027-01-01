@@ -79,7 +79,7 @@ pub use core_db::{
     AlertRecipient, AlertRow, AuditCheckResult, AuditCheckRow, AuditDifferenceRow, AuditLossRow,
     AuditSinkRow, AuditSpoolRow, AuditWatchRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockMove,
     ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow,
-    MemberRow, Moment, NewAlert, NewDeadline, PasskeyRow, PrivateDestinationRow,
+    KillSwitchRow, MemberRow, Moment, NewAlert, NewDeadline, PasskeyRow, PrivateDestinationRow,
     PushDestinationRow, PushId, PushTimeRow, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow,
     WipedText, WrapperCounterRow, create_core, open_core,
 };

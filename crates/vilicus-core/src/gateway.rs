@@ -34,7 +34,7 @@ use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{Fingerprint, SetupPage};
 use vilicus_proto::client::{
-    ApiError, CertificateFinding, InstanceState, LogoutScope, StepUpResult,
+    ApiError, CertificateFinding, InstanceState, KillSwitchScope, LogoutScope, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
@@ -55,6 +55,7 @@ use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Admitted;
+use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::sockets::{Connection, Service};
 use crate::{audit_sink, member_list, private_destinations, suspension};
 
@@ -519,7 +520,8 @@ impl GatewayService {
             | SessionRequest::ProofChallenge
             | SessionRequest::Prove(_)
             | SessionRequest::Logout(_)
-            | SessionRequest::Lock(_) => true,
+            | SessionRequest::Lock(_)
+            | SessionRequest::TriggerKillSwitch(_) => true,
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
             | SessionRequest::ReplaceRecoveryCode
@@ -549,6 +551,8 @@ impl GatewayService {
             | SessionRequest::Alerts
             | SessionRequest::UnseenAlerts
             | SessionRequest::MarkAlertsSeen(_)
+            | SessionRequest::KillSwitch
+            | SessionRequest::Resume(_)
             | SessionRequest::ExternalContent(_) => false,
         };
         if !is_of_the_session {
@@ -651,6 +655,28 @@ impl GatewayService {
             SessionRequest::Clock => suspension::status(&access, &by)
                 .await
                 .map(GatewayReply::Clock)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::KillSwitch => access
+                .kill_switch(&by)
+                .await
+                .map(GatewayReply::KillSwitch)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::TriggerKillSwitch(scope) => {
+                let KillSwitchScope::Everything = scope;
+                let trigger = async move {
+                    let by = TriggeredBy::Member(by.member());
+                    match access.trigger_kill_switch(by).await {
+                        Triggered::Recorded | Triggered::Unrecorded => Ok(()),
+                        Triggered::NotKept => Err(ApiError::KillSwitchNotKept),
+                    }
+                };
+                self.to_its_end(trigger).await?;
+                Ok(GatewayReply::KillSwitchTriggered(scope))
+            }
+            SessionRequest::Resume(asked) => access
+                .begin_to_resume(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
                 .map_err(|refused| refused.to_client_error()),
             SessionRequest::AcknowledgeClock(asked) => suspension::begin(&access, &by, asked)
                 .await
@@ -828,6 +854,15 @@ impl Service for GatewayService {
                 .begin_login()
                 .await
                 .map(GatewayReply::LoginChallenge)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::OpenPairing(device) => self
+                .to_its_end(async move { access.open_pairing(&device).await })
+                .await
+                .map(GatewayReply::PairingOpened),
+            GatewayRequest::Pairing(device) => access
+                .pairing(device)
+                .await
+                .map(GatewayReply::Pairing)
                 .map_err(|refused| refused.to_client_error()),
             GatewayRequest::DeviceNonce(device) => access
                 .begin_device_login(device)

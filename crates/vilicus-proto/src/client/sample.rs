@@ -6,10 +6,11 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
-    DestinationToRemove, DeviceProof, Login, MadePasskey, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ReachedName,
-    ReadyCertificate, RetypedGroups, SeenAlert, SeenAlerts, SessionProof, SetupCode, ShownSecret,
-    SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
+    DestinationToRemove, DeviceProof, DeviceToPair, KillSwitchToLift, Login, MadePasskey,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
+    PasskeyCheck, PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SeenAlert,
+    SeenAlerts, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet, StepUp,
+    TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -194,6 +195,20 @@ pub fn made_passkey() -> MadePasskey {
     }
 }
 
+/// A browser that is to be paired, by its form alone.
+pub fn device_to_pair() -> DeviceToPair {
+    let MadePasskey {
+        device_key,
+        device_proof,
+        ..
+    } = made_passkey();
+    DeviceToPair {
+        code: "012-3456".to_owned(),
+        device_key,
+        device_proof,
+    }
+}
+
 /// The id of a call that is no UUIDv7: one a client got at random.
 pub fn call_id() -> CallId {
     CallId::parse("5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a").expect("a call id")
@@ -358,6 +373,11 @@ pub fn seen_alerts() -> SeenAlerts {
             times: 2,
         }],
     }
+}
+
+/// The kill switch that is to be lifted.
+pub fn kill_switch_to_lift() -> KillSwitchToLift {
+    KillSwitchToLift { switch: id() }
 }
 
 /// A call of a sample.

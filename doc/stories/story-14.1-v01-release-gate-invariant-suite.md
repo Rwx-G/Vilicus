@@ -50,6 +50,7 @@ So that no V0.1 release ships with a broken safety property.
 **Then** each cap test and the 5-second kill switch timing test from both trigger paths run, and the timing result is recorded with the release
 
 **Dependencies:**
+- Story 10.9: `every_token_ends_within_the_time_of_fr_30` takes the time of both paths inside the Core. On the reference host, from the page and from the command, it is still to be taken here
 - Story 13.6 (release procedure the job blocks)
 - Story 10.13 (last pipeline story whose tests the suite maps)
 - Story 11.10 (last operations story)

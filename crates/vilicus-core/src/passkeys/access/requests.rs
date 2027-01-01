@@ -60,19 +60,21 @@ impl Admitted {
 /// ([`vilicus_proto::client::BY_ITSELF`]). The page asks who is logged in and for its stream by itself, and
 /// for a challenge as it asks the member. What brings a passkey is a use once the passkey is accepted
 /// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent. A lock takes access away
-/// alone, so whoever sits there may ask for it, as for the end of the session.
+/// alone, so whoever sits there may ask for it, as for the end of the session. The kill switch does too.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        // The page looks at the clock and at how many alerts there are by itself, on every page.
+        // The page looks at the clock, at the kill switch and at how many alerts there are by itself, on every page.
         SessionRequest::State
         | SessionRequest::Changes
         | SessionRequest::Clock
+        | SessionRequest::KillSwitch
         | SessionRequest::UnseenAlerts => (Need::Proof, false),
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
         | SessionRequest::Lock(_)
+        | SessionRequest::TriggerKillSwitch(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::BeginBackupSecret
         | SessionRequest::ReplaceRecoveryCode
@@ -100,7 +102,8 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::AuditLog(_)
         | SessionRequest::AcknowledgeClock(_)
         | SessionRequest::Alerts
-        | SessionRequest::MarkAlertsSeen(_) => (Need::Proof, true),
+        | SessionRequest::MarkAlertsSeen(_)
+        | SessionRequest::Resume(_) => (Need::Proof, true),
     }
 }
 
@@ -132,6 +135,9 @@ impl Of {
             | SessionRequest::Alerts
             | SessionRequest::UnseenAlerts
             | SessionRequest::MarkAlertsSeen(_)
+            | SessionRequest::KillSwitch
+            | SessionRequest::TriggerKillSwitch(_)
+            | SessionRequest::Resume(_)
             | SessionRequest::ProofChallenge
             | SessionRequest::Prove(_)
             | SessionRequest::StepUp(_)

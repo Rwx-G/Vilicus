@@ -362,11 +362,10 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              sudo. Its member has to change it, in their browser."
         }
         "admin.several_members" => {
-            "more than one member has that name, and this command does not guess which. Nothing was unlocked. They unlock in \
-             their browser."
+            "more than one member has that name, and this command does not guess which. Nothing was changed."
         }
         "admin.wrong_passphrase" => {
-            "this does not unlock the member of that name. Nothing was unlocked. Only the passphrase that this member \
+            "this does not unlock the member of that name. Nothing was changed. Only the passphrase that this member \
              unlocks with in the browser does. If what was typed is right there, nothing is wrong with it: `sudo vilicus \
              status` shows the names, at a terminal, and two of them may look the same. The next try at this host waits: a second at first, twice as long each time, five minutes at most. \
              Their browsers do not wait for it."
@@ -376,7 +375,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              run the command again."
         }
         "admin.unlock_in_flight" => {
-            "another unlock of the same member runs at this host now. Run the command again in a moment."
+            "the passphrase of the same member is looked at already at this host. Run the command again in a moment."
         }
         "admin.unlock_busy" => {
             "other members unlock now, and this did not get its turn. The passphrase was not looked at. Run the command again."
@@ -387,8 +386,26 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "admin.window_refused" => "nobody can be unlocked for that long. Nothing was unlocked.",
         "admin.keys_refused" => {
-            "the stored keys are not as the Core wrote them, so no passphrase helps. Nothing was unlocked. Every adult is told. \
+            "the stored keys are not as the Core wrote them, so no passphrase helps. Nothing was changed. Every adult is told. \
              `sudo vilicus status` and `journalctl -u vilicus-core` say more. Delete nothing."
+        }
+        "admin.no_pairing" => {
+            "no pairing is under way: its time is over, or the member was signed out everywhere, or the Core was started again \
+             meanwhile. No browser was paired. Run the command again."
+        }
+        "admin.no_browser_yet" => "no browser brought the code yet.",
+        "admin.other_pairing_number" => {
+            "that is not the number of the browser that brought the code."
+        }
+        "admin.pairing_numbers_used" => {
+            "that was not the number of the browser that brought the code either, and it was the last try. No browser was paired."
+        }
+        "admin.device_unchecked" => {
+            "a browser was paired, and nobody checked yet that it is the one of its member. There is no other code before. Run \
+             `sudo vilicus device pair` again, with that member beside you: it begins with the check."
+        }
+        "admin.nothing_to_check" => {
+            "no browser waits to be checked any more. Run the command again."
         }
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \
@@ -463,6 +480,11 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.last_adult" => {
             "no adult would be left who could lift it, which was not so a moment ago. Nothing was changed. Run the command \
              again: it says what that means."
+        }
+        "admin.kill_switch_not_kept" => {
+            "everything is stopped, and that could not be stored: it holds until the Core stops or the host restarts, and no \
+             longer. Run the command again, which tries to store it again. `sudo vilicus status` says what is wrong. To keep \
+             everything stopped whatever happens, run `sudo systemctl stop vilicus.target`, which stops all of Vilicus."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

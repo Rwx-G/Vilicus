@@ -4,7 +4,7 @@ import type { Cbor } from "./api/cbor.ts";
 import type { StepUpPrompt } from "./api/client-api.generated.ts";
 import { type Reading, readingOf } from "./asked.ts";
 import { Component } from "./component.ts";
-import { type ConfirmationView, confirmationView, unreadable, waiting } from "./confirmation.ts";
+import { type ConfirmationView, confirmationView, type End, endOf, unreadable, waiting } from "./confirmation.ts";
 import { controls } from "./controls.ts";
 import "./foreign.ts";
 import { confirmWithPasskey } from "./passkey.ts";
@@ -65,6 +65,14 @@ export abstract class Confirm<What> extends Component {
    */
   protected abstract describe(what: What): TemplateResult;
 
+  /**
+   * Says what an end means for whoever confirmed. An action whose description is wrong, or harmful, once it was not done
+   * has a text of its own for each end.
+   */
+  protected describeEnd(what: What, _end: End): TemplateResult {
+    return this.describe(what);
+  }
+
   protected override willUpdate(changed: ReadonlyMap<PropertyKey, unknown>): void {
     if (!changed.has("asked")) {
       return;
@@ -123,6 +131,11 @@ export abstract class Confirm<What> extends Component {
     }
   };
 
+  private described({ what }: Reading<What>): TemplateResult {
+    const end = endOf(this.shown);
+    return end === null ? this.describe(what) : this.describeEnd(what, end);
+  }
+
   protected override render(): TemplateResult {
     const { title, explanation, isOpen } = this.shown;
     return html`
@@ -130,7 +143,7 @@ export abstract class Confirm<What> extends Component {
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
       </div>
-      ${this.reading === null ? nothing : this.describe(this.reading.what)}
+      ${this.reading === null ? nothing : this.described(this.reading)}
       ${this.reading !== null && isOpen
         ? html`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>`
         : nothing}

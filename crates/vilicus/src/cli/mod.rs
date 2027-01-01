@@ -3,8 +3,8 @@
 //! No argument carries a secret (spine AD-22): every user of the host can read a process's arguments. So whatever
 //! is not listed here is refused, and never repeated, since it may be a secret typed there by mistake.
 //!
-//! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status`
-//! of the whole instance (PRD FR-4). It is an
+//! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status` and
+//! `vilicus killswitch` of the whole instance (PRD FR-4, FR-30). It is an
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off. Three kinds
 //! take something after their name, which is no secret: `vilicus instance listen` (PRD FR-6) the addresses where the
@@ -18,12 +18,14 @@ mod audit_sink;
 mod bootstrap;
 mod clock;
 mod date;
+mod device_pair;
 mod enroll_first;
 mod events;
 mod finish;
 pub(crate) mod host;
 pub(crate) mod host_secret;
 mod instance;
+mod killswitch;
 mod listen;
 mod member_add;
 mod member_suspend;
@@ -149,12 +151,14 @@ const ON_ONE: &[OnOneCommand] = &[events::REPLAY];
 /// The commands of this version.
 pub(crate) const COMMANDS: &[HostCommand] = &[
     status::STATUS,
+    killswitch::KILLSWITCH,
     bootstrap::TOKEN,
     bootstrap::RESTART,
     finish::FINISH,
     admin_recover::RECOVER,
     unlock::UNLOCK,
     enroll_first::ENROLL_FIRST,
+    device_pair::PAIR,
     member_add::ADD,
     member_suspend::SUSPEND,
     clock::ACKNOWLEDGE,
@@ -173,6 +177,7 @@ fn words_of(command: &HostCommand) -> Option<&'static str> {
     let taken = [
         (listen::LISTEN, listen::WORDS),
         (unlock::UNLOCK, unlock::WORDS),
+        (device_pair::PAIR, device_pair::WORDS),
     ];
     let of = taken.into_iter().find(|(one, _)| one == command);
     of.map(|(_, words)| words)
@@ -183,6 +188,7 @@ fn takes(command: &HostCommand, words: &[OsString]) -> bool {
     match command {
         command if *command == listen::LISTEN => listen::Asked::read(words).is_some(),
         command if *command == unlock::UNLOCK => unlock::member(words).is_some(),
+        command if *command == device_pair::PAIR => device_pair::takes(words),
         _ => words.is_empty(),
     }
 }
@@ -497,7 +503,9 @@ mod tests {
                 continue;
             };
             if words_of(command).is_some() {
-                assert_eq!(parsed(&[noun, verb]), None);
+                // A browser is paired with whoever is named when asked, too.
+                let alone = (*command == device_pair::PAIR).then_some(Command::Host(command));
+                assert_eq!(parsed(&[noun, verb]), alone);
                 let with = [noun, verb, "10.0.0.10"];
                 assert_eq!(parsed(&with), Some(Command::Host(command)));
                 let words = words_after(command, with.map(OsString::from).into());

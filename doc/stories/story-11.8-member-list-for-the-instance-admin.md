@@ -66,12 +66,11 @@ of an enrollment. Whatever adds a member, or changes what the list says of one, 
 | 9.6 | The call above as a member is admitted or an addition is vetoed |
 | 9.11 | The call above as a suspension is lifted |
 | 9.16 | Nothing: the alerts have their own place on the page |
-| 10.9 | The control of the kill switch, in `linksOfAdmin` or beside it, and the test of AC3 |
+| 10.9 | Nothing any more: the button is below the list, and the test of AC3 came with it |
 
 ## Deviations
 
-- **AC3, the kill switch:** there is none yet. Story 10.9 builds it, its AC1 names the web session of the instance admin, and the
-  button and its test come with it. This page has no button that does nothing.
+- **AC3, the kill switch:** there was none when this story was merged. Story 10.9 built it, and added the button and its test.
 - **Changes as they come** are in no criterion. They follow from FR-50, whose screens receive changes over the stream.
 
 ## Known limits
@@ -97,7 +96,7 @@ For the owner, each Proposed in D214:
 | AC1 | Pass | `the_instance_admin_sees_how_each_account_stands_and_nothing_else`; in the browsers, `Story 11.8: the administrator sees how the account of each member stands` |
 | AC2 | Pass | The first one, which holds the whole answer to its text |
 | A member who waits to be admitted (D204) | Pass | `the_instance_admin_sees_who_waits_to_be_admitted`; in the browsers, the adult whom the test of Story 9.5 added |
-| AC3 | Not done: there is no kill switch before Story 10.9 (Deviations) | None |
+| AC3 | Pass, done with Story 10.9: the button is below the list | `the_instance_admin_hears_of_the_locks_of_the_kill_switch`; in the browsers, `Story 11.8: the administrator sees how the account of each member stands` |
 | AC4 | Pass | `nobody_but_the_instance_admin_sees_the_list`; in the browsers, the page is not there for a member |
 | Changes as they come | Pass | `the_instance_admin_hears_of_each_change_of_the_list_they_read`, `the_instance_admin_hears_of_a_new_member`; in the browsers, a suspension by root |
 

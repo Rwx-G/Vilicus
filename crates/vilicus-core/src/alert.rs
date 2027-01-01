@@ -239,6 +239,18 @@ pub enum AdultsAlert {
         /// Whether root had it begun at the host, and not the administrator in a browser.
         from_host: bool,
     },
+    /// A further browser was paired with a member, from the host (FR-16, FR-56). As for one that is enrolled, the numbers
+    /// show whose it was.
+    DevicePaired {
+        /// The member.
+        member: Id,
+        /// How many passkeys they have.
+        passkeys: u32,
+        /// How many devices they are paired with, that one included.
+        devices: u32,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
     /// Another adult is enrolled, whom one there is added at the host (Story 9.5). They have no key of the household yet.
     AdultAdded {
         /// The new member.
@@ -269,6 +281,22 @@ pub enum AdultsAlert {
         /// How many devices they were paired with, none of which is any more.
         devices: u32,
         /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
+    /// The kill switch was triggered (Story 10.9), which did not hold before.
+    KillSwitchTriggered {
+        /// Whose session it was. `None` for that of the instance admin, and for root.
+        member: Option<Id>,
+        /// Whether root did it at the host.
+        from_host: bool,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
+    /// An adult lifted it, with a passkey.
+    KillSwitchLifted {
+        /// Who.
+        by: Id,
+        /// When.
         at: UtcMillis,
     },
     /// The instance admin took one back.
@@ -439,6 +467,16 @@ impl fmt::Display for AdultsAlert {
                 "member {member} was enrolled{}, with {passkeys} passkey(s) and {devices} paired device(s)",
                 if *from_host { " from the host" } else { "" }
             ),
+            Self::DevicePaired {
+                member,
+                passkeys,
+                devices,
+                at,
+            } => write!(
+                formatter,
+                "a further browser was paired with member {member} from the host, at {at}: they have {passkeys} passkey(s) and \
+                 {devices} paired device(s) now. If that is more than they know of, one is of somebody else"
+            ),
             Self::AdultAdded {
                 member,
                 by,
@@ -479,6 +517,29 @@ impl fmt::Display for AdultsAlert {
                      They keep {passkeys} passkey(s), which open nothing until another adult lifts it"
                 )
             }
+            Self::KillSwitchTriggered {
+                member,
+                from_host,
+                at,
+            } => {
+                formatter.write_str("the kill switch was triggered by ")?;
+                match member {
+                    Some(member) => write!(formatter, "member {member}")?,
+                    None if *from_host => formatter.write_str("root on the host")?,
+                    None => formatter.write_str("the instance admin")?,
+                }
+                write!(
+                    formatter,
+                    " at {at}: every assistant and every plugin is stopped, and what each of you unlocked is locked. \
+                     You can sign in and unlock as before. They stay stopped until an adult resumes in Vilicus, with a \
+                     passkey. Ask why it was done before you do"
+                )
+            }
+            Self::KillSwitchLifted { by, at } => write!(
+                formatter,
+                "member {by} ended what the kill switch stopped, at {at}, with a passkey: assistants and plugins may be \
+                 started again. If it was not them, trigger the kill switch again and have their account looked at"
+            ),
             Self::PrivateDestinationRemoved {
                 host,
                 port,

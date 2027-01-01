@@ -79,6 +79,8 @@ type Way = MemberWay | ActorWay | DoerWay | AtHostWay | PartitionWay | FlagWay |
 type CountKey =
   | "alert.field.passkeys"
   | "alert.field.devices"
+  | "alert.field.passkeys_then"
+  | "alert.field.devices_then"
   | "alert.field.kept_passkeys"
   | "alert.field.unpaired_devices"
   | "alert.field.logs"
@@ -185,6 +187,14 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   "adults.exposure_changing": { ...REACHED, at: ASKED_AT },
   "adults.exposure_changed": { is_as_asked: { shownAs: "flag", no: "alert.field.not_as_asked" }, ...REACHED, at: AT },
   "adults.exposure_unknown": { at: AT },
+  "adults.device_paired": {
+    member: MEMBER,
+    passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+    devices_then: { shownAs: "count", says: "alert.field.devices_then" },
+    at: AT,
+  },
+  "adults.kill_switch_triggered": { by: { shownAs: "doer" }, at: AT },
+  "adults.kill_switch_lifted": { by: { shownAs: "doer" }, at: AT },
   "administrator.migration_failed": FILE,
   "administrator.newer_than_code": FILE,
   "administrator.dead_letter": EVENT,
@@ -335,13 +345,14 @@ class AlertParts extends Component {
   }
 
   /** Who did it, as an entry of the audit log says it. */
-  private by(kind: "own" | "administrator" | "at_host"): TemplateResult {
-    return html`<p>${text("audit.by", { who: text(whoOf({ principal: "Member", whose: { kind } })) })}</p>`;
+  private by(kind: "own" | "administrator" | "at_host" | "nobody"): TemplateResult {
+    const principal = kind === "nobody" ? "Cli" : "Member";
+    return html`<p>${text("audit.by", { who: text(whoOf({ principal, whose: { kind } })) })}</p>`;
   }
 
   private doer(who: ShownActor): TemplateResult {
     if (who.kind !== "member") {
-      return this.by("administrator");
+      return this.by(who.kind === "host" ? "nobody" : "administrator");
     }
     return who.value.is_you
       ? this.by("own")

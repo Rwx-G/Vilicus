@@ -526,11 +526,70 @@ fn nothing_is_done_for_a_member_who_is_locked() {
     assert_eq!(done, ["before", "in a session"]);
 }
 
+/// Story 9.5: a member who is enrolled and not admitted has no key of the household, and nothing is done for them there
+/// while another one keeps it open. What is theirs is served.
+#[test]
+fn nothing_is_done_in_the_household_for_a_member_who_is_not_admitted() {
+    let home = Home::closed("not-admitted");
+    home.unlock_noe();
+    home.house
+        .unlock_alone(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
+    let given = |partition: &str| format!(r#"{{ "partition": "{partition}", "title": "milk" }}"#);
+    let refused_there = Err("module_unavailable".to_owned());
+    let of_ella = home.asker(plugin(), everything());
+    let by_token = |partition, number| {
+        let called = home.call(&of_ella, "tasks.add", given(partition), call_id(number));
+        called.map(drop)
+    };
+    let by_member = |partition, number| {
+        let given = arguments(given(partition));
+        let by = Admitted::of_for_tests(ella());
+        let called = home
+            .pipeline
+            .call_by_member(&by, "tasks.add", &given, id(number).into());
+        let called = home.house.rooms.runtime.block_on(called);
+        called.map(drop).map_err(|error| error.code.to_string())
+    };
+    let calls: [(&dyn Fn(_, _) -> _, _); 2] = [
+        (&by_token, Principal::Plugin),
+        (&by_member, Principal::Member),
+    ];
+    for (number, (call, principal)) in (0_u8..).zip(calls) {
+        let (first, count) = (10 + 2 * number, 1 + 2 * usize::from(number));
+        assert_eq!(call("household", first), refused_there);
+        let entry = home.entry(count);
+        assert_eq!(entry.outcome, refused("module_unavailable"));
+        assert_eq!((entry.principal, entry.member), (principal, Some(ella())));
+        assert_eq!(call("own", first + 1), Ok(()));
+        assert_eq!(home.entry(count + 1).outcome, AuditOutcome::Done);
+    }
+    let own = Partition::Member(ella());
+    assert_eq!(home.titles(own, "tasks"), ["milk", "milk"]);
+    assert_eq!(home.titles(Partition::Household, "tasks").len(), 0);
+}
+
 /// The same for a call that waited for its turn as its member locked.
 #[test]
 fn a_call_that_waited_is_not_done_once_its_member_locked() {
+    is_not_done_after("locked-as-it-waited", |home| {
+        assert!(home.house.lock(ella()));
+    });
+}
+
+/// Story 9.5: nor if they are unlocked again by then, without the key of the household.
+#[test]
+fn a_call_that_waited_is_not_done_once_its_member_lacks_the_household() {
+    is_not_done_after("without-the-household-as-it-waited", |home| {
+        assert!(home.house.lock(ella()));
+        home.house
+            .unlock_alone(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
+    });
+}
+
+/// A call in the household that waits for its turn while `change` is made is refused.
+fn is_not_done_after(label: &str, change: impl FnOnce(&Home)) {
     const TITLE: &str = "holds the household's file";
-    let home = Home::new("locked-as-it-waited");
+    let home = Home::new(label);
     home.unlock_noe();
     let of_ella = home.asker(plugin(), everything());
     let (started, open) = gate(TITLE);
@@ -557,7 +616,7 @@ fn a_call_that_waited_is_not_done_once_its_member_locked() {
             std::future::poll_fn(|cx| Poll::Ready(called.as_mut().poll(cx))).await
         });
     assert!(is_waiting.is_pending());
-    assert!(home.house.lock(ella()));
+    change(&home);
     open.send(()).expect("the handler waits");
     let refused = home.house.rooms.runtime.block_on(called);
     assert_eq!(

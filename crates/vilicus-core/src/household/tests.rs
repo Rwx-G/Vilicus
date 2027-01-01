@@ -140,7 +140,7 @@ impl Home {
     }
 
     /// Unlocks the member of `dek`, whom nobody admitted to the household, until the files serve.
-    fn unlock_alone(&self, dek: &Arc<MemberDek>, time: Duration) {
+    pub(crate) fn unlock_alone(&self, dek: &Arc<MemberDek>, time: Duration) {
         let asked = self.household.asked(dek.member());
         let unlocked = self
             .household

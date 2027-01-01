@@ -27,8 +27,14 @@
 //! | after that | the next one | the adults are told, and the audit log has it, as the Core starts |
 //! | after the intent is settled | the next one | everything was told |
 //!
-//! With other keys the member is locked first and their files are copied under the next key, before the intent. The copies
-//! take the place of the files after the write, or at the next unlock ([`vilicus_storage::RekeyedCopies`]).
+//! With other keys the member is locked first and their files are copied under the next key, before the intent. Nothing
+//! opens them from that lock on, whoever asks ([`Rekeying`]), and the intent is stored only while every file has its
+//! copy. The copies take the place of the files after the write, or at the next unlock
+//! ([`vilicus_storage::RekeyedCopies`]). Whether the disk has room for them is looked at before the member writes a
+//! recovery secret down, and again before they are locked.
+//!
+//! When `wrappers.db` cannot be read after the write, nobody claims that nothing changed ([`Undone::NotKnown`]): the
+//! member keeps both papers.
 //!
 //! # What becomes of the rest
 //!
@@ -52,7 +58,7 @@ use super::finishing::{confirmed, told};
 use super::unlocking::LOOKS;
 use super::*;
 use crate::alert::account::{self, AccountChange};
-use crate::household::Asked;
+use crate::household::{Asked, Rekeying};
 use crate::keys::{KeyError, Wrappers};
 use crate::member_keys::{MemberKeyRefused, dek_rotation_changes};
 use crate::passkeys::step_up::Done;
@@ -65,7 +71,20 @@ const KEPT: Duration = Duration::from_secs(15 * 60);
 
 /// The changes that wait, one for each member.
 #[derive(Default)]
-pub(super) struct Changing(HashMap<Id, Prepared>);
+pub(super) struct Changing {
+    of: HashMap<Id, Prepared>,
+    #[cfg(test)]
+    stops: Option<Stop>,
+    #[cfg(test)]
+    is_blind: bool,
+}
+
+/// What a change says as it stops, and what it waits for.
+#[cfg(test)]
+type Stop = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 struct Prepared {
     session: SessionHandle,
@@ -115,34 +134,48 @@ impl Prepared {
 impl Changing {
     /// Forgets the changes whose session `lasts` does not hold for, and those that waited too long.
     pub(super) fn keep_of(&mut self, lasts: impl Fn(&SessionHandle) -> bool, now: Duration) {
-        self.0
+        self.of
             .retain(|_, one| lasts(&one.session) && now.saturating_sub(one.begun) < KEPT);
     }
 
     pub(super) fn forget(&mut self, member: Id) {
-        self.0.remove(&member);
+        self.of.remove(&member);
     }
 
     /// The change of `member` that began in `session`.
     fn of(&mut self, member: Id, session: SessionHandle) -> Option<&mut Prepared> {
-        self.0.get_mut(&member).filter(|one| one.session == session)
+        self.of
+            .get_mut(&member)
+            .filter(|one| one.session == session)
     }
 
     /// Takes the change that has `wrapper`, once it is whole.
     fn take(&mut self, member: Id, session: SessionHandle, wrapper: &[u8]) -> Option<Prepared> {
         let one = self.of(member, session)?;
         let is_it = one.wrapper.to_bytes()[..] == *wrapper && one.is_whole();
-        is_it.then(|| self.0.remove(&member)).flatten()
+        is_it.then(|| self.of.remove(&member)).flatten()
     }
 
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.of.len()
+    }
+
+    /// Nobody can say what `wrappers.db` has, as long as `is_blind`.
+    #[cfg(test)]
+    pub(super) fn is_blind_for_tests(&mut self, is_blind: bool) {
+        self.is_blind = is_blind;
+    }
+
+    /// Has the next change with other keys stop once its copies are made, and say so.
+    #[cfg(test)]
+    pub(super) fn stop_for_tests(&mut self, stop: Stop) {
+        self.stops = Some(stop);
     }
 
     #[cfg(test)]
     pub(super) fn wrapper_for_tests(&self, member: Id) -> Option<Id> {
-        self.0.get(&member).map(|one| one.wrapper)
+        self.of.get(&member).map(|one| one.wrapper)
     }
 }
 
@@ -183,10 +216,14 @@ impl StepUpAction for ChangePassphrase {
             let changed = lent.access()?.change_passphrase(by, member, self).await;
             changed.map_err(|why| {
                 log::line(format_args!(
-                    "the passphrase of member {member} stays as it is: {}",
+                    "the passphrase of member {member} is not known to be another: {}",
                     why.code()
                 ));
-                NotDone
+                if why == ApiError::StepUpInDoubt {
+                    Undone::NotKnown
+                } else {
+                    NotDone
+                }
             })
         })
     }
@@ -281,7 +318,7 @@ impl Access {
         if !self.household().is_as_asked(member, prepared.since) {
             return Err(ApiError::LockedMeanwhile);
         }
-        state.changing.0.insert(member, prepared);
+        state.changing.of.insert(member, prepared);
         Ok(())
     }
 
@@ -310,6 +347,9 @@ impl Access {
     ) -> Result<(Prepared, Option<ShownSecret>), Failed> {
         let unavailable = || Failed::new(ApiError::StorageUnavailable);
         let member = by.member;
+        if with_keys {
+            self.has_room(member).await.map_err(Failed::new)?;
+        }
         let (wrappers, opened, _in_flight) = self.open_with_a_try(by, current).await?;
         let former = opened.row().clone();
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
@@ -378,6 +418,13 @@ impl Access {
             keys,
         };
         Ok((prepared, shown))
+    }
+
+    /// Refuses other keys for `member` when their files could not be copied for want of room.
+    async fn has_room(&self, member: Id) -> Result<(), ApiError> {
+        let has_room = self.household().has_room_to_rekey(member).await;
+        let has_room = has_room.map_err(|_| ApiError::StorageUnavailable)?;
+        has_room.then_some(()).ok_or(ApiError::NoRoomForKeys)
     }
 
     /// Wraps the next key of the member under the recovery secret that was shown, whose asked groups `typed` has, and asks
@@ -471,13 +518,14 @@ impl Access {
             state.changing.take(member, by, &asked.wrapper.0)
         };
         let prepared = prepared.ok_or(ApiError::RegistrationExpired)?;
-        // No unlock begins until this is over: with other keys it would open files that are being replaced.
+        // No unlock with a passphrase begins until this is over, and so gets an answer that says why.
         let in_flight = self.0.unlocks.begin_recovery(member);
         let _in_flight = in_flight.ok_or(ApiError::UnlockInFlight)?;
         if !self.household().is_as_asked(member, prepared.since) {
             return Err(ApiError::LockedMeanwhile);
         }
         let Prepared {
+            since,
             wrapper,
             set_key,
             changes,
@@ -491,66 +539,68 @@ impl Access {
             intended_at: self.0.clocks.read().wall,
         };
         let Some(NewKeys { from, to, .. }) = keys else {
-            let is_made = self.write_passphrase(intent, set_key, changes).await?;
-            return made_or_not(is_made);
+            let is_made = self.write_passphrase(intent, set_key, changes, None);
+            return made_or_not(is_made.await?);
         };
+        self.has_room(member).await?;
+        let household = self.household();
+        let begun = household.begin_to_rekey(member, since);
+        let (closing, mut rekeying) = begun.ok_or(ApiError::LockedMeanwhile)?;
+        self.account_changed(member);
+        let is_closed = household
+            .finish_locking(closing, Authentication::Lock)
+            .await;
         let versions = (from.version(), to.version());
-        let copied = self.lock_and_copy(member, from, to).await;
-        let is_made = match copied {
-            Ok(()) => self.write_passphrase(intent, set_key, changes).await,
-            Err(refused) => Err(refused),
+        let is_copied = is_closed && rekeying.copy(from, to).await.is_ok();
+        #[cfg(test)]
+        self.between().await;
+        let is_made = if is_copied {
+            self.write_passphrase(intent, set_key, changes, Some(&rekeying))
+                .await
+        } else {
+            Err(ApiError::StorageUnavailable)
         };
-        let version = match &is_made {
-            Ok(Some(true)) => Some(versions.1),
-            Ok(Some(false)) | Err(_) => Some(versions.0),
+        match &is_made {
+            Ok(Some(true)) => rekeying.settle(true, versions.1).await,
+            Ok(Some(false)) | Err(_) => rekeying.settle(false, versions.0).await,
             // The next unlock knows which key there is, and settles the copies by it.
-            Ok(None) => None,
-        };
-        if let Some(version) = version {
-            // What fails here is done by the next unlock as well.
-            let _ = self.household().settle_rekeyed(member, version).await;
+            Ok(None) => drop(rekeying),
         }
-        if version != Some(versions.0) {
+        if matches!(is_made, Ok(Some(true) | None)) {
             self.end_other_sessions(member, by);
         }
         self.account_changed(member);
         made_or_not(is_made?)
     }
 
-    /// Locks `member` and copies their files from one key to the next.
-    async fn lock_and_copy(
-        &self,
-        member: Id,
-        from: Arc<MemberDek>,
-        to: Arc<MemberDek>,
-    ) -> Result<(), ApiError> {
-        let closing = self.household().begin_to_lock(member);
-        let closing = closing.ok_or(ApiError::LockedMeanwhile)?;
-        self.account_changed(member);
-        let household = self.household();
-        if !household
-            .finish_locking(closing, Authentication::Lock)
-            .await
-        {
-            return Err(ApiError::StorageUnavailable);
+    /// Waits, where a test stops a change whose copies are made.
+    #[cfg(test)]
+    async fn between(&self) {
+        let waits = self.state().changing.stops.take();
+        if let Some((reached, goes_on)) = waits {
+            let _ = reached.send(());
+            let _ = goes_on.await;
         }
-        let copied = household.copy_rekeyed(from, to).await;
-        copied.map_err(|_| ApiError::StorageUnavailable)
     }
 
-    /// Writes `changes` under `intent`. Gives whether `wrappers.db` has them, and `None` when that cannot be said now. An
-    /// error is one from before the write.
+    /// Writes `changes` under `intent`, with other keys only while `rekeying` has a copy of every file. Gives whether
+    /// `wrappers.db` has them, and `None` when that cannot be said now. An error is one from before the write.
     async fn write_passphrase(
         &self,
         intent: PassphraseIntentRow,
         set_key: Arc<WrapperSetKey>,
         changes: Vec<WrapperChange>,
+        rekeying: Option<&Rekeying>,
     ) -> Result<Option<bool>, ApiError> {
         let core_db = self.core_db()?;
         // Held until the intent is settled, and read again after it.
         let mut known = self.0.known.lock().await;
         *known = None;
         self.settle_passphrases(core_db, Settling::LeftOver).await?;
+        if let Some(rekeying) = rekeying {
+            let are_copied = rekeying.are_copied().await;
+            are_copied.map_err(|_| ApiError::StorageUnavailable)?;
+        }
         let stored = core_db.passkeys(move |tables| tables.insert_passphrase_intent(&intent));
         let is_alone = stored.await.map_err(|_| ApiError::StorageUnavailable)?;
         if !is_alone {
@@ -623,6 +673,10 @@ impl Access {
 
     /// Whether `wrappers.db` has what `intent` says, or `None` when it cannot be read.
     async fn has_wrapper(&self, intent: PassphraseIntentRow) -> Option<bool> {
+        #[cfg(test)]
+        if self.state().changing.is_blind {
+            return None;
+        }
         let data = self.household().data()?.to_owned();
         let (member, wrapper) = (intent.member, intent.wrapper);
         let looked = self.0.pool.run(move || has_wrapper(&data, member, wrapper));
@@ -708,6 +762,7 @@ impl Access {
 fn made_or_not(is_made: Option<bool>) -> Result<(), ApiError> {
     match is_made {
         Some(true) => Ok(()),
-        Some(false) | None => Err(ApiError::StorageUnavailable),
+        Some(false) => Err(ApiError::StorageUnavailable),
+        None => Err(ApiError::StepUpInDoubt),
     }
 }

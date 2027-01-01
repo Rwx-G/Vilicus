@@ -591,6 +591,74 @@ fn an_unlock_that_was_asked_for_before_a_lock_opens_nothing() {
     assert_eq!(home.entries(ella(), entries.len()), entries);
 }
 
+/// Whoever gets other keys has nothing opened, whoever asks and whenever: the copies would go, or be put in the place of a
+/// file that is open.
+#[test]
+fn nothing_opens_of_a_member_who_gets_other_keys() {
+    let home = Home::new("rekeying");
+    home.unlock(&home.dek, 60 * MINUTE);
+    let locked_before = home.household.asked(noe());
+    assert!(
+        home.household
+            .begin_to_rekey(noe(), locked_before)
+            .is_none()
+    );
+    let asked = home.household.asked(ella());
+    assert!(home.lock(ella()));
+    assert!(home.household.begin_to_rekey(ella(), asked).is_none());
+
+    home.unlock(&home.dek, 60 * MINUTE);
+    assert!(home.household.begin_to_rekey(ella(), asked).is_none());
+    let asked = home.household.asked(ella());
+    let begun = home.household.begin_to_rekey(ella(), asked);
+    let (closing, mut rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(home.core.wait(done));
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    let beside = home.begin(&home.dek, MINUTE).err();
+    assert_eq!(beside, Some(StaysLocked::LockedMeanwhile));
+    home.core.wait(rekeying.are_copied()).expect("there still");
+    // Somebody else is not kept waiting.
+    let of_noe = Arc::new(MemberDek::generate(noe(), 1).expect("a key"));
+    home.unlock(&of_noe, MINUTE);
+
+    home.core.wait(rekeying.settle(true, next.version()));
+    home.unlock(&next, MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// An unlock that waited for another one looks once more as its turn comes.
+#[test]
+fn an_unlock_that_waited_leaves_the_copies_alone() {
+    let home = Home::new("rekeying-waited");
+    home.unlock(&home.dek, MINUTE);
+    assert!(home.lock(ella()));
+    let copies = RekeyedCopies::of(&home.core.data, ella());
+    copies.begin().expect("begun");
+    let place = home.core.data.join(format!("{}.rekeyed", ella()));
+    let making = Arc::clone(&home.household.0.making);
+    let held = home.core.wait(Arc::clone(&making).lock_owned());
+    let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
+    let asked = household.asked(ella());
+    let waits = home
+        .core
+        .runtime
+        .spawn(async move { household.unlock(dek, key, length(MINUTE), asked).await });
+    let deadline = std::time::Instant::now() + LONG;
+    // The household has one, and so have this test, what it holds, and who waits.
+    while Arc::strong_count(&making) < 4 {
+        assert!(std::time::Instant::now() < deadline, "it never waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    home.household.windows().rekeying.insert(ella());
+    drop(held);
+    let refused = home.core.wait(waits).expect("joined").err();
+    assert_eq!(refused, Some(StaysLocked::LockedMeanwhile));
+    assert!(place.exists());
+}
+
 /// The partition of the household closes after the last member, whose write may run still.
 #[test]
 fn the_household_closes_after_the_last_write() {

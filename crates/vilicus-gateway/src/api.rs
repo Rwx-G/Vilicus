@@ -106,6 +106,9 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DestinationsFull
         | ApiError::OtherHousehold
         | ApiError::PasskeyLast
+        | ApiError::PasskeyBeingChecked
+        | ApiError::PasskeyConfirmsItself
+        | ApiError::NoRoomForKeys
         | ApiError::OwnDataLocked
         | ApiError::LockedMeanwhile => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries

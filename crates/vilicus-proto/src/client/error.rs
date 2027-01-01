@@ -211,6 +211,11 @@ client_errors! {
         PasskeyChanged: "passkey.changed", NotRetryable;
         /// It is the only passkey there is. Another one is added first.
         PasskeyLast: "passkey.last", NotRetryable;
+        /// The removal of a passkey was confirmed with that very passkey: another one confirms it, which stays and so has to
+        /// work. Nothing changed.
+        PasskeyConfirmsItself: "passkey.confirms_itself", NotRetryable;
+        /// Root is about to check the passkey there is, so none is added or removed before that is over.
+        PasskeyBeingChecked: "passkey.being_checked", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
         /// The passkey is that of the administrator, and no command at the host waits for its number.
@@ -219,6 +224,8 @@ client_errors! {
         CheckOfMember: "check.of_member", NotRetryable;
         /// The passkey is that of the administrator, and its counter did not go up: there may be a copy of it.
         CheckPasskeyCopied: "check.passkey_copied", NotRetryable;
+        /// The disk has no room for the files of the member under another key. Nothing changed.
+        NoRoomForKeys: "passphrase.no_room", NotRetryable;
         /// The registration is over, or was ended before.
         RegistrationExpired: "registration.expired", NotRetryable;
         /// The passkey cannot be registered. Which check refused it is in the audit log.

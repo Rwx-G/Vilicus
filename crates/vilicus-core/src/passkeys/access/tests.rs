@@ -1566,10 +1566,16 @@ fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
     soft.flags &= !USER_VERIFIED;
     assert_eq!(core.register_it(noe(), &mut soft), refused);
     // Two first ones at once drew two handles: the second would be a member with two.
-    let [first, second] = [0, 1].map(|_| {
-        core.wait(core.access.begin_registration(noe()))
-            .expect("begun")
-    });
+    let begin = || {
+        let begun = core.wait(core.access.begin_registration(noe()));
+        begun.expect("begun")
+    };
+    let first = begin();
+    // Another one takes its place. It is as if its end was looked at already.
+    let waits = core.access.state().registering.pop_back();
+    let second = begin();
+    let waits = waits.expect("it waits");
+    core.access.state().registering.push_back(waits);
     assert_ne!(first.user_handle, second.user_handle);
     for (prompt, number, expected) in [(first, 4, Ok(())), (second, 5, refused)] {
         let mut soft = SoftPasskey::new(INSTANCE, number);
@@ -1581,11 +1587,19 @@ fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
 #[test]
 fn so_many_registrations_wait_and_the_oldest_goes_first() {
     let core = Core::new("registrations");
-    let begin = || {
-        core.wait(core.access.begin_registration(ella()))
+    let begin = |member| {
+        core.wait(core.access.begin_registration(member))
             .expect("begun")
     };
-    let prompts: Vec<_> = (0..=REGISTRATIONS_AT_ONCE).map(|_| begin()).collect();
+    let mut prompts: Vec<_> = (1..REGISTRATIONS_AT_ONCE)
+        .map(|_| begin(new_id()))
+        .collect();
+    // Whoever begins again and again has one that waits, and takes the place of nobody.
+    for _ in 0..REGISTRATIONS_AT_ONCE {
+        begin(ella());
+    }
+    assert_eq!(core.access.state().registering.len(), REGISTRATIONS_AT_ONCE);
+    prompts.push(begin(noe()));
     let answers = [&prompts[0], &prompts[1]].map(|prompt| {
         let mut soft = SoftPasskey::new(INSTANCE, 1);
         soft.user_handle = prompt.user_handle;

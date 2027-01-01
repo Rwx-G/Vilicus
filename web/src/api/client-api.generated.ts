@@ -108,10 +108,13 @@ export type ErrorCode =
   | "login.refused"
   | "passkey.changed"
   | "passkey.last"
+  | "passkey.confirms_itself"
+  | "passkey.being_checked"
   | "login.expired"
   | "check.not_awaited"
   | "check.of_member"
   | "check.passkey_copied"
+  | "passphrase.no_room"
   | "registration.expired"
   | "registration.refused"
   | "session.ended"
@@ -204,10 +207,13 @@ export type ErrorMessageKey =
   | "error.login.refused"
   | "error.passkey.changed"
   | "error.passkey.last"
+  | "error.passkey.confirms_itself"
+  | "error.passkey.being_checked"
   | "error.login.expired"
   | "error.check.not_awaited"
   | "error.check.of_member"
   | "error.check.passkey_copied"
+  | "error.passphrase.no_room"
   | "error.registration.expired"
   | "error.registration.refused"
   | "error.session.ended"
@@ -755,6 +761,8 @@ export interface OwnDestination {
   readonly port: Uint16;
   /** The language of what is sent there. */
   readonly language: Language;
+  /** Since when it is this one: when what a test showed there was typed. */
+  readonly confirmed_at: Timestamp;
   /** Whether the last notification did not arrive. */
   readonly is_failing: boolean;
 }

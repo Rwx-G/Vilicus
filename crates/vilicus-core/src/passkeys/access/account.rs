@@ -10,7 +10,9 @@
 //! # A passkey less
 //!
 //! It is named by its credential id. The last one is not removed ([`ApiError::PasskeyLast`]), which is looked at once more
-//! in the transaction that removes it: two removals at once leave one. Whoever removes a passkey may have lost it, so every
+//! in the transaction that removes it: two removals at once leave one. Nor is it confirmed with the passkey that goes
+//! ([`ApiError::PasskeyConfirmsItself`]): one that is refused at every use, for its counter or for what was copied, is a row
+//! like the others, and the one that confirms has just shown that it works. Whoever removes a passkey may have lost it, so every
 //! other session of the member ends with it, and so does what was begun elsewhere. The session that confirmed the removal
 //! goes on: it has just shown a passkey. What they unlocked stays unlocked, since a passkey opens no data.
 //!
@@ -103,6 +105,10 @@ impl StepUpAction for RemovePasskey {
     /// With the session it is confirmed in.
     type Context = (Lent, SessionHandle);
 
+    fn is_confirmed_by(&self, credential: &[u8]) -> bool {
+        self.0.credential.0 != credential
+    }
+
     fn run(self, member: Id, (lent, by): Self::Context) -> Done<'static> {
         Box::pin(async move {
             let removed = lent.access()?.remove_passkey(by, member, self.0).await;
@@ -159,6 +165,7 @@ impl Access {
                 host: row.host,
                 port: row.port,
                 language: row.language,
+                confirmed_at: row.confirmed_at,
                 is_failing: row.failing_since.is_some(),
             }),
         })
@@ -217,7 +224,7 @@ impl Access {
     /// Begins another passkey for whoever is in the session `by` was let into.
     pub(crate) async fn begin_passkey(&self, by: &Admitted) -> Result<AnotherPasskey, ApiError> {
         if are_looked_at(self.known().await?.administrator.as_ref(), by.member) {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::PasskeyBeingChecked);
         }
         let prompt = self.begin_to_register(by.member, None).await?;
         Ok(AnotherPasskey {
@@ -305,7 +312,7 @@ impl Access {
                 return Ok(Err(ApiError::SessionEnded));
             }
             if are_looked_at(tables.administrator()?.as_ref(), member) {
-                return Ok(Err(ApiError::NotFound));
+                return Ok(Err(ApiError::PasskeyBeingChecked));
             }
             let row = PasskeyRow {
                 member,
@@ -345,7 +352,7 @@ impl Access {
             .passkeys(|tables| Ok((tables.passkeys()?, tables.administrator()?)));
         let (rows, administrator) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         if are_looked_at(administrator.as_ref(), member) {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::PasskeyBeingChecked);
         }
         is_spare(&rows, member, &asked.credential.0)?;
         let context = (self.lent(), by.handle);
@@ -353,7 +360,7 @@ impl Access {
     }
 
     /// Removes the passkey that `member` confirmed the removal of in the session `by`, and ends their other sessions.
-    async fn remove_passkey(
+    pub(super) async fn remove_passkey(
         &self,
         by: SessionHandle,
         member: Id,
@@ -362,9 +369,14 @@ impl Access {
         let at = self.0.clocks.read().wall;
         let credential = asked.credential.0.clone();
         let mut known = self.known().await?;
+        let access = self.clone();
         let removed = self.core_db()?.passkeys(move |tables| {
+            // As one is added: whoever was thrown out meanwhile removes nothing of theirs.
+            if !access.lasts(by) {
+                return Ok(Err(ApiError::SessionEnded));
+            }
             if are_looked_at(tables.administrator()?.as_ref(), member) {
-                return Ok(Err(ApiError::NotFound));
+                return Ok(Err(ApiError::PasskeyBeingChecked));
             }
             if let Err(refused) = is_spare(&tables.passkeys()?, member, &asked.credential.0) {
                 return Ok(Err(refused));
@@ -394,7 +406,9 @@ impl Access {
         state.forget_ended(now);
     }
 
-    fn lasts(&self, session: SessionHandle) -> bool {
+    /// Whether `session` goes on. The transaction that stores what was asked in it looks at this, where nothing comes
+    /// between.
+    pub(super) fn lasts(&self, session: SessionHandle) -> bool {
         let now = self.now();
         self.state().sessions.look(session, now).is_some()
     }

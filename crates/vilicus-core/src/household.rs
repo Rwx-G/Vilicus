@@ -42,20 +42,27 @@
 //! ([`Household::copy_rekeyed`]), and `wrappers.db` decides which ones count. The copies take the place of the files right
 //! after, or at the next unlock ([`vilicus_storage::RekeyedCopies`]).
 //!
+//! An unlock beside that would open files that are being replaced, and would throw away the copies that are not those of the
+//! key it has. So the member is marked with the very lock ([`Household::begin_to_rekey`]), and every way to their files
+//! looks at the mark here, where they are opened, whoever asks. The files are held as those of a migration are
+//! ([`ModuleStates::hold_locked`](crate::availability::ModuleStates::hold_locked)): what a call of an earlier window
+//! writes late is in no copy.
+//!
 //! A restart leaves everybody locked: no key is on a disk but wrapped, and [`Household::end_former_windows`] removes the
 //! windows of the process before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, os_random};
 use vilicus_proto::audit::AuditOutcome;
-use vilicus_storage::{DeadlineId, ModuleFile, Partition, RekeyedCopies};
+use vilicus_storage::{CopiedFile, DeadlineId, ModuleFile, Partition, RekeyedCopies, maintenance};
 use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
 
 use crate::audit::{Authentication, Event, OwedEntry, Trail};
+use crate::availability::HeldFiles;
 use crate::bus::{Link, LinkTable};
 use crate::clock::{ClockReading, Clocks};
 use crate::core_db::{CoreDb, Opening, record_owed};
@@ -123,6 +130,8 @@ struct Windows {
     openings: u64,
     /// How often each member was locked by somebody, whether or not they had a window.
     locks: HashMap<Id, u64>,
+    /// The members who get other keys: nothing of theirs opens ([`Rekeying`]).
+    rekeying: HashSet<Id>,
     /// How many members are locked whose files close still. Their writers read the partition of the household.
     closing: usize,
     /// The ends that `core.db` did not take, for the unlock that replaces their window there.
@@ -167,8 +176,8 @@ struct Shared {
     core_db: Arc<Opening>,
     trail: Trail,
     windows: Mutex<Windows>,
-    /// Held while the files of a partition are looked for and made.
-    making: tokio::sync::Mutex<()>,
+    /// Held while the files of a partition are looked for and made, by what does it: whoever waits for that may give up.
+    making: Arc<tokio::sync::Mutex<()>>,
     /// Held while the partition of the household opens or closes.
     shared: tokio::sync::Mutex<()>,
     /// Held while the windows are looked at.
@@ -176,6 +185,9 @@ struct Shared {
     /// Copies are left where they are, as by a Core that ended.
     #[cfg(test)]
     leaves_copies: std::sync::atomic::AtomicBool,
+    /// The free space of the disk, as a test says it is.
+    #[cfg(test)]
+    free: Mutex<Option<u64>>,
 }
 
 /// The files of the partitions that an unlock opens, for [`Household::open`]. Dropped, nothing opens, and the window
@@ -208,6 +220,116 @@ impl Asked {
     /// Whether they were unlocked then.
     pub(crate) const fn is_unlocked(self) -> bool {
         self.opening.is_some()
+    }
+}
+
+/// A member who is locked and gets other keys. Until it is dropped, none of their files opens, whoever asks.
+pub(crate) struct Rekeying {
+    household: Household,
+    member: Id,
+    held: Option<HeldFiles>,
+    copied: Arc<Vec<CopiedFile>>,
+}
+
+impl Drop for Rekeying {
+    fn drop(&mut self) {
+        // Before anybody opens them.
+        drop(self.held.take());
+        self.household.windows().rekeying.remove(&self.member);
+    }
+}
+
+impl Rekeying {
+    /// Copies every file of the member of `from`, under the keys that `to` gives them. `closing` of the member is over.
+    pub(crate) async fn copy(
+        &mut self,
+        from: Arc<MemberDek>,
+        to: Arc<MemberDek>,
+    ) -> Result<(), StaysLocked> {
+        // An unlock that looked for the files before the mark was there is over after that.
+        drop(self.household.0.making.lock().await);
+        let execution = self.household.execution();
+        let execution = execution.ok_or(StaysLocked::Unavailable)?;
+        let partition = Partition::Member(self.member);
+        let files = self
+            .household
+            .with_copies(self.member, |copies| Ok(copies.files()?));
+        let modules: Vec<ModuleName> = files
+            .await?
+            .iter()
+            .map(|file| file.module().clone())
+            .collect();
+        let held = execution.states().hold_locked(partition, modules);
+        let held = held.map_err(|(module, why)| {
+            log::line(format_args!(
+                "{partition} gets no other keys, since module {module} has its file still: {why:?}"
+            ));
+            StaysLocked::Unavailable
+        })?;
+        self.held = Some(held);
+        let copied = self.household.with_copies(self.member, move |copies| {
+            copies.begin()?;
+            let mut copied = Vec::new();
+            for file in copies.files()? {
+                let copy = || -> Result<CopiedFile, KeyError> {
+                    let old = HeldFileKey::for_file(file_key(&*from, &file)?, &file)?;
+                    let new = to.file_key(file.module(), FIRST_GENERATION)?;
+                    let epoch = epoch_of(&new);
+                    let new = HeldFileKey::for_file(new, &file)?;
+                    Ok(copies.add(&file, &old, &new, epoch)?)
+                };
+                copied.push(copy().inspect_err(|_| {
+                    // Left out, it would be lost with its key.
+                    log::line(format_args!("{}: it has no copy", file.file_name()));
+                })?);
+            }
+            Ok(copied)
+        });
+        self.copied = Arc::new(copied.await?);
+        Ok(())
+    }
+
+    /// That every file has its whole copy, and is as it was. It is asked right before the key they are under is given up.
+    pub(crate) async fn are_copied(&self) -> Result<(), StaysLocked> {
+        let copied = Arc::clone(&self.copied);
+        let are_whole = self
+            .household
+            .with_copies(self.member, move |copies| Ok(copies.are_whole(&copied)?));
+        if are_whole.await? {
+            return Ok(());
+        }
+        log::line(format_args!(
+            "the files of member {} are not as they were copied: their keys stay",
+            self.member
+        ));
+        Err(StaysLocked::Unavailable)
+    }
+
+    /// Puts the copies in place when `wrappers.db` has the next key, as `is_next` says, and discards them otherwise. What fails here is done
+    /// by the next unlock as well.
+    pub(crate) async fn settle(self, is_next: bool, version: u32) {
+        #[cfg(test)]
+        if self
+            .household
+            .0
+            .leaves_copies
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let settled = self
+            .household
+            .with_copies(self.member, move |copies| Ok(copies.settle(version)?));
+        let Ok(settled) = settled.await else {
+            return;
+        };
+        if is_next && settled != self.copied.len() {
+            log::line(format_args!(
+                "the files of member {}: {settled} of {} took their next key. The others open no more",
+                self.member,
+                self.copied.len()
+            ));
+        }
     }
 }
 
@@ -302,11 +424,13 @@ impl Household {
             core_db,
             trail,
             windows: Mutex::default(),
-            making: tokio::sync::Mutex::default(),
+            making: Arc::default(),
             shared: tokio::sync::Mutex::default(),
             looking: tokio::sync::Mutex::default(),
             #[cfg(test)]
             leaves_copies: std::sync::atomic::AtomicBool::default(),
+            #[cfg(test)]
+            free: Mutex::default(),
         }))
     }
 
@@ -519,7 +643,11 @@ impl Household {
         dek: Arc<MemberDek>,
         household_key: HouseholdKey,
     ) -> Result<(Vec<ScopeFile>, Vec<ScopeFile>), StaysLocked> {
-        let _alone = self.0.making.lock().await;
+        let alone = Arc::clone(&self.0.making).lock_owned().await;
+        // Looked at here, where the other side waits for whoever came before it.
+        if self.windows().rekeying.contains(&dek.member()) {
+            return Err(StaysLocked::LockedMeanwhile);
+        }
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
         let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
         let registry = execution.handlers().registry();
@@ -529,6 +657,7 @@ impl Household {
             .map(|module| ModuleName::from_static(module.name))
             .collect();
         let made = execution.pool().run(move || {
+            let _alone = alone;
             // Those that a new key of the member was made for, and that a crash kept from their place.
             let copies = RekeyedCopies::of(&data, dek.member());
             if copies.settle(dek.version())? > 0 {
@@ -642,9 +771,40 @@ impl Household {
         self.begin_to_lock_if(member, |_| true)
     }
 
+    /// Locks `member` for another key, unless they were locked since `asked`. Nothing of theirs opens from then on until
+    /// the second of what it gives is dropped. The first is for [`finish_locking`](Self::finish_locking).
+    pub(crate) fn begin_to_rekey(&self, member: Id, asked: Asked) -> Option<(Closing, Rekeying)> {
+        let execution = self.execution()?;
+        let now = self.0.clocks.read();
+        let mut windows = self.windows();
+        if !windows.is_as_asked(member, asked, now) {
+            return None;
+        }
+        let closing = self.lock_in(&mut windows, execution, member, |_| true)?;
+        *windows.locks.entry(member).or_default() += 1;
+        windows.rekeying.insert(member);
+        drop(windows);
+        let rekeying = Rekeying {
+            household: self.clone(),
+            member,
+            held: None,
+            copied: Arc::default(),
+        };
+        Some((closing, rekeying))
+    }
+
     fn begin_to_lock_if(&self, member: Id, is_it: impl Fn(&Window) -> bool) -> Option<Closing> {
         let execution = self.execution()?;
-        let mut windows = self.windows();
+        self.lock_in(&mut self.windows(), execution, member, is_it)
+    }
+
+    fn lock_in(
+        &self,
+        windows: &mut Windows,
+        execution: Arc<Execution>,
+        member: Id,
+        is_it: impl Fn(&Window) -> bool,
+    ) -> Option<Closing> {
         let window = windows.of.get(&member).copied().filter(is_it)?;
         windows.of.remove(&member);
         windows.closing += 1;
@@ -688,41 +848,32 @@ impl Household {
         closed.ended && !closed.files.iter().any(is_given_up)
     }
 
-    /// Copies every file of the member of `from`, under the keys that `to` gives them. Their files are closed, and stay so
-    /// until the copies took their place or were discarded: the caller keeps every unlock of the member from beginning.
-    pub(crate) async fn copy_rekeyed(
-        &self,
-        from: Arc<MemberDek>,
-        to: Arc<MemberDek>,
-    ) -> Result<(), StaysLocked> {
-        self.with_copies(from.member(), move |copies| {
-            copies.begin()?;
-            for file in copies.files()? {
-                let old = HeldFileKey::for_file(file_key(&*from, &file)?, &file)?;
-                let new = to.file_key(file.module(), FIRST_GENERATION)?;
-                let epoch = epoch_of(&new);
-                copies.add(&file, &old, &HeldFileKey::for_file(new, &file)?, epoch)?;
+    /// Whether the disk has room for a copy of every file of `member`, with what is written while they are re-keyed.
+    /// Everybody else writes to the same disk.
+    pub(crate) async fn has_room_to_rekey(&self, member: Id) -> Result<bool, StaysLocked> {
+        let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
+        #[cfg(test)]
+        let given = *self.0.free.lock().expect("the free space");
+        let room = self.with_copies(member, move |copies| {
+            #[cfg(test)]
+            if let Some(free) = given {
+                return Ok((copies.room()?, free));
             }
-            Ok(())
-        })
-        .await
+            Ok((copies.room()?, maintenance::available_space(&data)?))
+        });
+        let (room, free) = room.await?;
+        if free < room {
+            log::line(format_args!(
+                "the files of member {member} take {room} bytes to get other keys, and {free} are free"
+            ));
+        }
+        Ok(free >= room)
     }
 
-    /// Puts the copies in place when `version` is theirs, that of the key which `wrappers.db` has for `member`, and
-    /// discards them otherwise.
-    pub(crate) async fn settle_rekeyed(&self, member: Id, version: u32) -> Result<(), StaysLocked> {
-        #[cfg(test)]
-        if self
-            .0
-            .leaves_copies
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(StaysLocked::Unavailable);
-        }
-        self.with_copies(member, move |copies| {
-            Ok(copies.settle(version).map(drop)?)
-        })
-        .await
+    /// The disk has `free` bytes, whatever it has.
+    #[cfg(test)]
+    pub(crate) fn has_free_for_tests(&self, free: u64) {
+        *self.0.free.lock().expect("the free space") = Some(free);
     }
 
     /// Every copy stays until an unlock, as after a crash.
@@ -732,12 +883,11 @@ impl Household {
         leaves.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    async fn with_copies(
+    async fn with_copies<T: Send + 'static>(
         &self,
         member: Id,
-        work: impl FnOnce(&RekeyedCopies) -> Result<(), KeyError> + Send + 'static,
-    ) -> Result<(), StaysLocked> {
-        let _alone = self.0.making.lock().await;
+        work: impl FnOnce(&RekeyedCopies) -> Result<T, KeyError> + Send + 'static,
+    ) -> Result<T, StaysLocked> {
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
         let copies = RekeyedCopies::of(self.data().ok_or(StaysLocked::Unavailable)?, member);
         let done = execution.pool().run(move || work(&copies)).await;

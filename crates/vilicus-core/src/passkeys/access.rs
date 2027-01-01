@@ -78,7 +78,7 @@ use super::ceremony::{
 use super::changes::Streams;
 use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
-use super::step_up::{NotDone, NotTaken, Requests, StepUpAction};
+use super::step_up::{NotDone, NotTaken, Requests, StepUpAction, Undone};
 use super::tickets::Tickets;
 use crate::alert::{AdultsAlert, Alert, Alerts, queue};
 use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
@@ -424,7 +424,7 @@ pub struct Access(Arc<Shared>);
 struct Lent(Weak<Shared>);
 
 impl Lent {
-    fn access(&self) -> Result<Access, NotDone> {
+    fn access(&self) -> Result<Access, Undone> {
         self.0.upgrade().map(Access).ok_or(NotDone)
     }
 }
@@ -1073,10 +1073,10 @@ impl Access {
             Err(failed) => refused(failed),
             Ok(stored) => {
                 let audited = taken.audited();
-                let (outcome, ended) = match taken.run(stored).await {
+                let (outcome, ended) = match taken.run(&stored).await {
                     Ok(()) => (AuditOutcome::Done, Ok(())),
-                    Err(_) => {
-                        let failed = ApiError::StepUpFailed;
+                    Err(undone) => {
+                        let failed = undone.told();
                         (AuditOutcome::Failed(failed.code()), Err(failed))
                     }
                 };
@@ -1196,9 +1196,11 @@ impl Access {
         if state.endings != endings {
             return Err(ApiError::RegistrationExpired);
         }
-        if first.is_some() {
-            state.registering.retain(|begun| begun.first.is_none());
-        }
+        // One of a member, and one of the setup: whoever begins again and again takes no place of anybody else.
+        let is_setup = first.is_some();
+        state.registering.retain(|begun| {
+            begun.first.is_some() != is_setup || (!is_setup && begun.member != member)
+        });
         if state.registering.len() >= REGISTRATIONS_AT_ONCE {
             state.registering.pop_front();
         }

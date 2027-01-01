@@ -572,6 +572,8 @@ client_type! {
         port: u16,
         /// The language of what is sent there.
         language: Language,
+        /// Since when it is this one: when what a test showed there was typed.
+        confirmed_at: UtcMillis,
         /// Whether the last notification did not arrive.
         is_failing: bool,
     }

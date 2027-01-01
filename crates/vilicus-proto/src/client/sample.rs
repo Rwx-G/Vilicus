@@ -199,6 +199,7 @@ pub fn profile() -> Profile {
             host: "push.example.org".to_owned(),
             port: 443,
             language: Language::French,
+            confirmed_at: UtcMillis::UNIX_EPOCH,
             is_failing: false,
         }),
     }

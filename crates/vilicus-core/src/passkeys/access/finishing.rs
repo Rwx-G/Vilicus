@@ -788,7 +788,12 @@ impl Access {
         };
         let owed = self.entry_of_step(member, action, &member).await?;
         let (at, entry) = (self.0.clocks.read().wall, owed.clone());
+        let (access, session) = (self.clone(), by.handle);
         let along = Box::new(move |tables: &CoreTables<'_>| {
+            if !access.lasts(session) {
+                let ended = std::io::Error::other("the session that asked is over");
+                return Err(vilicus_storage::Error::Io(ended));
+            }
             if is_admin {
                 tables.set_destination_confirmed(at)?;
             }
@@ -796,7 +801,13 @@ impl Access {
         });
         let destinations = self.destinations();
         let kept = destinations.confirm_with(recipient, false, &typed.reference, along);
-        kept.await.map_err(told_of)?;
+        if let Err(why) = kept.await {
+            return Err(if self.lasts(by.handle) {
+                told_of(why)
+            } else {
+                ApiError::SessionEnded
+            });
+        }
         if is_admin {
             // The step is done, and is read again.
             *self.0.known.lock().await = None;

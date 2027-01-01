@@ -184,12 +184,16 @@ fn the_last_passkey_is_not_removed() {
 
     let second = core.adds(&secret, &first, 2);
     assert_eq!(refused(&other), Err(ApiError::NotFound));
-    let [one, two] =
-        [&first, &second].map(|soft| core.asks_to_remove(&secret, soft).expect("asked"));
+    let one = core.asks_to_remove(&secret, &first).expect("asked");
     core.step_up(&secret, &confirm(&one, &second))
         .expect("removed");
-    let last = core.step_up(&secret, &confirm(&two, &second));
-    assert_eq!(last, Err(ApiError::StepUpFailed));
+    // Two that were confirmed at once, each with the other one.
+    let by = core.admitted(&secret).expect("let in");
+    let asked = PasskeyToRemove {
+        credential: ByteString(second.credential_id.clone()),
+    };
+    let last = core.access.remove_passkey(by.handle, ella(), asked);
+    assert_eq!(core.wait(last), Err(ApiError::PasskeyLast));
     assert_eq!(core.held_by(ella()), [&*second.credential_id]);
     assert_eq!(core.held_by(noe()), [other.credential_id]);
     assert_eq!(
@@ -197,6 +201,41 @@ fn the_last_passkey_is_not_removed() {
         2,
         "nobody is told of what was not done"
     );
+}
+
+/// AC1: a passkey that is refused at every use is a row like the others. The one that stays has just confirmed the removal,
+/// and so works: the one that goes does not confirm it.
+#[test]
+fn a_passkey_does_not_confirm_its_own_removal() {
+    let core = Core::new("account-itself");
+    let first = core.register(ella(), 1);
+    let secret = core.login(&first);
+    let second = core.adds(&secret, &first, 2);
+    let prompt = core.asks_to_remove(&secret, &first).expect("asked");
+    let itself = core.step_up(&secret, &confirm(&prompt, &first));
+    assert_eq!(itself, Err(ApiError::PasskeyConfirmsItself));
+    assert_eq!(core.held_by(ella()).len(), 2);
+    let prompt = core.asks_to_remove(&secret, &first).expect("asked");
+    core.step_up(&secret, &confirm(&prompt, &second))
+        .expect("removed");
+    assert_eq!(core.held_by(ella()), [&*second.credential_id]);
+}
+
+/// A removal that was confirmed in a session that ended before it was made is not made: whoever ended it threw somebody out.
+#[test]
+fn a_session_that_ended_removes_nothing() {
+    let core = Core::new("account-thrown-out");
+    let first = core.register(ella(), 1);
+    let secret = core.login(&first);
+    let second = core.adds(&secret, &first, 2);
+    let by = core.admitted(&secret).expect("let in");
+    core.logout(&secret);
+    let asked = PasskeyToRemove {
+        credential: ByteString(second.credential_id),
+    };
+    let removed = core.access.remove_passkey(by.handle, ella(), asked);
+    assert_eq!(core.wait(removed), Err(ApiError::SessionEnded));
+    assert_eq!(core.held_by(ella()).len(), 2);
 }
 
 /// AC4: a code in the place of the assertion, or an assertion for something else, changes nothing.
@@ -374,9 +413,9 @@ fn the_administrator_changes_no_passkey_while_root_looks() {
         let refused = core.step_up(&secret, &confirm(prompt, &made.soft));
         assert_eq!(refused, Err(ApiError::StepUpFailed));
     }
-    let not_found = Err(ApiError::NotFound);
-    assert_eq!(core.asks_to_remove(&secret, &second).map(drop), not_found);
-    assert_eq!(core.asks_to_add(&secret, &mut third).map(drop), not_found);
+    let is_checked = Err(ApiError::PasskeyBeingChecked);
+    assert_eq!(core.asks_to_remove(&secret, &second).map(drop), is_checked);
+    assert_eq!(core.asks_to_add(&secret, &mut third).map(drop), is_checked);
     assert_eq!(core.held_by(ella()).len(), 2);
 }
 

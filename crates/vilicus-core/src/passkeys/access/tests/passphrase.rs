@@ -1,14 +1,15 @@
 //! Story 9.9, AC2 to AC4: a member who is unlocked changes their passphrase, alone or with their keys, whole or not at all.
 
 use vilicus_proto::client::{PassphraseChange, PassphraseNext, RetypedGroups, ShownSecret};
-use vilicus_storage::{KekKind, PassphraseIntentRow};
-use vilicus_types::PASSPHRASE_BACKOFF_MAX;
+use vilicus_storage::{KekKind, ModuleFile, Partition, PassphraseIntentRow};
+use vilicus_types::{ModuleName, PASSPHRASE_BACKOFF_MAX};
 
 use super::enrolling::PASSPHRASE;
 use super::finishing::{alone, copied, misread};
 use super::unlocking::Home;
 use super::*;
 use crate::alert::AccountChange;
+use crate::execution::tests::{call as call_of, gate};
 use crate::keys::Wrappers;
 
 const NEXT: &str = "walnut harbor eleven feather";
@@ -51,6 +52,57 @@ impl Home {
         let core = self.core();
         let by = core.admitted(&self.session)?;
         core.wait(core.access.keep_new_recovery_secret(&by, typed))
+    }
+
+    /// A change with other keys, asked for and its paper written.
+    fn asks_for_other_keys(&self) -> StepUpPrompt {
+        let shown = self.asks_with_keys();
+        self.writes_down(&copied(&shown)).expect("kept")
+    }
+
+    /// Confirms `prompt`, and does `meanwhile` once the copies of the files are made and nothing is written yet.
+    fn confirms_while(
+        &self,
+        prompt: &StepUpPrompt,
+        meanwhile: impl FnOnce(),
+    ) -> Result<(), ApiError> {
+        let core = self.core();
+        let (reached, has_reached) = tokio::sync::oneshot::channel();
+        let (go_on, goes_on) = tokio::sync::oneshot::channel();
+        core.access
+            .state()
+            .changing
+            .stop_for_tests((reached, goes_on));
+        let by = core.admitted(&self.session).expect("let in");
+        let (access, confirmed) = (core.access.clone(), confirm(prompt, &self.ella.soft));
+        let confirmed = core
+            .runtime
+            .spawn(async move { access.step_up(&by, &confirmed, call()).await });
+        core.wait(has_reached).expect("the copies are made");
+        meanwhile();
+        go_on.send(()).expect("it waits");
+        core.wait(confirmed).expect("joined")
+    }
+
+    fn copies(&self) -> std::path::PathBuf {
+        let member = self.ella.member;
+        self.core().data.join(format!("{member}.rekeyed"))
+    }
+
+    fn tasks(&self) -> ModuleFile {
+        let partition = Partition::Member(self.ella.member);
+        let tasks = ModuleName::from_static("tasks");
+        ModuleFile::new(&self.core().data, tasks, partition)
+    }
+
+    /// Nothing of the change that was confirmed is there: the keys are those of `before`, and the files open with the
+    /// passphrase there was.
+    fn is_as_before(&self, before: ([(Id, u32); 2], u64)) {
+        assert_eq!(self.wrappers(), before);
+        assert_eq!((self.intents(), self.changes_told()), (0, vec![]));
+        assert!(!self.copies().exists());
+        assert!(self.opens(PASSPHRASE));
+        self.wizard.has_partitions(self.ella.member, true);
     }
 
     fn confirms(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
@@ -405,6 +457,159 @@ fn copies_that_a_crash_left_take_their_place_at_the_next_unlock() {
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(member, true);
     assert!(!copies.exists());
+}
+
+/// An unlock beside a change of keys would throw the copies away, and every file with them: it is refused until the change is
+/// over, and the copies are there still.
+#[test]
+fn nobody_unlocks_while_the_keys_change() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-beside");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let prompt = home.asks_for_other_keys();
+    let changed = home.confirms_while(&prompt, || {
+        let beside = home.unlock(PASSPHRASE, HOUR);
+        assert_eq!(beside, Err(ApiError::UnlockInFlight));
+        assert!(home.copies().join(home.tasks().file_name()).exists());
+    });
+    changed.expect("changed");
+    assert!(!home.opens(PASSPHRASE));
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(home.ella.member, true);
+}
+
+/// The key of the files is given up only while each has its copy, and is as it was copied.
+#[test]
+fn a_file_without_its_copy_keeps_the_keys() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-lacking");
+    for is_removed in [true, false] {
+        assert!(home.opens(PASSPHRASE));
+        home.wizard.has_partitions(home.ella.member, true);
+        let before = home.wrappers();
+        let prompt = home.asks_for_other_keys();
+        let refused = home.confirms_while(&prompt, || {
+            if is_removed {
+                let copy = home.copies().join(home.tasks().file_name());
+                std::fs::remove_file(copy).expect("removed");
+            } else {
+                let later = std::time::SystemTime::now() + LONG;
+                let file = std::fs::File::options()
+                    .write(true)
+                    .open(home.tasks().path());
+                let file = file.expect("opened");
+                file.set_modified(later).expect("changed");
+            }
+        });
+        assert_eq!(refused, Err(ApiError::StepUpFailed));
+        home.is_as_before(before);
+    }
+}
+
+/// A call that outlived the lock of an earlier window has its file still, and may write it after a copy was made: the keys
+/// stay, whatever the window of now says.
+#[test]
+fn a_call_of_an_earlier_window_keeps_the_keys() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-hangs");
+    let member = home.ella.member;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    let before = home.wrappers();
+    let execution = &home.wizard.rooms.execution;
+    let writers = execution.writers(Partition::Member(member)).expect("open");
+    let handlers = execution.handlers();
+    let title = "running as the keys change";
+    let (started, open) = gate(title);
+    let running = home
+        .wizard
+        .rooms
+        .runtime
+        .spawn(async move { call_of(&writers, handlers, "tasks", "block", title).await });
+    started.recv_timeout(LONG).expect("the handler runs");
+    home.lock_in(&home.session);
+    assert!(home.opens(PASSPHRASE));
+    let prompt = home.asks_for_other_keys();
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpFailed));
+    open.send(()).expect("the handler waits");
+    let ran = home.wizard.rooms.runtime.block_on(running);
+    // It ran for longer than it may, perhaps, and then it wrote nothing. Whether it would was not known before.
+    ran.expect("joined").expect("ran");
+    // Its file is closed after that, and not before.
+    let states = Arc::clone(execution.states());
+    let deadline = std::time::Instant::now() + LONG;
+    let partition = Partition::Member(member);
+    while states
+        .hold_locked(partition, [ModuleName::from_static("tasks")])
+        .is_err()
+    {
+        assert!(std::time::Instant::now() < deadline, "the file stays open");
+        std::thread::sleep(MOMENT);
+    }
+    assert_eq!(home.wrappers(), before);
+    assert_eq!((home.intents(), home.changes_told()), (0, vec![]));
+    assert!(home.opens(PASSPHRASE));
+}
+
+/// What a process that ended left in the log of a file is under the key that was given up: it keeps nobody out.
+#[test]
+fn a_log_under_the_former_key_goes_with_it() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-log");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let prompt = home.asks_for_other_keys();
+    home.core().access.household().leave_copies_for_tests();
+    home.confirms(&prompt).expect("changed");
+    std::fs::write(home.tasks().wal_path(), b"what nobody can read").expect("written");
+    home.crashes();
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(home.ella.member, true);
+}
+
+/// When `wrappers.db` cannot be read after the write, nobody says that nothing changed: the member would throw away the only
+/// secret that opens their data.
+#[test]
+fn a_change_that_nothing_is_known_of_is_in_doubt() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-doubt");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let prompt = home.asks_for_other_keys();
+    let blind = |is_blind| {
+        let access = &home.core().access;
+        access.state().changing.is_blind_for_tests(is_blind);
+    };
+    blind(true);
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpInDoubt));
+    assert!(home.copies().exists());
+    blind(false);
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(home.ella.member, true);
+    assert!(!home.copies().exists());
+}
+
+/// The copies would fill the disk that everybody writes to. It is said before a secret is written down, and looked at again
+/// before anybody is locked.
+#[test]
+fn a_disk_without_room_keeps_the_keys() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-full");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let before = home.wrappers();
+    let household = home.core().access.household();
+    household.has_free_for_tests(1);
+    let refused = home.asks(PASSPHRASE, NEXT, true).map(drop);
+    assert_eq!(refused, Err(ApiError::NoRoomForKeys));
+    assert_eq!(home.core().access.state().changing.len(), 0);
+    household.has_free_for_tests(u64::MAX);
+    let prompt = home.asks_for_other_keys();
+    household.has_free_for_tests(1);
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpFailed));
+    assert_eq!(home.minutes(), Some(HOUR));
+    home.is_as_before(before);
 }
 
 /// Files that cannot be copied keep every key as it was, and the member is told that nothing changed.

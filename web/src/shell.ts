@@ -27,6 +27,7 @@ import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
+import "./alerts.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
@@ -93,6 +94,10 @@ class Shell extends Component {
         margin-top: 2.5rem;
       }
       header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
         border-top: 0.25rem solid var(--accent);
         border-bottom: 1px solid var(--line);
         background: var(--surface);
@@ -107,6 +112,9 @@ class Shell extends Component {
         font-size: 1.25rem;
         font-weight: 600;
         text-decoration: none;
+      }
+      header vilicus-alert-count {
+        margin-inline: var(--margin);
       }
       img {
         display: block;
@@ -516,7 +524,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink");
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-alerts");
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -526,6 +534,9 @@ class Shell extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
+    if (this.page === "alerts") {
+      return this.isAdmin || this.isOfMember ? "alerts" : "home";
+    }
     if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
@@ -553,6 +564,14 @@ class Shell extends Component {
     return this.isOfInstance && (this.isAdmin || this.isOfMember);
   }
 
+  /**
+   * Whether the page says how many alerts there are: on every one of somebody who is signed in, also on the one that is
+   * not there, which knows of them what is unlocked.
+   */
+  private get hasAlerts(): boolean {
+    return this.isSignedIn || (this.page === "not_found" && this.isOfMember);
+  }
+
   /** Whether the page knows of a member what is unlocked. */
   private get isOfMember(): boolean {
     const { offer } = this.instance;
@@ -571,6 +590,8 @@ class Shell extends Component {
         return "check.title";
       case "not_found":
         return "page.not_found";
+      case "alerts":
+        return "alerts.list.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -608,6 +629,7 @@ class Shell extends Component {
           </picture>
           ${text("name")}
         </a>
+        ${this.hasAlerts ? html`<vilicus-alert-count .follow=${this.follow}></vilicus-alert-count>` : nothing}
       </header>
       ${this.windowEnd === undefined
         ? nothing
@@ -666,6 +688,11 @@ class Shell extends Component {
       case "private_destinations":
         return html`
           <vilicus-private-destinations></vilicus-private-destinations>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "alerts":
+        return html`
+          <vilicus-alerts .isAdmin=${this.isAdmin} .follow=${this.follow}></vilicus-alerts>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "audit_sink":

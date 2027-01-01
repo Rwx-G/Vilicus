@@ -17,6 +17,8 @@ import type {
   NewMember,
   NewPasskey,
   NamedDestinations,
+  AlertList,
+  UnseenAlerts,
   ClockStatus,
   PushServer,
   RecoveryStep,
@@ -587,6 +589,41 @@ export function isClockStatus(value: unknown): value is ClockStatus {
     hasFields(value) &&
     typeof value["now"] === "string" &&
     (value["suspended"] === undefined || isOne(value["suspended"]))
+  );
+}
+
+const isUint64 = (value: unknown): boolean => typeof value === "string" && /^\d{1,20}$/.test(value);
+
+export function isUnseenAlerts(value: unknown): value is UnseenAlerts {
+  return hasFields(value) && isUint64(value["all"]) && isUint64(value["security"]);
+}
+
+/** What an alert is about is of a kind that this page may not know, if the server is newer. */
+export function isAlertList(value: unknown): value is AlertList {
+  const isSubject = (subject: unknown): boolean =>
+    hasFields(subject) &&
+    typeof subject["kind"] === "string" &&
+    hasFields(subject["value"]) &&
+    typeof subject["value"]["kind"] === "string" &&
+    (subject["value"]["value"] === undefined || hasFields(subject["value"]["value"]));
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    isUint64(one["id"]) &&
+    isSubject(one["subject"]) &&
+    typeof one["is_security"] === "boolean" &&
+    typeof one["raised_at"] === "string" &&
+    typeof one["last_raised_at"] === "string" &&
+    isUint64(one["times"]) &&
+    ["undefined", "string"].includes(typeof one["over_at"]) &&
+    typeof one["is_seen"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["alerts"]) &&
+    value["alerts"].every(isOne) &&
+    isUnseenAlerts(value["left_out"]) &&
+    isUint64(value["left_out_seen"]) &&
+    isUint64(value["passkeys"]) &&
+    isUint64(value["devices"])
   );
 }
 

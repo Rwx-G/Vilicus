@@ -9,6 +9,7 @@ export const pages = {
   "/check": "check",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
+  "/alerts": "alerts",
 } as const satisfies Record<`/${string}`, string>;
 
 export type Page = (typeof pages)[keyof typeof pages] | "not_found";

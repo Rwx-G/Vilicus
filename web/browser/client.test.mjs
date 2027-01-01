@@ -5,7 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { chromium } from "playwright";
 
 import { bundle } from "../build.mjs";
-import { errorsOfApi } from "../catalogs.mjs";
+import { alertsOfApi, errorsOfApi } from "../catalogs.mjs";
 import { byItself, routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS, SILENCE_MS } from "../src/instance.ts";
 import { languages } from "../src/language.ts";
@@ -1266,6 +1266,100 @@ for (const browser of BROWSERS) {
 
       const AT_NAME = "setup-admin";
 
+      /**
+       * What does not fit in the page with the browser's own larger letters: every length of the client is in `rem`. Runs
+       * in the page.
+       */
+      const withLargeLetters = () => {
+        const { shadowRoot } = document.querySelector("vilicus-shell");
+        const within = (root) => [...root.querySelectorAll("*")].flatMap(({ shadowRoot }) => (shadowRoot === null ? [] : [shadowRoot, ...within(shadowRoot)]));
+        const inside = within(shadowRoot);
+        const text = [shadowRoot, ...inside].map((root) => root.querySelector("p")).find((one) => one !== null);
+        const sizeOfText = () => Number.parseFloat(getComputedStyle(text).fontSize);
+        const usual = sizeOfText();
+        document.documentElement.style.fontSize = "200%";
+        if (sizeOfText() !== 2 * usual) {
+          return ["the letters are not twice as large"];
+        }
+        const range = document.createRange();
+        const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
+        for (const help of inside.flatMap((root) => [...root.querySelectorAll("details")])) {
+          help.open = true;
+        }
+        const all = (names) => [shadowRoot, ...inside].flatMap((root) => [...root.querySelectorAll(names)]);
+        const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input, strong").filter((element) => {
+          range.selectNodeContents(element);
+          const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
+          return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);
+        });
+        const isSplit = (element) => {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            for (const word of walker.currentNode.data.matchAll(/\S+/g)) {
+              range.setStart(walker.currentNode, word.index);
+              range.setEnd(walker.currentNode, word.index + word[0].length);
+              if (new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        parts.push(...all("h1, button, label, summary").filter(isSplit));
+        const isWider = document.documentElement.scrollWidth > innerWidth;
+        return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
+      };
+
+      test("Story 9.16: every kind of alert, and one that the page is too old for, fits a small phone in each language", async () => {
+        const TYPED = "<img src=x onerror=alert(1)>\u202E every word of it typed by somebody";
+        const who = { kind: "member", value: { name: TYPED, is_you: false } };
+        const when = "2026-12-25T13:00:00.000Z";
+        // More than any one alert has: each field is shown for whichever kind carries it.
+        const everything = {
+          member: who.value, by: who, recipient: { kind: "administrator" }, host: `${"long-name".repeat(6)}.example.org`, port: 443,
+          range: "192.0.2.0/24", replaced: "2001:db8:ffff:ffff:ffff:ffff:ffff:0/112", has_sink: true, cause: "clock_jump", is_own: true,
+          from_host: true, passkeys: "1", devices: "0", module: "familydocs", partition: who, consumer: "familydocs.on_note_added",
+          dead_letter: "01a15e55-2200-7000-8000-000000000001", socket: "gateway", available: "1000000", required: "20000000", logs: "2",
+          entries_before: "1000000", entries_now: "1", at: when, ends_at: when,
+        };
+        const kinds = alertsOfApi().filter((key) => !key.endsWith(".do")).map((key) => key.split("."));
+        const alert = (kind, audience, index) => ({
+          id: `${index + 1}`, subject: { kind: audience, value: { kind, value: everything } }, is_security: index % 2 === 0, raised_at: when,
+          last_raised_at: when, times: "3", over_at: when, is_seen: index % 3 === 0,
+        });
+        const alerts = [["alert", "adults", "of_a_newer_server"], ...kinds].map(([, audience, kind], index) => alert(kind, audience, index));
+        const unseen = { all: "1234", security: "1" };
+        const list = json(200, { alerts, left_out: unseen, left_out_seen: "7", passkeys: "1", devices: "2" });
+        answer = json(200, { bootstrap_complete: true });
+        session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+        for (const language of languages) {
+          const said = (key, ...given) => page.getByText(textIn(language, key, ...given), { exact: true });
+          await open({ locale: language, viewport: { width: 320, height: 568 } });
+          ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = json(200, unseen);
+          ofAdministrator[routes.alerts.path] = list;
+          await page.goto(`${ANSWERED}/alerts`);
+          for (const key of alertsOfApi()) {
+            await said(key).first().waitFor();
+          }
+          await page.getByRole("link", { name: textIn(language, "alerts.unseen.security", { all: 1234 }), exact: true }).waitFor();
+          await said("alerts.left_out.security", { security: 1 }).waitFor();
+          // The alert is there, and what it is about is not told in words that are not for it.
+          const unknown = page.getByRole("listitem").filter({ has: said("alerts.unknown") });
+          await unknown.getByText(textIn(language, "alerts.unknown.do"), { exact: true }).waitFor();
+          assert.equal(await unknown.locator("vilicus-foreign-text").count(), 0);
+          // What was typed is text, each time in a block of its own, and its hidden character is seen.
+          assert.equal(await page.locator("vilicus-alerts img").count(), 0);
+          const blocks = page.locator("vilicus-foreign-text").filter({ hasText: "<img src=x onerror=alert(1)>" });
+          assert.equal(await blocks.count(), 3 * kinds.length);
+          assert.ok(!(await blocks.first().locator("bdi").innerText()).includes("\u202E"));
+          // Every link leads inside the client.
+          const links = await page.locator("a").evaluateAll((all) => all.map(({ origin }) => origin));
+          assert.deepEqual([...new Set(links)], [new URL(ANSWERED).origin]);
+          await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-alerts.png`, fullPage: true });
+          assert.deepEqual(await page.evaluate(withLargeLetters), [], language);
+        }
+      });
+
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
         const notSetUp = json(200, { bootstrap_complete: false });
         /** The steps of the setup, by the pictures of them. */
@@ -1337,44 +1431,7 @@ for (const browser of BROWSERS) {
                 // With a server at home there is the most to say.
                 await page.getByRole("radio", { name: textIn(language, "alerts.server.home"), exact: true }).check();
               }
-              // The browser's own larger letters: every length of the client is in `rem`.
-              const outside = await page.evaluate(() => {
-                const { shadowRoot } = document.querySelector("vilicus-shell");
-                const sizeOfText = () => Number.parseFloat(getComputedStyle(shadowRoot.querySelector("p")).fontSize);
-                const usual = sizeOfText();
-                document.documentElement.style.fontSize = "200%";
-                if (sizeOfText() !== 2 * usual) {
-                  return ["the letters are not twice as large"];
-                }
-                const range = document.createRange();
-                const isOutside = (box) => box.left < 0 || box.right > innerWidth + 0.5;
-                const inside = [...shadowRoot.querySelectorAll("*")].flatMap((element) => element.shadowRoot ?? []);
-                for (const help of inside.flatMap((root) => [...root.querySelectorAll("details")])) {
-                  help.open = true;
-                }
-                const all = (names) => [shadowRoot, ...inside].flatMap((root) => [...root.querySelectorAll(names)]);
-                const parts = all("h1, h2, p, a, button, li, code, label, legend, summary, input, strong").filter((element) => {
-                  range.selectNodeContents(element);
-                  const isCut = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0;
-                  return isCut || [element.getBoundingClientRect(), ...range.getClientRects()].some(isOutside);
-                });
-                const isSplit = (element) => {
-                  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-                  while (walker.nextNode()) {
-                    for (const word of walker.currentNode.data.matchAll(/\S+/g)) {
-                      range.setStart(walker.currentNode, word.index);
-                      range.setEnd(walker.currentNode, word.index + word[0].length);
-                      if (new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1) {
-                        return true;
-                      }
-                    }
-                  }
-                  return false;
-                };
-                parts.push(...all("h1, button, label, summary").filter(isSplit));
-                const isWider = document.documentElement.scrollWidth > innerWidth;
-                return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
-              });
+              const outside = await page.evaluate(withLargeLetters);
               assert.deepEqual(outside, [], `${language} ${path} ${JSON.stringify(state)}`);
               if (state === notSetUp || inSetup.has(state)) {
                 const shot = inSetup.has(state) ? `${inSetup.get(state)}-large-letters` : "large-letters";

@@ -146,7 +146,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D140 | Crate graph read by reachability; `unsafe` confined to four named crates | Accepted, amended by D143, D149, D154, D155, D166, D168, D169 and D171 |
 | D141 | The testbed starts the test doubles instead of linking them | Accepted |
 | D142 | A fuzz crate outside the crate graph, on a dated nightly in its own job | Accepted, amended by D168 |
-| D143 | SQLCipher 4.19.0, self-built from a vendored amalgamation | Accepted, amended by D155 and D157 |
+| D143 | SQLCipher 4.19.0, self-built from a vendored amalgamation | Accepted, amended by D155, D157 and D215 |
 | D144 | A module file registers only if its stored schema is exactly its declaration | Accepted, amended by D147 |
 | D145 | Tool declarations and the capability matrix check | Accepted |
 | D146 | Field validation on write, reviewed-vocabulary labels and the envelope's stored form | Accepted, amended by D147 |
@@ -158,9 +158,9 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D152 | Typed APIs of modules, the partition scope of a read, exempt record kinds, and the reference module in the testbed | Accepted |
 | D153 | Version 1 wrapper format, derivation encoding, the primitive source list and where key operations live | Accepted, amended by D155, D158 and D159 |
 | D154 | Key memory in `vilicus-crypto`, its wipe, the start order of the Core, and the key memory regression test | Accepted, amended by D156, D164, D165, D169, D172 and D176 |
-| D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted |
+| D155 | The key hierarchy in types, module file keys, the lent key text, the re-key, and `wrappers.db` authenticated as a whole | Accepted, amended by D215 |
 | D156 | Argon2id in locked working memory, one limiter counting a memory budget, and the passphrase unlock | Accepted, amended by D159, D167 and D198 |
-| D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted |
+| D157 | SQLCipher 4.20.0 and rusqlite 0.41.1, for CVE-2026-119375 | Accepted, amended by D215 |
 | D158 | `hpke` 0.15.3, the public-key wrapper, its HPKE `info`, and an oracle with a tree of its own | Accepted, amended by D163 |
 | D159 | The passphrase strength check is the Core's own | Accepted |
 | D160 | Written secrets, the recovery secret and its wrapper | Accepted |
@@ -209,6 +209,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D208 | A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
+| D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1785,3 +1786,21 @@ Made by Story 10.3. **Proposed**, the choice of the author on every point. Compl
 Not in this version: the queue (Story 10.6), the results of tools that read (Story 10.4), the taint they bring (Story 10.5), the caps (Story 10.8).
 
 Risks R255 to R259 and threats T254 to T258.
+
+## D215. SQLCipher 4.22.0, for the fixes of SQLite 3.55.0
+
+**Proposed**, the choice of the author. Amends D143, D155 and D157.
+
+**1. The version.** Context: the weekly check of D157 fails since the releases of SQLCipher 4.21.0 (2026-12-01) and 4.22.0 (2026-12-15). 4.21.0 stays on SQLite 3.54.1; 4.22.0 moves to SQLite 3.55.0, and its makers advise every application to take it. Decision: V0.1 compiles the SQLCipher 4.22.0 amalgamation, generated from tag `v4.22.0` (commit `9c847bda1c2a24f1fdec634399529253163766fc`), with the defines of D143 and D157 unchanged and no change of a crate. SQLite's list of CVEs names none that 3.55.0 fixes and 3.54.1 does not.
+
+**2. What the move repairs for Vilicus.** An FTS5 index with `secure-delete`, which every index has (D132), kept a prefix of a deleted word when that word was the first of its page: the deletion was not real. `PRAGMA secure_delete` left old bytes in the free space of a page that was rebuilt. FTS5 and the B-tree code refuse more forms of a damaged file in place of reading or writing outside a buffer; such a file needs the file key or a defect before it, as every page is authenticated. Defensive mode refuses an index on a shadow table, which a migration could make until now and the registry refused when it opened the file. Indexes that an older build wrote keep what they kept until they are rebuilt; no module with an index has been shipped.
+
+**3. What does not change.** The defines are the same, and with them one that D143 and `build.rs` describe wrongly: SQLCipher turns URI filenames on where `SQLITE_USE_URI` is not set, so a file name that begins with `file:` is read as a URI. Setting the define to 0 is left to a change of its own. The page size, the HMAC, the key derivation and the plaintext header of a file, SQLCipher's memory settings, SQLite's defaults that Vilicus relies on, and the SQL functions and virtual table modules the engine offers. SQLite has one new limit, of common table expressions (50,000), and may map up to 64 GiB of a file where a connection asks for it, which none does. A file of 4.20.0 opens with 4.22.0 and the other way, its WAL included; a test reads, writes and re-keys a file that the release before wrote, and the fixture is renewed at each move.
+
+**4. A re-key whose commit fails.** SQLCipher before 4.22.0 reported such a commit as a success, which D155 answers with a read-back. It is now an error, and a handle took every error of the call for a file still under its old key and removed the pending sidecar. A commit that fails as its last frame is synced leaves the whole re-key in the WAL, where a recovery after a crash would take it for committed, under a key that no sidecar names. Decision: after a failed re-key the WAL is emptied before the pending sidecar is removed, and the sidecar stays when that fails. The read-back stays too.
+
+**5. Initialisation.** SQLCipher 4.21.0 can initialise itself inside SQLite's own mutex, with `SQLITE_EXTRA_INIT_MUTEXED`, and its makers recommend it. Vilicus does not set it: the storage layer already has one thread initialise both (Story 5.1), and the define changes what a failed initialisation leaves behind. What it gives up: a second guard below that one.
+
+**6. At the end of a process** SQLCipher no longer wipes its own heap while a keyed connection is open, since another thread may still use it. The Core closes its files as it stops; where it cannot, the memory goes back to the kernel unwiped by SQLCipher.
+
+Consequences: no migration is needed. SQLCipher 5 is announced as imminent, with another file format, and 4.21.0 had been announced as the last release of series 4: the weekly check prints a later major version and does not fail on it, so the move to 5 needs a decision of its own (R269).

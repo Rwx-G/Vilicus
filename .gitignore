@@ -31,3 +31,7 @@ Desktop.ini
 
 # Vendored crates are written by cargo vendor and committed whole; no pattern above may drop one
 !/vendor/**
+# The one exception: a module file the SQLCipher release before wrote under a fixed test key, which
+# the tests of the file format read (D215)
+!/crates/vilicus-storage/fixtures/*.db
+!/crates/vilicus-storage/fixtures/*.db-wal

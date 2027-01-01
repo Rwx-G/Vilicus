@@ -107,6 +107,7 @@ impl Home {
 
     fn closed(label: &str) -> Self {
         let house = House::new(&format!("pipeline-{label}"));
+        house.core.access.tokens().suspended_are([]);
         Self {
             pipeline: Pipeline::new(&house.core.access, Nobody),
             house,

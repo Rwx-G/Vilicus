@@ -172,6 +172,12 @@ const SCHEMA: &str = "
         changed_at INTEGER NOT NULL,
         PRIMARY KEY (alert, recipient)
     ) STRICT, WITHOUT ROWID;
+    CREATE TABLE alerts_seen (
+        alert INTEGER NOT NULL,
+        recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
+        times INTEGER NOT NULL CHECK (times >= 1),
+        PRIMARY KEY (alert, recipient)
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE wrapper_counter (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         confirmed INTEGER CHECK (confirmed >= 0),
@@ -1172,6 +1178,11 @@ impl CoreStore {
     /// The settings read back at open.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// A number that is another once a row was written.
+    pub fn changes(&self) -> u64 {
+        self.connection.total_changes()
     }
 
     /// Runs `work` in one `BEGIN IMMEDIATE` transaction, committed when it returns `Ok` and rolled
@@ -2485,13 +2496,22 @@ impl CoreTables<'_> {
         Ok(self.with_deliveries(alerts)?.pop())
     }
 
-    /// The alert that was raised last the longest ago among those every recipient has, one about security only when
-    /// there is no other.
+    /// The alert that was raised last the longest ago among those every recipient has. One about security is only given
+    /// when there is no other, and when each of its recipients who still has an account marked it as seen since it was
+    /// last raised.
     pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
         self.oldest_alert(
             "SELECT id, times FROM alerts \
              WHERE id IN (SELECT alert FROM alert_deliveries) \
              AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
+             AND (is_security = 0 OR NOT EXISTS ( \
+                 SELECT 1 FROM alert_deliveries AS sent \
+                 WHERE sent.alert = alerts.id \
+                 AND (length(sent.recipient) = 0 OR sent.recipient IN (SELECT id FROM members)) \
+                 AND NOT EXISTS ( \
+                     SELECT 1 FROM alerts_seen AS seen \
+                     WHERE seen.alert = sent.alert AND seen.recipient = sent.recipient \
+                     AND seen.times >= alerts.times))) \
              ORDER BY is_security, last_raised_at, id LIMIT 1",
             [AlertDeliveryState::Delivered.as_str()],
         )
@@ -2589,9 +2609,51 @@ impl CoreTables<'_> {
         .map(drop)
     }
 
-    /// Removes an alert and its deliveries.
+    /// The alerts `recipient` marked as seen, each with how many times it had been raised then.
+    pub fn alerts_seen(&self, recipient: AlertRecipient) -> Result<Vec<(AlertId, u32)>> {
+        self.rows(
+            "SELECT alert, times FROM alerts_seen WHERE recipient = ?1 ORDER BY alert",
+            [recipient_bytes(recipient)],
+            |row| Ok((AlertId(row.get(0)?), row.get(1)?)),
+        )
+    }
+
+    /// Stores that `recipient` saw the alert `id` when it had been raised `times` times, or more if that is stored.
+    pub fn set_alert_seen(&self, id: AlertId, recipient: AlertRecipient, times: u32) -> Result<()> {
+        self.change(
+            "INSERT INTO alerts_seen (alert, recipient, times) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (alert, recipient) DO UPDATE SET times = max(times, excluded.times)",
+            rusqlite::params![id.0, recipient_bytes(recipient), times],
+        )
+        .map(drop)
+    }
+
+    /// Numbers of which one is another once an alert was added, raised again, over or marked as seen, or somebody new
+    /// has a passkey and is told of some.
+    pub fn alerts_mark(&self) -> Result<[i64; 5]> {
+        Ok(self.0.query_row(
+            "SELECT (SELECT coalesce(max(id), 0) FROM alerts), \
+             (SELECT coalesce(sum(times), 0) FROM alerts), \
+             (SELECT count(over_at) FROM alerts), \
+             (SELECT coalesce(sum(times), 0) FROM alerts_seen), \
+             (SELECT count(DISTINCT member) FROM passkeys)",
+            [],
+            |row| {
+                Ok([
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ])
+            },
+        )?)
+    }
+
+    /// Removes an alert, its deliveries and who saw it.
     pub fn remove_alert(&self, id: AlertId) -> Result<()> {
         self.remove_deliveries(id)?;
+        self.change("DELETE FROM alerts_seen WHERE alert = ?1", [id.0])?;
         self.change("DELETE FROM alert_pushes WHERE alert = ?1", [id.0])?;
         self.change("DELETE FROM alerts WHERE id = ?1", [id.0])
             .map(drop)

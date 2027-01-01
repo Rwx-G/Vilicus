@@ -487,8 +487,8 @@ sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "the browser learns of it after a crash too" 200 '"kind":"paired"' paired
 gets "the member signs in there" 200 '"name":"Ella"' sign-in
-gets "the code is good once" 403 pairing.code_refused ask /api/v1/pairing/open \
-  "{\"code\":\"${code:0:8}\",\"device_key\":\"BAQE\",\"device_proof\":\"AAAA\"}"
+again=$(echo "$code" | "${browser[@]}" $setup $authority pair 2>&1) && failed "the code is good twice"
+echo "$again" | grep -q '^403 .*pairing.code_refused' || failed "the code is good once: $again"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 root_runs "root enrolls no first member beside one" 1 member enroll-first

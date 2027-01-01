@@ -48,7 +48,6 @@ use crate::audit::{Audited, Unrecorded};
 use crate::passkeys::step_up::Done;
 use crate::suspension::Part;
 
-
 /// How long `core.db` has to say how the kill switch is kept, before whoever asks is told what memory knows.
 /// `[ASSUMPTION]`
 const READING: Duration = Duration::from_secs(5);

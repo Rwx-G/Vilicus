@@ -61,6 +61,8 @@ So that the other adult's personal partition stays out of my reach and out of my
 - A text that is too long for any answer is given to nobody by a tool. Who has to read one needs a way to read it in parts.
 - A tool that gives records of its own file and, beside them, records of another module can lose one of the latter: `after` is a place in its own file, so a record of another module that did not fit is not in the next answer. No tool does both yet, and `Records::give` says it. The first that does brings the repair: to go on before the last record of the file that was given ahead of the one that did not fit.
 
+**Open point of D209, point 1 (Story 11.10):** an entry of the audit log does not say on which partition an action was, so a member does not see what another one did in the partition of the household. The field has to be in `AuditEntry` before the first module that members share is shipped. No story of V0.1 ships one, and this is the first story in which a call has its partitions. It changes the bytes that the chain covers (D171).
+
 **Dependencies:**
 - Story 10.3 (pipeline)
 - Story 10.3: a tool that reads gives nothing out yet. This story builds its result, since AC2 has to be shown on data: `Tools::call` answers with an open object that has `records`, so what was read goes beside it with no other change of the protocol. Nothing is given out of a read whose entry is not recorded (D172), and a call that is asked again under its `call_id` reads again. `Session::is_given` is told what the task gets before it gets it. The partition of a call is the argument `partition`, held to `Scope::partitions`

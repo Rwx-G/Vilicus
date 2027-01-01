@@ -2,7 +2,8 @@
 //! what the frame of external content is asked for with.
 
 use vilicus_proto::client::{
-    Call, KillSwitchScope, LockScope, Method, ROUTES, Route, SessionProof, read_signed, sample, to_json,
+    Call, KillSwitchScope, LockScope, Method, ROUTES, Route, SessionProof, read_signed, sample,
+    to_json,
 };
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{

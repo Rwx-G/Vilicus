@@ -576,7 +576,7 @@ for (const browser of CHOSEN) {
       assert.equal(await page.getByText("next").count(), 0);
 
       const cases = [
-        [async () => done, "error.step_up.used"],
+        [async () => done, "error.step_up.used", "confirm.in_doubt"],
         [
           async () => ({ ...(await begin("altered")), request: (await begin("other")).request }),
           "error.step_up.altered",
@@ -588,10 +588,10 @@ for (const browser of CHOSEN) {
         [() => begin("fails"), "error.step_up.failed"],
       ];
       // The Core remembers so many of a session, so each is asked for when its turn comes.
-      for (const [asked, explanation] of cases) {
+      for (const [asked, explanation, end = "confirm.not_done"] of cases) {
         await show(await asked());
         await confirm();
-        await title("confirm.not_done").waitFor();
+        await title(end).waitFor();
         await says(explanation);
         assert.equal(await page.getByRole("button").count(), 0, explanation);
       }

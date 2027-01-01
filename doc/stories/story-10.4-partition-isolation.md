@@ -2,7 +2,7 @@
 title: 'Partition isolation'
 epic: 10
 story: 4
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-19, I5, AD-5]
@@ -71,3 +71,26 @@ So that the other adult's personal partition stays out of my reach and out of my
 - `doc/architecture-spine.md` AD-5
 - `doc/architecture.md` section 9.4
 - `doc/ai-safety.md` P3, I5
+
+## Result
+
+The commands ran on 2027-01-01 with Rust 1.99.1 on Debian 13, and in the Debian 13 VM. The last round ran on `def1ffbe`, which holds `feat/epic-9-members` at `81dbec7d`.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| AC1 | **Pass** (Deviations) | `no_tool_gives_or_opens_anything_of_another_member`: every tool of the registry, for each kind of instance that may have tools, with one entry for each call that reads; `a_read_of_another_members_record_fails_and_is_audited` |
+| AC2 | **Pass** (Deviations) | `no_tool_gives_or_opens_anything_of_another_member`, which then has the other member find the marker with each tool that reads; `no_shipped_tool_is_without_a_test_of_its_isolation` fails once the product has a tool |
+| AC3 | **Pass** (Deviations) | `a_member_reads_their_own_partition_and_that_of_the_household`; for the one route that looks into a partition, `a_member_sees_what_is_in_their_own_partition_and_nothing_else` (Story 7.5) |
+| AC4 | **Pass** (Deviations) | `no_tool_gives_or_opens_anything_of_another_member` counts the read connections to the other member's files: none. `a_token_that_is_not_for_the_household_reads_nothing_there`. For a member who is not admitted: `a_call_reads_nothing_of_the_household_for_a_member_who_is_not_admitted`, and the same for a consumer, a replay and a link |
+
+**The last round.** On `def1ffbe`: the release build; `testbed-instances` in the VM twice, each time in a fresh guest, with `package-executables-start`, which installs the package for it; the CI unit tests, `check_workspace.py`, `check_supply_chain.py`, `check_sqlcipher_source.py`, `check_packaging.py`, `check_units.py`, `release_gates.py check`, `check_hpke_wording.py` and `check_web.py`; the 66 tests of the household and the pipeline; clippy of the Core and the testbed. On `7a2ac7b6`, before the last base: the tests of the records, the pipeline, the tokens, the registry and the household, all tests of `vilicus-proto`, `vilicus-module-api`, `vilicus` and the testbed, and clippy of the workspace. `oracles/mcp` passed on `60b2e48f`, and the protocol did not change since.
+
+**A fault the gate found.** `testbed-instances` failed on `fc8a10e1`: the testbed's Core, killed and started again, could not make its module files beside what was left of the former ones, and ended each time. The code was in the gate's Core since Story 10.3, and the gate had passed with it. `the_testbed_unlocks_beside_the_files_of_an_earlier_run` shows the fault and its repair. No code of the product was concerned.
+
+**Mutations.** 36. All fail a test. One passed at first, an answer that is filled up with what is older than the first record that does not fit: it got a test. 32 ran on `55bdbe51`, and four on `7a2ac7b6`.
+
+**Not run:** the tests of the whole workspace, clippy of the workspace on the last base, the other VM gates and the browser tests, which are left to the merge and the CI; `check_fuzz_coverage.py`, which needs the nightly toolchain; no target was fuzzed.
+
+## Decision
+
+**D217** is among the edits for `doc/decisions.md`, proposed, with its risks R272 and R273 and its threats T271 and T272.

@@ -738,4 +738,4 @@ async fn stop_locked<T: Tools>(changes: Weak<Changes<T>>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -143,7 +143,7 @@ impl Units {
 }
 
 /// A Core on a host whose systemd does `start` and `stop`.
-struct Host {
+pub(crate) struct Host {
     core: Core,
     helper: Helper,
     instances: Instances<NoTools>,
@@ -159,6 +159,11 @@ impl Host {
         let core = Core::new(LIMITS);
         let household = core.household();
         Self::of(core, household, start, stop, bounds)
+    }
+
+    /// One that does as it is told, whose members are those of `household`.
+    pub(crate) fn for_members_of(household: Household) -> Self {
+        Self::of(Core::new(LIMITS), household, QUEUED, QUEUED, QUICK)
     }
 
     /// One whose members are those of `household`.
@@ -205,7 +210,7 @@ impl Host {
         }
     }
 
-    fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
+    pub(crate) fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
         self.core.block_on(self.instances.start(instance))
     }
 
@@ -213,7 +218,7 @@ impl Host {
         self.core.block_on(self.instances.stop(instance))
     }
 
-    fn runs(&self, instance: &Instance) -> bool {
+    pub(crate) fn runs(&self, instance: &Instance) -> bool {
         self.units.said().contains_key(instance.unit().as_str())
     }
 
@@ -222,7 +227,7 @@ impl Host {
     }
 
     /// The process of `instance` over a new connection, once the Core took its `Hello`.
-    fn greeted(&self, instance: &Instance) -> Client {
+    pub(crate) fn greeted(&self, instance: &Instance) -> Client {
         let unit = instance.unit().as_str();
         let mut client = Client::connect(&self.core.path(unit));
         client.greet(unit);
@@ -252,7 +257,7 @@ fn plugin_of_ella() -> Instance {
 /// Far above what any step of these tests takes.
 const LONG: Duration = Duration::from_secs(60);
 
-fn eventually(what: &str, is_so: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, is_so: impl Fn() -> bool) {
     let deadline = Instant::now() + LONG;
     while !is_so() {
         assert!(Instant::now() < deadline, "{what}");
@@ -265,8 +270,8 @@ fn eventually(what: &str, is_so: impl Fn() -> bool) {
 #[test]
 fn a_plugin_of_a_member_runs_while_they_are_unlocked() {
     let home = Home::new("instances");
-    let (core, household) = (Core::new(LIMITS), home.household.clone());
-    let host = Host::of(core, household, QUEUED, QUEUED, QUICK);
+    let household = home.household.clone();
+    let host = Host::for_members_of(household);
     let (own, shared) = (plugin_of_ella(), plugin());
     assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
     assert_eq!(host.verbs(), Vec::<String>::new());
@@ -302,8 +307,8 @@ fn a_plugin_of_a_member_runs_while_they_are_unlocked() {
 fn a_plugin_ends_with_the_opening_it_began_in() {
     let home = Home::new("instances-again");
     home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
-    let (core, household) = (Core::new(LIMITS), home.household.clone());
-    let host = Host::of(core, household, QUEUED, QUEUED, QUICK);
+    let household = home.household.clone();
+    let host = Host::for_members_of(household);
     let own = plugin_of_ella();
     host.start(&own).expect("started");
     let mut open = host.greeted(&own);

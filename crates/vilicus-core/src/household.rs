@@ -164,6 +164,9 @@ struct Shared {
     windows: Mutex<Windows>,
     /// Held while the files of a partition are looked for and made.
     making: tokio::sync::Mutex<()>,
+    /// Held while a window is begun: a browser of a member and the host may both have the key at once, and the window that
+    /// is stored last has to be the one that is in memory.
+    beginning: tokio::sync::Mutex<()>,
     /// Held while the partition of the household opens or closes.
     shared: tokio::sync::Mutex<()>,
     /// Held while the windows are looked at.
@@ -288,6 +291,7 @@ impl Household {
             trail,
             windows: Mutex::default(),
             making: tokio::sync::Mutex::default(),
+            beginning: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
             looking: tokio::sync::Mutex::default(),
         }))
@@ -377,6 +381,7 @@ impl Household {
     ) -> Result<Option<Openings>, StaysLocked> {
         let member = dek.member();
         let core_db = self.0.core_db.get().ok_or(StaysLocked::Unavailable)?;
+        let _alone = self.0.beginning.lock().await;
         let now = self.0.clocks.read();
         if !self.windows().is_as_asked(member, asked, now) {
             return Err(StaysLocked::LockedMeanwhile);

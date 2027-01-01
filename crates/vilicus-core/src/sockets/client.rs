@@ -332,7 +332,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              run the command again."
         }
         "admin.unlock_in_flight" => {
-            "another unlock of the same member runs now, here or in a browser. Run the command again in a moment."
+            "another unlock of the same member runs at this host now. Run the command again in a moment."
         }
         "admin.unlock_busy" => {
             "other members unlock now, and this did not get its turn. The passphrase was not looked at. Run the command again."

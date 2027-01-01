@@ -1,13 +1,13 @@
 //! Passphrase unlock (FR-11, AD-9, D128; Story 4.4): a member's passphrase opens their DEK through
 //! an Argon2id KEK, only once their first factor has succeeded, through the one limiter of the
-//! Core's Argon2id derivations, one request in flight per member, and with a growing delay after
-//! each failed passphrase.
+//! Core's Argon2id derivations, one request in flight per member from their browsers and one from the
+//! host, and with a growing delay after each failed passphrase.
 //!
 //! An unlock runs in four steps:
 //!
 //! 1. [`prepare`]: refused without a successful first factor of this member
 //!    ([`UnlockRefused::NoFirstFactor`], [`UnlockRefused::FirstFactorOfAnotherMember`]), while the
-//!    member has another request in flight or is in their delay, for a passphrase
+//!    member has another request in flight on the same side or is in their delay, for a passphrase
 //!    [`CheckedPassphrase`] refuses, and for a wrapper header whose cost is outside the floor and
 //!    the ceiling or whose salt is not 16 bytes. Nothing is queued and no Argon2id runs before all
 //!    of these pass.
@@ -53,7 +53,7 @@
 //!
 //! The web client and `vilicus unlock` at the host both unlock this way (`passkeys/access/unlocking.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -92,7 +92,7 @@ pub struct FirstFactor {
 }
 
 /// How the first factor succeeded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FirstFactorKind {
     /// A passkey in the web client.
@@ -327,7 +327,9 @@ impl<P: AsRef<str>> CheckedPassphrase<P> {
 /// What the gate keeps of a member between their unlock requests.
 #[derive(Default)]
 struct MemberState {
-    in_flight: bool,
+    /// By how the first factor succeeded: whoever unlocks in a loop from a browser of the member keeps no command of root
+    /// out, and least of all the one that ends it (D208).
+    in_flight: HashSet<FirstFactorKind>,
     /// By the device they unlock from, and `None` for the host: whoever types wrong passphrases in one browser of a
     /// member holds none of their others up (D198).
     delays: HashMap<Option<Id>, Delay>,
@@ -341,8 +343,8 @@ struct Delay {
     retry_at: Instant,
 }
 
-/// The state of passphrase unlocks and recoveries: one request in flight per member, and the delay after a failed
-/// passphrase, for each member and device (D128, D198). Each clone is the same one.
+/// The state of passphrase unlocks and recoveries: one request in flight per member from the browsers and one from the
+/// host, and the delay after a failed passphrase, for each member and device (D128, D198, D208). Each clone is the same one.
 #[derive(Clone, Default)]
 pub struct UnlockGate {
     members: Arc<Mutex<HashMap<Id, MemberState>>>,
@@ -359,8 +361,8 @@ impl UnlockGate {
     }
 
     /// Admits a request of `member` at `now`, spending `first_factor`: refused without one, with
-    /// one of another member, while another of the member's requests is in flight, and before the
-    /// member's delay has passed. The ticket marks the request in flight until it is dropped.
+    /// one of another member, while another of the member's requests is in flight on the same side, and
+    /// before the member's delay has passed. The ticket marks the request in flight until it is dropped.
     pub fn begin(
         &self,
         member: Id,
@@ -379,35 +381,37 @@ impl UnlockGate {
         // Entries stay for the life of the process, and the delays are lost when the Core restarts
         // (accepted, D156).
         let state = members.entry(member).or_default();
-        if state.in_flight {
+        if state.in_flight.contains(&first_factor.kind) {
             return Err(UnlockRefused::InFlight);
         }
         let delay = state.delays.get(&first_factor.device);
         if delay.is_some_and(|delay| now < delay.retry_at) {
             return Err(UnlockRefused::Backoff);
         }
-        state.in_flight = true;
+        state.in_flight.insert(first_factor.kind);
         Ok(UnlockTicket {
             gate: self.clone(),
             member,
+            kind: first_factor.kind,
             device: first_factor.device,
         })
     }
 
     /// Marks a recovery of `member` in flight, as [`begin`](Self::begin) marks an unlock: `None`
-    /// while another request of the member is. The delay after a failed passphrase holds no recovery
+    /// while another request of the member from a browser is, which is where a recovery comes from. The delay after a failed passphrase holds no recovery
     /// back, which is for a member who lost it. The caller has read a wrapper of `member`, so an
     /// entry is still at most one per member of the household.
     pub(crate) fn begin_recovery(&self, member: Id) -> Option<UnlockTicket> {
         let mut members = self.members();
         let state = members.entry(member).or_default();
-        if state.in_flight {
+        let kind = FirstFactorKind::PasskeyLogin;
+        if !state.in_flight.insert(kind) {
             return None;
         }
-        state.in_flight = true;
         Some(UnlockTicket {
             gate: self.clone(),
             member,
+            kind,
             device: None,
         })
     }
@@ -454,10 +458,11 @@ pub fn backoff_after(failures: u32) -> Duration {
         .min(PASSPHRASE_BACKOFF_MAX)
 }
 
-/// One member's unlock or recovery in flight; the member's next request is refused while it lives.
+/// One member's unlock or recovery in flight; the member's next request on the same side is refused while it lives.
 pub struct UnlockTicket {
     gate: UnlockGate,
     member: Id,
+    kind: FirstFactorKind,
     device: Option<Id>,
 }
 
@@ -486,7 +491,7 @@ impl UnlockTicket {
 impl Drop for UnlockTicket {
     fn drop(&mut self) {
         if let Some(state) = self.gate.members().get_mut(&self.member) {
-            state.in_flight = false;
+            state.in_flight.remove(&self.kind);
         }
     }
 }

@@ -185,7 +185,7 @@ const SEE_NOTE: Tool = Tool {
     ..ADD
 };
 
-/// Adds a note and asks to link it to a task that is not there.
+/// Adds a note and asks to link it to the task whose id its title is, or else to one that is not there.
 const LINK: Tool = Tool {
     name: "link",
     ..ADD_NOTE
@@ -249,7 +249,11 @@ fn wait_at_gate(title: &str) -> bool {
     true
 }
 
-/// The consumer of `tasks`: waits at the gate of the event's title, if the test made one, and adds a task of that title.
+/// What the title of an event begins with that has its consumer read the note whose id follows.
+pub(crate) const SEES: &str = "sees ";
+
+/// The consumer of `tasks`: waits at the gate of the event's title, if the test made one, and adds a task of that title,
+/// or of that of the note it [`SEES`].
 fn react(event: &Event<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     let title = std::str::from_utf8(event.payload).expect("a title");
     assert_ne!(title, "breaks its consumer");
@@ -257,7 +261,15 @@ fn react(event: &Event<'_>, records: &mut dyn Records) -> Result<(), WriteError>
     if title.starts_with("is refused") {
         return Err(WriteError::Failed);
     }
-    records.insert("tasks", &[("title", Value::Text(title.to_owned()))], &[])?;
+    let title = match title.strip_prefix(SEES) {
+        Some(of) => {
+            let of = Id::parse(of).expect("an id");
+            let note = records.read("notes", "note", of)?;
+            note.field("title").expect("declared").clone()
+        }
+        None => Value::Text(title.to_owned()),
+    };
+    records.insert("tasks", &[("title", title)], &[])?;
     Ok(())
 }
 
@@ -316,7 +328,11 @@ fn announce(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteE
 
 fn link(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     let note = records.insert("notes", &[("title", title_of(call))], &[])?;
-    records.request_link(note.id, "tasks", ella())?;
+    let target = match title_of(call) {
+        Value::Text(title) => Id::parse(&title).ok(),
+        _ => None,
+    };
+    records.request_link(note.id, "tasks", target.unwrap_or_else(ella))?;
     Ok(())
 }
 

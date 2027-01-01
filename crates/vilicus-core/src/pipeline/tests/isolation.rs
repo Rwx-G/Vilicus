@@ -3,13 +3,21 @@
 //! The tools are those of the registry of the tests, and so are their arguments: one that is added is called here too.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
+use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::AuditError;
+use vilicus_storage::OutboxState;
+use vilicus_types::EVENT_DELIVERY_ATTEMPTS;
 
 use super::*;
-use crate::audit::tests::Mode;
+use crate::audit::tests::{Mode, audited};
+use crate::bootstrap::Bootstrap;
+use crate::execution::tests::SEES;
 use crate::record::FOUND_RECORDS;
 use crate::record::tests::noon;
+use crate::record::tests_call::own_action;
+use crate::sockets::admin::{AdminRefused, AdminService};
 use crate::tokens::may_have_tools;
 
 /// What Noé's partition holds, and nothing else does.
@@ -406,4 +414,195 @@ fn nothing_is_given_of_a_read_without_its_entry() {
     let listed = home.call(&by, "notes.list", in_partition("own", ""), None);
     assert_eq!(listed, Err("call.done_not_recorded".to_owned()));
     assert_eq!(by.session.consumed(), (Taint::Trusted, Consumed::NOTHING));
+}
+
+/// Ella is enrolled and not admitted to the household, which Noé keeps open.
+fn without_the_household(label: &str) -> Home {
+    let home = Home::closed(label);
+    home.unlock_noe();
+    home.unlock_ella_alone();
+    home
+}
+
+impl Home {
+    fn unlock_ella_alone(&self) {
+        let house = &self.house;
+        house.unlock_alone(&house.dek, UNLOCK_WINDOW_DEFAULT);
+    }
+
+    /// What `job` gives on the file of `module` in Ella's partition.
+    fn on_ellas<T: Send + 'static>(
+        &self,
+        module: &'static str,
+        job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
+    ) -> T {
+        let writers = self.writers(Partition::Member(ella()));
+        let writer = writers.writer(&ModuleName::from_static(module));
+        let run = writer.expect("open").run(job);
+        self.house.rooms.runtime.block_on(run).expect("ran").value
+    }
+
+    /// Ella's tasks once the consumer ran on the event of a note of hers that `SEES` the note `of`.
+    fn tasks_after_an_event(&self, of: &str) -> Vec<String> {
+        let title = format!("{SEES}{of}");
+        let (started, open) = gate(&title);
+        self.in_session(ella(), "notes.announce", titled(&title))
+            .expect("announced");
+        started.recv_timeout(LONG).expect("the consumer runs");
+        open.send(()).expect("it waits");
+        // The file is asked after the consumer, whose call runs on its thread.
+        self.titles(Partition::Member(ella()), "tasks")
+    }
+}
+
+/// D217, Story 9.5: a call of a member who is not admitted reads nothing of the household from their own partition either,
+/// for a token that is good for both and in their own name.
+#[test]
+fn a_call_reads_nothing_of_the_household_for_a_member_who_is_not_admitted() {
+    let home = without_the_household("not-admitted-call");
+    let shared = home.note_by(noe(), "household", "Prunes");
+    let own = home.note_by(ella(), "own", "Poires");
+    let by = home.asker(plugin(), every_tool(&home));
+    let given = |of: &str| in_partition("own", &format!(r#", "of": "{of}""#));
+    let see = |is_in_session: bool, of: &str| {
+        if is_in_session {
+            home.in_session(ella(), "tasks.see_note", given(of))
+        } else {
+            home.call(&by, "tasks.see_note", given(of), None)
+        }
+    };
+    for is_in_session in [false, true] {
+        let seen = see(is_in_session, &own).map(|seen| ids(&seen, "read"));
+        assert_eq!(seen, Ok(vec![own.clone()]));
+        assert_eq!(see(is_in_session, &shared), not_found());
+    }
+    assert_eq!(home.readers(Partition::Household), 0);
+}
+
+/// The same for the consumer of an event, which is given the note of the household once its member is admitted.
+#[test]
+fn a_consumer_reads_nothing_of_the_household_for_a_member_who_is_not_admitted() {
+    let home = without_the_household("not-admitted-event");
+    let shared = home.note_by(noe(), "household", "Prunes");
+    assert_eq!(home.tasks_after_an_event(&shared).len(), 0);
+    assert_eq!(home.readers(Partition::Household), 0);
+
+    let home = Home::of_both("admitted-event");
+    let shared = home.note_by(noe(), "household", "Prunes");
+    assert_eq!(home.tasks_after_an_event(&shared), ["Prunes"]);
+}
+
+/// The same for an event that root has delivered once more.
+#[test]
+fn a_replay_reads_nothing_of_the_household_for_a_member_who_is_not_admitted() {
+    let home = without_the_household("not-admitted-replay");
+    let shared = home.note_by(noe(), "household", "Prunes");
+    let letter = home.dead_letter(&format!("{SEES}{shared}"));
+    let service = home.service();
+    let replay = || {
+        let request = AdminRequest::EventReplay {
+            dead_letter: letter,
+        };
+        home.house.rooms.runtime.block_on(service.answer(request))
+    };
+    let own = Partition::Member(ella());
+    assert_eq!(replay(), Err(AdminRefused::ConsumerNotReady));
+    assert_eq!(home.titles(own, "tasks").len(), 0);
+    assert_eq!(home.readers(Partition::Household), 0);
+
+    assert!(home.house.lock(ella()));
+    home.house.unlock(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
+    assert_eq!(replay(), Ok(AdminReply::EventReplayed));
+    assert_eq!(home.titles(own, "tasks"), ["Prunes"]);
+}
+
+/// The same for a link, which is refused. One to a record of their own partition is not: it waits for the link table, which
+/// there is none of yet.
+#[test]
+fn a_link_reaches_nothing_of_the_household_for_a_member_who_is_not_admitted() {
+    let home = without_the_household("not-admitted-link");
+    let task_by = |member, partition: &str| {
+        let given = in_partition(partition, r#", "title": "milk""#);
+        let added = home.in_session(member, "tasks.add", given).expect("added");
+        ids(&added, "records").remove(0)
+    };
+    let targets = [task_by(ella(), "own"), task_by(noe(), "household")];
+    for target in &targets {
+        home.in_session(ella(), "notes.link", titled(target))
+            .expect("asked for");
+    }
+    let begun = Instant::now();
+    let states = loop {
+        let links = home.on_ellas("notes", |file| file.handle.outbox_links().expect("read"));
+        let states: Vec<_> = links.iter().map(|link| link.state).collect();
+        // They are looked at in their order.
+        if states.last() != Some(&OutboxState::Pending) {
+            break states;
+        }
+        assert!(begun.elapsed() < LONG, "{states:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(states, [OutboxState::Pending, OutboxState::Refused]);
+}
+
+impl Home {
+    /// The dead letter of an event of Ella's `notes` titled `title`, whose consumer never ran: every attempt is counted
+    /// before the event can be delivered.
+    fn dead_letter(&self, title: &str) -> Id {
+        let handlers = self.house.rooms.execution.handlers();
+        let mut stamper = self.house.household.stamper();
+        let title = Value::Text(title.to_owned());
+        self.on_ellas("notes", move |file| {
+            let call_id = Id::new_v7(noon(), stamper.id_random()).expect("an id");
+            let invocation = Invocation {
+                audited: audited(),
+                call_id: call_id.into(),
+                request_hash: None,
+                delivery: None,
+            };
+            let announced = handlers.call_tool(
+                &file.boundary,
+                file.handle,
+                "announce",
+                &[("title", title)],
+                &own_action(ella()),
+                &invocation,
+                &mut *stamper,
+            );
+            assert!(matches!(announced, Ok(CallResult::Committed(_))));
+            let event = file.handle.outbox_events().expect("read")[0].id;
+            let most = EVENT_DELIVERY_ATTEMPTS;
+            for _ in 0..most {
+                let begun = file
+                    .handle
+                    .start_delivery(event, "tasks.react", noon(), most);
+                assert!(begun.expect("begun").1);
+            }
+        });
+        let writers = self.writers(Partition::Member(ella()));
+        let notes = writers.writer(&ModuleName::from_static("notes"));
+        notes.expect("open").has_mail();
+        let begun = Instant::now();
+        loop {
+            let waiting = |file: &OpenFile<'_>| file.handle.waiting_dead_letters(1);
+            let (waiting, _) = self.on_ellas("notes", waiting).expect("read");
+            if let Some(letter) = waiting.first() {
+                return letter.id;
+            }
+            assert!(begun.elapsed() < LONG, "no dead letter");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// What answers the host's CLI, over the partitions of this home.
+    fn service(&self) -> AdminService {
+        let (core, execution) = (&self.house.core, &self.house.rooms.execution);
+        let trail = execution.trail().clone();
+        let clocks = Arc::clone(&core.clocks);
+        let (core_db, data) = (Arc::clone(&core.core_db), core.data.clone());
+        let bootstrap = Bootstrap::new(Arc::clone(&core_db), trail.clone(), data, clocks);
+        let names = crate::bootstrap::name::tests::over(bootstrap, &trail);
+        names.access.household().is_of(execution, &core.data);
+        AdminService::new(core_db, trail, names)
+    }
 }

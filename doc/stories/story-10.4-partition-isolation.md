@@ -44,7 +44,7 @@ So that the other adult's personal partition stays out of my reach and out of my
 - `CallRecords::take_given` decides `more` and `after` from what was read: a page that was cut and that the call did not read on from, or a record that did not fit. A module is asked for neither.
 - `pipeline::answer` makes the object of a tool of tier 0 from it: `read` and `more` beside `records`, `after` if there is more, and `left_out` in a record that is too long. `By::is_given` says it to the task first (`GivenRecord::taint_for`).
 - `Handlers::call_tool` lets a tool of tier 0 alone give records.
-- The files of a call are those its writer was started with: the partition of the file, and that of the household. `api::OwnPartition` takes the household's away from a call whose token is not good for it.
+- The files of a call are those its writer was started with: the partition of the file, and that of the household. `api::OwnPartition` takes the household's away from a call whose token is not good for it, or whose member is not admitted to the household (Story 9.5). The pipeline asks `Household::serves` for both as the call runs. The consumer of an event, a replay and a link need no such question: the writer of such a member was started without the files of the household, whose key they do not have, and a link is looked for in the partition of its record.
 - The test over every tool is `pipeline::tests::isolation`. It takes the tools and their arguments from the registry, and fails for a kind of argument it has no value for. A partition or a role that is added does not compile before it has its place in `Reach::all` and in the test. Each tool that reads is first shown to find the marker for its owner with the same arguments. A test of the `vilicus` crate fails once the product has a tool that no such test covers.
 
 ## Deviations
@@ -59,7 +59,7 @@ So that the other adult's personal partition stays out of my reach and out of my
 - A tool gives records and no total or text of its own. A module that has to, as a budget, needs a typed result whose inputs the Core knows.
 - The entry of a read says which tool was called, and not which records it gave. This is to be settled before the first module of the product with a tool: their ids, or their number and a hash.
 - A text that is too long for any answer is given to nobody by a tool. Who has to read one needs a way to read it in parts.
-- `Household::serves` does not ask for which partition: a member who is not admitted yet (Story 9.5) has to be refused in the household. It is done with 9.5, in whichever of the two is merged second.
+- A tool that gives records of its own file and, beside them, records of another module can lose one of the latter: `after` is a place in its own file, so a record of another module that did not fit is not in the next answer. No tool does both yet, and `Records::give` says it. The first that does brings the repair: to go on before the last record of the file that was given ahead of the one that did not fit.
 
 **Dependencies:**
 - Story 10.3 (pipeline)

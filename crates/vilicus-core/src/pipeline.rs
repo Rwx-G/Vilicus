@@ -430,7 +430,7 @@ impl<I> Pipeline<I> {
             return Err(told(&refusal));
         };
         let (handlers, tool) = (execution.handlers(), asked.tool);
-        let may_read_household = by.reaches(Reach::Household);
+        let is_for_household = by.reaches(Reach::Household);
         let (household, of) = (self.household.clone(), module.clone());
         let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
             // They may have locked while it waited for its turn, and others keep the household open.
@@ -447,6 +447,8 @@ impl<I> Pipeline<I> {
                     None => Err(HandlerError::Refused(RecordError::NeedsApproval)),
                 };
             }
+            let may_read_household =
+                is_for_household && household.serves(member, Partition::Household);
             let own = file
                 .boundary
                 .apis

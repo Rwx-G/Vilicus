@@ -136,6 +136,10 @@ export type ErrorCode =
   | "private_destination.unknown"
   | "audit_sink.url"
   | "audit_sink.unknown"
+  | "audit_log.unread"
+  | "audit_log.in_flight"
+  | "audit_log.locked"
+  | "audit_log.page_over"
   | "clock.not_suspended"
   | "clock.moved_again"
   | "clock.not_theirs"
@@ -232,6 +236,10 @@ export type ErrorMessageKey =
   | "error.private_destination.unknown"
   | "error.audit_sink.url"
   | "error.audit_sink.unknown"
+  | "error.audit_log.unread"
+  | "error.audit_log.in_flight"
+  | "error.audit_log.locked"
+  | "error.audit_log.page_over"
   | "error.clock.not_suspended"
   | "error.clock.moved_again"
   | "error.clock.not_theirs"
@@ -841,6 +849,116 @@ export interface SinkToRemove {
   readonly port: Uint16;
 }
 
+export type Principal =
+  | "Member"
+  | "Cli"
+  | "AiTask"
+  | "Plugin"
+  | "Event"
+  | "Rule"
+  | "Display"
+  | "Adapter"
+  | "Playbook";
+
+/** Whom an entry of the audit log is of, for the member who reads it. */
+export type AuditedFor =
+  /** The member who reads it did it, or it was done for them, or somebody tried it in their name. */
+  | { readonly kind: "own" }
+  /**
+   * Somebody at the host did it, or tried to, and typed a passphrase as that of the member who reads it. Whether it
+   * was them nobody knows.
+   */
+  | { readonly kind: "at_host" }
+  /**
+   * Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
+   * showed no account.
+   */
+  | { readonly kind: "nobody" }
+  /** The instance admin did it, for the whole household. */
+  | { readonly kind: "administrator" };
+
+export type Tier =
+  | "0"
+  | "1"
+  | "2"
+  | "H";
+
+/** How an action of the audit log ended. */
+export type AuditedOutcome =
+  /** It was carried out. */
+  | { readonly kind: "done" }
+  /** It was refused, for the reason of this code, and had no effect. */
+  | { readonly kind: "refused"; readonly value: string }
+  /** It failed, for the reason of this code. */
+  | { readonly kind: "failed"; readonly value: string }
+  /** Nobody knows whether it had its effect. */
+  | { readonly kind: "unknown" };
+
+/**
+ * The server of a private destination, which the instance admin named or took back. They wrote it, and not the
+ * member who reads it.
+ */
+export interface AuditedServer {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** The private range its addresses must fall in; absent for one that was taken back. */
+  readonly range?: string;
+}
+
+/** An entry of the audit log, as a member reads it. What the action was given is there as a hash alone. */
+export interface AuditedAction {
+  /** When, on the clock of the server. */
+  readonly at: Timestamp;
+  /** The kind of principal that acted. */
+  readonly principal: Principal;
+  /** Whom it is of. */
+  readonly whose: AuditedFor;
+  /** The name of the action, which may be of a tool that this client has no words for. */
+  readonly name: string;
+  /** Its tier. */
+  readonly tier: Tier;
+  /** How it ended. */
+  readonly outcome: AuditedOutcome;
+  /**
+   * What stands for its parameters: a hash under a key of the Core, which nobody else can compare with
+   * anything. Absent when the Core had no key then.
+   */
+  readonly parameters_hash?: Base64Url;
+  /** The private destination it named or took back, for these two actions alone. */
+  readonly server?: AuditedServer;
+}
+
+/** Whether a remote audit sink takes copies of the log. Where it is is told to the instance admin alone. */
+export type SinkTaking =
+  /** There is none. */
+  | { readonly kind: "absent" }
+  /** There is one, and it has not taken anything yet. */
+  | { readonly kind: "not_yet" }
+  /** It takes them, and did last at this time. */
+  | { readonly kind: "takes"; readonly value: Timestamp }
+  /** It has taken nothing since this time. */
+  | { readonly kind: "takes_nothing"; readonly value: Timestamp };
+
+/** Some of the entries of the audit log that a member may read: their own, and those of the whole instance. */
+export interface AuditView {
+  /**
+   * The entries, in the order the log took them, the last one first. One can be of an earlier time than the one
+   * after it: it had waited. There can be none, and more with `before`: they are looked for a while at a time.
+   */
+  readonly entries: ReadonlyArray<AuditedAction>;
+  /** What the entries before these are asked for with. Absent when there are none. */
+  readonly before?: Id;
+  /**
+   * The hash of the last record of the whole log as this was read. It changes with each entry, also with those
+   * this member is not shown.
+   */
+  readonly head_hash: Base64Url;
+  /** Whether copies of the log go to another server. */
+  readonly sink: SinkTaking;
+}
+
 export type SuspensionCause =
   | "clock_jump"
   | "clock_behind"
@@ -1113,6 +1231,10 @@ export const routes = {
   setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** The last entries of the audit log that the member may read, and what says how the whole log stands. */
+  auditLog: { method: "GET", path: "/api/v1/audit-log", takesId: false, changesState: false, inSession: true },
+  /** Those before, for the `before` of a page that this member was given. */
+  auditLogBefore: { method: "GET", path: "/api/v1/audit-log/before", takesId: true, changesState: false, inSession: true },
   /** Whether the server trusts its clock, or an adult has to look at it. */
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
@@ -1389,6 +1511,10 @@ export interface Answers {
   readonly setAuditSink: StepUpPrompt;
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   readonly removeAuditSink: StepUpPrompt;
+  /** The last entries of the audit log that the member may read, and what says how the whole log stands. */
+  readonly auditLog: AuditView;
+  /** Those before, for the `before` of a page that this member was given. */
+  readonly auditLogBefore: AuditView;
   /** Whether the server trusts its clock, or an adult has to look at it. */
   readonly clock: ClockStatus;
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */

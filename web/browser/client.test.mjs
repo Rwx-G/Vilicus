@@ -12,7 +12,7 @@ import { languages } from "../src/language.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { en } from "../src/text/en.ts";
 import { textIn } from "../src/text.ts";
-import { BROWSERS, launch } from "./browsers.mjs";
+import { CHOSEN, launch } from "./browsers.mjs";
 import { proxy, witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
@@ -196,7 +196,7 @@ after(() => {
   setTimeout(() => process.exit(), 1000).unref();
 });
 
-for (const browser of BROWSERS) {
+for (const browser of CHOSEN) {
   for (const [device, options] of Object.entries(devices(browser))) {
     describe(`${browser.name}, ${device}`, () => {
       const { engine, name, version } = browser;

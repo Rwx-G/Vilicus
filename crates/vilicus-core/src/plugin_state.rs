@@ -145,11 +145,9 @@ impl ClientFacingError for StateRefused {
     fn retry_class(&self) -> RetryClass {
         match self {
             Self::TooOften => RetryClass::Retryable,
-            Self::KillSwitch
-            | Self::OwnerLocked
-            | Self::Full
-            | Self::Personal
-            | Self::Removed => RetryClass::NotRetryable,
+            Self::KillSwitch | Self::OwnerLocked | Self::Full | Self::Personal | Self::Removed => {
+                RetryClass::NotRetryable
+            }
             Self::Unavailable => RetryClass::UnknownOutcome,
         }
     }

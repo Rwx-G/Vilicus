@@ -361,7 +361,11 @@ fn it_is_shown_while_core_db_does_not_answer() {
     assert_eq!(shown.in_force, Some(of_memory));
     drop(release);
     let shown = core.wait(core.access.kill_switch(&by)).expect("told");
-    assert!(shown.in_force.is_some_and(|shown| shown.is_kept && shown.may_lift));
+    assert!(
+        shown
+            .in_force
+            .is_some_and(|shown| shown.is_kept && shown.may_lift)
+    );
 }
 
 /// Without `core.db` everything stops too, and whoever asked hears that it lasts no longer than this Core.
@@ -422,7 +426,8 @@ fn a_trigger_beside_a_resume_is_never_lost() {
         let queued = core.core_db.get().expect("open").alerts();
         let queued = core.wait(queued).expect("read").into_iter();
         let of_it = queued.filter(|one| {
-            let lifted = |alert: &AdultsAlert| matches!(alert, AdultsAlert::KillSwitchLifted { .. });
+            let lifted =
+                |alert: &AdultsAlert| matches!(alert, AdultsAlert::KillSwitchLifted { .. });
             matches!(&one.alert, Alert::EveryAdult(alert) if lifted(alert))
         });
         of_it.map(|one| one.times).sum::<u32>()

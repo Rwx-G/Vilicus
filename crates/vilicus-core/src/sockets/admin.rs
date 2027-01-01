@@ -23,7 +23,7 @@ use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
-    ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
+    ActionName, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier,
 };
 
 use health::Parts;
@@ -577,6 +577,8 @@ impl AdminService {
             };
         }
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let (about, adder) = self.subjects(&request).await;
+        let audited = audited.about(about);
         if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
             let health = self.health(is_at_terminal, &audited, standing).await;
             return Ok(AdminReply::Health(Box::new(health)));
@@ -589,7 +591,12 @@ impl AdminService {
             _ => None,
         };
         let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
-        let answered = self.run(request, secret, &audited, standing).await;
+        // What is done is known to who added them, too.
+        let done = match adder {
+            Some(adder) => audited.clone().naming(adder),
+            None => audited.clone(),
+        };
+        let answered = self.run(request, secret, &done, standing).await;
         let outcome = match answered {
             // The comparison has its entry.
             Ok((reply, None)) if goes_on => return Ok(reply),
@@ -626,6 +633,11 @@ impl AdminService {
             Ok((_, None)) => AuditOutcome::Done,
             Err(refused) => outcome::of_command(refused),
         };
+        let audited = match &answered {
+            Ok((AdminReply::MemberFound(found), _)) => done.about(Some(found.id)),
+            Ok(_) => done,
+            Err(_) => audited,
+        };
         let audited = &audited;
         let event = match about {
             // It did not come to its end, so nothing shows whose passphrase it was.
@@ -648,6 +660,28 @@ impl AdminService {
         let (reply, _) = answered?;
         recorded?;
         Ok(reply)
+    }
+
+    /// Whom `request` is about, whatever comes of it, and who added them if it is the check of somebody who was added. Of a
+    /// search that is known once it found them. A command about a member that is not here has an entry that nobody is shown.
+    ///
+    /// An addition is about the adult whose passphrase is typed for it, as nobody else is a member yet.
+    async fn subjects(&self, request: &AdminRequest) -> (Option<Id>, Option<Id>) {
+        let access = &self.names.access;
+        let about = match request {
+            AdminRequest::Unlock { member, .. } => Some(*member),
+            AdminRequest::AddAdult { by, .. } => Some(*by),
+            AdminRequest::CancelAddition => access.adder_under_way(),
+            AdminRequest::AddedMemberSignOut { member }
+            | AdminRequest::AddedMemberSignedIn { member } => {
+                return (Some(*member), access.adder_of(*member).await);
+            }
+            AdminRequest::FirstMemberSignOut | AdminRequest::FirstMemberSignedIn => {
+                access.unchecked_member().await.ok().flatten()
+            }
+            _ => None,
+        };
+        (about, None)
     }
 
     async fn run(

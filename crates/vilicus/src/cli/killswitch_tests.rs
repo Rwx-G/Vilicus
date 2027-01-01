@@ -61,7 +61,11 @@ fn no_answer_is_told_with_what_to_do() {
     ] {
         let mut host = Scripted::new(&[], [Err(Failure::Asked(Server::Core, error))]);
         let why = trigger(&mut host).expect_err("no answer").to_string();
-        assert_eq!(why.contains("systemctl stop vilicus.target"), is_told, "{why}");
+        assert_eq!(
+            why.contains("systemctl stop vilicus.target"),
+            is_told,
+            "{why}"
+        );
         assert_eq!(host.said(), "");
     }
 }

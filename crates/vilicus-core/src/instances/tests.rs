@@ -349,7 +349,11 @@ fn a_plugin_that_outlives_the_lock_holds_nobody_up() {
     let mut open = host.greeted(&own);
     let begun = Instant::now();
     assert!(home.lock(ella()));
-    let served = || host.core.block_on(host.instances.changes.served.lock()).len();
+    let served = || {
+        host.core
+            .block_on(host.instances.changes.served.lock())
+            .len()
+    };
     eventually("it is served", || served() == 0);
     host.start(&plugin()).expect("started");
     assert!(begun.elapsed() < LONG / 2);

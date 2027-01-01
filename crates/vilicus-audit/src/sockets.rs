@@ -41,9 +41,9 @@ const KIND: SocketKind = SocketKind::Control;
 /// The unit whose processes give entries.
 const CORE_UNIT: &str = "vilicus-core.service";
 
-/// Clients of one socket at once: the Core's one connection, the next while the last ends, and whoever is
-/// refused.
-const CONNECTIONS: u32 = 4;
+/// Clients of one socket at once: the three connections of the Core, for its entries, for the weekly check and for what
+/// members read, the next of each while the last ends, and whoever is refused.
+const CONNECTIONS: u32 = 8;
 
 /// Wait for the `Hello` of a client, for the rest of a frame, and for an answer to be taken.
 /// `[ASSUMPTION]`.
@@ -110,8 +110,8 @@ pub(crate) struct Writer {
     /// The user the administration socket serves: root.
     admin: u32,
     store: Arc<Mutex<Store>>,
-    /// What root asks is answered one after the other, and so is each step of a check that the Core asks for, so that
-    /// a check leaves a thread for the entries.
+    /// What root asks is answered one after the other, and so is each step of a check or of a reading that the Core asks
+    /// for, so that they leave a thread for the entries.
     root_turn: Semaphore,
     /// One step of the Core at a time waits for that turn, however many connections it has: root waits for one
     /// step of it at most.
@@ -224,7 +224,9 @@ impl Writer {
             AUDIT_PROTOCOL,
             Some(CORE_UNIT),
             |body: &AuditRequest| match body {
-                AuditRequest::CheckChain(_) => vec![&self.core_check, &self.root_turn],
+                AuditRequest::CheckChain(_) | AuditRequest::Read(_) => {
+                    vec![&self.core_check, &self.root_turn]
+                }
                 AuditRequest::Append(_) | AuditRequest::Check | AuditRequest::Compare(_) => vec![],
             },
             Store::serve_core,

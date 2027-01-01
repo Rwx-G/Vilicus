@@ -269,6 +269,15 @@ client_errors! {
         SinkUrlRefused: "audit_sink.url", NotRetryable;
         /// There is no such remote audit sink.
         SinkUnknown: "audit_sink.unknown", NotRetryable;
+        /// The audit log cannot be read now, or nobody can tell what is in it. Nothing is lost of it by that.
+        AuditLogUnread: "audit_log.unread", Retryable;
+        /// The member reads the audit log already, in another tab or browser.
+        AuditLogInFlight: "audit_log.in_flight", Retryable;
+        /// The member reads the audit log only while their data is unlocked.
+        AuditLogLocked: "audit_log.locked", NotRetryable;
+        /// The server does not know any more where this page of the audit log begins: the member begins with the last
+        /// entries again.
+        AuditLogPageOver: "audit_log.page_over", NotRetryable;
         /// The security delays are not suspended: there is nothing to acknowledge.
         ClockNotSuspended: "clock.not_suspended", NotRetryable;
         /// The clock moved again, or the server was restarted, since the suspension was shown.

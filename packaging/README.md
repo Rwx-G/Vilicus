@@ -849,13 +849,19 @@ and brings the administrator back.
 `vilicus unlock <member>` lets a member unlock their data at the host, so that their passphrase passes no browser and no
 Gateway. Root runs it, and the member types. It asks for how many hours, and Enter alone takes what the household proposes;
 then it asks for the passphrase of that member, the one they unlock with in the browser. No other one works, not even that
-of another adult. Their browser shows what is left of the time, and they can lock there before it is over.
+of another adult. Their browser shows what is left of the time, and they can lock there before it is over. The unlock is
+that of a browser otherwise: the data is open to every page where the member is signed in, through the Gateway as always.
 
 - The name is the one that `vilicus status` shows at a terminal, written the same way, with quotes when it has a blank in it.
   **Never type a passphrase on the command line:** the history of the shell keeps it, and the journal too with `sudo`. If it
-  happened, the member has to change it.
+  happened, the member has to change it, in their browser. The same when it was typed as the number of hours, which the
+  terminal shows: clear it first.
 - After a wrong passphrase the next try at the host waits, a second at first and five minutes at most. The browsers of the
-  member do not wait for it. A wait says nothing about the passphrase that was typed: it was not looked at.
+  member do not wait for it. A wait says nothing about the passphrase that was typed: it was not looked at. From the
+  fifth wrong one in a row on, the adults have an alert that names the member.
+- Every program of the account that you log in with can read what is typed in its terminals, with `sudo` too, and show a
+  prompt that looks like this one. Use a login of root at the console, or an account that does nothing else, rather than
+  the session where you browse and read mail.
 - Ctrl-C after the passphrase was typed does not take it back: the Core may have unlocked by then, and `vilicus status` says
   whether it did.
 - It works while the audit writer does not answer, as an unlock in a browser does: the entry comes later.

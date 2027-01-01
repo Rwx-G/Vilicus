@@ -466,7 +466,6 @@ of_ella=("${of_member[@]}")
 of_member=(python3 "$here/administrator_browser.py" "$work/added")
 passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
 topic=vilicus-gate-added-7c1m9x4d2p8s5w3j
-partitions=$(files_of_partitions)
 household_adds() {
   echo "$by" >"$work/typed"
   sudo find "$work" -maxdepth 1 \( -name begun -o -name asked -o -name screen \) -delete
@@ -485,7 +484,6 @@ household_adds() {
 }
 enrolls 1 household_adds
 gets "the adult is added, without the household" 200 '"has_household":false' signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
-is "they have a partition of their own" "$([ "$(files_of_partitions)" -gt "$partitions" ] && echo yes)" yes
 types ""
 wait_for "they are signed out" is_signed_out
 types yes

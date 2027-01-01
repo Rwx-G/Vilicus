@@ -2,7 +2,7 @@
 title: 'Manage passkeys, passphrase and own destination'
 epic: 9
 story: 9
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-10, FR-56, D71, D33, D106, FR-50, D135, D121, FR-110, D181]
@@ -50,7 +50,7 @@ So that I keep control of my authenticators and my alerts without opening a time
 **Then** the page is in it at once, with no step-up, and each other device of the member has it from its next answer that tells who the member is
 **And** a member who signs out sees the browser's language again
 
-**AC6 (FR-10, D183)**
+**AC7 (FR-10, D183)**
 **Given** a member who has one passkey alone
 **When** they are signed in
 **Then** the web client proposes to add a second one, on another authenticator, and says why: a passkey that is lost, or that is refused because it changed, leaves only a re-enrollment or a recovery
@@ -70,3 +70,68 @@ So that I keep control of my authenticators and my alerts without opening a time
 - `doc/key-management.md` section 3
 - `doc/capability-matrix.md` section 1
 - `doc/decisions.md` D33, D71, D106, D124, D135, D181, D188 (`Stage::test` and `Stage::confirm`; the banner of a member without a working destination, `CoreDb::reached`, Story 8.1 AC7; a change of language goes into the destination, AC10)
+
+## Implementation Notes
+
+The choices are in D207, which is Proposed as a whole. The story had two criteria named AC6; the second is AC7.
+
+| Where | What |
+|---|---|
+| `vilicus-core`, `passkeys/access/account` | The profile, the passkeys, the language and what the pages say of the account |
+| `vilicus-core`, `passkeys/access/passphrase` | The change of the passphrase, with other keys or without. Its table says what a crash leaves |
+| `vilicus-core`, `passkeys/access/finishing` | The destination of a member goes the way of that of the administrator, under an action of its own |
+| `vilicus-core`, `alert/account`, `push/former` | What the adults are told of a change, and the push to the place before |
+| `vilicus-core`, `household` | The copies of the files of a member under another key |
+| `vilicus-storage`, `rekeyed_copy`, `core_db` | Those copies, and two tables: the passphrases that are about to change and the destinations that were replaced |
+| `vilicus-gateway`, `vilicus-proto` | The routes under `/api/v1/profile`, and `/api/v1/destination`, which was `/api/v1/admin/destination` and serves the member too |
+| `web/`, `profile`, `change-passphrase`, `account-notice` | The page of the account, and the line on every other page |
+
+**What the next stories connect:**
+
+| Story | What it needs |
+|---|---|
+| 9.8 | The profile says how many devices there are. The list is that story's, and the page has room for it |
+| 9.5 | See "With the base that has 9.5 and 9.10" |
+| 9.10 | The same |
+| 9.12 | A re-enrollment ends what waits too: `Access::end_other_sessions` and `Changing::forget` |
+| 9.14 | `Household::copy_rekeyed` and `settle_rekeyed`, and `PassphraseIntentRow` for the write: a completed recovery changes the same keys |
+| 12.4 | A restore of `wrappers.db` and of the files is of one moment: the copies that an unlock finds are judged by the version of the key alone |
+
+**With the base that has 9.5 and 9.10**, which this branch takes once. Nothing of this is done yet:
+
+| From | What this story owes |
+|---|---|
+| 9.10, a suspended member changes nothing | The step-up refuses them by itself, and so does `insert_passkey`. `CoreTables::is_suspended` is asked as well in each transaction that comes after the step-up or has none: the closure `along` of `Access::keep_destination`, the job of `Access::write_passphrase` that stores the intent (before `wrappers.db` is written), and those of `remove_passkey` and `set_language` |
+| 9.10, what waits | A change that is prepared is refused by `Household::is_as_asked`, since a suspension locks the member, and its session has ended. A test shows it |
+| 9.10, the host has a request in flight of its own | `UnlockGate::begin_recovery` marks the one of the browsers alone there. A change of the keys has to hold both: an unlock from the host that runs beside it would open files that are about to be replaced. It needs a mark of its own, for both sides or neither, and a test with an unlock from the host in the middle of the copy |
+| 9.5, a member without the household key | `receive_household_key` gives no key for who is not admitted yet, and nobody can seal `wrappers.db` without it (D155). So such a member changes no passphrase, with other keys or without: they are refused before a try is spent, with an error of its own, and the page says that it is possible once they are admitted. Passkeys, destination and language need no key and stay possible |
+| 9.5, whoever adds an adult | A change with other keys locks the member, which ends an addition they began (AC7 of 9.5). A plain change does not. The page says it only if it is so |
+| 9.5, a member whose check is open | To be decided with the base: D207, point 9 keeps the passkeys of the administrator as they are while root checks them. The same rule for an added adult, and for the first member, until root said yes |
+
+## Deviations
+
+- **AC2, "with a step-up":** the member types the passphrase there is as well (D207, point 3).
+- **AC4:** the product has no TOTP code yet, and the API has no field that one could be sent in. The test sends a code as the assertion.
+- **AC5, "receives an alert that the destination changed":** the place before gets the text of any alert about security, which says to look in Vilicus. D135 allows no other. The alert itself says what changed.
+- **FR-56, "blocking banner":** it is at the top of every page and cannot be dismissed, and the rest of the page can be used (D207, point 11).
+- **The passphrase of a member whose files do not close in time** cannot be changed with other keys then. One alone can.
+
+## Known limits
+
+- The profile does not name a passkey: it says when it was added and used, and whether its provider may copy it. WebAuthn tells the Core no name that could be trusted.
+- A crash between the intent and the write of `wrappers.db` is told to the adults as a write that never came (D162), although it is harmless.
+
+## Result
+
+| Criterion | Tests |
+|---|---|
+| AC1 | `a_member_changes_the_passkey_they_have`, `the_last_passkey_is_not_removed`, `a_passkey_that_was_not_asked_for_is_refused`, `a_passkey_is_added_once`, `a_removal_ends_the_other_sessions_of_the_member`, `the_administrator_changes_no_passkey_while_root_looks` |
+| AC2 | `a_member_chooses_another_passphrase`, `a_member_who_fears_an_exposure_has_other_keys`, `a_change_that_cannot_be_is_refused_at_once`, `a_change_that_waits_does_not_outlive_its_reason`, `keys_do_not_change_before_the_paper_is_written`, `files_that_cannot_be_copied_keep_the_keys`; a crash: `a_crash_before_the_write_leaves_the_former_passphrase`, `a_crash_after_the_write_is_told_of_at_the_next_start`, `an_intent_waits_for_wrappers_that_can_be_read`, `copies_that_a_crash_left_take_their_place_at_the_next_unlock`, and those of `rekeyed_copy` in `vilicus-storage` |
+| AC3 | The first of AC1 and the first two of AC2 read the text and the entry; `a_change_without_its_entry_is_not_made` |
+| AC4 | `nothing_but_the_passkey_confirms_a_change`; in the Gateway `a_totp_code_is_refused_as_the_factor_of_a_step_up` |
+| AC5 | `a_member_changes_where_they_are_alerted`, `the_place_before_of_the_administrator_is_told`, `a_place_that_was_replaced_is_told_of_it`, `the_place_before_is_told_until_its_server_takes_it` |
+| AC6 | `a_member_changes_their_language`; in the browsers the test of this story in `setup.test.mjs` |
+| AC7 | `a_member_changes_the_passkey_they_have` for what the Core says; the test of the browsers for the page |
+| FR-56, the banner | `a_member_whom_no_alert_reaches_is_told` |
+
+The tests of the Core are in `passkeys/access/tests/account.rs`, `passkeys/access/tests/passphrase.rs` and `push/tests.rs`.

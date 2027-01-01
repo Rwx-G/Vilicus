@@ -8,6 +8,7 @@ export const pages = {
   "/enroll": "enroll_from_host",
   "/pair": "pair",
   "/check": "check",
+  "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
   "/audit-log": "audit_log",

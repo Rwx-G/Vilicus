@@ -4,7 +4,7 @@
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
 //! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2), of an adult who
-//! is added (Story 9.5) and of a further browser (Story 9.7).
+//! is added (Story 9.5), of a further browser (Story 9.7) and of the member list (Story 11.8).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -186,6 +186,10 @@ enum Asked {
     PairSignOut {},
     /// Root says that the member signed in in the browser they paired.
     PairSignedIn {},
+    /// What root does with `vilicus member suspend`, for the member who was enrolled first and with their own passphrase.
+    SuspendFirstMember {
+        passphrase: String,
+    },
     /// What root does with `vilicus member add`, with the passphrase of the adult who was enrolled first.
     AddAdult {
         name: String,
@@ -469,6 +473,10 @@ impl Test {
                 let member = self.to_check().await;
                 self.at_the_host(AdminRequest::PairedSignedIn { member })
                     .await
+            }
+            Asked::SuspendFirstMember { passphrase } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                said(host.suspend_first_member(&passphrase).await)
             }
             Asked::AddAdult {
                 name,

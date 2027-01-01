@@ -1066,6 +1066,7 @@ impl Access {
         {
             self.open_in_the_background(member, openings);
         }
+        self.member_list_changed();
         self.state_in(by.handle, member).await
     }
 
@@ -1253,6 +1254,9 @@ impl Access {
             }
         });
         settled.await.map_err(|_| ApiError::StorageUnavailable)?;
+        if has_keys {
+            self.member_list_changed();
+        }
         for entry in &owed {
             record_owed(&self.0.trail, core_db, entry).await;
         }

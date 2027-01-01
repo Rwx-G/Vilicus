@@ -10,8 +10,10 @@ use vilicus_types::{ARGON2ID_CONCURRENCY_LIMIT, ONE_TIME_TOKEN_LIFETIME, PASSPHR
 use super::*;
 use crate::keys::tests::secret_text;
 use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, LastConfirmedVersion, receive_with_set};
+use crate::member_list;
 use crate::passkeys::access::adding::{Adding, CannotAdd, is_taken};
 use crate::passkeys::access::suspending::CannotSuspend;
+use crate::passkeys::access::tests::streams;
 use crate::passkeys::access::unchecked::{UNCHECKED_SESSION, Unchecked};
 use crate::sockets::admin::AdminRefused;
 use crate::unlock::FirstFactor;
@@ -406,6 +408,41 @@ fn an_adult_is_added_whole() {
     let refused = Alert::from(AdultsAlert::WrappersRefused);
     assert!(!raised.contains(&refused), "{raised:?}");
     home.has_all_of(&noah);
+}
+
+/// Story 11.8: the instance admin hears of who was added, and sees that they wait to be admitted. Their own data is
+/// unlocked all the same, and a suspension does not admit them.
+#[test]
+fn the_instance_admin_sees_who_waits_to_be_admitted() {
+    let _alone = alone();
+    let home = Home::new("adding-listed");
+    let noah = home.nearly(3);
+    let (core, admin) = (home.core(), home.wizard.made.login());
+    let by = core.admitted(&admin).expect("let in");
+    let stream = core.access.open_stream(&by).expect("opened").stream;
+    let shown = || {
+        let told = core.wait(member_list::list(&core.access, &by));
+        let members = told.expect("told").members.into_iter();
+        let states = members.map(|one| {
+            let states = [one.is_unlocked, one.is_suspended, one.is_waiting];
+            (one.name, states)
+        });
+        states.collect::<Vec<_>>()
+    };
+    let ella = ("Ella".to_owned(), [true, false, false]);
+    assert_eq!(shown(), std::slice::from_ref(&ella));
+    home.ends(&noah).expect("enrolled");
+    assert_eq!(core.told(&[streams::held(stream, 0)]).len(), 1);
+    let waits = |is_unlocked, is_suspended| {
+        let noah = ("Noah".to_owned(), [is_unlocked, is_suspended, true]);
+        [ella.clone(), noah]
+    };
+    assert_eq!(shown(), waits(true, false));
+    home.checks(noah.member).expect("checked");
+    assert_eq!(shown(), waits(true, false));
+    let suspended = home.suspend(noah.member, home.ella.member, PASSPHRASE);
+    suspended.expect("suspended");
+    assert_eq!(shown(), waits(false, true));
 }
 
 /// AC1: without the passphrase of an adult there is no token and nothing is stored, and each try is in the audit log. After

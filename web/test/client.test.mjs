@@ -10,6 +10,7 @@ import {
   isLoggedIn,
   isLoginChallenge,
   isLogoutScope,
+  isMemberList,
   isNamedDestinations,
   isRecoveryStep,
   isSessionState,
@@ -100,6 +101,7 @@ test("the answers of a login are taken for ones only when they are of their type
     [isLogoutScope, { kind: "this_session" }],
     [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
     [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
+    [isMemberList, { members: [{ name: "a", is_unlocked: true, is_suspended: false, is_waiting: false }] }],
     [isStepUpResult, { kind: "done" }],
   ];
   for (const [isAnswer, answer] of cases) {
@@ -109,6 +111,13 @@ test("the answers of a login are taken for ones only when they are of their type
       assert.ok(!isAnswer({ ...answer, [field]: null }), field);
       assert.ok(!isAnswer({ ...answer, [field]: undefined }), field);
     }
+  }
+});
+
+test("a member list is taken for one only when each member is whole", () => {
+  const whole = { name: "a", is_unlocked: true, is_suspended: false, is_waiting: false };
+  for (const field of Object.keys(whole)) {
+    assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
   }
 });
 

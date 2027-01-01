@@ -22,6 +22,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/device.ts` | The keys of this browser, one for the administrator and one for a member (D193), the id and the counter of its one session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
 | `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
+| `src/member-list.ts` | The members and how their accounts stand, for the instance admin. It reads the list again with each notice |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
 | `src/audit-log.ts` | What the audit log says of a member, page by page, with the words for each action. An action that is added to the Core gets its words here, which a test of `vilicus-core` asks for |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |

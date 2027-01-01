@@ -403,5 +403,5 @@ New open items are in `architecture.md`, section 20, `prd.md`, sections 8.2 and 
 | 2027-01-01 | Author, story 10.9 | Added threats T273 to T276 (who triggers the kill switch or resumes, what slips through as it is triggered, what keeps it from working), D218 |
 | 2026-12-31 | Author, story 11.5 | Added threats T235 and T236 (what a replay of an event tells, an effect that comes twice or without an entry), D205 |
 | 2026-12-31 | Author, story 9.10 | Added threats T245 to T247 (what is under way while a member is suspended, a suspension that does harm, guessing at the host), D208 |
-| 2027-01-01 | Author, story 10.13 | Added threats T269 and T270 (the state of a plugin read by others or while its member is locked, a store that launders or fills the disk), D216 |
 | 2026-12-31 | Author, story 11.10 | Added threats T248 and T249 (the audit log as a member reads it), D209 |
+| 2027-01-01 | Author, story 10.13 | Added threats T269 and T270 (the state of a plugin read by others or while its member is locked, a store that launders or fills the disk), D216 |

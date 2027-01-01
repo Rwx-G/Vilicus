@@ -451,6 +451,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
         "webauthn::has_challenge",
         "compares the text of the challenge that was sent",
     ),
+    (
+        "plugin_state::new",
+        "wraps the bytes of a value, of which it looks at the length alone",
+    ),
 ];
 
 const FRAME_DECODERS: &[&str] = &[

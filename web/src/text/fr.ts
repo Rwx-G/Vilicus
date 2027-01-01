@@ -802,6 +802,7 @@ export const fr = {
   "audit.did.tool.list": "Demander quels outils existent",
   "audit.did.tool.call": "Utiliser un outil",
   "audit.did.tool.request": "Demander quelque chose que Vilicus n’a pas compris",
+  "audit.did.plugin.state": "Utiliser ce qu’un plugin garde pour lui",
   "audit.did.events.replay": "Redonner un événement à un module",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation":

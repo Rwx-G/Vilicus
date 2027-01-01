@@ -2,7 +2,7 @@
 title: 'The alerts on the page'
 epic: 9
 story: 16
-status: in-progress
+status: review
 author: Rwx-G
 created: 2027-01-01
 implements: [FR-8, FR-56, FR-107, FR-110, AD-32, AD-56, D105, D135, D181, D187, D188, D189, D213]
@@ -114,3 +114,25 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 - **The instance admin before their passkey was checked (D196)** gets no alert, as they get nothing else.
 - **The recovery code of the instance admin** is the recovery paper in the alerts, which have no word of codes (D213).
 - **An alert whose count could not be read:** the header keeps the number it had, or has the link without a number, and reads it again at the next notice. The page says that it failed.
+
+## Open points
+
+- **The bound of an answer (100) and that of the queue** are assumptions: no household has shown yet how many alerts come.
+- **What was marked as seen cannot be marked as new again**, and no alert can be deleted. Nobody asked for either.
+- **The words of the household** for the admin recovery code, if "recovery paper" is not what the owner wants (D213).
+
+## Results
+
+2027-01-01, before the review. What ran and what did not is below the table.
+
+| Criterion | Tests |
+|---|---|
+| AC1 | `each_account_has_its_own`, `an_older_alert_is_not_shown_to_who_came_after_it`, `the_administrator_stands_in_until_there_is_an_adult`, `an_account_has_its_own_alerts_and_marks_no_other`, and "the instance admin has their own alerts, and not those of the adults" in `passkeys.test.mjs` |
+| AC2 | `what_somebody_typed_is_a_field_and_no_id_is_sent`, "every kind of alert, and one that the page is too old for, fits a small phone in each language" in `client.test.mjs`, "no alert speaks of a password or a code" in `catalogs.test.mjs` |
+| AC3 | `every_kind_has_its_form_under_its_own_name`, `the_generated_files_are_current`, "each kind of alert that vilicus-proto declares says what happened and what to do in each language" in `catalogs.test.mjs`, and the test of `client.test.mjs` above for a page that is older |
+| AC4 | "a locked member is told of an alert without a push, reads what happened and marks it as seen" in `passkeys.test.mjs` |
+| AC5 | `the_pages_of_the_account_are_told_and_no_other`, and the test of AC4, in two tabs |
+| AC6 | The tests of AC1 and AC4 in `passkeys.test.mjs`, also on the page that is not there |
+| AC7 | `an_alert_that_comes_again_is_not_seen`, `who_saw_an_alert_is_kept_for_each_recipient` over a new start, `a_clock_jump_is_not_acknowledged_by_a_mark`, and "to mark the alert of a clock jump as seen does not acknowledge the jump" in `passkeys.test.mjs`. A recovery and its wait are not built yet (Story 9.13) |
+| AC8 | `an_answer_leaves_out_no_security_alert_without_saying_so`, `a_security_alert_stays_until_everybody_saw_it`, `a_security_alert_stays_until_the_administrator_saw_it` |
+| AC9 | `the_list_has_the_ways_in_of_its_account`, and the test of AC4 |

@@ -192,8 +192,13 @@ pub(crate) enum Origin<'a> {
 pub(crate) enum Authentication {
     /// They showed who they are, with their passphrase.
     Unlock,
+    /// They chose another end for what they had unlocked, with their passphrase.
+    Extended,
     /// They locked what they had unlocked.
     Lock,
+    /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
+    /// open, or the Core was started again.
+    WindowEnded,
     /// They showed who they are, with their recovery secret.
     Recovery,
     /// They logged in, with a passkey.
@@ -217,6 +222,10 @@ pub(crate) enum Authentication {
     SessionProof,
     /// They became a member of the household.
     Enrolled,
+    /// They did, and root had it begun at the host (D200).
+    EnrolledFromHost,
+    /// An enrollment token was given, which lets a browser make the passkey of the first member. Nobody is a member yet.
+    EnrollmentOpened,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -227,7 +236,9 @@ impl Authentication {
     /// Every one.
     pub(crate) const ALL: &'static [Self] = &[
         Self::Unlock,
+        Self::Extended,
         Self::Lock,
+        Self::WindowEnded,
         Self::Recovery,
         Self::Login,
         Self::Logout,
@@ -239,6 +250,8 @@ impl Authentication {
         Self::Request,
         Self::SessionProof,
         Self::Enrolled,
+        Self::EnrolledFromHost,
+        Self::EnrollmentOpened,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -246,7 +259,9 @@ impl Authentication {
     fn action(self) -> ActionName {
         ActionName::from_static(match self {
             Self::Unlock => "member.unlock",
+            Self::Extended => "member.extend_unlock",
             Self::Lock => "member.lock",
+            Self::WindowEnded => "member.unlock_ended",
             Self::Recovery => "member.recover",
             Self::Login => "member.login",
             Self::Logout => "member.logout",
@@ -258,6 +273,8 @@ impl Authentication {
             Self::Request => "member.use_session",
             Self::SessionProof => "member.prove_session",
             Self::Enrolled => "member.enroll",
+            Self::EnrolledFromHost => "member.enroll_from_host",
+            Self::EnrollmentOpened => "member.open_enrollment",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -270,7 +287,9 @@ impl Authentication {
     pub(crate) const fn standing(self) -> Standing {
         match self {
             Self::Unlock
+            | Self::Extended
             | Self::Lock
+            | Self::WindowEnded
             | Self::Login
             | Self::Logout
             | Self::SessionProof
@@ -279,6 +298,8 @@ impl Authentication {
             | Self::StepUp
             | Self::PasskeyAdded
             | Self::Enrolled
+            | Self::EnrolledFromHost
+            | Self::EnrollmentOpened
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck

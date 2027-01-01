@@ -172,7 +172,7 @@ export const en = {
   "recovery.step.token": "The server then shows an admin token. Type that token here.",
   "recovery.token": "Admin token",
   "recovery.token.hint":
-    "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long.",
+    "It has groups of four characters. Capitals, spaces and hyphens do not matter. It works once, and the server says for how long. If you already typed it in this browser, type it again.",
   "recovery.token.give": "Go on",
   "recovery.token.trying": "Checking the token.",
   "recovery.token.is_code":
@@ -336,10 +336,36 @@ export const en = {
   "action.administer": "Administer Vilicus",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
-  "member.locked": "Your data is locked. It is all there, but this version of Vilicus cannot unlock it again yet: a later one asks for your passphrase here.",
+  "member.locked": "Your data is locked",
+  "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
+  "unlock.how_long": "Unlocked for",
+  "unlock.hours": {
+    by: "hours",
+    cases: { one: "{hours:number} hour", other: "{hours:number} hours" },
+  },
+  "unlock.minutes": {
+    by: "minutes",
+    cases: { one: "{minutes:number} minute", other: "{minutes:number} minutes" },
+  },
+  "unlock.proposed": "(proposed)",
+  "unlock.give": "Unlock",
+  "unlock.change": "Set this time from now on",
+  "unlock.trying": "One moment: Vilicus checks your passphrase.",
+  "unlock.in_doubt": "Vilicus did not answer. Your data may be unlocked all the same: reload this page to see.",
+  "unlock.another": "Choose another time",
+  "unlock.keep": "Leave it as it is",
+  "unlock.sign_out": "When you sign out, your data stays unlocked until its time is over, so that Vilicus can go on working for you. “Lock now” ends that at once, in all your browsers.",
+  "window.left.hours": "Your data is unlocked for {hours:number} h {minutes:number} min.",
+  "window.left.minutes": "Your data is unlocked for {minutes:number} min.",
+  "window.over": "The time is over: your data is being locked.",
+  "window.unknown": "Your data may be unlocked. You can lock it without your passkey.",
+  "window.locked_here": "You locked your data. Whether you unlocked it in another browser since, this page learns once you show your passkey.",
+  "window.lock": "Lock now",
+  "window.in_doubt": "Vilicus did not answer. Your data may still be unlocked: try again.",
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
   "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "sign_in.unsettled_alone": "Vilicus has not told this browser that adding you as a member ended well. Try to sign in. If Vilicus refuses your passkey, nothing of yours was stored. If somebody at the server is checking this with you, tell them that it was refused. Then throw away the paper with the recovery secret, if you wrote one, and delete the passkey that begins with “Member”: both are good for nothing.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
   "enroll.begin": "Add the first member",
@@ -370,7 +396,33 @@ export const en = {
   "enroll.confirmed.explanation": "You confirmed as the administrator. The passkey your browser makes next is a new one: it begins with “Member” and their name, and signs them in.",
   "enroll.make": "Create this member’s passkey",
   "enroll.leave": "Stop adding this member",
-  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again from the administration, and delete the new passkey from your device.",
+  "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again the way you began, from the administration or with a new token from the server, and delete the new passkey from your device.",
+  "enroll_host.title": "Become the first member",
+  "enroll_host.explanation":
+    "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
+  "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
+  "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
+  "enroll_host.token": "Enrollment token",
+  "enroll_host.token.mistyped":
+    "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "enroll_host.token.refused":
+    "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member enroll-first” gives you one.",
+  "enroll_host.token.expired":
+    "This token no longer works. On the server, “sudo vilicus member enroll-first” gives you a new one.",
+  "enroll_host.token.used":
+    "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
+  "enroll_host.ended":
+    "This browser can no longer make the passkey: it waited too long, its last answer was lost, or a new token was made. If you made a passkey that begins with “Member”, delete it. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+  "enroll_host.other_name":
+    "The server has named somebody else since then. The name above is the one that counts now. If it is yours, press the button again. If not, close this page.",
+  "enroll_host.not_due":
+    "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
+  "enroll_host.passkey": "Create your passkey, {name:text}",
+  "enroll_host.passkey.self":
+    "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
+  "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
+  "enroll_host.make": "Create my passkey",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -678,7 +730,7 @@ export const en = {
   "error.request.replayed":
     "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
-  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters.",
+  "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters, and no code.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member":
     "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
@@ -718,6 +770,13 @@ export const en = {
     "This is not a range of a home network. Write its first address and its length, such as 192.168.1.0/24. It is within 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7.",
   "error.private_destination.too_many": "There are too many servers in the list. Remove one that you no longer need.",
   "error.private_destination.unknown": "This server is not in the list any more. Reload the page.",
+  "error.unlock.passphrase": "This passphrase does not unlock your data. Look at what you typed. The next try has to wait: a second at first, longer each time, and up to five minutes.",
+  "error.unlock.tries_used": "The passphrase was wrong too often in a row. Show with your passkey that it is you, and you can try again.",
+  "error.unlock.too_soon": "The last passphrase was wrong, so the next try has to wait, for up to five minutes. Try again later.",
+  "error.unlock.in_flight": "Your data is being unlocked already, in another tab or browser. Try again in a moment.",
+  "error.unlock.locked_meanwhile": "Your data was locked while you were unlocking it, and stays locked. Unlock it again if you want to.",
+  "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
+  "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
   "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
   "error.clock.moved_again":

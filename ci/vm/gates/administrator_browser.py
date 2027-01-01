@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5) and on the
-first member (Story 9.1), whose browser has a DIRECTORY of its own.
+first member (Stories 9.1, 9.2, 9.3), whose browser has a DIRECTORY of its own.
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
   front CHAIN KEY PORT TO    a web server on PORT with that certificate, which passes what it gets on to TO of its own host
@@ -15,12 +15,15 @@ first member (Story 9.1), whose browser has a DIRECTORY of its own.
                              empty line, for the Enter that the terminal waits for
   enroll FROM JSON           has the administrator, whose browser is that of the directory FROM, confirm the enrollment of
                              the member JSON, and makes the passkey and the key of the member in this one
+  enroll-from-host           reads what a terminal showed, brings the enrollment token on it and makes the passkey of the member;
+                             prints an empty line
   sign-in                    signs in with both
   check                      has the passkey checked, and prints the number alone if there is one
   enter                      signs in, and prints an empty line
   number                     signs in, and prints the number the page then shows alone
   signed METHOD PATH [JSON]  a request of the session
   confirm JSON               confirms the prompt JSON with the passkey
+  time-of-unlocks JSON       unlocks with JSON and locks, 20 times, and prints how long the unlocks took and no status
 
 A step prints the status and the body of the last answer. It is a browser and an authenticator in software: what a real
 one does with the page is tested in web/browser. Standard library and openssl only.
@@ -35,10 +38,12 @@ import os
 import re
 import socket
 import ssl
+import statistics
 import struct
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -222,9 +227,20 @@ class Browser:
         return hashlib.sha256(self.host.encode()).digest() + bytes([USER_PRESENT | USER_VERIFIED | flags]) + bytes(4)
 
     def recover(self, shown: str) -> tuple[int, dict]:
-        token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
-        status, answer = self.ask("/api/v1/admin/recovery/open", json.dumps({"code": token}))
+        status, answer = self.bring("/api/v1/admin/recovery/open", shown)
         return self.make_passkey("/api/v1/admin/recovery") if status == 200 else (status, answer)
+
+    def bring(self, path: str, shown: str) -> tuple[int, dict]:
+        token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
+        return self.ask(path, json.dumps({"code": token}))
+
+    def enroll_from_host(self, shown: str) -> tuple[int, dict]:
+        status, answer = self.bring("/api/v1/enrollment/host/open", shown)
+        if status == 200:
+            status, answer = self.make_passkey("/api/v1/enrollment/host")
+        if status == 200:
+            self.keep(session=answer["session"], counter=0)
+        return status, answer
 
     def make_passkey(self, path: str = "/api/v1/setup/administrator") -> tuple[int, dict]:
         status, asked = self.ask(f"{path}/challenge", method="POST")
@@ -315,6 +331,21 @@ def called(body: str | None) -> str:
     return json.dumps({"call_id": str(uuid.UUID(bytes=bytes(drawn))), "body": json.loads(body)})
 
 
+def time_of_unlocks(browser: Browser, asked: str) -> str:
+    """How long a member waits for 20 unlocks, one after the other, with a lock after each: from the request of the
+    browser to its answer."""
+    times = []
+    for _ in range(20):
+        start = time.monotonic()
+        status, answer = browser.signed("POST", "/api/v1/unlock", asked)
+        times.append(1000 * (time.monotonic() - start))
+        if status == 200:
+            status, answer = browser.signed("POST", "/api/v1/lock", '{"kind":"own_data"}')
+        if status != 200:
+            sys.exit(f"{status} {answer}")
+    return f"20 unlocks: median {statistics.median(times):.0f} ms, shortest {min(times):.0f} ms, longest {max(times):.0f} ms"
+
+
 def main() -> None:
     match sys.argv[1:]:
         case ["network", zone, chain, key]:
@@ -336,11 +367,15 @@ def main() -> None:
         case [directory, base, authority, "check"]:
             status, answer = Browser(directory, base, authority).check()
             print(answer["number"] if status == 200 else f"{status} {json.dumps(answer)}")
-        case [directory, base, authority, "recover"]:
-            status, answer = Browser(directory, base, authority).recover(sys.stdin.read())
+        case [directory, base, authority, ("recover" | "enroll-from-host") as step]:
+            browser = Browser(directory, base, authority)
+            by_token = browser.recover if step == "recover" else browser.enroll_from_host
+            status, answer = by_token(sys.stdin.read())
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print()
+        case [directory, base, authority, "time-of-unlocks", asked]:
+            print(time_of_unlocks(Browser(directory, base, authority), asked))
         case [directory, base, authority, step, *arguments]:
             browser = Browser(directory, base, authority)
             steps = {

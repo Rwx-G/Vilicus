@@ -3,7 +3,7 @@
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
-//! (Story 8.4) and of the way back with the admin recovery code (Story 8.5).
+//! (Story 8.4), of the way back with the admin recovery code (Story 8.5) and of the first member (Story 9.2).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -26,13 +26,13 @@ use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditPosition, AuditReceipt, AuditReply,
     AuditRequest,
 };
-use vilicus_proto::client::{ApiError, RetypedGroups, to_json};
+use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, to_json};
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_proto::{SocketKind, frame};
-use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, InstanceName};
+use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, InstanceName, Language};
 
 use crate::registry::HANDLERS;
 
@@ -147,6 +147,12 @@ enum Asked {
     },
     /// What root does with `vilicus admin recover`.
     Recover {
+        code: String,
+    },
+    /// What root does with `vilicus member enroll-first`.
+    EnrollFirst {
+        name: String,
+        language: Language,
         code: String,
     },
     /// The notifications that the phone of the administrator shows, by their topics.
@@ -343,6 +349,15 @@ impl Test {
             Asked::Recover { code } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 said(host.recover(&code).await)
+            }
+            Asked::EnrollFirst {
+                name,
+                language,
+                code,
+            } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                let new = NewMember { name, language };
+                said(host.enroll_first(new, &code).await)
             }
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");

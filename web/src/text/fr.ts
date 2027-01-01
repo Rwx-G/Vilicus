@@ -184,7 +184,7 @@ export const fr = {
   "recovery.step.token": "Le serveur montre alors un jeton d’administrateur. C’est ce jeton que tu tapes ici.",
   "recovery.token": "Jeton d’administrateur",
   "recovery.token.hint":
-    "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable.",
+    "Il est fait de groupes de quatre caractères. Les majuscules, les espaces et les tirets ne comptent pas. Il sert une seule fois, et le serveur dit combien de temps il reste valable. Si tu l’as déjà tapé dans ce navigateur, tape-le encore.",
   "recovery.token.give": "Continuer",
   "recovery.token.trying": "Vérification du jeton.",
   "recovery.token.is_code":
@@ -357,10 +357,44 @@ export const fr = {
   "action.administer": "Administrer Vilicus",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
-  "member.locked": "Tes données sont verrouillées. Rien n’est perdu, mais cette version de Vilicus ne sait pas encore les déverrouiller à nouveau\u202f: une prochaine te demandera ta phrase secrète ici.",
+  "member.locked": "Tes données sont verrouillées",
+  "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
+  "unlock.how_long": "Déverrouillées pendant",
+  "unlock.hours": {
+    by: "hours",
+    cases: {
+      one: "{hours:number}\u00a0heure",
+      many: "{hours:number}\u00a0d’heures",
+      other: "{hours:number}\u00a0heures",
+    },
+  },
+  "unlock.minutes": {
+    by: "minutes",
+    cases: {
+      one: "{minutes:number}\u00a0minute",
+      many: "{minutes:number}\u00a0de minutes",
+      other: "{minutes:number}\u00a0minutes",
+    },
+  },
+  "unlock.proposed": "(durée proposée)",
+  "unlock.give": "Déverrouiller",
+  "unlock.change": "Appliquer cette durée",
+  "unlock.trying": "Un instant\u202f: Vilicus vérifie ta phrase secrète.",
+  "unlock.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être déverrouillées quand même\u202f: recharge cette page pour le voir.",
+  "unlock.another": "Choisir une autre durée",
+  "unlock.keep": "Ne rien changer",
+  "unlock.sign_out": "Quand tu te déconnectes, tes données restent déverrouillées jusqu’à la fin de leur durée, pour que Vilicus continue à travailler pour toi. «\u202fVerrouiller maintenant\u202f» y met fin aussitôt, dans tous tes navigateurs.",
+  "window.left.hours": "Tes données restent déverrouillées encore {hours:number}\u00a0h {minutes:number}\u00a0min.",
+  "window.left.minutes": "Tes données restent déverrouillées encore {minutes:number}\u00a0min.",
+  "window.over": "La durée est passée\u202f: tes données se verrouillent.",
+  "window.unknown": "Tes données sont peut-être déverrouillées. Tu peux les verrouiller sans ta clé d’accès.",
+  "window.locked_here": "Tu as verrouillé tes données. Si tu les as déverrouillées depuis dans un autre navigateur, cette page ne l’apprendra qu’avec ta clé d’accès.",
+  "window.lock": "Verrouiller maintenant",
+  "window.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être encore déverrouillées\u202f: réessaie.",
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
   "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration\u202f: elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien. Si elle ne le propose pas, le membre existe\u202f: connecte-toi avec l’autre bouton.",
+  "sign_in.unsettled_alone": "Vilicus n’a pas dit à ce navigateur que ton ajout était allé au bout. Essaie de te connecter. Si Vilicus refuse ta clé d’accès, rien de ce qui est à toi n’a été gardé. Si quelqu’un vérifie cela avec toi au serveur, dis-lui que ta clé d’accès a été refusée. Ensuite, jette le papier avec le secret de récupération, si tu en as écrit un, et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
   "enroll.begin": "Ajoute le premier membre",
@@ -392,7 +426,33 @@ export const fr = {
   "enroll.confirmed.explanation": "Tu as confirmé pour l’administration. La clé d’accès que ton navigateur crée ensuite est nouvelle\u202f: elle commence par «\u202fMembre\u202f» et son nom, et sert à le connecter.",
   "enroll.make": "Créer la clé d’accès de ce membre",
   "enroll.leave": "Ne plus ajouter ce membre",
-  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence depuis l’administration, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence comme tu as commencé, depuis l’administration ou avec un nouveau jeton du serveur, et supprime la nouvelle clé d’accès de ton appareil.",
+  "enroll_host.title": "Devenir le premier membre",
+  "enroll_host.explanation":
+    "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "enroll_host.command": "sudo vilicus member enroll-first",
+  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
+  "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
+  "enroll_host.token": "Jeton d’inscription",
+  "enroll_host.token.mistyped":
+    "Ce n’est pas un jeton d’inscription\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "enroll_host.token.refused":
+    "Vilicus n’attend pas ce jeton. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un.",
+  "enroll_host.token.expired":
+    "Ce jeton n’est plus valable. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau.",
+  "enroll_host.token.used":
+    "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "enroll_host.ended":
+    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, sa dernière réponse s’est perdue, ou un nouveau jeton a été fait. Si tu as créé une clé d’accès qui commence par «\u202fMembre\u202f», supprime-la. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» te donne un nouveau jeton.",
+  "enroll_host.other_name":
+    "Le serveur a nommé quelqu’un d’autre depuis. Le nom ci-dessus est celui qui compte maintenant. Si c’est le tien, appuie encore sur le bouton. Sinon, ferme cette page.",
+  "enroll_host.not_due":
+    "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, «\u202fsudo vilicus status\u202f» dit où en est l’installation.",
+  "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
+  "enroll_host.passkey.self":
+    "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
+  "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
+  "enroll_host.make": "Créer ma clé d’accès",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",
@@ -711,7 +771,7 @@ export const fr = {
   "error.request.replayed":
     "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
-  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40\u00a0caractères.",
+  "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40\u00a0caractères, et pas un code.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member":
     "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
@@ -752,6 +812,13 @@ export const fr = {
     "Ce n’est pas une plage d’un réseau de maison. Écris sa première adresse et sa longueur, comme 192.168.1.0/24. Elle est dans 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 ou fc00::/7.",
   "error.private_destination.too_many": "Il y a trop de serveurs dans la liste. Retires-en un qui ne sert plus.",
   "error.private_destination.unknown": "Ce serveur n’est plus dans la liste. Recharge la page.",
+  "error.unlock.passphrase": "Cette phrase secrète ne déverrouille pas tes données. Relis ce que tu as tapé. Le prochain essai doit attendre\u202f: une seconde d’abord, plus longtemps à chaque fois, et jusqu’à cinq minutes.",
+  "error.unlock.tries_used": "La phrase secrète était fausse trop de fois de suite. Montre avec ta clé d’accès que c’est toi, et tu pourras réessayer.",
+  "error.unlock.too_soon": "La dernière phrase secrète était fausse, donc le prochain essai doit attendre, jusqu’à cinq minutes. Réessaie plus tard.",
+  "error.unlock.in_flight": "Tes données sont déjà en train d’être déverrouillées, dans un autre onglet ou navigateur. Réessaie dans un instant.",
+  "error.unlock.locked_meanwhile": "Tes données ont été verrouillées pendant que tu les déverrouillais, et le restent. Déverrouille-les à nouveau si tu veux.",
+  "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
+  "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
   "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
   "error.clock.moved_again":

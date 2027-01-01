@@ -15,13 +15,13 @@ export const signedOut: InstanceView = {
 };
 
 /** Whoever is signed in, in their language. */
-function signedIn({ account, proof_minutes, setup, enrollment }: SessionState): InstanceView {
+function signedIn({ member: own, account, proof_minutes, setup, enrollment }: SessionState): InstanceView {
   if (account.kind === "member") {
     const member = account.value;
     // A newer Vilicus may have a language that this page has not.
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view, member, language: spoken };
+    return { ...view, member, own, language: spoken };
   }
   const view: InstanceView = setup
     ? stepView(setup, proof_minutes)
@@ -29,12 +29,18 @@ function signedIn({ account, proof_minutes, setup, enrollment }: SessionState): 
   return { ...view, language: "of_browser" };
 }
 
-/** A member who is signed in, and whether their data is open. This version opens it as they are enrolled alone. */
+/** A member who is signed in, and whether their data is unlocked. */
 function memberView({ unlocked_minutes }: MemberAccount, proofMinutes: number): InstanceView {
-  const view = { title: "session.signed_in", again: "when_seen", offer: "sign_out", proofMinutes } as const;
+  const view = { again: "when_seen", proofMinutes } as const;
   return unlocked_minutes === undefined
-    ? { ...view, explanation: "member.locked" }
-    : { ...view, explanation: "member.unlocked", unlockedUntil: new Date(Date.now() + unlocked_minutes * 60_000) };
+    ? { ...view, title: "member.locked", explanation: "member.locked.explanation", offer: "unlock" }
+    : {
+        ...view,
+        title: "session.signed_in",
+        explanation: "member.unlocked",
+        offer: "unlocked",
+        unlockedUntil: new Date(Date.now() + unlocked_minutes * 60_000),
+      };
 }
 
 /** What the enrollment waits for. What is typed, or on paper by halves, does not go when the page is seen again. */
@@ -138,6 +144,9 @@ export const unproven: InstanceView = {
   again: "when_seen",
   offer: "prove",
 };
+
+/** The same after the last wrong passphrase that a passkey is good for. */
+export const triesUsed: InstanceView = { ...unproven, explanation: "error.unlock.tries_used" };
 
 /** What a member can do where this browser has nothing to sign with. Another tab may change that. */
 export function unsignedView({ why }: Unsigned): InstanceView {

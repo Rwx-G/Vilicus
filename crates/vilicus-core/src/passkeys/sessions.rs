@@ -13,6 +13,10 @@
 //! then on. A client whose answer was lost asks for the new id with the one before, which is good for nothing else,
 //! and only until a request with the new one is taken.
 //!
+//! A passkey in a session is good for [`PASSPHRASE_TRIES`] tries of the passphrase ([`Sessions::take_try`], D198). After
+//! the last wrong one a passkey is due in it, as if [`SESSION_PROOF`] had passed, and that one is good for as many. So
+//! whoever sits down at an open session guesses that often and no more. A right one begins the count anew.
+//!
 //! A session says who asks, and opens no partition: what a member unlocked has an end of its own, and neither ends
 //! the other. It ends when its member logs out, [`SESSION_IDLE`] after its last use, [`SESSION_LIFETIME`] after its
 //! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). One in which somebody is being enrolled
@@ -30,6 +34,7 @@ use vilicus_types::{
 
 use super::ceremony::{Passkey, SignIn, Stored};
 use super::device::{Bound, Device};
+use crate::unlock::{FirstFactor, PASSPHRASE_TRIES};
 
 /// The most sessions of one member. The one used longest ago ends for another. `[ASSUMPTION]`: a member has fewer
 /// browsers.
@@ -71,6 +76,8 @@ pub(crate) struct Session {
     last_used: Duration,
     /// When its member has to use a passkey in it again.
     proof_ends: Duration,
+    /// The tries of the passphrase since then, or since a right one.
+    tries: u8,
     /// Whether its member is being enrolled, and is none yet.
     pub(super) is_enrolling: bool,
 }
@@ -146,6 +153,17 @@ pub(super) enum NotTaken {
     Renewed,
 }
 
+/// How a try of the passphrase ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tried {
+    /// It opened the key.
+    Right,
+    /// It did not.
+    Wrong,
+    /// Nobody learned whether it would have.
+    NotLooked,
+}
+
 fn new_id() -> Result<[u8; SESSION_ID_LEN], CryptoError> {
     let mut id = [0; SESSION_ID_LEN];
     os_random(&mut id)?;
@@ -218,6 +236,7 @@ impl Sessions {
             opened: now,
             last_used: now,
             proof_ends: now + SESSION_PROOF,
+            tries: 0,
             is_enrolling,
         });
         Ok((secret, id))
@@ -288,8 +307,37 @@ impl Sessions {
         session.counter = 0;
         session.before = Some(before);
         session.proof_ends = now + SESSION_PROOF;
+        session.tries = 0;
         session.last_used = now;
         Ok(true)
+    }
+
+    /// One try of the passphrase in the session of `handle`, which counts from now on: `None` when it is over, or when
+    /// its passkey is good for no more.
+    pub(super) fn take_try(&mut self, handle: SessionHandle, now: Duration) -> Option<FirstFactor> {
+        let session = self.find(handle, now)?;
+        if session.is_unproven(now) || session.tries >= PASSPHRASE_TRIES {
+            return None;
+        }
+        session.tries += 1;
+        Some(FirstFactor::of_session(session.member, session.device.id))
+    }
+
+    /// What became of a try in the session of `handle`. True when it was the last one: a passkey is due.
+    pub(super) fn tried(&mut self, handle: SessionHandle, tried: Tried, now: Duration) -> bool {
+        let Some(session) = self.find(handle, now) else {
+            return false;
+        };
+        match tried {
+            Tried::Right => session.tries = 0,
+            Tried::NotLooked => session.tries = session.tries.saturating_sub(1),
+            Tried::Wrong if session.tries >= PASSPHRASE_TRIES => {
+                session.proof_ends = now;
+                return true;
+            }
+            Tried::Wrong => {}
+        }
+        false
     }
 
     /// Every session has to be proven from now on, as if its time had passed.
@@ -407,6 +455,46 @@ mod tests {
         let end = START + SESSION_LIFETIME;
         assert!(used(&mut sessions, handle, end - MOMENT));
         assert!(!used(&mut sessions, handle, end));
+    }
+
+    /// D198: five tries for each passkey, whichever way it was used, and a right one gives them all back.
+    #[test]
+    fn a_passkey_is_good_for_five_tries_of_the_passphrase() {
+        let mut sessions = Sessions::default();
+        let handle = opened(&mut sessions, ella(), START);
+        let other = opened(&mut sessions, noe(), START);
+        for _ in 0..3 {
+            for number in 1..=PASSPHRASE_TRIES {
+                let factor = sessions.take_try(handle, START).expect("a try");
+                assert_eq!(factor.member(), ella());
+                let is_last = number == PASSPHRASE_TRIES;
+                assert_eq!(sessions.tried(handle, Tried::Wrong, START), is_last);
+            }
+            assert!(sessions.take_try(handle, START).is_none());
+            assert!(
+                sessions
+                    .look(handle, START)
+                    .expect("lasts")
+                    .is_unproven(START)
+            );
+            assert!(sessions.take_try(other, START).is_some());
+            let proven = sessions.prove(handle, &Stored::<SignIn>::for_tests(), START);
+            assert!(proven.expect("proven"));
+        }
+        for _ in 1..PASSPHRASE_TRIES {
+            assert!(sessions.take_try(handle, START).is_some());
+            assert!(!sessions.tried(handle, Tried::Wrong, START));
+        }
+        // One that nobody looked at does not count, and a right one counts for none.
+        assert!(sessions.take_try(handle, START).is_some());
+        assert!(!sessions.tried(handle, Tried::NotLooked, START));
+        assert!(sessions.take_try(handle, START).is_some());
+        assert!(!sessions.tried(handle, Tried::Right, START));
+        for _ in 0..PASSPHRASE_TRIES {
+            assert!(sessions.take_try(handle, START).is_some());
+        }
+        // Those under way count.
+        assert!(sessions.take_try(handle, START).is_none());
     }
 
     #[test]

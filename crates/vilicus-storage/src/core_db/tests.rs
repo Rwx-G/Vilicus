@@ -1029,6 +1029,11 @@ fn the_instance_has_one_administrator() {
         assert_eq!(row.sign_in_due_at, None);
         assert_eq!(row.sign_in_passed_over_at, Some(at(12)));
         tables.end_sign_in_due(None)?;
+        // Story 9.2: whom nobody checked, until somebody did.
+        tables.set_unchecked_member(Some(administrator(7).member))?;
+        let row = tables.administrator()?.expect("there is one");
+        assert_eq!(row.unchecked_member, Some(administrator(7).member));
+        tables.set_unchecked_member(None)?;
         tables.set_destination_confirmed(at(12))?;
         tables.set_backup_key(&[3; 80], at(13))
     });
@@ -1141,6 +1146,7 @@ fn enrollment_intent(number: u8) -> EnrollmentIntentRow {
             language: Language::English,
             ..push_destination(number + 1)
         },
+        number == 4,
     )
 }
 
@@ -1206,6 +1212,14 @@ fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {
     });
     let twice: Result<()> = store.transaction(|tables| tables.remove_enrollment_intent());
     assert!(matches!(twice, Err(Error::CoreDbMixed)), "{twice:?}");
+    // Story 9.2: that root had it begun is kept with it.
+    let by_root = enrollment_intent(4);
+    assert!(by_root.is_from_host());
+    let kept = within(&mut store, |tables| {
+        tables.insert_enrollment_intent(&by_root)?;
+        tables.enrollment_intent()
+    });
+    assert_eq!(kept, Some(by_root));
 }
 
 /// Story 9.1: the version of a member who never had the household key is forgotten, and no other.

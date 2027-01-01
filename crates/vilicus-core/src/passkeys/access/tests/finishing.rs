@@ -1,7 +1,7 @@
 //! Story 8.4, AC4, AC5, AC10 and AC11: what an instance needs once it has its administrator. Each test is a row of the
 //! story's table of what is left when something is lost, or one that must not be.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::MutexGuard;
 
 use vilicus_crypto::{
     AdminCode, AdminCodeHash, BackupPublicKey, BackupSecret, derive_backup_private_key,
@@ -22,11 +22,10 @@ use vilicus_proto::client::{
 };
 use vilicus_storage::PrivateDestinationRow;
 
-/// So few written secrets are shown at once that these tests take turns.
+/// So few written secrets are shown at once that these tests take turns, as do those that derive.
 pub(super) fn alone() -> MutexGuard<'static, ()> {
-    static ALONE: Mutex<()> = Mutex::new(());
     crate::keys::tests::key_memory();
-    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::keys::tests::derives_alone()
 }
 
 /// The groups that `shown` asks for.

@@ -29,23 +29,25 @@ use vilicus_proto::client::sample::push_destination;
 use vilicus_proto::health::{FirstMember, InstanceHealth, WrappersState};
 use vilicus_types::{ENROLLMENT_LIFETIME, PASSPHRASE_MAX_COMBINING_RUN};
 
-const PASSPHRASE: &str = "quartz umbrella ninety lantern";
+mod from_host;
+
+pub(super) const PASSPHRASE: &str = "quartz umbrella ninety lantern";
 
 /// An instance whose administrator finished the setup, and the browser in which the first member is enrolled.
-struct Wizard {
-    made: Made,
-    rooms: Rooms,
+pub(super) struct Wizard {
+    pub(super) made: Made,
+    pub(super) rooms: Rooms,
     /// The admin recovery code.
     code: String,
 }
 
 /// Who is enrolled, with what their browser made.
-struct Newcomer {
-    session: SessionSecret,
+pub(super) struct Newcomer {
+    pub(super) session: SessionSecret,
     page: Page,
-    soft: SoftPasskey,
-    device: SoftDevice,
-    member: Id,
+    pub(super) soft: SoftPasskey,
+    pub(super) device: SoftDevice,
+    pub(super) member: Id,
 }
 
 fn ella_by_name() -> NewMember {
@@ -56,7 +58,7 @@ fn ella_by_name() -> NewMember {
 }
 
 impl Wizard {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let made = Made::new(label);
         let (secret, code) = made.finish();
         made.confirm_destination(&secret);
@@ -80,12 +82,12 @@ impl Wizard {
         self.made.pushes();
     }
 
-    fn core(&self) -> &Core {
+    pub(super) fn core(&self) -> &Core {
         self.made.core()
     }
 
     /// Ends the Core as a crash does, and starts it.
-    fn crash(&mut self) {
+    pub(super) fn crash(&mut self) {
         self.made.first.core.again(PATIENT);
         self.is_wired();
     }
@@ -206,7 +208,7 @@ impl Wizard {
         core.wait(core.access.test_member_destination(&by, &given))
     }
 
-    fn finish(&self, of: &Newcomer, typed: &str) -> Result<SessionState, ApiError> {
+    pub(super) fn finish(&self, of: &Newcomer, typed: &str) -> Result<SessionState, ApiError> {
         let core = self.core();
         let by = core.admitted(&of.session)?;
         let typed = vilicus_proto::client::TypedReference {
@@ -216,7 +218,7 @@ impl Wizard {
     }
 
     /// Someone who has everything but the reference of the test.
-    fn nearly(&self, number: u8) -> Newcomer {
+    pub(super) fn nearly(&self, number: u8) -> Newcomer {
         let newcomer = self.newcomer(number);
         self.passphrase(&newcomer, PASSPHRASE).expect("taken");
         let shown = self.secret(&newcomer).expect("shown");
@@ -225,14 +227,14 @@ impl Wizard {
         newcomer
     }
 
-    fn login(&self, of: &Newcomer) -> Result<SessionState, ApiError> {
+    pub(super) fn login(&self, of: &Newcomer) -> Result<SessionState, ApiError> {
         let core = self.core();
         let login = login_for(&core.begin_login(), &of.soft, core.proof_of(&of.device));
         let opened = core.wait(core.access.login(&login))?;
         Ok(opened.told.state)
     }
 
-    fn read<T: Send + 'static>(
+    pub(super) fn read<T: Send + 'static>(
         &self,
         read: impl FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<T> + Send + 'static,
     ) -> T {
@@ -294,6 +296,11 @@ impl Wizard {
 
     /// `newcomer` is a member with all that they need, and once.
     fn has_all_of(&self, newcomer: &Newcomer) {
+        self.has_all(newcomer, false);
+    }
+
+    /// The same of one who was enrolled by root or by the administrator.
+    fn has_all(&self, newcomer: &Newcomer, from_host: bool) {
         let member = newcomer.member;
         let members = self.members();
         assert_eq!(members.len(), 1);
@@ -323,35 +330,80 @@ impl Wizard {
         assert_eq!((counter.confirmed, counter.intended), (Some(1), None));
         let wrappers = Wrappers::open(&self.core().data).expect("opened");
         assert!(!wrappers.is_fresh().expect("read"));
-        for (told, times) in self.told_of(member) {
-            assert_eq!(times, 1, "{told:?}");
-        }
+        let by_root = self.told_of(member, true).map(|(_, times)| times);
+        let by_admin = self.told_of(member, false).map(|(_, times)| times);
+        assert_eq!(
+            (by_root, by_admin),
+            if from_host {
+                ([1; 2], [0; 2])
+            } else {
+                ([0; 2], [1; 2])
+            }
+        );
     }
 
-    /// Each alert that says that `member` is there, and how often it was raised.
-    fn told_of(&self, member: Id) -> [(Alert, usize); 2] {
+    /// Each alert that says that `member` is there, by root or by the administrator, and how often it was raised.
+    fn told_of(&self, member: Id, from_host: bool) -> [(Alert, usize); 2] {
         let core_db = self.core().core_db.get().expect("open");
         let queued = self.core().wait(core_db.alerts()).expect("read");
         let to_adults = AdultsAlert::MemberEnrolled {
             member,
             passkeys: 1,
             devices: 1,
+            from_host,
         };
-        let to_admin = InstanceAdminAlert::MemberEnrolled { member };
+        let to_admin = InstanceAdminAlert::MemberEnrolled { member, from_host };
         [to_adults.into(), to_admin.into()].map(|alert: Alert| {
             let times = queued.iter().filter(|one| one.alert == alert).count();
             (alert, times)
         })
     }
 
-    fn actions_of(&self, member: Id) -> Vec<String> {
+    /// The partitions of `member` and of the household are open, or closed, in a moment.
+    pub(super) fn has_partitions(&self, member: Id, are_open: bool) {
+        let deadline = std::time::Instant::now() + LONG;
+        while self.rooms.are_open(member) != [are_open; 2] {
+            assert!(std::time::Instant::now() < deadline, "never {are_open}");
+            self.core().wait(async { tokio::time::sleep(MOMENT).await });
+        }
+    }
+
+    /// The entries of `member` in their order, once there are `count`.
+    pub(super) fn entries_of(&self, member: Id, count: usize) -> Vec<String> {
+        self.entries_like(member, |_| true, count)
+    }
+
+    /// Those that `is_one` says it of, once there are `count` of them.
+    pub(super) fn entries_like(
+        &self,
+        member: Id,
+        is_one: impl Fn(&str) -> bool,
+        count: usize,
+    ) -> Vec<String> {
+        let read = || -> Vec<String> {
+            let actions = self.actions_of(member).into_iter();
+            actions.filter(|action| is_one(action)).collect()
+        };
+        let deadline = std::time::Instant::now() + LONG;
+        while read().len() < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                self.actions_of(member)
+            );
+            self.core().wait(async { tokio::time::sleep(MOMENT).await });
+        }
+        read()
+    }
+
+    pub(super) fn actions_of(&self, member: Id) -> Vec<String> {
         let entries = self.core().writer.entries();
         let of = entries.iter().filter(|entry| entry.member == Some(member));
         of.map(|entry| entry.action.as_str().to_owned()).collect()
     }
 }
 
-fn name_and_language(state: &SessionState) -> (&str, Language, Option<u16>) {
+pub(super) fn name_and_language(state: &SessionState) -> (&str, Language, Option<u16>) {
     match &state.account {
         Account::Member(own) => (&own.name, own.language, own.unlocked_minutes),
         Account::Administrator => panic!("the administrator"),
@@ -387,8 +439,8 @@ fn the_first_member_is_enrolled_whole() {
     let expected = ("Ella", Language::French, Some(minutes));
     assert_eq!(name_and_language(&state), expected);
     wizard.has_all_of(&ella);
-    assert_eq!(wizard.rooms.are_open(ella.member), [true, true]);
-    let mut actions = wizard.actions_of(ella.member);
+    wizard.has_partitions(ella.member, true);
+    let mut actions = wizard.entries_of(ella.member, 3);
     actions.sort();
     assert_eq!(
         actions,
@@ -627,15 +679,21 @@ type Keys = (
 );
 
 impl Wizard {
+    /// Has the reference typed, and nothing stored.
+    pub(super) fn confirms_the_destination(&self, of: &Newcomer) {
+        let access = &self.core().access;
+        let recipient = AlertRecipient::Member(of.member);
+        let destinations = access.destinations();
+        let row = destinations.confirm_unstored(recipient, false, &self.made.reference());
+        let row = row.expect("confirmed");
+        access.state().enrolling.confirmed_for_tests(row);
+    }
+
     /// Has the reference typed, and the Core go as far as the intent.
     fn intends(&self, of: &Newcomer) -> Keys {
         let core = self.core();
         let by = core.admitted(&of.session).expect("lasts");
-        let recipient = AlertRecipient::Member(of.member);
-        let destinations = core.access.destinations();
-        let row = destinations.confirm_unstored(recipient, false, &self.made.reference());
-        let row = row.expect("confirmed");
-        core.access.state().enrolling.confirmed_for_tests(row);
+        self.confirms_the_destination(of);
         let (intent, dek, changes) = core.access.whole(&by, at_once(noon())).expect("whole");
         drop(fresh_wrappers(&core.data).expect("made"));
         let copy = core.wait(core.access.intend(intent)).expect("stored");
@@ -823,7 +881,7 @@ fn what_was_good_before_is_checked_again_as_it_is_stored() {
     let intend = |intent: &EnrollmentIntentRow| core.wait(core.access.intend(intent.clone()));
     let with = |passkey: PasskeyRow, destination: PushDestinationRow| {
         let device = good.device().clone();
-        EnrollmentIntentRow::new(good.member().clone(), passkey, device, destination)
+        EnrollmentIntentRow::new(good.member().clone(), passkey, device, destination, false)
     };
 
     // Another account has the passkey, or its user handle.
@@ -1345,6 +1403,10 @@ fn a_name_shows_something_and_all_of_it() {
         &format!("{longest}e"),
         // A stack of marks on one letter would cover what is around the name.
         &format!("e{marks}\u{323}"),
+        // What belongs elsewhere, typed here.
+        &wizard.code.replace('-', ""),
+        &wizard.code.replace('-', " ").to_lowercase()[..NAME_MAX_CHARS],
+        &vilicus_proto::one_time_token::OneTimeToken::from_bytes([7; 16]).to_text(),
     ] {
         // A line break at its end is no part of a name.
         let expected = match refused {
@@ -1357,6 +1419,7 @@ fn a_name_shows_something_and_all_of_it() {
         "Ella",
         "No\u{eb}l",
         "Marie-Ange",
+        "Wolfeschlegelsteinhausenbergerdorff",
         // Its passkey is told apart all the same.
         "Administration",
         "\u{41c}\u{438}\u{440}",
@@ -1486,16 +1549,13 @@ fn a_session_that_ends_leaves_the_partitions_to_their_time() {
         .finish(&ella, &wizard.made.reference())
         .expect("enrolled");
     let core = wizard.core();
+    wizard.has_partitions(ella.member, true);
     core.logout(&ella.session);
     assert_eq!(wizard.rooms.are_open(ella.member), [true, true]);
     core.clocks.pass(UNLOCK_WINDOW_DEFAULT);
-    assert!(core.access.household().is_due());
+    assert_eq!(core.access.household().left(ella.member), None);
     core.access.turn(core.runtime.handle());
-    let deadline = std::time::Instant::now() + LONG;
-    while wizard.rooms.are_open(ella.member) != [false, false] {
-        assert!(std::time::Instant::now() < deadline, "they stay open");
-        core.wait(async { tokio::time::sleep(MOMENT).await });
-    }
+    wizard.has_partitions(ella.member, false);
     let writers = wizard.rooms.execution.writers(Partition::Household);
     assert!(writers.is_none());
 }

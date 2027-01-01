@@ -359,6 +359,7 @@ fn what_waits_in_core_db_is_told() {
             destination_again_at: None,
             sign_in_due_at: None,
             sign_in_passed_over_at: None,
+            unchecked_member: None,
         })?);
         on.set_destination_confirmed(noon())
     });

@@ -1299,6 +1299,7 @@ fn an_unlock_holds_what_it_read_first_to_the_verified_set() {
             dek_row,
             own,
         )
+        .map(|(household_key, _)| household_key)
     };
     let (own, dek_row) = read(&house);
     unlock(&house, &own, &dek_row).expect("unlocks");

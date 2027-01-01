@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::error::SendTimeoutError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use vilicus_storage::{
     AuditIntentRow, CommitError, FileKeying, Handle, ModuleFile, Partition, Read, Write,
 };
@@ -27,7 +27,7 @@ use vilicus_types::{HANDLER_TIME_BUDGET, Id, ModuleName};
 use super::{Threads, commit_clock};
 use crate::api::{ApiFiles, Apis};
 use crate::audit::ParameterHashes;
-use crate::availability::ModuleStates;
+use crate::availability::{Connection, ModuleStates};
 use crate::boundary::Boundary;
 use crate::log;
 use crate::registry::Registry;
@@ -164,6 +164,54 @@ pub struct FileWriter {
     /// The thread's last word, taken by whoever closes the writer.
     closed: Mutex<Option<oneshot::Receiver<Result<(), vilicus_storage::Error>>>>,
     recorded: Recorded,
+    /// Told when the outbox of the file has something to deliver.
+    mail: Notify,
+}
+
+/// What a job that was queued gives, once it ran.
+type Queued<T> = oneshot::Receiver<TimedWrite<T>>;
+
+/// Queues `job` for the thread that `queue` feeds.
+async fn send_to<T: Send + 'static>(
+    queue: &mpsc::Sender<Job>,
+    requested: Instant,
+    job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
+) -> Result<Queued<T>, WriterError> {
+    let (reply, result) = oneshot::channel();
+    let timed: Job = Box::new(move |file| {
+        let started = Instant::now();
+        let value = job(file);
+        let timing = WriteTiming {
+            queued: started.duration_since(requested),
+            write: started.elapsed(),
+            commits: commit_clock::take(),
+        };
+        // The caller may have stopped waiting.
+        let _ = reply.send(TimedWrite { value, timing });
+    });
+    queue
+        .send_timeout(timed, HANDLER_TIME_BUDGET)
+        .await
+        .map_err(|error| match error {
+            SendTimeoutError::Timeout(_) => WriterError::Busy,
+            SendTimeoutError::Closed(_) => WriterError::Closed,
+        })?;
+    Ok(result)
+}
+
+/// Keeps the thread of a file at work until it is dropped, also once its writer was stopped: for a delivery, which has
+/// to write how its attempt ended.
+pub(super) struct Lease(mpsc::Sender<Job>);
+
+impl Lease {
+    /// As [`FileWriter::run`].
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
+    ) -> Result<TimedWrite<T>, WriterError> {
+        let queued = send_to(&self.0, Instant::now(), job).await?;
+        queued.await.map_err(|_| WriterError::Panicked)
+    }
 }
 
 impl FileWriter {
@@ -195,6 +243,7 @@ impl FileWriter {
             queue: Mutex::new(Some(queue)),
             closed: Mutex::new(Some(closed)),
             recorded,
+            mail: Notify::new(),
         })
     }
 
@@ -211,33 +260,33 @@ impl FileWriter {
         job: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
     ) -> Result<TimedWrite<T>, WriterError> {
         let requested = Instant::now();
-        let queue = self
-            .queue
+        let queue = self.queue().ok_or(WriterError::Closed)?;
+        let queued = send_to(&queue, requested, job).await?;
+        // Whoever waits for the job does not keep the thread from ending, also when nothing polls it.
+        drop(queue);
+        queued.await.map_err(|_| WriterError::Panicked)
+    }
+
+    fn queue(&self) -> Option<mpsc::Sender<Job>> {
+        self.queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .ok_or(WriterError::Closed)?;
-        let (reply, result) = oneshot::channel();
-        let timed: Job = Box::new(move |file| {
-            let started = Instant::now();
-            let value = job(file);
-            let timing = WriteTiming {
-                queued: started.duration_since(requested),
-                write: started.elapsed(),
-                commits: commit_clock::take(),
-            };
-            // The caller may have stopped waiting.
-            let _ = reply.send(TimedWrite { value, timing });
-        });
-        queue
-            .send_timeout(timed, HANDLER_TIME_BUDGET)
-            .await
-            .map_err(|error| match error {
-                SendTimeoutError::Timeout(_) => WriterError::Busy,
-                SendTimeoutError::Closed(_) => WriterError::Closed,
-            })?;
-        drop(queue);
-        result.await.map_err(|_| WriterError::Panicked)
+    }
+
+    /// Keeps the thread at work for as long as the lease is held; `None` once the writer was stopped.
+    pub(super) fn lease(&self) -> Option<Lease> {
+        self.queue().map(Lease)
+    }
+
+    /// The outbox of the file has something to deliver.
+    pub(super) fn has_mail(&self) {
+        self.mail.notify_one();
+    }
+
+    /// Returns once [`has_mail`](Self::has_mail) was said since the last time.
+    pub(super) async fn mail(&self) {
+        self.mail.notified().await;
     }
 
     /// The audit log has the entry `id` of the file, which is removed from it later, with others.
@@ -327,7 +376,7 @@ fn serve(
     let read = readers.close();
     let file = handle.file().clone();
     let written = handle.close();
-    states.connections_closed(file.module(), file.partition());
+    states.connections_closed(file.module(), file.partition(), Connection::Write);
     read.and(written)
 }
 
@@ -375,8 +424,9 @@ impl Readers {
         for (scope, reader) in self.files {
             if let Some(reader) = reader.into_inner() {
                 let closed = reader.close();
+                let file = &scope.file;
                 self.states
-                    .connections_closed(scope.file.module(), scope.file.partition());
+                    .connections_closed(file.module(), file.partition(), Connection::Read);
                 first = first.and(closed);
             }
         }
@@ -392,7 +442,8 @@ impl ApiFiles for Readers {
         if reader.get().is_none() {
             match self.registry.open::<Read>(&scope.file, &*scope.key) {
                 Ok(opened) => {
-                    self.states.connections_opened(module, partition);
+                    self.states
+                        .connections_opened(module, partition, Connection::Read);
                     let _ = reader.set(opened);
                 }
                 Err(error) => log::line(format_args!(

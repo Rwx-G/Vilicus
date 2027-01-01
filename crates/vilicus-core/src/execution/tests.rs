@@ -19,8 +19,8 @@ use vilicus_crypto::{
 };
 use vilicus_module_api::{
     Confirmation, Consumer, ConsumerHandler, DataType, Event, Field, FieldKind, MatrixRow,
-    ModuleCode, ModuleDeclaration, Query, Records, Table, Tier, Tool, ToolCall, ToolHandler, Topic,
-    Value, WriteError,
+    ModuleCode, ModuleDeclaration, Query, Records, Structured, Table, Tier, Tool, ToolCall,
+    ToolHandler, Topic, Value, WriteError,
 };
 use vilicus_proto::SocketKind;
 use vilicus_proto::audit::{AuditEntry, AuditError, AuditOutcome};
@@ -56,7 +56,7 @@ use crate::sockets::tests::{Ask, Client, make_peer, peers_in, scratch};
 use crate::sockets::{
     Connection, ControlGroup, Limits, PeerUnit, Service, Sockets, Stop, UnitCgroups,
 };
-use crate::startup::{BringUpReport, FileOutcome, NothingToRekey};
+use crate::startup::{BringUpReport, FileOutcome, NothingToRekey, Rekey};
 
 const EPOCH: KeyEpoch = KeyEpoch {
     partition_root_version: 1,
@@ -137,6 +137,20 @@ const ANNOUNCE: Tool = Tool {
     ..ADD_NOTE
 };
 
+/// Adds the note of `title`, derived from the note `of`.
+const DERIVE: Tool = Tool {
+    name: "derive",
+    arguments: &[
+        TITLE[0],
+        Field {
+            name: "of",
+            kind: FieldKind::Structured(Structured::Uuid),
+            optional: false,
+        },
+    ],
+    ..ADD_NOTE
+};
+
 const CRASH: Tool = Tool {
     name: "crash",
     ..ADD
@@ -191,11 +205,15 @@ fn wait_at_gate(title: &str) -> bool {
     true
 }
 
-/// The consumer of `tasks`: waits at the gate of the event's title, if the test made one.
-fn react(event: &Event<'_>, _: &mut dyn Records) -> Result<(), WriteError> {
+/// The consumer of `tasks`: waits at the gate of the event's title, if the test made one, and adds a task of that title.
+fn react(event: &Event<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     let title = std::str::from_utf8(event.payload).expect("a title");
     assert_ne!(title, "breaks its consumer");
     wait_at_gate(title);
+    if title.starts_with("is refused") {
+        return Err(WriteError::Failed);
+    }
+    records.insert("tasks", &[("title", Value::Text(title.to_owned()))], &[])?;
     Ok(())
 }
 
@@ -248,6 +266,16 @@ fn announce(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteE
     Ok(())
 }
 
+fn derive(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let Some(Value::Blob(of)) = call.argument("of") else {
+        return Err(WriteError::Failed);
+    };
+    let of = of.as_slice().try_into().map_err(|_| WriteError::Failed)?;
+    let of = Id::from_bytes(of).map_err(|_| WriteError::Failed)?;
+    records.insert("notes", &[("title", title_of(call))], &[of])?;
+    Ok(())
+}
+
 const NOTE_CODE: ModuleCode = ModuleCode {
     module: "notes",
     tools: &[
@@ -258,6 +286,10 @@ const NOTE_CODE: ModuleCode = ModuleCode {
         ToolHandler {
             tool: "announce",
             run: announce,
+        },
+        ToolHandler {
+            tool: "derive",
+            run: derive,
         },
     ],
     undo_handlers: &[],
@@ -293,7 +325,7 @@ pub(crate) fn handlers() -> Handlers {
     let notes = ModuleDeclaration {
         topics: TOPICS,
         queries: TITLES,
-        ..declare("notes", NOTES, &["3"], &[ADD_NOTE, ANNOUNCE])
+        ..declare("notes", NOTES, &["3"], &[ADD_NOTE, ANNOUNCE, DERIVE])
     };
     let modules: Vec<&'static ModuleDeclaration> =
         vec![Box::leak(Box::new(tasks)), Box::leak(Box::new(notes))];
@@ -350,7 +382,7 @@ fn pool(count: usize) -> (Runtime, BlockingPool) {
 }
 
 /// New files of the two modules in `partition`, under `directory`.
-fn new_files(directory: &Path, partition: Partition) -> Vec<ScopeFile> {
+pub(crate) fn new_files(directory: &Path, partition: Partition) -> Vec<ScopeFile> {
     ["tasks", "notes"]
         .map(|module| {
             let file = ModuleFile::new(directory, ModuleName::from_static(module), partition);
@@ -366,7 +398,7 @@ fn new_files(directory: &Path, partition: Partition) -> Vec<ScopeFile> {
         .to_vec()
 }
 
-fn opening(files: &[ScopeFile]) -> PartitionOpening {
+pub(crate) fn opening(files: &[ScopeFile]) -> PartitionOpening {
     PartitionOpening {
         partition: files[0].file.partition(),
         files: files.to_vec(),
@@ -474,9 +506,16 @@ impl Instance {
         self.runtime.block_on(closing.finished())
     }
 
+    /// Opens the file of `notes` alone, so that no event of it reaches its consumer.
+    fn open_the_emitter(&self) -> Arc<PartitionWriters> {
+        let begun = self.execution.open_partition(opening(&self.files[1..]));
+        let begun = begun.expect("begun").finished();
+        self.runtime.block_on(begun).expect("opened").0
+    }
+
     /// Leaves an event for the consumer of `tasks` in the partition, which is closed again.
     fn leave_an_event(&self, title: &str) {
-        let (writers, _) = self.open();
+        let writers = self.open_the_emitter();
         let announced = call(
             &writers,
             self.execution.handlers(),
@@ -489,14 +528,54 @@ impl Instance {
         assert!(self.close(LONG).ended);
     }
 
-    /// Opens the partition until the consumer of `tasks` waits at the gate of `title`. Returns the
-    /// opening, and what opens the gate.
-    fn open_until_the_consumer_waits(&self, title: &str) -> (PartitionBringUp, mpsc::Sender<()>) {
+    /// Opens the partition, whose consumer in `tasks` waits at the gate of `title` for an event left there. Returns what
+    /// opens the gate.
+    fn open_with_a_waiting_consumer(
+        &self,
+        title: &str,
+    ) -> (Arc<PartitionWriters>, mpsc::Sender<()>) {
         self.leave_an_event(title);
         let (started, gate) = gate(title);
-        let begun = self.begin().expect("begun");
+        let (writers, _) = self.open();
         started.recv_timeout(LONG).expect("the consumer runs");
-        (begun, gate)
+        (writers, gate)
+    }
+
+    /// Begins to open the partition, which waits until what is returned with it is told to go on.
+    fn begin_and_hold(&self) -> (PartitionBringUp, mpsc::Sender<()>) {
+        let (began, has_begun) = mpsc::channel();
+        let (go_on, goes_on) = mpsc::channel();
+        let opening = PartitionOpening {
+            rekey: Box::new(HeldRekey {
+                began,
+                goes_on: Some(goes_on),
+            }),
+            ..opening(&self.files)
+        };
+        let begun = self.execution.open_partition(opening).expect("begun");
+        has_begun.recv_timeout(LONG).expect("it opens");
+        (begun, go_on)
+    }
+}
+
+/// Holds the opening of a partition at its first file.
+struct HeldRekey {
+    began: mpsc::Sender<()>,
+    goes_on: Option<mpsc::Receiver<()>>,
+}
+
+impl Rekey for HeldRekey {
+    fn pending(&mut self, _: &ModuleFile) -> bool {
+        if let Some(goes_on) = self.goes_on.take() {
+            self.began.send(()).expect("the test waits");
+            // The test says so, or ended.
+            let _ = goes_on.recv();
+        }
+        false
+    }
+
+    fn rekey(&mut self, _: &ModuleFile) -> Result<(), vilicus_storage::Error> {
+        Ok(())
     }
 }
 
@@ -527,7 +606,7 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) type Outcome = Result<CallResult<()>, HandlerError>;
 
-/// What [`Execution::act`] gives.
+/// What `Execution::act` gives.
 type Acted = Result<(CallResult<()>, ActionLatency), ActionError<()>>;
 
 /// The job of an action that calls `tool`: the call it makes is the one the action is given.
@@ -1315,7 +1394,7 @@ fn an_open_partition_is_refused_a_second_opening() {
 #[test]
 fn an_opening_whose_caller_left_serves_and_is_closed() {
     let instance = Instance::new("caller-left");
-    let (opening, gate) = instance.open_until_the_consumer_waits("caller left");
+    let (opening, gate) = instance.begin_and_hold();
     drop(opening);
     gate.send(()).expect("the consumer waits");
     until(|| instance.execution.writers(Partition::Household).is_some());
@@ -1330,7 +1409,7 @@ fn an_opening_whose_caller_left_serves_and_is_closed() {
 #[test]
 fn a_partition_locked_while_it_opens_does_not_serve() {
     let instance = Instance::new("lock-while-opening");
-    let (opening, gate) = instance.open_until_the_consumer_waits("locked while it opens");
+    let (opening, gate) = instance.begin_and_hold();
     let closing = instance
         .execution
         .close_partition(Partition::Household, LONG);
@@ -1357,7 +1436,7 @@ fn a_partition_locked_while_it_opens_does_not_serve() {
 #[test]
 fn the_end_waits_for_a_partition_that_opens() {
     let instance = Instance::new("stop-while-opening");
-    let (opening, gate) = instance.open_until_the_consumer_waits("stopped while it opens");
+    let (opening, gate) = instance.begin_and_hold();
     let stop = begun(&instance.runtime, instance.execution.stop(LONG));
     assert!(matches!(
         instance.runtime.block_on(opening.finished()),
@@ -1366,98 +1445,6 @@ fn the_end_waits_for_a_partition_that_opens() {
     gate.send(()).expect("the consumer waits");
     instance.runtime.block_on(stop);
     assert!(instance.close(Duration::ZERO).ended, "its life ended");
-}
-
-/// An event consumer that never returns holds no permit, so on the smallest host
-/// another member's partition opens. Past its budget it is reported with its partition, which is
-/// locked and refused until the consumer returns.
-#[test]
-fn a_stuck_consumer_is_reported_and_delays_no_other_partition() {
-    let directory = scratch_dir("stuck-consumer");
-    let instance = Instance::on_cores(2, new_files(&directory, Partition::Household));
-    assert_eq!(instance.execution.pool().size(), permits(1));
-    let (opening_household, gate) = instance.open_until_the_consumer_waits("never returns");
-
-    let files = new_files(&directory, Partition::Member(ella()));
-    let other = instance
-        .execution
-        .open_partition(opening(&files))
-        .expect("begun");
-    let other = instance
-        .runtime
-        .block_on(async { timeout_in(LONG, other.finished()).await });
-    other.expect("not delayed").expect("opened");
-
-    instance.execution.expire_overdue();
-    assert!(instance.raised().is_empty());
-    instance
-        .clock
-        .advance(HANDLER_TIME_BUDGET + Duration::from_millis(1));
-    instance.execution.expire_overdue();
-    let stuck = instance
-        .runtime
-        .block_on(async { timeout_in(LONG, opening_household.finished()).await })
-        .expect("answered while the consumer runs")
-        .expect_err("not opened");
-    let OpenPartitionError::StuckConsumer {
-        partition,
-        consumer,
-    } = &stuck
-    else {
-        panic!("{stuck:?}");
-    };
-    assert_eq!(*partition, Partition::Household);
-    assert_eq!(consumer, "tasks.react");
-    let registry = instance.execution.handlers().registry();
-    let module = registry.module(&name("tasks")).expect("registered");
-    assert_eq!(
-        instance.raised(),
-        [
-            Alert::from(InstanceAdminAlert::ConsumerStuck {
-                module: ModuleName::from_static(module.name),
-                partition: Partition::Household,
-                consumer: DeclaredName::consumer(module, &CONSUMERS[0]),
-            }),
-            Alert::from(InstanceAdminAlert::ModuleFaulted {
-                module: ModuleName::from_static(module.name),
-                partition: Partition::Household,
-                fault: Fault::TimeBudget,
-            }),
-        ]
-    );
-    // The event stays pending, so a restart does not help and the message says so.
-    assert!(
-        stuck
-            .to_string()
-            .contains("a restart of the Core runs it again")
-    );
-    assert!(
-        crate::log::captured::lines()
-            .iter()
-            .any(|line| line.contains(&stuck.to_string()))
-    );
-    assert_eq!(instance.state("notes"), AvailabilityState::Locked);
-    assert!(matches!(instance.begin(), Err(OpenPartitionError::InUse)));
-
-    gate.send(()).expect("the consumer waits");
-    until(|| !matches!(instance.begin(), Err(OpenPartitionError::InUse)));
-    until(|| instance.execution.writers(Partition::Household).is_some());
-}
-
-/// The alerts of the events delivered as a partition opens are raised like any other.
-#[test]
-fn a_consumer_that_fails_as_a_partition_opens_raises_its_alert() {
-    let instance = Instance::new("opening-alert");
-    instance.leave_an_event("breaks its consumer");
-    let before = instance.raised().len();
-    let (_, report) = instance.open();
-    let faulted = InstanceAdminAlert::ModuleFaulted {
-        module: name("tasks"),
-        partition: Partition::Household,
-        fault: Fault::Panicked,
-    };
-    assert_eq!(report.alerts, std::slice::from_ref(&faulted));
-    assert_eq!(instance.raised()[before..], [Alert::from(faulted)]);
 }
 
 /// A bring-up the pool refuses, or that is refused before it starts, leaves no life behind.
@@ -2136,7 +2123,7 @@ fn the_entries_of_a_busy_file_are_sent_later() {
 #[test]
 fn a_reaction_to_an_event_has_its_entry() {
     let instance = Instance::new("consumer-entry");
-    let (writers, _) = instance.open();
+    let writers = instance.open_the_emitter();
     let handlers = instance.execution.handlers();
     for title in ["reacts", "breaks its consumer"] {
         let announced = instance
@@ -2201,7 +2188,7 @@ fn an_action_on_a_module_that_cannot_serve_is_refused_at_once() {
 
 // Actions asked over a socket (Story 5.3, AC9)
 
-/// A service as the pipeline will be: a write goes through [`Execution::act`], and what `act` refuses is
+/// A service as the pipeline will be: a write goes through `Execution::act`, and what `act` refuses is
 /// answered `module_unavailable`.
 struct Writes {
     execution: Arc<Execution>,
@@ -2470,6 +2457,7 @@ fn a_percentile_is_rounded_up_to_its_step() {
 }
 
 mod audit;
+mod delivery;
 
 /// A typed refusal of the record API keeps the writer serving: nothing is committed.
 #[test]

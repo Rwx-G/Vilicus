@@ -203,6 +203,8 @@ pub struct CallOutcome<T> {
     /// Every effect intent the call wrote; an effect whose key an earlier intent holds is that
     /// intent's, and not listed again.
     pub effects: Vec<RequestedEffect>,
+    /// Whether the call left an event or a link request in the outbox, which the Core delivers now.
+    pub left_mail: bool,
     /// The call's audit entry, which the file holds as well until the audit log is known to have it.
     pub entry: OwedEntry,
 }
@@ -311,6 +313,7 @@ pub(crate) fn run_call_reading<T>(
             changes: Vec::new(),
             removed: Vec::new(),
             effects: Vec::new(),
+            left_mail: false,
             reads,
             read_records: Vec::new(),
             refusal: None,
@@ -324,6 +327,7 @@ pub(crate) fn run_call_reading<T>(
         let CallRecords {
             changes,
             effects,
+            left_mail,
             refusal,
             ..
         } = records;
@@ -339,6 +343,7 @@ pub(crate) fn run_call_reading<T>(
                     value,
                     changes,
                     effects,
+                    left_mail,
                     entry,
                 }))
             }
@@ -619,6 +624,7 @@ struct CallRecords<'a> {
     /// about the deletion carries.
     removed: Vec<RecordProvenance>,
     effects: Vec<RequestedEffect>,
+    left_mail: bool,
     /// What the call's typed API reads are served from; `None` refuses them.
     reads: Option<ApiReads<'a>>,
     /// The provenance of each record the call read through another module's typed API, each id
@@ -986,6 +992,7 @@ impl CallRecords<'_> {
             payload,
             created_at: self.started,
         })?;
+        self.left_mail = true;
         Ok(id)
     }
 
@@ -1018,6 +1025,7 @@ impl CallRecords<'_> {
             member,
             created_at: self.started,
         })?;
+        self.left_mail = true;
         Ok(id)
     }
 

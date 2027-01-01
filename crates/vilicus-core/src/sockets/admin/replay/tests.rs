@@ -297,7 +297,7 @@ impl Core {
         self.runtime.block_on(run).expect("ran").value
     }
 
-    /// Adds a note, whose event waits for the next opening.
+    /// Adds a note on its writer alone, so that its event waits for the next opening.
     fn announce(&self, title: &str) {
         let mut stamper = self.service.names.access.household().stamper();
         let title = Value::Text(title.into());
@@ -331,11 +331,26 @@ impl Core {
         set_broken(title, true);
         self.open();
         self.announce(title);
-        for _ in 0..EVENT_DELIVERY_ATTEMPTS {
+        // Each opening makes one attempt, and the next one would come long after.
+        let read = || self.on("notes", |file| file.waiting_dead_letters(9).expect("read"));
+        let attempts = || {
+            self.on("notes", |file| {
+                let events = file.outbox_events().expect("read");
+                let last = events.last().expect("announced").id;
+                let delivery = file.delivery(last, "tasks.react").expect("read");
+                delivery.map_or(0, |one| match one.state {
+                    DeliveryState::Started => 0,
+                    _ => one.attempts,
+                })
+            })
+        };
+        while read().1 == 0 {
+            let before = attempts();
             self.close();
             self.open();
+            until(|| attempts() > before);
         }
-        let (waiting, count) = self.on("notes", |file| file.waiting_dead_letters(9).expect("read"));
+        let (waiting, count) = read();
         assert_eq!((waiting.len(), count), (1, 1));
         assert_eq!(waiting[0].attempts, EVENT_DELIVERY_ATTEMPTS);
         assert_eq!(self.tasks(), Vec::<String>::new());
@@ -505,7 +520,7 @@ fn an_event_is_delivered_after_the_later_ones() {
     core.announce("the second");
     core.close();
     core.open();
-    assert_eq!(core.tasks(), ["the second"]);
+    until(|| core.tasks() == ["the second"]);
     set_broken("the first", false);
     assert_eq!(core.replay(letter), Ok(AdminReply::EventReplayed));
     assert_eq!(core.tasks(), ["the second", "the first"]);
@@ -843,4 +858,13 @@ fn a_closed_partition_is_not_taken_for_one_that_has_nothing() {
     let letter = core.dead_letter("behind a closed door");
     core.close();
     assert_eq!(core.replay(letter), Err(AdminRefused::DeadLetterLocked));
+}
+
+/// Waits for `condition`, which the delivery of an event makes true.
+fn until(condition: impl Fn() -> bool) {
+    let begun = std::time::Instant::now();
+    while !condition() {
+        assert!(begun.elapsed() < LONG, "it never came true");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

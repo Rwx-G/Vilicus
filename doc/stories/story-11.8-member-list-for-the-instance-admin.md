@@ -2,7 +2,7 @@
 title: 'Member list for the instance admin'
 epic: 11
 story: 8
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-50, D5]

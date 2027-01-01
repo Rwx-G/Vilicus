@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Lines, Read};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -197,13 +197,17 @@ fn scratch(label: &str) -> PathBuf {
 
 /// What the testbed prints for `option` on `directory`, in a process of its own.
 fn testbed(option: &str, directory: &Path) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
+    let output = testbed_output(option, directory);
+    assert!(output.status.success(), "{option}: {output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8")
+}
+
+fn testbed_output(option: &str, directory: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
         .args(["core", option])
         .arg(directory)
         .output()
-        .expect("started");
-    assert!(output.status.success(), "{option}: {output:?}");
-    String::from_utf8(output.stdout).expect("UTF-8")
+        .expect("started")
 }
 
 /// The accumulated uptime in what `--read-core-db` printed, in milliseconds.
@@ -217,8 +221,17 @@ fn uptime(stored: &str) -> u64 {
 /// Returns once an audit entry waits in the spool of the Core that runs on `directory`.
 fn wait_spooled(directory: &Path) {
     let begun = Instant::now();
-    while testbed("--read-core-db", directory).contains("spooled: 0\n") {
-        assert!(begun.elapsed() < LONG, "no entry in the spool");
+    loop {
+        let output = testbed_output("--read-core-db", directory);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // The Core has the file to itself in the product, and may hold its lock longer than another process waits.
+        let is_held = stderr.contains("database is locked");
+        assert!(output.status.success() || is_held, "{output:?}");
+        if output.status.success() && !stdout.contains("spooled: 0\n") {
+            return;
+        }
+        assert!(begun.elapsed() < LONG, "no entry in the spool: {output:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }

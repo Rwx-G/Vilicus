@@ -94,12 +94,15 @@ impl BlockingPool {
         }
     }
 
-    /// One of a single permit, on a runtime that lasts as long as the tests.
+    /// One with a permit for each derivation that the limiter admits, on a runtime that lasts as long as the tests. With
+    /// fewer, a derivation waits for another, and is refused on a host where that takes longer than it may wait.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
         static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
             std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("a runtime"));
-        Self::new(RUNTIME.handle().clone(), NonZeroUsize::MIN, Threads::new())
+        let size =
+            NonZeroUsize::new(vilicus_types::ARGON2ID_CONCURRENCY_LIMIT).expect("one at least");
+        Self::new(RUNTIME.handle().clone(), size, Threads::new())
     }
 
     /// How many jobs run at once at most.

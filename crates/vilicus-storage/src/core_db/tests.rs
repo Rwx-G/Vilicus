@@ -675,6 +675,7 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         assert!(tables.suspend_member(member(1).id, at(9))?);
+        tables.set_kill_switch(&kill_switch(2))?;
         tables.set_push_destination(&push_destination(2))?;
         tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
         tables.set_audit_sink(&audit_sink("two.example.org"))?;
@@ -1324,6 +1325,33 @@ fn a_suspended_member_loses_their_devices_and_nothing_else() {
         assert_eq!(tables.devices()?, []);
         assert_eq!(tables.passkeys()?, [passkey(1), passkey(2)]);
         assert_eq!(tables.household_key_version(subject(1))?, Some(3));
+        Ok(())
+    });
+}
+
+fn kill_switch(number: u8) -> KillSwitchRow {
+    KillSwitchRow {
+        id: subject(number),
+        triggered_at: at(number.into()),
+    }
+}
+
+/// Story 10.9: the kill switch holds until it is lifted, over a restart, and names the last time it was triggered.
+#[test]
+fn the_kill_switch_is_kept_until_it_is_lifted() {
+    let (dir, mut store) = created("core-kill-switch");
+    within(&mut store, |tables| {
+        assert_eq!(tables.kill_switch()?, None);
+        tables.lift_kill_switch()?;
+        tables.set_kill_switch(&kill_switch(1))?;
+        tables.set_kill_switch(&kill_switch(2))
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.kill_switch()?, Some(kill_switch(2)));
+        tables.lift_kill_switch()?;
+        assert_eq!(tables.kill_switch()?, None);
         Ok(())
     });
 }

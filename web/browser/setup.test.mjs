@@ -879,6 +879,9 @@ async function pairFurtherBrowser(where) {
   assert.equal(await keyOfMember(), undefined);
   await shootThere("over");
 
+  // Another member stopped at where they are alerted in this tab before, with a topic that their phone has.
+  const kept = { "vilicus-topic-member": "topic-of-somebody-else", "vilicus-test-sent-member": "" };
+  await where.evaluate((kept) => Object.assign(sessionStorage, kept), kept);
   await giveUntil(number, await begin());
   const counts = await host({ pair_number: { number: await number.textContent() } });
   assert.equal(counts.devices, 2);
@@ -886,6 +889,8 @@ async function pairFurtherBrowser(where) {
   await pressed("action.sign_in").waitFor();
   assert.equal(new URL(where.url()).pathname, "/");
   assert.match(await keyOfMember(), /^\w{8}-/);
+  const left = await where.evaluate((names) => names.map((name) => sessionStorage.getItem(name)), Object.keys(kept));
+  assert.deepEqual(left, [null, null], "the topic of somebody else would be offered");
   await shootThere("paired");
   // Nobody signs in here before root goes on at the server, and then with no need to load the page again.
   await pressed("action.sign_in").click();

@@ -8648,6 +8648,7 @@ var Pair = class extends Component {
     if (asked.answer.kind === "over") {
       this.error = "pair.over";
     } else if (await this.keep(shown, asked.answer.value.user_handle)) {
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     } else {

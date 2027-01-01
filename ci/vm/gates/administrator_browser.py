@@ -20,6 +20,7 @@ first member (Stories 9.1, 9.2, 9.3), whose browser has a DIRECTORY of its own.
   pair                       reads what a terminal showed, brings the pairing code on it with the key of the browser, and prints
                              the number of that key alone
   paired                     asks what became of that key, and keeps whose it is
+  enter-paired               does that and signs in, and prints an empty line
   sign-in                    signs in with both
   check                      has the passkey checked, and prints the number alone if there is one
   enter                      signs in, and prints an empty line
@@ -34,6 +35,7 @@ one does with the page is tested in web/browser. Standard library and openssl on
 
 import base64
 import hashlib
+import hmac
 import http.client
 import http.server
 import json
@@ -248,14 +250,15 @@ class Browser:
     def pair(self, shown: str) -> str:
         code = re.findall(r"\b\d{3}-\d{4}-\d{4}\b", shown)[-1]
         digits, key = code.replace("-", "").encode(), self.device.public()
-        proof = self.device.sign_plain(b"vilicus/v1/device-pop" + sized(digits) + key)
-        brought = {"code": code, "device_key": text(key), "device_proof": proof}
+        sent = digits[:7]
+        proof = self.device.sign_plain(b"vilicus/v1/device-pop" + sized(sent) + key)
+        brought = {"code": sent.decode(), "device_key": text(key), "device_proof": proof}
         status, answer = self.ask("/api/v1/pairing/open", json.dumps(brought))
         if status != 200:
             sys.exit(f"{status} {answer}")
         self.keep(device=answer["device"])
-        hashed = hashlib.sha256(b"vilicus/v1/pair-number" + sized(digits) + key).digest()
-        number = f"{int.from_bytes(hashed[:8], 'big') % 10**12:012}"
+        mac = hmac.digest(digits, b"vilicus/v1/pair-number" + key, "sha256")
+        number = f"{int.from_bytes(mac[:8], 'big') % 10**12:012}"
         return f"{number[:4]} {number[4:8]} {number[8:]}"
 
     def paired(self) -> tuple[int, dict]:
@@ -395,6 +398,13 @@ def main() -> None:
             status, answer = by_token(sys.stdin.read())
             if status != 200:
                 sys.exit(f"{status} {answer}")
+            print()
+        case [directory, base, authority, "enter-paired"]:
+            browser = Browser(directory, base, authority)
+            for step in (browser.paired, browser.sign_in):
+                status, answer = step()
+                if status != 200:
+                    sys.exit(f"{status} {answer}")
             print()
         case [directory, base, authority, "pair"]:
             print(Browser(directory, base, authority).pair(sys.stdin.read()))

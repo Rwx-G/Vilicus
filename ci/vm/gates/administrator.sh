@@ -427,18 +427,29 @@ sleep 1
 at_a_terminal "the number of another key pairs nothing" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
   answer "python3 $here/administrator_browser.py $further $setup $authority pair >/dev/null && echo 0000 0000 0000" \
   expect "Another number belongs" expect "or stop: " send 'stop\n' expect "it was stopped" -- /usr/bin/vilicus device pair
-at_a_terminal "a further browser is paired" 0 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
-  answer "tee $work/screen | python3 $here/administrator_browser.py $further $setup $authority pair" \
-  expect "1 passkey(s) and 2 paired device(s)" -- /usr/bin/vilicus device pair
-code=$(sudo grep -aoE '\b[0-9]{3}-[0-9]{4}-[0-9]{4}\b' "$work/screen" | tail -1)
+# One that its member cannot sign in with is taken back, as after a false page
+at_a_terminal "a browser nobody can sign in with is taken back" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
+  answer "python3 $here/administrator_browser.py $further $setup $authority pair" expect "the page went on: " send '\n' \
+  expect "yes or no: " send 'no\n' expect "yes or no: " send 'no\n' expect "is taken away again" -- /usr/bin/vilicus device pair
 sudo chown -R "$(id -u)" "$further"
 browser=(python3 "$here/administrator_browser.py" "$further")
+gets "the Core knows nothing of it any more" 200 '"over"' paired
+# The command is cut off before its check, and the next one begins with it
+at_a_terminal "a further browser is paired, and the command is stopped" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" \
+  expect "or stop: " answer "tee $work/screen | python3 $here/administrator_browser.py $further $setup $authority pair" \
+  expect "1 passkey(s) and 2 paired device(s)" expect "the page went on: " send '\x04' \
+  expect "nobody checked that it is theirs" -- /usr/bin/vilicus device pair
+code=$(sudo grep -aoE '\b[0-9]{3}-[0-9]{4}-[0-9]{4}\b' "$work/screen" | tail -1)
+at_a_terminal "the next command checks it" 0 expect "Type yes to go on: " send 'yes\n' expect "yes or no: " \
+  answer "python3 $here/administrator_browser.py $further $setup $authority enter-paired >/dev/null && echo yes" \
+  expect "The browser of Ella is paired" -- /usr/bin/vilicus device pair
+sudo chown -R "$(id -u)" "$further"
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "the browser learns of it after a crash too" 200 '"kind":"paired"' paired
 gets "the member signs in there" 200 '"name":"Ella"' sign-in
 gets "the code is good once" 403 pairing.code_refused ask /api/v1/pairing/open \
-  "{\"code\":\"$code\",\"device_key\":\"BAQE\",\"device_proof\":\"AAAA\"}"
+  "{\"code\":\"${code:0:8}\",\"device_key\":\"BAQE\",\"device_proof\":\"AAAA\"}"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 root_runs "root enrolls no first member beside one" 1 member enroll-first

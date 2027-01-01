@@ -306,8 +306,9 @@ nobody checked at step 4 is to be let in by no version.
 | The time is over, the adult who adds locked their data or their time to be unlocked ended, or Vilicus stopped meanwhile | The command again. Nothing of the new one is stored, and what they wrote down opens nothing. Every adult gets a notification of this too. Delete the passkey that begins with "Member" on the device |
 | The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
 | The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
-| The command ended before step 4, and there is a new member | Run it again: it goes straight to that step, and adds nobody else before |
-| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. This version has no way to remove them, and adds nobody else meanwhile |
+| The command ended before step 4, and there is a new member | Run it again: it names them, goes straight to that step, and adds nobody else before |
+| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. Keep them out with `sudo vilicus member suspend` (below), and others can be added again. This version has no way to remove them, and their name stays taken: add the person under another name |
+| The command says that the new member is suspended | Another adult did it meanwhile. Nobody checks them while they are |
 | A notification comes that nobody can explain, and the log of the Core says that an adult was added whom none of you added | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
 
 ### Suspending a member
@@ -328,6 +329,7 @@ cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus st
 
 - **Nothing is deleted.** Their data, passkeys and keys stay. What they saw or copied before stays with them, and their passphrase
   still opens a copy of the files of this server that they can get at, such as a backup.
+- **Their name stays taken,** so nobody else can be added under it.
 - **The way back takes another adult**, who lifts the suspension in Vilicus with their passkey. It takes effect after a delay in
   which any adult can object, and the member then pairs their devices again. **This version cannot do that yet:** the member stays
   suspended until an update brings it.

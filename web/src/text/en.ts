@@ -124,6 +124,8 @@ export const en = {
     "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
   "alerts.nothing.back": "Go back and send another",
   "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.changed_in_doubt":
+    "Vilicus did not answer. Go back to your account: it says since when alerts go where they go.",
   "alerts.back": "Go back",
   "alerts.confirm":
     "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
@@ -164,7 +166,7 @@ export const en = {
   "setup.finished.explanation":
     "The administrator, the alerts and the backup secret are ready. Next comes the first member of the household.",
   "setup.second_passkey":
-    "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
+    "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. You can add it under “Your account”.",
   "recovery.title": "Come back as the administrator",
   "recovery.explanation":
     "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
@@ -336,6 +338,107 @@ export const en = {
   "passkey.of_member": "The passkey you chose is yours as a member. The one for the administration begins with “Administration”. Try again with that one.",
   "sign_in.two": "You have two passkeys here. The one that begins with “Member” and your name is yours in the household. The one that begins with “Administration” only administers Vilicus.",
   "action.administer": "Administer Vilicus",
+  "notice.one_passkey": "You have only one passkey",
+  "notice.one_passkey.why":
+    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more, and this version of Vilicus cannot let you in again yet. With a second one on another device you go on.",
+  "notice.one_passkey.why.administrator":
+    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more without the server and the code on your paper. With a second one on another device you go on.",
+  "notice.one_passkey.go": "Add a second passkey",
+  "notice.no_destination": "Alerts do not reach you",
+  "notice.no_destination.why":
+    "For more than a day, Vilicus has had no place where it can alert you when no page is open. If somebody else used your account, you would not learn of it.",
+  "notice.no_destination.go": "Choose where Vilicus alerts you",
+  "profile.title": "Your account",
+  "profile.trying": "One moment.",
+  "profile.back": "Back to your account",
+  "profile.passkeys": "Your passkeys",
+  "profile.passkey.since": "Passkey added on {when:instant}",
+  "profile.passkey.synced": "The service that keeps it for you may copy it to your other devices.",
+  "profile.passkey.bound": "It stays on the device or the security key it was made on.",
+  "profile.passkey.used": "Last used to sign in on {when:instant}",
+  "profile.passkey.unused": "Not used to sign in yet",
+  "profile.passkey.remove": "Remove this passkey",
+  "profile.add": "Add a passkey",
+  "profile.add.how":
+    "Your browser asks where the new one is to be kept: choose another device or a security key. Then you confirm it with a passkey that you have already.",
+  "profile.add.held": "The device you chose has a passkey of yours already. Choose another one.",
+  "profile.add.confirm": "If you confirm, whoever has the new passkey signs in as you.",
+  "profile.add.confirm.with":
+    "Use a passkey that you had before, not the new one. If you do not confirm, the new one opens nothing, and you can delete it from your device.",
+  "profile.add.done": "You can sign in with the new passkey now.",
+  "profile.add.not_done": "The new passkey opens nothing: delete it from the device it is on.",
+  "profile.add.in_doubt":
+    "Go back to your account: if the new passkey is in the list, it is good. If not, it opens nothing: delete it from the device it is on.",
+  "profile.remove.confirm": "If you confirm, this passkey no longer signs you in:",
+  "profile.remove.confirm.sessions":
+    "You are then signed out everywhere else. What is unlocked stays unlocked until its time is over.",
+  "profile.remove.confirm.with":
+    "Confirm with a passkey that you keep, not with this one: it shows that you still have it.",
+  "profile.remove.done": "It opens nothing any more: delete it from your device too.",
+  "profile.remove.not_done": "This passkey is still good. Do not delete it from your device.",
+  "profile.remove.in_doubt":
+    "Do not delete it from your device yet. Go back to your account: as long as it is in the list, it is good.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number} browser is paired with your account.",
+      other: "{devices:number} browsers are paired with your account.",
+    },
+  },
+  "profile.passphrase": "It unlocks your data. If somebody may know it, change it now.",
+  "profile.passphrase.locked": "To change it, unlock your data first, on the home page.",
+  "profile.passphrase.not_admitted":
+    "You cannot change it yet. It will be possible once another adult has let you into what the household shares.",
+  "profile.passphrase.not_admitted.meanwhile":
+    "If you fear that somebody knows it, have another adult suspend your account on the server. Then nobody can sign in as you, and neither can you. Your data stays. This version of Vilicus cannot end a suspension yet.",
+  "profile.destination": "Your alerts",
+  "profile.destination.none": "There is no place where Vilicus can alert you.",
+  "profile.destination.server": "Vilicus alerts you through this server:",
+  "profile.destination.failing": "The last alert did not arrive there.",
+  "profile.destination.since": "Since {when:instant}",
+  "profile.destination.changed":
+    "Alerts go where the test arrived from now on. If that is another place than before, one last alert goes to the one before.",
+  "profile.language.everywhere": "It changes on all your devices, and for the alerts too.",
+  "passphrase.title": "Change your passphrase",
+  "passphrase.known": "Could somebody else know the one you have now?",
+  "passphrase.known.no": "No, I just want another one",
+  "passphrase.known.yes": "Yes, or I am not sure",
+  "passphrase.known.choose": "Say first whether somebody else could know it.",
+  "passphrase.keys.why": "Another passphrase alone is not enough then: Vilicus changes your key too.",
+  "passphrase.keys.paper": "You get a new recovery secret. Have pen and paper ready.",
+  "passphrase.keys.locks":
+    "Your data is locked, and you are signed out everywhere else. You unlock it with the new passphrase.",
+  "passphrase.keys.copies":
+    "Whoever has a copy of the server from before still opens what was in it, with the passphrase of that time.",
+  "passphrase.current": "The passphrase you have now",
+  "passphrase.next": "The new one",
+  "passphrase.chosen": "New passphrase",
+  "passphrase.paper": "Write down your new recovery secret",
+  "passphrase.paper.why": "It takes the place of the one on your paper. Nothing has changed yet.",
+  "passphrase.paper.former":
+    "Keep the paper from before until this page says that the change is done. Then it opens nothing any more, and you destroy it.",
+  "passphrase.paper.once":
+    "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, nothing changes, and this secret is good for nothing.",
+  "passphrase.confirm":
+    "If you confirm, the new passphrase unlocks your data, and the one from before no longer does.",
+  "passphrase.confirm.keys":
+    "Your key changes too: then the paper you just wrote is the good one, and the one from before opens nothing. Keep both until this page says that it is done.",
+  "passphrase.confirm.locks": "Your data is then locked, and you are signed out everywhere else.",
+  "passphrase.done": "Use the new passphrase from now on.",
+  "passphrase.done.keys":
+    "The new paper is the good one. Destroy the one from before: it opens nothing any more. Your data is locked: unlock it on the home page, with the new passphrase.",
+  "passphrase.not_done": "Your passphrase is still the one from before.",
+  "passphrase.not_done.keys":
+    "This change was not made. Cross out the paper you wrote for it: it opens nothing. Keep the one you had. If your data is locked now, unlock it with the passphrase you had. Files that are damaged, or a server without room for a copy of them, can be the reason: another passphrase alone needs no copy.",
+  "passphrase.in_doubt": "Lock your data and unlock it: the passphrase that works is the one that counts.",
+  "passphrase.in_doubt.keys":
+    "Keep both papers. Lock your data and unlock it: if the new passphrase works, the new paper is the good one. If the one from before works, so does the paper from before.",
+  "passphrase.over":
+    "Your data was locked, so the change you began here was not made. If you wrote a new secret down for it, cross that one out. If you changed your passphrase in another window, what that window says counts.",
+  "passphrase.paper.over":
+    "The secret you were shown here is good for nothing any more: this took too long, Vilicus was restarted, or you began again in another window. Cross it out. Nothing was changed here. Start again.",
+  "passphrase.known.no.keys":
+    "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
   "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
@@ -448,7 +551,7 @@ export const en = {
     "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
   "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
   "pair.passkey.elsewhere":
-    "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+    "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now. Open Vilicus on that computer first, and add another passkey under “Your account”, on your phone or on a security key.",
   "pair.steps": "Then at the server",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
@@ -753,6 +856,10 @@ export const en = {
   "audit.did.member.logout": "Sign out",
   "audit.did.member.step_up": "Confirm an action with a passkey",
   "audit.did.member.add_passkey": "Add a passkey",
+  "audit.did.member.remove_passkey": "Remove a passkey",
+  "audit.did.member.change_passphrase": "Change the passphrase",
+  "audit.did.member.destination": "Set where a member is alerted",
+  "audit.did.member.change_destination": "Ask to change where a member is alerted",
   "audit.did.member.use_session": "Use a session",
   "audit.did.member.prove_session": "Show with a passkey who is there",
   "audit.did.member.enroll": "Add a member",
@@ -938,6 +1045,8 @@ export const en = {
   "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
   "alert.field.passkeys_then": "Passkeys they had then: {count:number}",
   "alert.field.devices_then": "Paired browsers then, with the new one: {count:number}",
+  "alert.field.paired_then": "Paired browsers then: {count:number}",
+  "alert.field.account": "Whose account",
   "alert.field.not_as_asked": "It is not as it was asked for.",
   "alert.field.public": "With an address that the internet may reach.",
   "alert.field.not_public": "Without an address that the internet can reach.",
@@ -975,6 +1084,12 @@ export const en = {
   "alert.cause.clock_jump": "The clock of the server jumped.",
   "alert.cause.clock_behind": "The clock of the server was behind.",
   "alert.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "alert.change.passkey_added": "A passkey was added.",
+  "alert.change.passkey_removed": "A passkey was removed.",
+  "alert.change.passphrase": "The words that open the data were changed.",
+  "alert.change.passphrase_and_keys":
+    "The words that open the data, the keys and the recovery paper were changed, because somebody else may have known them.",
+  "alert.change.destination": "The alerts go to another place.",
   "alert.adults.member_key_refused": "The keys of a member did not pass a check",
   "alert.adults.member_key_refused.do":
     "Vilicus gave them no access to the data of the household. What is stored of their keys was changed or damaged. Ask the person who looks after the server what its log says.",
@@ -992,7 +1107,7 @@ export const en = {
     "Nobody can unlock their data until it is put back. Ask the person who looks after the server to put it back from a backup.",
   "alert.adults.passkey_counter": "A passkey may have been copied",
   "alert.adults.passkey_counter.do":
-    "Vilicus refused it, because its counter did not go up. If it is yours, do not use it any more, and tell the person who looks after the server. This version cannot replace it yet.",
+    "Vilicus refused it, because its counter did not go up. If it is yours, do not use it any more: add another one under “Your account”, remove this one there, and tell the person who looks after the server.",
   "alert.adults.wrappers_unchecked": "Vilicus could not tell whether the keys of the household were up to date",
   "alert.adults.wrappers_unchecked.do":
     "It had just got a new file of its own, so an older file of keys would not have been noticed until now. Ask the person who looks after the server whether they put something back.",
@@ -1058,6 +1173,9 @@ export const en = {
   "alert.adults.device_paired": "A browser was paired with a member at the server",
   "alert.adults.device_paired.do":
     "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
+  "alert.adults.account_changed": "An account was changed",
+  "alert.adults.account_changed.do":
+    "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey that is not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
   "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
   "alert.adults.kill_switch_triggered.do":
     "What each of you had unlocked was locked with it: unlock it again as usual. They stay stopped until an adult lets them act again, from the notice on each page. Ask first why they were stopped.",
@@ -1157,6 +1275,9 @@ export const en = {
   "alert.administrator.administrator_unchecked": "It was not checked that the passkey of the administration is yours",
   "alert.administrator.administrator_unchecked.do":
     "That step was passed over at the server, so the passkey may be somebody else’s. Ask for another recovery paper on the home page, then run “sudo vilicus bootstrap finish” at the server, with a private window open.",
+  "alert.administrator.account_changed": "Your account was changed",
+  "alert.administrator.account_changed.do":
+    "If it was you, there is nothing to do. If not, or if there is a passkey or a browser more than you know of, somebody else came in as you. Look at “Your account”, remove the passkey that is not yours, and tell the person who looks after the server at once.",
   "alert.administrator.alerts_dropped": "There were too many alerts to keep them all",
   "alert.administrator.alerts_dropped.do":
     "Some that were not about security are gone, and are not shown here. The log of the server says more: “sudo journalctl -u vilicus-core”.",
@@ -1336,6 +1457,17 @@ export const en = {
   "error.audit_sink.url":
     "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
+  "error.passphrase.unchanged": "This is the passphrase you have already. Choose another one.",
+  "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
+  "error.passkey.last": "This is your only passkey. Add another one first.",
+  "error.passkey.confirms_itself":
+    "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.not_admitted":
+    "You can only change your passphrase once another adult has let you into what the household shares. Nothing has changed.",
+  "error.passphrase.no_room":
+    "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
+  "error.account.being_checked":
+    "Your passkey, or this browser, is still to be checked at the server. Finish that there first, then come back.",
   "error.audit_log.unread": "Vilicus could not read its audit log just now. This does not mean that it is empty. Try again in a moment.",
   "error.audit_log.in_flight": "The audit log is being read for you already, in another tab or browser. Try again in a moment.",
   "error.audit_log.locked": "Your data is locked, and what the audit log says about you with it. Unlock it on the home page.",

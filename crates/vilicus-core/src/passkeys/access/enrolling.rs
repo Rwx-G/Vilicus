@@ -258,7 +258,7 @@ pub(super) fn checked_name(given: &str) -> Result<String, ApiError> {
     is_shown.then_some(name).ok_or(ApiError::MemberNameRefused)
 }
 
-fn told_of_passphrase(refused: PassphraseRefused) -> ApiError {
+pub(super) fn told_of_passphrase(refused: PassphraseRefused) -> ApiError {
     match refused {
         PassphraseRefused::TooShort => ApiError::PassphraseTooShort,
         PassphraseRefused::TooGuessable => ApiError::PassphraseGuessable,
@@ -559,6 +559,7 @@ impl Access {
                 setup: None,
                 enrollment: None,
                 enrollment_seconds_left: adding.left(one.member, now).map(seconds),
+                notices: Vec::new(),
             };
             (told, open.due())
         };

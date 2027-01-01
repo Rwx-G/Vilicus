@@ -24,6 +24,8 @@
 //!
 //! # A registration
 //!
+//! A member who is signed in adds a passkey to theirs in `account`.
+//!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
 //! to them.** Whoever calls them has settled that the member may have another passkey: by an enrollment token (Stories
 //! 9.1, 9.9), or a step-up. Nothing here can tell.
@@ -76,7 +78,7 @@ use super::ceremony::{
 use super::changes::Streams;
 use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
-use super::step_up::{NotDone, NotTaken, Requests, StepUpAction};
+use super::step_up::{NotDone, NotTaken, Requests, StepUpAction, Undone};
 use super::tickets::Tickets;
 use crate::alert::{AdultsAlert, Alert, Alerts, queue};
 use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
@@ -97,9 +99,11 @@ use enrolling::Enrolling;
 use finishing::Finishing;
 use from_host::{FromHost, Word};
 use pairing::Pairing;
+use passphrase::{Changing, Settling};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 use unchecked::{SignedOut, Unchecked};
 
+mod account;
 pub(crate) mod adding;
 mod checking;
 mod devices;
@@ -108,6 +112,7 @@ pub(crate) mod finishing;
 pub(crate) mod from_host;
 pub(crate) mod kill_switch;
 pub(crate) mod pairing;
+mod passphrase;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
@@ -367,6 +372,7 @@ struct State {
     wrong_codes: WrongInARow,
     enrolling: Enrolling,
     from_host: FromHost,
+    changing: Changing,
     pairing: Pairing,
     /// Of whoever root has yet to see.
     signed_out: SignedOut,
@@ -400,6 +406,8 @@ impl State {
         self.tickets.keep_of(|session| lasting.contains(session));
         self.streams.keep_of(|session| lasting.contains(session));
         self.finishing.keep_of(|session| lasting.contains(session));
+        self.changing
+            .keep_of(|session| lasting.contains(session), now);
         let from_host = &mut self.from_host;
         let lasts = |by| match by {
             Word::InSession(session) => lasting.contains(&session),
@@ -448,7 +456,7 @@ pub struct Access(Arc<Shared>);
 struct Lent(Weak<Shared>);
 
 impl Lent {
-    fn access(&self) -> Result<Access, NotDone> {
+    fn access(&self) -> Result<Access, Undone> {
         self.0.upgrade().map(Access).ok_or(NotDone)
     }
 }
@@ -550,6 +558,11 @@ fn passkey_of(row: &PasskeyRow) -> Option<Passkey> {
     })
 }
 
+/// Whether `held` and `row` are not of one member with one user handle, nor of two with two.
+fn is_apart(held: &PasskeyRow, row: &PasskeyRow) -> bool {
+    (held.member == row.member) != (held.user_handle == row.user_handle)
+}
+
 /// What the file and an assertion came to: whose passkey it is and that its use is stored, or why it is refused.
 type Verified<P> = Result<(Id, Stored<P>), (Option<Id>, Refusal)>;
 
@@ -641,6 +654,7 @@ impl Access {
                 wrong_codes: WrongInARow::default(),
                 enrolling: Enrolling::default(),
                 from_host: FromHost::default(),
+                changing: Changing::default(),
                 pairing: Pairing::default(),
                 signed_out: SignedOut::default(),
                 adding: Adding::default(),
@@ -703,6 +717,7 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
+            self.settle_passphrases(core_db, Settling::LeftOver).await?;
             // Nobody begins to be added while this is locked.
             let (held, at) = (self.state().adding.member(), self.0.clocks.read().wall);
             let read = core_db.passkeys(move |tables| {
@@ -1065,13 +1080,20 @@ impl Access {
     /// removed (Stories 8.x and 9.x). Whoever calls it records why. It bars no login that comes after: a member who may
     /// have none is refused where one is verified ([`verified`]), and gets no token after [`Tokens::suspend`].
     pub fn end_sessions_of(&self, member: Id) -> usize {
+        self.end_sessions(member, None)
+    }
+
+    /// The same, but for the session `kept`, in which the member asked for it.
+    fn end_sessions(&self, member: Id, kept: Option<SessionHandle>) -> usize {
         let now = self.now();
         let mut state = self.state();
         state.endings += 1;
         state.registering.retain(|begun| begun.member != member);
         state.pairing.end_of(member);
         state.signed_out.forget(Unchecked::Member(member));
-        let ended = state.sessions.end_all(|session| session.member == member);
+        let ended = state
+            .sessions
+            .end_all(|session| session.member == member && Some(session.handle) != kept);
         state.forget_ended(now);
         drop(state);
         self.0.tokens.revoke_all_of(member);
@@ -1160,10 +1182,10 @@ impl Access {
             Err(failed) => refused(failed),
             Ok(stored) => {
                 let audited = taken.audited();
-                let (outcome, ended) = match taken.run(stored).await {
+                let (outcome, ended) = match taken.run(&stored).await {
                     Ok(()) => (AuditOutcome::Done, Ok(())),
-                    Err(_) => {
-                        let failed = ApiError::StepUpFailed;
+                    Err(undone) => {
+                        let failed = undone.told();
                         (AuditOutcome::Failed(failed.code()), Err(failed))
                     }
                 };
@@ -1283,9 +1305,11 @@ impl Access {
         if state.endings != endings {
             return Err(ApiError::RegistrationExpired);
         }
-        if first.is_some() {
-            state.registering.retain(|begun| begun.first.is_none());
-        }
+        // One of a member, and one of the setup: whoever begins again and again takes no place of anybody else.
+        let is_setup = first.is_some();
+        state.registering.retain(|begun| {
+            begun.first.is_some() != is_setup || (!is_setup && begun.member != member)
+        });
         if state.registering.len() >= REGISTRATIONS_AT_ONCE {
             state.registering.pop_front();
         }
@@ -1516,10 +1540,7 @@ impl Access {
                     return Ok(Ok(Kept::Suspended));
                 }
                 // One handle for one member: two first registrations at once drew two.
-                let is_apart = |held: &PasskeyRow| {
-                    (held.member == row.member) != (held.user_handle == row.user_handle)
-                };
-                if tables.passkeys()?.iter().any(is_apart) {
+                if tables.passkeys()?.iter().any(|held| is_apart(held, &row)) {
                     return Ok(Ok(Kept::KnownBefore));
                 }
                 let Some(first) = &of_setup else {

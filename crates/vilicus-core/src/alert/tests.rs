@@ -292,6 +292,29 @@ pub(super) fn samples() -> Vec<Alert> {
         .into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
+    for change in AccountChange::ALL {
+        for member in [None, Some(ella())] {
+            samples.push(
+                AdultsAlert::AccountChanged {
+                    change,
+                    member,
+                    passkeys: 2,
+                    devices: 1,
+                    at: noon(),
+                }
+                .into(),
+            );
+        }
+        samples.push(
+            InstanceAdminAlert::AccountChanged {
+                change,
+                passkeys: 2,
+                devices: 1,
+                at: noon(),
+            }
+            .into(),
+        );
+    }
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
     for socket in [SocketName::Admin, SocketName::Peer(unit)] {
         for intruder in [
@@ -440,7 +463,9 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
         let of_the_household = matches!(
             alert,
             Alert::InstanceAdmin(
-                InstanceAdminAlert::MemberEnrolled { .. } | InstanceAdminAlert::HouseholdUnknown
+                InstanceAdminAlert::MemberEnrolled { .. }
+                    | InstanceAdminAlert::HouseholdUnknown
+                    | InstanceAdminAlert::AccountChanged { .. }
             )
         );
         let is_security = told_to_adults

@@ -129,6 +129,7 @@ kinds!(
     Enrolled,
     EnrolledFromHost,
     EnrollmentOpened,
+    PassphraseChanged,
     Confirmed,
     Intrusion,
     NotificationHeld,
@@ -219,6 +220,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
+            Authentication::PassphraseChanged => Kind::PassphraseChanged,
             Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
         },
         Recorded::InSession { .. } => Kind::KillSwitch,
@@ -610,6 +612,10 @@ impl Core {
                 self.wait(trail.authenticated(None, how, done));
                 "member.open_enrollment"
             }
+            Kind::PassphraseChanged => self.authenticate(
+                Authentication::PassphraseChanged,
+                "member.change_passphrase",
+            ),
             Kind::EnrolledFromHost => {
                 self.authenticate(Authentication::EnrolledFromHost, "member.enroll_from_host")
             }
@@ -858,6 +864,7 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::RemovePaired
         | Kind::Enrolled
         | Kind::EnrolledFromHost
+        | Kind::PassphraseChanged
         | Kind::Confirmed
         // In a partition of theirs.
         | Kind::Reaction
@@ -930,6 +937,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Enrolled
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
+            | Kind::PassphraseChanged
             | Kind::KillSwitch
             | Kind::AuthorizedAddition
             | Kind::Confirmed => Principal::Member,

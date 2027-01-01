@@ -4,6 +4,7 @@ import type {
   AlertSubject,
   AlertToAdministrator,
   AlertToAdults,
+  ShownAccountChange,
   ShownActor,
   ShownMember,
   ShownPartition,
@@ -65,6 +66,7 @@ type AtHostWay = { readonly shownAs: "at_host" };
 type PartitionWay = { readonly shownAs: "partition"; readonly titled: TextKey };
 type FlagWay = { readonly shownAs: "flag"; readonly yes?: TextKey; readonly no?: TextKey };
 type CauseWay = { readonly shownAs: "cause" };
+type ChangeWay = { readonly shownAs: "change" };
 type PortWay = { readonly shownAs: "port" };
 type WordsWay =
   /** Somebody typed it. */
@@ -74,13 +76,14 @@ type WordsWay =
   | { readonly shownAs: "count"; readonly says: CountKey }
   | { readonly shownAs: "megabytes"; readonly says: "alert.field.available" | "alert.field.required" }
   | { readonly shownAs: "instant"; readonly says: InstantKey };
-type Way = MemberWay | ActorWay | DoerWay | AtHostWay | PartitionWay | FlagWay | CauseWay | PortWay | WordsWay;
+type Way = MemberWay | ActorWay | DoerWay | AtHostWay | PartitionWay | FlagWay | CauseWay | ChangeWay | PortWay | WordsWay;
 
 type CountKey =
   | "alert.field.passkeys"
   | "alert.field.devices"
   | "alert.field.passkeys_then"
   | "alert.field.devices_then"
+  | "alert.field.paired_then"
   | "alert.field.kept_passkeys"
   | "alert.field.unpaired_devices"
   | "alert.field.logs"
@@ -96,13 +99,15 @@ type WayOf<Value> = [Value] extends [boolean]
       ? CauseWay
       : [Value] extends [string]
         ? WordsWay
-        : [Value] extends [ShownActor]
-          ? ActorWay | DoerWay
-          : [Value] extends [ShownPartition]
-            ? PartitionWay
-            : [Value] extends [ShownMember]
-              ? MemberWay | AtHostWay
-              : never;
+        : [Value] extends [ShownAccountChange]
+          ? ChangeWay
+          : [Value] extends [ShownActor]
+            ? ActorWay | DoerWay
+            : [Value] extends [ShownPartition]
+              ? PartitionWay
+              : [Value] extends [ShownMember]
+                ? MemberWay | AtHostWay
+                : never;
 
 type Carried<Union, Name> = Extract<Union, { readonly kind: Name; readonly value: unknown }> extends { readonly value: infer About }
   ? About
@@ -137,6 +142,12 @@ const EVENT = {
   ...FILE,
   consumer: { shownAs: "word", titled: "alert.field.consumer" },
   dead_letter: { shownAs: "word", titled: "alert.field.dead_letter" },
+} as const;
+const CHANGED = {
+  change: { shownAs: "change" },
+  passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+  devices_then: { shownAs: "count", says: "alert.field.paired_then" },
+  at: AT,
 } as const;
 const SOCKET = { shownAs: "word", titled: "alert.field.socket" } as const;
 
@@ -195,6 +206,7 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   },
   "adults.kill_switch_triggered": { by: { shownAs: "doer" }, at: AT },
   "adults.kill_switch_lifted": { by: { shownAs: "doer" }, at: AT },
+  "adults.account_changed": { whose: { shownAs: "actor", titled: "alert.field.account" }, ...CHANGED },
   "administrator.migration_failed": FILE,
   "administrator.newer_than_code": FILE,
   "administrator.dead_letter": EVENT,
@@ -236,6 +248,7 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   "administrator.certificate_expiring": { ends_at: ENDS_AT },
   "administrator.notifications_held": { recipient: { shownAs: "actor", titled: "alert.field.recipient" } },
   "administrator.administrator_unchecked": { at: AT },
+  "administrator.account_changed": CHANGED,
   "administrator.alerts_dropped": {},
 };
 
@@ -247,6 +260,14 @@ const CAUSES = {
   clock_behind: "alert.cause.clock_behind",
   delay_disagreement: "alert.cause.delay_disagreement",
 } as const satisfies Record<SuspensionCause, TextKey>;
+
+const CHANGES = {
+  passkey_added: "alert.change.passkey_added",
+  passkey_removed: "alert.change.passkey_removed",
+  passphrase: "alert.change.passphrase",
+  passphrase_and_keys: "alert.change.passphrase_and_keys",
+  destination: "alert.change.destination",
+} as const satisfies Record<ShownAccountChange["kind"], TextKey>;
 
 /** What an alert carries beside its sentences, each part apart. */
 class AlertParts extends Component {
@@ -311,6 +332,8 @@ class AlertParts extends Component {
       }
       case "cause":
         return html`<p>${text(CAUSES[carried as SuspensionCause])}</p>`;
+      case "change":
+        return html`<p>${text(CHANGES[(carried as ShownAccountChange).kind])}</p>`;
       case "port":
         return html`<p>${text("private.port.is", { port: (carried as number).toString() })}</p>`;
       case "count":

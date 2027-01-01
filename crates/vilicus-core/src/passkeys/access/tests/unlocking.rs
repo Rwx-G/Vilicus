@@ -70,7 +70,7 @@ impl Home {
     }
 
     /// The Core ends and starts again, on a host whose partitions are locked with it.
-    fn starts_again(&mut self) {
+    pub(super) fn starts_again(&mut self) {
         self.crashes();
         self.session = self.sign_in();
     }
@@ -88,7 +88,7 @@ impl Home {
         self.sign_in_on(&self.ella.device)
     }
 
-    fn sign_in_on(&self, device: &SoftDevice) -> SessionSecret {
+    pub(super) fn sign_in_on(&self, device: &SoftDevice) -> SessionSecret {
         self.core().login_on(device, &self.ella.soft)
     }
 
@@ -143,12 +143,12 @@ impl Home {
     }
 
     /// How long the member stays unlocked, as a page is told.
-    fn minutes(&self) -> Option<u16> {
+    pub(super) fn minutes(&self) -> Option<u16> {
         name_and_language(&self.core().session(&self.session).expect("lasts")).2
     }
 
     /// The passkey again, in the same session.
-    fn proves(&self) {
+    pub(super) fn proves(&self) {
         let core = self.core();
         let by = core.access.admitted_for_tests(&self.session);
         let by = by.expect("lasts");

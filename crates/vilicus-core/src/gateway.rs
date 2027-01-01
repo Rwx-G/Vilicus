@@ -538,6 +538,13 @@ impl GatewayService {
             | SessionRequest::TestMemberDestination(_)
             | SessionRequest::FinishEnrollment(_)
             | SessionRequest::Unlock(_)
+            | SessionRequest::Profile
+            | SessionRequest::SetLanguage(_)
+            | SessionRequest::BeginPasskey
+            | SessionRequest::AddPasskey(_)
+            | SessionRequest::RemovePasskey(_)
+            | SessionRequest::ChangePassphrase(_)
+            | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::Members
             | SessionRequest::NameDestination(_)
@@ -745,6 +752,38 @@ impl GatewayService {
                 .to_its_end(async move { access.unlock(&by, asked).await })
                 .await
                 .map(GatewayReply::Unlocked),
+            SessionRequest::Profile => access
+                .profile(&by)
+                .await
+                .map(GatewayReply::Profile)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::SetLanguage(chosen) => self
+                .to_its_end(async move { access.set_language(&by, chosen.language).await })
+                .await
+                .map(GatewayReply::Session),
+            SessionRequest::BeginPasskey => access
+                .begin_passkey(&by)
+                .await
+                .map(GatewayReply::PasskeyBegun)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::AddPasskey(made) => access
+                .begin_to_add_passkey(&by, &made)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::RemovePasskey(asked) => access
+                .begin_to_remove_passkey(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ChangePassphrase(asked) => self
+                .to_its_end(async move { access.begin_to_change_passphrase(&by, asked).await })
+                .await
+                .map(GatewayReply::PassphraseTaken),
+            SessionRequest::ConfirmNewRecoverySecret(typed) => self
+                .to_its_end(async move { access.keep_new_recovery_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::ToConfirm),
             SessionRequest::Lock(scope) => {
                 self.to_its_end(async move {
                     access.lock(&by, &scope);

@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    AlertList, Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, KillSwitchScope, KillSwitchStatus, LockScope, LoggedIn, LoginChallenge,
-    LogoutScope, Made, MemberList, Method as RouteMethod, NamedDestinations, RecoveryStep,
-    SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, StepUpPrompt,
-    StepUpResult, UnseenAlerts,
+    AlertList, AnotherPasskey, Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus,
+    DestinationNext, DeviceNonce, InstanceState, KillSwitchScope, KillSwitchStatus, LockScope,
+    LoggedIn, LoginChallenge, LogoutScope, Made, MemberList, Method as RouteMethod,
+    NamedDestinations, PassphraseNext, Profile, RecoveryStep, SessionId, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult, UnseenAlerts,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -716,6 +716,24 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::BackupSecretKept(state()),
         GatewayReply::DestinationTaken(DestinationNext::Typed),
         GatewayReply::DestinationKept(state()),
+        GatewayReply::Profile(Profile {
+            passkeys: Vec::new(),
+            devices: 1,
+            destination: None,
+        }),
+        GatewayReply::PasskeyBegun(AnotherPasskey {
+            registration: ByteString(Vec::new()),
+            challenge: ByteString(Vec::new()),
+            rp_id: String::new(),
+            user_handle: ByteString(Vec::new()),
+            algorithms: Vec::new(),
+            held: Vec::new(),
+            timeout_seconds: 1,
+        }),
+        GatewayReply::PassphraseTaken(PassphraseNext::RecoverySecret(ShownSecret {
+            secret: String::new(),
+            groups: Vec::new(),
+        })),
         GatewayReply::AdministratorBegun(new_passkey()),
         GatewayReply::EnrollmentBegun(new_passkey()),
         GatewayReply::Enrolling(state()),
@@ -776,6 +794,7 @@ fn a_login_gives_the_session_in_a_cookie_and_not_in_the_answer() {
             "member": member().to_string(),
             "account": { "kind": "administrator" },
             "proof_minutes": 15,
+            "notices": [],
         },
     });
     assert_eq!(body, expected);

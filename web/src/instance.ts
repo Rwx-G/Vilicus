@@ -1,4 +1,4 @@
-import type { ChosenName, Id, InstanceState, MemberAccount, PushServer } from "./api/client-api.generated.ts";
+import type { AccountNotice, ChosenName, Id, InstanceState, MemberAccount, PushServer } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import type { Language } from "./language.ts";
 import { errorTextKey, type TextKey } from "./text.ts";
@@ -26,6 +26,8 @@ export interface InstanceView {
   readonly warning?: TextKey;
   /** The member this is shown to. */
   readonly member?: MemberAccount;
+  /** What every page says to whoever is signed in about their account. */
+  readonly notices?: ReadonlyArray<AccountNotice>;
   /** Their id, which the Core names when what is told of them changed. */
   readonly own?: Id;
   /** The push server that a new member is offered. */

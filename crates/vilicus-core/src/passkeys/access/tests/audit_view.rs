@@ -635,15 +635,28 @@ fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
             ..entry(action, Some(ella()))
         });
     }
-    log.plant("member.unlock", Some(ella()));
+    // What only a session of theirs does (Story 9.9).
+    let here = [
+        "member.unlock",
+        "member.add_passkey",
+        "member.remove_passkey",
+        "member.change_passphrase",
+        "member.change_destination",
+        "member.destination",
+    ];
+    for action in here {
+        log.plant(action, Some(ella()));
+    }
     let view = log.read(None).expect("read");
     for action in at_host {
         let told = view.entries.iter().filter(|one| one.name == action);
         let whose: Vec<_> = told.map(|one| &one.whose).collect();
         assert_eq!(whose, [&AuditedFor::AtHost; 2], "{action}");
     }
-    let here = view.entries.iter().find(|one| one.name == "member.unlock");
-    assert_eq!(here.expect("there").whose, AuditedFor::Own);
+    for action in here {
+        let one = view.entries.iter().find(|one| one.name == action);
+        assert_eq!(one.expect("there").whose, AuditedFor::Own, "{action}");
+    }
 }
 
 /// Story 10.9: every member reads that the kill switch was triggered and that it was lifted, and not by whom, nor anything

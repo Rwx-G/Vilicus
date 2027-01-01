@@ -273,6 +273,9 @@ pub(crate) enum Authentication {
     /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
     /// added. They are no member yet.
     EnrollmentOpened,
+    /// They tried to have another passphrase, and were refused; or they have it, and the Core ended before it could say
+    /// what became of what they confirmed. Otherwise it is an [`Event::Confirmed`].
+    PassphraseChanged,
     /// A browser brought the pairing code that was made for them at the host. It is paired with nobody yet.
     PairingOpened,
     /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
@@ -307,6 +310,7 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::PassphraseChanged,
         Self::PairingOpened,
         Self::AuthorizedAddition,
         Self::DeviceAdded,
@@ -335,6 +339,7 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::PassphraseChanged => "member.change_passphrase",
             Self::PairingOpened => "member.open_pairing",
             Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
@@ -369,6 +374,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::PassphraseChanged
             | Self::DeviceAdded
             | Self::DeviceRemoved => AuditedFor::Own,
         }
@@ -402,6 +408,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::PassphraseChanged
             | Self::AuthorizedAddition
             | Self::Setup
             | Self::AdminRecovery

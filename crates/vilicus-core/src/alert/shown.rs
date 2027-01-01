@@ -9,19 +9,19 @@
 use std::collections::HashMap;
 
 use vilicus_proto::client::{
-    AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer, AboutCutLog,
-    AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer,
+    AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
     AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
-    AboutNewMember, AboutPairedDevice, AboutRecipient, AboutRemovedServer, AboutReplacedLog,
-    AboutServer, AboutSocket, AboutSpace, AboutSuspension, AlertList, AlertSubject,
-    AlertToAdministrator, AlertToAdults, ApiError, SeenAlerts, ShownActor, ShownAlert, ShownMember,
-    ShownPartition, UnseenAlerts,
+    AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient, AboutRemovedServer,
+    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, AlertList,
+    AlertSubject, AlertToAdministrator, AlertToAdults, ApiError, SeenAlerts, ShownAccountChange,
+    ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
 };
 use vilicus_storage::{Acknowledger, CoreTables, Partition, Result};
 use vilicus_types::{Id, ModuleName, UtcMillis};
 
 use super::queue::{self, ForAccount};
-use super::{AdultsAlert, Alert, DeclaredName, InstanceAdminAlert, SocketName};
+use super::{AccountChange, AdultsAlert, Alert, DeclaredName, InstanceAdminAlert, SocketName};
 use crate::passkeys::access::{Access, Admitted};
 
 /// The most alerts an answer has. `[ASSUMPTION]`.
@@ -109,6 +109,16 @@ pub(crate) fn of_account(tables: &CoreTables<'_>, member: Id) -> Result<AlertLis
 
 fn size(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+const fn shown_change(change: AccountChange) -> ShownAccountChange {
+    match change {
+        AccountChange::PasskeyAdded => ShownAccountChange::PasskeyAdded,
+        AccountChange::PasskeyRemoved => ShownAccountChange::PasskeyRemoved,
+        AccountChange::Passphrase => ShownAccountChange::Passphrase,
+        AccountChange::PassphraseAndKeys => ShownAccountChange::PassphraseAndKeys,
+        AccountChange::Destination => ShownAccountChange::Destination,
+    }
 }
 
 /// The names of the members, for `reader`.
@@ -362,6 +372,22 @@ impl Names {
             AdultsAlert::ExposureUnknown { at } => {
                 AlertToAdults::ExposureUnknown(AboutMoment { at: *at })
             }
+            AdultsAlert::AccountChanged {
+                change,
+                member,
+                passkeys,
+                devices,
+                at,
+            } => AlertToAdults::AccountChanged(AboutAccountChange {
+                whose: match member {
+                    Some(member) => ShownActor::Member(self.member(*member)),
+                    None => ShownActor::Administrator,
+                },
+                change: shown_change(*change),
+                passkeys_then: (*passkeys).into(),
+                devices_then: (*devices).into(),
+                at: *at,
+            }),
         }
     }
 
@@ -487,6 +513,17 @@ impl Names {
             InstanceAdminAlert::AdministratorUnchecked { at } => {
                 AlertToAdministrator::AdministratorUnchecked(AboutMoment { at: *at })
             }
+            InstanceAdminAlert::AccountChanged {
+                change,
+                passkeys,
+                devices,
+                at,
+            } => AlertToAdministrator::AccountChanged(AboutOwnAccountChange {
+                change: shown_change(*change),
+                passkeys_then: (*passkeys).into(),
+                devices_then: (*devices).into(),
+                at: *at,
+            }),
             InstanceAdminAlert::AlertsDropped => AlertToAdministrator::AlertsDropped,
         }
     }

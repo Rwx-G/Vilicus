@@ -168,6 +168,14 @@ pub fn remove_covered_cold_copies(file: &ModuleFile, backup: VerifiedBackup) -> 
     Ok(removed)
 }
 
+/// Removes every cold copy of `file`: the key they are under is given up.
+pub(crate) fn remove_cold_copies(file: &ModuleFile) -> Result<()> {
+    for copy in cold_copies(file)? {
+        remove_cold_copy(&copy)?;
+    }
+    file::sync_parent(&file.path())
+}
+
 /// The free space, in bytes, of the file system that holds `directory`, as an unprivileged
 /// process may use it.
 pub fn available_space(directory: &Path) -> Result<u64> {

@@ -292,6 +292,52 @@ client_type! {
 }
 
 client_type! {
+    /// What somebody changed of how they come in, or of where they are alerted.
+    ShownAccountChange [
+        /// They have one passkey more.
+        PasskeyAdded => "passkey_added",
+        /// They have one less.
+        PasskeyRemoved => "passkey_removed",
+        /// Another passphrase opens their data.
+        Passphrase => "passphrase",
+        /// So does another, and their keys and their recovery secret are others too.
+        PassphraseAndKeys => "passphrase_and_keys",
+        /// They are alerted somewhere else.
+        Destination => "destination",
+    ]
+}
+
+client_type! {
+    /// An alert about a change of an account.
+    AboutAccountChange {
+        /// Whose account it is, the instance admin or a member.
+        whose: ShownActor,
+        /// What changed.
+        change: ShownAccountChange,
+        /// How many passkeys they had then.
+        passkeys_then: u64,
+        /// How many devices they were paired with then.
+        devices_then: u64,
+        /// When.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// The same, for whose account it is.
+    AboutOwnAccountChange {
+        /// What changed.
+        change: ShownAccountChange,
+        /// How many passkeys they had then.
+        passkeys_then: u64,
+        /// How many devices they were paired with then.
+        devices_then: u64,
+        /// When.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
     /// An alert about the kill switch, triggered or lifted.
     AboutKillSwitch {
         /// Who did it.
@@ -384,6 +430,8 @@ client_type! {
         KillSwitchTriggered(AboutKillSwitch) => "kill_switch_triggered",
         /// An adult lifted it.
         KillSwitchLifted(AboutKillSwitch) => "kill_switch_lifted",
+        /// Somebody changed how they come in, or where they are alerted.
+        AccountChanged(AboutAccountChange) => "account_changed",
     ]
 }
 
@@ -452,6 +500,8 @@ client_type! {
         NotificationsHeld(AboutRecipient) => "notifications_held",
         /// The passkey of the instance admin was not checked.
         AdministratorUnchecked(AboutMoment) => "administrator_unchecked",
+        /// How the instance admin comes in, or where they are alerted, was changed.
+        AccountChanged(AboutOwnAccountChange) => "account_changed",
         /// Alerts were dropped.
         AlertsDropped => "alerts_dropped",
     ]

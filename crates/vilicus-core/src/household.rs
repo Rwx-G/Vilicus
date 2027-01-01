@@ -47,10 +47,22 @@
 //! | after the partition was locked, before that is stored | the same: the entry says that the Core ended it |
 //! | after that is stored | nothing is left to do |
 //!
+//! # Another key
+//!
+//! When a member gets another key (D207) their files are copied under it while they are locked
+//! ([`Household::copy_rekeyed`]), and `wrappers.db` decides which ones count. The copies take the place of the files right
+//! after, or at the next unlock ([`vilicus_storage::RekeyedCopies`]).
+//!
+//! An unlock beside that would open files that are being replaced, and would throw away the copies that are not those of the
+//! key it has. So the member is marked with the very lock ([`Household::begin_to_rekey`]), and every way to their files
+//! looks at the mark here, where they are opened, whoever asks. The files are held as those of a migration are
+//! ([`ModuleStates::hold_locked`](crate::availability::ModuleStates::hold_locked)): what a call of an earlier window
+//! writes late is in no copy.
+//!
 //! A restart leaves everybody locked: no key is on a disk but wrapped, and [`Household::end_former_windows`] removes the
 //! windows of the process before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -61,19 +73,22 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, PluginStateRoot, os_random};
 use vilicus_proto::audit::AuditOutcome;
-use vilicus_storage::{DeadlineId, ModuleFile, Partition};
+use vilicus_storage::{CopiedFile, DeadlineId, ModuleFile, Partition, RekeyedCopies, maintenance};
 use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
 
 use crate::audit::{Authentication, Event, OwedEntry, Trail};
+use crate::availability::HeldFiles;
 use crate::bus::{Link, LinkTable};
 use crate::clock::{ClockReading, Clocks};
 use crate::core_db::{CoreDb, CoreDbError, Opening, record_owed};
 use crate::deadlines::UnlockWindowLength;
 use crate::execution::{
-    Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening, ScopeFile,
+    ClosedFile, Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening,
+    ScopeFile,
 };
-use crate::keys::{HeldFileKey, KeyError, create_file, file_key};
+use crate::keys::{HeldFileKey, KeyError, create_file, epoch_of, file_key};
 use crate::log;
+use crate::plugin_state::{CopiedStores, HeldStores, KnownPlugins, RekeyedStores};
 use crate::process::CLOSE_BOUND;
 use crate::record::Stamper;
 use crate::startup::NothingToRekey;
@@ -137,6 +152,8 @@ struct Windows {
     openings: u64,
     /// How often each member was locked by somebody, whether or not they had a window.
     locks: HashMap<Id, u64>,
+    /// The members who get other keys: nothing of theirs opens ([`Rekeying`]).
+    rekeying: HashSet<Id>,
     /// How often everybody was.
     locks_of_all: u64,
     /// How many members are locked whose files close still. Their writers read the partition of the household.
@@ -269,8 +286,9 @@ struct Shared {
     windows: Mutex<Windows>,
     /// Told as each window goes, for the plugins of its member.
     locked: watch::Sender<()>,
-    /// Held while the files of a partition are looked for and made.
-    making: tokio::sync::Mutex<()>,
+    plugins: KnownPlugins,
+    /// Held while the files of a partition are looked for and made, by what does it: whoever waits for that may give up.
+    making: Arc<tokio::sync::Mutex<()>>,
     /// Held while a window is begun: a browser of a member and the host may both have the key at once, and the window that
     /// is stored last has to be the one that is in memory.
     beginning: tokio::sync::Mutex<()>,
@@ -278,6 +296,12 @@ struct Shared {
     shared: tokio::sync::Mutex<()>,
     /// Held while the windows are looked at.
     looking: tokio::sync::Mutex<()>,
+    /// Copies are left where they are, as by a Core that ended.
+    #[cfg(test)]
+    leaves_copies: std::sync::atomic::AtomicBool,
+    /// The free space of the disk, as a test says it is.
+    #[cfg(test)]
+    free: Mutex<Option<u64>>,
 }
 
 /// The files of the partitions that an unlock opens, for [`Household::open`]. Dropped, nothing opens, and the window
@@ -312,6 +336,179 @@ impl Closing {
     /// Who is locked.
     pub(crate) const fn member(&self) -> Id {
         self.member
+    }
+}
+
+impl Asked {
+    /// Whether they were unlocked then.
+    pub(crate) const fn is_unlocked(self) -> bool {
+        self.opening.is_some()
+    }
+}
+
+/// The copies that are made of what the keys of a member open: their module files, and the stores of their plugins.
+struct Copies {
+    modules: RekeyedCopies,
+    stores: RekeyedStores,
+}
+
+/// What has its copy.
+#[derive(Default)]
+struct Copied {
+    modules: Vec<CopiedFile>,
+    stores: CopiedStores,
+}
+
+impl Copies {
+    fn of(data: &Path, member: Id) -> vilicus_storage::Result<Self> {
+        Ok(Self {
+            modules: RekeyedCopies::of(data, member),
+            stores: RekeyedStores::of(data, member)?,
+        })
+    }
+
+    fn room(&self) -> vilicus_storage::Result<u64> {
+        Ok(self.modules.room()?.saturating_add(self.stores.room()?))
+    }
+
+    fn are_whole(&self, copied: &Copied) -> vilicus_storage::Result<bool> {
+        Ok(self.modules.are_whole(&copied.modules)? && self.stores.are_whole(&copied.stores)?)
+    }
+
+    fn settle(&self, version: u32) -> vilicus_storage::Result<usize> {
+        Ok(self.modules.settle(version)? + self.stores.settle(version))
+    }
+}
+
+impl Copied {
+    fn len(&self) -> usize {
+        let of_stores = self.stores.iter().map(|(_, files)| files.len());
+        self.modules.len() + of_stores.sum::<usize>()
+    }
+}
+
+/// A member who is locked and gets other keys. Until it is dropped, none of their files opens, whoever asks.
+pub(crate) struct Rekeying {
+    household: Household,
+    member: Id,
+    held: Option<HeldFiles>,
+    copied: Arc<Copied>,
+    /// From before the copies are made until they are settled.
+    stores: HeldStores,
+}
+
+impl Drop for Rekeying {
+    fn drop(&mut self) {
+        // Before anybody opens them.
+        drop(self.held.take());
+        let mut windows = self.household.windows();
+        windows.rekeying.remove(&self.member);
+        // Whoever asked for an unlock meanwhile may have opened the key that is given up.
+        *windows.locks.entry(self.member).or_default() += 1;
+    }
+}
+
+impl Rekeying {
+    /// Copies every file of the member of `from` and the state of their plugins, under the keys that `to` gives them.
+    /// `closing` of the member is over.
+    pub(crate) async fn copy(
+        &mut self,
+        from: Arc<MemberDek>,
+        to: Arc<MemberDek>,
+    ) -> Result<(), StaysLocked> {
+        // An unlock that looked for the files before the mark was there is over after that.
+        drop(self.household.0.making.lock().await);
+        let execution = self.household.execution();
+        let execution = execution.ok_or(StaysLocked::Unavailable)?;
+        let partition = Partition::Member(self.member);
+        let files = self
+            .household
+            .with_copies(self.member, |copies| Ok(copies.modules.files()?));
+        let modules: Vec<ModuleName> = files
+            .await?
+            .iter()
+            .map(|file| file.module().clone())
+            .collect();
+        let held = execution.states().hold_locked(partition, modules);
+        let held = held.map_err(|(module, why)| {
+            log::line(format_args!(
+                "{partition} gets no other keys, since module {module} has its file still: {why:?}"
+            ));
+            StaysLocked::Unavailable
+        })?;
+        self.held = Some(held);
+        let listed = self
+            .household
+            .with_copies(self.member, |copies| Ok(copies.stores.plugins()));
+        let mut plugins = listed.await?;
+        // A request of an earlier window may be about to make the first store of its plugin.
+        plugins.extend(self.household.plugins().of_member(self.member));
+        self.stores = self.household.hold_stores(self.member, plugins).await?;
+        let copied = self.household.with_copies(self.member, move |copies| {
+            let stores = copies.stores.copy(&from, &to)?;
+            let copies = &copies.modules;
+            copies.begin()?;
+            let mut modules = Vec::new();
+            for file in copies.files()? {
+                let copy = || -> Result<CopiedFile, KeyError> {
+                    let old = HeldFileKey::for_file(file_key(&*from, &file)?, &file)?;
+                    let new = to.file_key(file.module(), FIRST_GENERATION)?;
+                    let epoch = epoch_of(&new);
+                    let new = HeldFileKey::for_file(new, &file)?;
+                    Ok(copies.add(&file, &old, &new, epoch)?)
+                };
+                modules.push(copy().inspect_err(|_| {
+                    // Left out, it would be lost with its key.
+                    log::line(format_args!("{}: it has no copy", file.file_name()));
+                })?);
+            }
+            Ok(Copied { modules, stores })
+        });
+        self.copied = Arc::new(copied.await?);
+        Ok(())
+    }
+
+    /// That every file has its whole copy, and is as it was. It is asked right before the key they are under is given up.
+    pub(crate) async fn are_copied(&self) -> Result<(), StaysLocked> {
+        let copied = Arc::clone(&self.copied);
+        let are_whole = self
+            .household
+            .with_copies(self.member, move |copies| Ok(copies.are_whole(&copied)?));
+        if are_whole.await? {
+            return Ok(());
+        }
+        log::line(format_args!(
+            "the files of member {} are not as they were copied: their keys stay",
+            self.member
+        ));
+        Err(StaysLocked::Unavailable)
+    }
+
+    /// Puts the copies in place when `wrappers.db` has the next key, as `is_next` says, and discards them otherwise. What fails here is done
+    /// by the next unlock as well.
+    pub(crate) async fn settle(self, is_next: bool, version: u32) {
+        #[cfg(test)]
+        if self
+            .household
+            .0
+            .leaves_copies
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let settled = self
+            .household
+            .with_copies(self.member, move |copies| Ok(copies.settle(version)?));
+        let Ok(settled) = settled.await else {
+            return;
+        };
+        if is_next && settled != self.copied.len() {
+            log::line(format_args!(
+                "the files of member {}: {settled} of {} took their next key. The others open no more",
+                self.member,
+                self.copied.len()
+            ));
+        }
     }
 }
 
@@ -409,10 +606,15 @@ impl Household {
             trail,
             windows: Mutex::default(),
             locked: watch::Sender::default(),
-            making: tokio::sync::Mutex::default(),
+            plugins: KnownPlugins::default(),
+            making: Arc::default(),
             beginning: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
             looking: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            leaves_copies: std::sync::atomic::AtomicBool::default(),
+            #[cfg(test)]
+            free: Mutex::default(),
         }))
     }
 
@@ -579,7 +781,7 @@ impl Household {
             return Err(StaysLocked::LockedMeanwhile);
         }
         if self.left(member).is_some() {
-            let again = self.look_for_left_out(dek, household_key).await;
+            let again = self.look_for_left_out(dek, household_key, asked).await;
             self.extend(core_db, member, length, asked).await?;
             return Ok(again.and_then(|(household, own)| self.found(member, household, own)));
         }
@@ -594,7 +796,7 @@ impl Household {
             log::line(format_args!("the key of the state of plugins: {error}"));
             StaysLocked::Unavailable
         })?;
-        let (household, own) = self.files(dek, household_key).await?;
+        let (household, own) = self.files(dek, household_key, asked, false).await?;
         let owed = self.entry(member, asked.unlocked())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
@@ -638,6 +840,7 @@ impl Household {
         &self,
         dek: Arc<MemberDek>,
         household_key: Option<HouseholdKey>,
+        asked: Asked,
     ) -> Option<(Option<Files>, Files)> {
         let member = dek.member();
         let (has_household, is_without) = {
@@ -651,7 +854,7 @@ impl Household {
             return None;
         }
         let household_key = household_key.filter(|_| has_household);
-        self.files(dek, household_key).await.ok()
+        self.files(dek, household_key, asked, true).await.ok()
     }
 
     /// What there is to open anew for `member`, who is unlocked, if a module that was left out has its file again.
@@ -736,13 +939,29 @@ impl Household {
     }
 
     /// The files of the household, if its key is there, and those of the member of `dek`, each with its key. Those that are
-    /// not there are made, and the damaged ones are left out ([`files_of`]).
+    /// not there are made, and the damaged ones are left out ([`files_of`]). The copies that a change of the keys left take
+    /// their place first, unless the partition `is_open`: no file is exchanged that somebody has open.
     async fn files(
         &self,
         dek: Arc<MemberDek>,
         household_key: Option<HouseholdKey>,
+        asked: Asked,
+        is_open: bool,
     ) -> Result<(Option<Files>, Files), StaysLocked> {
-        let _alone = self.0.making.lock().await;
+        let alone = Arc::clone(&self.0.making).lock_owned().await;
+        // Looked at here, where the other side waits for whoever came before it, and together: a change of the keys that
+        // ends in between counts as a lock.
+        let may_open = {
+            let (member, now) = (dek.member(), self.0.clocks.read());
+            let windows = self.windows();
+            !windows.rekeying.contains(&member) && windows.is_as_asked(member, asked, now)
+        };
+        if !may_open {
+            return Err(StaysLocked::LockedMeanwhile);
+        }
+        if !is_open {
+            self.settle_stores(&dek).await;
+        }
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
         let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
         let registry = execution.handlers().registry();
@@ -752,6 +971,15 @@ impl Household {
             .map(|module| ModuleName::from_static(module.name))
             .collect();
         let made = execution.pool().run(move || {
+            let _alone = alone;
+            // Those that a new key of the member was made for, and that a crash kept from their place.
+            let copies = RekeyedCopies::of(&data, dek.member());
+            if !is_open && copies.settle(dek.version())? > 0 {
+                log::line(format_args!(
+                    "the files of member {} have the key that was made for them",
+                    dek.member()
+                ));
+            }
             let household = household_key.map(|key| files_of(&key, &data, &modules));
             let (household, of_household) = household.transpose()?.unzip();
             let (own, of_own) = files_of(&*dek, &data, &modules)?;
@@ -771,6 +999,47 @@ impl Household {
         };
         let made = made.await.map_err(|error| not_made(&error))?;
         made.map_err(|error| not_made(&error))
+    }
+
+    /// Has the state of the plugins of the member of `dek` take the key that was made for it, where a crash kept it from
+    /// that. What cannot be done now keeps a plugin from its state, and nobody from this unlock.
+    async fn settle_stores(&self, dek: &MemberDek) {
+        let (member, version) = (dek.member(), dek.version());
+        let left = self.with_copies(member, |copies| Ok(copies.stores.with_copies_left()?));
+        let Ok(left) = left.await else {
+            return;
+        };
+        if left.is_empty() {
+            return;
+        }
+        if let Ok(held) = self.hold_stores(member, left).await {
+            let settled = self.with_copies(member, move |copies| {
+                let _held = held;
+                Ok(copies.stores.settle(version))
+            });
+            // What fails has its line in the log.
+            let _ = settled.await;
+        }
+    }
+
+    /// Holds the stores of `plugins` of `member`, unless a job has one of them still after [`CLOSE_BOUND`].
+    async fn hold_stores(
+        &self,
+        member: Id,
+        plugins: HashSet<Id>,
+    ) -> Result<HeldStores, StaysLocked> {
+        let held = timeout(CLOSE_BOUND, self.0.plugins.hold(member, plugins)).await;
+        held.map_err(|_| {
+            log::line(format_args!(
+                "the state of a plugin of member {member} is in use still, and takes no other key now"
+            ));
+            StaysLocked::Unavailable
+        })
+    }
+
+    /// What the Core holds of each plugin.
+    pub(crate) fn plugins(&self) -> &KnownPlugins {
+        &self.0.plugins
     }
 
     /// Opens the files of an unlock, and returns once they serve. False when they do not and their member is locked
@@ -901,6 +1170,29 @@ impl Household {
         self.begin_to_lock_if(member, |_| true)
     }
 
+    /// Locks `member` for another key, unless they were locked since `asked`. Nothing of theirs opens from then on until
+    /// the second of what it gives is dropped. The first is for [`finish_locking`](Self::finish_locking).
+    pub(crate) fn begin_to_rekey(&self, member: Id, asked: Asked) -> Option<(Closing, Rekeying)> {
+        let execution = self.execution()?;
+        let now = self.0.clocks.read();
+        let mut windows = self.windows();
+        if !windows.is_as_asked(member, asked, now) {
+            return None;
+        }
+        let closing = self.lock_in(&mut windows, execution, member, |_| true)?;
+        *windows.locks.entry(member).or_default() += 1;
+        windows.rekeying.insert(member);
+        drop(windows);
+        let rekeying = Rekeying {
+            household: self.clone(),
+            member,
+            held: None,
+            copied: Arc::default(),
+            stores: HeldStores::default(),
+        };
+        Some((closing, rekeying))
+    }
+
     /// Locks everybody now, as [`begin_to_lock`](Self::begin_to_lock) does one member. Each that it gives is for
     /// [`finish_locking`](Self::finish_locking).
     pub(crate) fn begin_to_lock_all(&self) -> Vec<Closing> {
@@ -915,7 +1207,16 @@ impl Household {
 
     fn begin_to_lock_if(&self, member: Id, is_it: impl Fn(&Window) -> bool) -> Option<Closing> {
         let execution = self.execution()?;
-        let mut windows = self.windows();
+        self.lock_in(&mut self.windows(), execution, member, is_it)
+    }
+
+    fn lock_in(
+        &self,
+        windows: &mut Windows,
+        execution: Arc<Execution>,
+        member: Id,
+        is_it: impl Fn(&Window) -> bool,
+    ) -> Option<Closing> {
         let window = windows.of.get(&member).copied().filter(is_it)?;
         windows.of.remove(&member);
         let plugin_state = windows.plugin_state.remove(&member);
@@ -935,19 +1236,20 @@ impl Household {
     }
 
     /// Stores that `closing` ended, as `how` says, and returns once its files and those of the household are closed, if
-    /// nobody needs these any more.
-    pub(crate) async fn finish_locking(&self, closing: Closing, how: Authentication) {
+    /// nobody needs these any more. False when a file of the member was not closed in time, and may be written still.
+    pub(crate) async fn finish_locking(&self, closing: Closing, how: Authentication) -> bool {
         // A `core.db` that hangs keeps no file open.
         let (member, id) = (closing.member, closing.window.id);
         let household = self.clone();
         let closed = tokio::spawn(async move { household.close_files(closing).await });
         self.store_end(member, id, how).await;
         // It ends with the process alone.
-        let _ = closed.await;
+        closed.await.unwrap_or(false)
     }
 
-    /// Returns once the files of `closing` are closed, and those of the household if nobody needs these any more.
-    async fn close_files(&self, closing: Closing) {
+    /// Returns once the files of `closing` are closed, and those of the household if nobody needs these any more. False
+    /// when one of the first was given up, or a request for the state of a plugin of the member runs still.
+    async fn close_files(&self, closing: Closing) -> bool {
         let Closing {
             files,
             plugin_state,
@@ -955,16 +1257,77 @@ impl Household {
             needs_household,
             ..
         } = closing;
-        files.finished().await;
+        let closed = files.finished().await;
+        let mut is_given_back = true;
         if let Some(mut given_back) = plugin_state
             && timeout(CLOSE_BOUND, given_back.recv()).await.is_err()
         {
+            is_given_back = false;
             log::line(format_args!(
                 "the key of the state of plugins: a request that runs still has it after the lock"
             ));
         }
         drop(needs_household);
         self.close_unused(&execution).await;
+        let is_given_up =
+            |(_, file): &(ModuleName, ClosedFile)| matches!(file, ClosedFile::Abandoned);
+        is_given_back && closed.ended && !closed.files.iter().any(is_given_up)
+    }
+
+    /// Whether the disk has room for a copy of every file of `member`, with what is written while they are re-keyed.
+    /// Everybody else writes to the same disk.
+    pub(crate) async fn has_room_to_rekey(&self, member: Id) -> Result<bool, StaysLocked> {
+        let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
+        #[cfg(test)]
+        let given = *self.0.free.lock().expect("the free space");
+        let room = self.with_copies(member, move |copies| {
+            #[cfg(test)]
+            if let Some(free) = given {
+                return Ok((copies.room()?, free));
+            }
+            Ok((copies.room()?, maintenance::available_space(&data)?))
+        });
+        let (room, free) = room.await?;
+        if free < room {
+            log::line(format_args!(
+                "the files of member {member} take {room} bytes to get other keys, and {free} are free"
+            ));
+        }
+        Ok(free >= room)
+    }
+
+    /// The disk has `free` bytes, whatever it has.
+    #[cfg(test)]
+    pub(crate) fn has_free_for_tests(&self, free: u64) {
+        *self.0.free.lock().expect("the free space") = Some(free);
+    }
+
+    /// Every copy stays until an unlock, as after a crash.
+    #[cfg(test)]
+    pub(crate) fn leave_copies_for_tests(&self) {
+        let leaves = &self.0.leaves_copies;
+        leaves.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn with_copies<T: Send + 'static>(
+        &self,
+        member: Id,
+        work: impl FnOnce(&Copies) -> Result<T, KeyError> + Send + 'static,
+    ) -> Result<T, StaysLocked> {
+        let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
+        let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
+        let done = execution
+            .pool()
+            .run(move || work(&Copies::of(&data, member)?))
+            .await;
+        let not_done = |why: &dyn std::fmt::Display| {
+            log::line(format_args!(
+                "the files of member {member} under a new key: {why}"
+            ));
+            StaysLocked::Unavailable
+        };
+        done.map_err(|error| not_done(&error))?
+            .map_err(|error| not_done(&error))
     }
 
     /// Stores the end of the window `id` of `member`. When it cannot be stored now, the next unlock of the member or the

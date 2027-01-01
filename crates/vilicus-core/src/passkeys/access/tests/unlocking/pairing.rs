@@ -2,7 +2,7 @@
 //! page of that browser asks.
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, MemberToSuspend, PairedCounts};
-use vilicus_proto::client::{DeviceToPair, PairingState};
+use vilicus_proto::client::{DestinationNext, DeviceToPair, PairingState};
 use vilicus_proto::pairing::{PairingCode, PairingNumber, SentCode, number_bytes};
 use vilicus_types::{ErrorCode, PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT, UtcMillis};
 
@@ -445,6 +445,77 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     assert_eq!(home.is_seen(), none);
     assert!(home.devices().iter().any(|row| row.id == own.id));
     home.code();
+}
+
+/// D207, point 9: a passkey that is added or removed in a browser root has yet to see would stay so as root takes the
+/// browser away. The other browsers of the member are not held up, and this one is not once root saw it.
+#[test]
+fn a_browser_that_nobody_checked_changes_no_passkey() {
+    let _alone = alone();
+    let home = Home::locked("pair-passkeys");
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.is_signed_out();
+    let there = home.sign_in_on(&device);
+    let begun = |home: &Home, session: &SessionSecret| {
+        let core = home.core();
+        let by = core.admitted(session).expect("let in");
+        core.wait(core.access.begin_passkey(&by)).map(drop)
+    };
+    let being_checked = Err(ApiError::AccountBeingChecked);
+    assert_eq!(begun(&home, &there), being_checked);
+    let removed = home.core().asks_to_remove(&there, &home.ella.soft);
+    assert_eq!(removed.map(drop), being_checked);
+    assert_eq!(begun(&home, &home.session), Ok(()));
+    assert_eq!(home.is_seen(), Ok(true));
+    assert_eq!(begun(&home, &there), Ok(()));
+}
+
+/// D207, point 9: nor do their alerts go elsewhere, or their passphrase change, in a browser that root has yet to see. It
+/// is looked at as each begins, and again where it is stored.
+#[test]
+fn a_browser_that_nobody_checked_changes_nothing_that_stays() {
+    let _alone = alone();
+    let mut home = Home::locked("pair-account");
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.is_signed_out();
+    home.session = home.sign_in_on(&device);
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    let (core, made, member) = (home.core(), &home.wizard.made, home.ella.member);
+    let being_checked = ApiError::AccountBeingChecked;
+    let refused = made.test(&home.session, "b-topic").map(drop);
+    assert_eq!(refused, Err(being_checked));
+    assert_eq!(home.asks_with_keys_refused(), being_checked);
+
+    assert_eq!(home.is_seen(), Ok(true));
+    let Ok(DestinationNext::Confirmed(prompt)) = made.test(&home.session, "b-topic") else {
+        panic!("it is confirmed first");
+    };
+    core.step_up(&home.session, &confirm(&prompt, &home.ella.soft))
+        .expect("sent");
+    let prompt = home.asks_plainly();
+    let is_unchecked = |is_unchecked| {
+        home.wizard
+            .read(move |tables| tables.set_device_unchecked(device.id, is_unchecked));
+    };
+    let topics = || {
+        home.wizard.read(move |tables| {
+            let rows = tables.push_destinations()?.into_iter();
+            let own = rows.filter(|row| row.recipient == AlertRecipient::Member(member));
+            Ok(own.map(|row| row.topic).collect::<Vec<_>>())
+        })
+    };
+    is_unchecked(true);
+    let typed = made.type_reference(&home.session, &made.reference());
+    assert_eq!(typed.map(drop), Err(being_checked));
+    assert_eq!(topics(), ["of-ella"]);
+    home.confirms(&prompt).expect_err("not checked");
+    is_unchecked(false);
+    made.type_reference(&home.session, &made.reference())
+        .expect("kept");
+    assert_eq!(topics(), ["b-topic"]);
+    assert!(home.opens(PASSPHRASE));
 }
 
 /// Story 11.10: whose browser it is reads in the audit log what root did for it, done or refused, and nobody else does. That

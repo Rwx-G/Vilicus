@@ -425,7 +425,7 @@ for (const browser of CHOSEN) {
         }
         answer = json(200, { bootstrap_complete: true });
         for (const [given, heading, action] of [
-          [json(200, { member: "a", account: ELLA, proof_minutes: 240 }), "member.locked", "unlock.give"],
+          [json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] }), "member.locked", "unlock.give"],
           [refusal("core.stopping", "retryable"), "instance.unavailable", "action.again"],
         ]) {
           session = given;
@@ -574,7 +574,7 @@ for (const browser of CHOSEN) {
       });
 
       test("Story 8.4: a backup secret that was replaced or not kept is said to be good for nothing", async () => {
-        const inSetup = (step) => json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: step });
+        const inSetup = (step) => json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup: step });
         answer = json(200, { bootstrap_complete: true });
         session = inSetup({ kind: "backup_secret" });
         await page.goto(`${ANSWERED}/`);
@@ -611,7 +611,7 @@ for (const browser of CHOSEN) {
 
       test("Story 9.1: what is shown late takes nothing from whoever went on to enroll a member", async () => {
         answer = json(200, { bootstrap_complete: true });
-        const administrator = { member: "a", account: { kind: "administrator" }, proof_minutes: 240 };
+        const administrator = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] };
         session = json(200, { ...administrator, setup: { kind: "first_member" } });
         await page.goto(`${ANSWERED}/`);
         await title("setup.finished").waitFor();
@@ -677,7 +677,7 @@ for (const browser of CHOSEN) {
           [undefined, [], ["clock.not_yours", "clock.held.none"], [...ofAdmin, "clock.held"]],
         ]) {
           const account = setup === undefined ? ELLA : { kind: "administrator" };
-          session = json(200, { member: "a", account, proof_minutes: 240, setup });
+          session = json(200, { member: "a", account, proof_minutes: 240, notices: [], setup });
           ofAdministrator[`${routes.clock.path}?${byItself}`] = json(200, {
             now: "2026-12-25T13:00:00.000Z",
             suspended: { ...suspended, delays },
@@ -701,7 +701,7 @@ for (const browser of CHOSEN) {
 
       /** The session of a member whose data stays unlocked for so many minutes, or is locked. */
       const ofElla = (unlocked_minutes) =>
-        json(200, { member: "a", account: { ...ELLA, value: { ...ELLA.value, unlocked_minutes } }, proof_minutes: 240 });
+        json(200, { member: "a", account: { ...ELLA, value: { ...ELLA.value, unlocked_minutes } }, proof_minutes: 240, notices: [] });
       const passkeyIsDue = refusal("session.unproven", "not_retryable");
       const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
       const lookAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
@@ -862,7 +862,7 @@ for (const browser of CHOSEN) {
           // As long as `core.db` says nothing, the server cannot tell who may lift it.
           [ELLA, undefined, { since: undefined, is_kept: false, may_lift: false }, ["stopped.not_kept", "stopped.again"], ["stopped.not_yours", "stopped.resume"]],
         ]) {
-          session = json(200, { member: "a", account, proof_minutes: 240, setup });
+          session = json(200, { member: "a", account, proof_minutes: 240, notices: [], setup });
           ofAdministrator[held] = json(200, { in_force: { ...inForce, ...more } });
           await page.goto(`${ANSWERED}/`);
           for (const key of ["stop.title", "stopped.people", ...shown]) {
@@ -882,8 +882,8 @@ for (const browser of CHOSEN) {
         const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
         const says = (key) => page.getByText(text(key), { exact: true }).waitFor();
         for (const given of [
-          json(200, { member: "a", account: ELLA, proof_minutes: 240 }),
-          json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: { kind: "first_member" } }),
+          json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] }),
+          json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup: { kind: "first_member" } }),
           refusal("session.unproven", "not_retryable"),
         ]) {
           session = given;
@@ -924,7 +924,7 @@ for (const browser of CHOSEN) {
       test("Story 10.9: stopping waits for no other request of the browser, and is at the top of the page", async () => {
         answer = json(200, { bootstrap_complete: true });
         const trigger = routes.triggerKillSwitch.path;
-        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] });
         ofAdministrator[trigger] = json(200, { kind: "everything" });
         const open = page.getByRole("button", { name: text("stop.open"), exact: true });
         for (const overtaken of [false, true]) {
@@ -966,7 +966,7 @@ for (const browser of CHOSEN) {
 
       test("Story 10.9: a resume is confirmed for the time that was shown, and each end says what holds", async () => {
         answer = json(200, { bootstrap_complete: true });
-        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] });
         const [shown, later] = ["017f22e2-79b0-7cc3-98c4-dc0c0c07398f", "017f22e2-79b0-7cc3-98c4-dc0c0c073990"];
         const bytesOfId = (id) => Buffer.from(id.replaceAll("-", ""), "hex");
         const ofLength = (major, length) => Buffer.from(length < 24 ? [(major << 5) | length] : [(major << 5) | 24, length]);
@@ -1029,12 +1029,12 @@ for (const browser of CHOSEN) {
           [{ kind: "recovery_secret" }, "enroll.secret"],
           [{ kind: "destination", value: { server } }, "enroll.destination"],
         ]) {
-          session = json(200, { member: "a", account: ELLA, proof_minutes: 240, enrollment });
+          session = json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [], enrollment });
           await page.goto(`${ANSWERED}/`);
           await title(key).waitFor();
           assert.equal(await notice.count(), 0, key);
         }
-        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] });
         await page.goto(`${ANSWERED}/`);
         await notice.getByText(text("clock.check"), { exact: true }).waitFor();
         await assertClean();
@@ -1422,7 +1422,7 @@ for (const browser of CHOSEN) {
         const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
         const value = { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720, has_household: true };
         const account = { kind: "member", value };
-        session = json(200, { member: "a", account, proof_minutes: 240 });
+        session = json(200, { member: "a", account, proof_minutes: 240, notices: [] });
         try {
           await page.evaluate(() => {
             const { shadowRoot } = document.querySelector("vilicus-shell");
@@ -1521,7 +1521,7 @@ for (const browser of CHOSEN) {
         const when = "2026-12-25T13:00:00.000Z";
         // More than any one alert has: each kind shows the fields that are its own.
         const everything = {
-          member: who.value, by: who, recipient: { kind: "administrator" }, host: `${"long-name".repeat(6)}.example.org`, port: 443,
+          member: who.value, by: who, whose: who, change: { kind: "passphrase_and_keys" }, recipient: { kind: "administrator" }, host: `${"long-name".repeat(6)}.example.org`, port: 443,
           range: "192.0.2.0/24", replaced: "2001:db8:ffff:ffff:ffff:ffff:ffff:0/112", has_sink: true, cause: "clock_jump", is_own: true,
           from_host: true, passkeys: "1", devices: "0", module: "familydocs", partition: who, consumer: "familydocs.on_note_added",
           dead_letter: "01a15e55-2200-7000-8000-000000000001", socket: "gateway", available: "1000000", required: "20000000", logs: "2",
@@ -1540,7 +1540,7 @@ for (const browser of CHOSEN) {
         for (const language of languages) {
           const said = (key, ...given) => page.getByText(textIn(language, key, ...given), { exact: true });
           await open({ locale: language, viewport: { width: 320, height: 568 } });
-          session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+          session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] });
           ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = json(200, unseen);
           ofAdministrator[routes.alerts.path] = list;
           await page.goto(`${ANSWERED}/alerts`);
@@ -1563,6 +1563,10 @@ for (const browser of CHOSEN) {
             await ofKind(kind).getByText(textIn(language, "alert.field.in_name_of"), { exact: true }).waitFor();
             assert.equal(await ofKind(kind).getByText(textIn(language, "alert.field.by"), { exact: true }).count(), 0, kind);
           }
+          // Story 9.9: a change of an account says whose it is and what changed, and that of one's own says it without a name.
+          assert.equal(await ofKind("account_changed").locator("vilicus-foreign-text").count(), 1);
+          await ofKind("account_changed").getByText(textIn(language, "alert.field.account"), { exact: true }).waitFor();
+          assert.equal(await said("alert.change.passphrase_and_keys").count(), 2);
           const joinedWith = textIn(language, "alert.field.passkeys", { count: 1 });
           assert.equal(await ofKind("adult_added").getByText(joinedWith, { exact: true }).count(), 1);
           assert.equal(await ofKind("member_suspended").getByText(joinedWith, { exact: true }).count(), 0);
@@ -1583,9 +1587,9 @@ for (const browser of CHOSEN) {
       });
       const listOf = (...alerts) =>
         json(200, { alerts, left_out: { all: "0", security: "0" }, left_out_seen: "0", is_waiting: false, passkeys: "1", devices: "1" });
-      const asAdministrator = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+      const asAdministrator = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] });
       const asMember = json(200, {
-        member: "b", account: { kind: "member", value: { name: "Ella", language: "en", window_minutes: 240, has_household: true } }, proof_minutes: 240,
+        member: "b", account: { kind: "member", value: { name: "Ella", language: "en", window_minutes: 240, has_household: true } }, proof_minutes: 240, notices: [],
       });
       /** The page is seen again, and asks again. */
       const seeAgain = () => page.evaluate(() => {
@@ -1731,13 +1735,13 @@ for (const browser of CHOSEN) {
             for (const state of path === "/" ? states : [states[0]]) {
               answer = state;
               setup = steps.get(inSetup.get(state)) ?? refusal("gateway.not_found", "not_retryable");
-              const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: ofSession.get(state) };
+              const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup: ofSession.get(state) };
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
               if (ofMember.has(state)) {
                 const { enrollment, enrollment_seconds_left, ...more } = ofMember.get(state);
                 const value = { name: "Ella", language, window_minutes: 720, has_household: true, ...more };
                 const account = { kind: "member", value };
-                session = json(200, { member: "a", account, proof_minutes: 240, enrollment, enrollment_seconds_left });
+                session = json(200, { member: "a", account, proof_minutes: 240, notices: [], enrollment, enrollment_seconds_left });
               }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");

@@ -174,7 +174,7 @@ A TPM with PCR binding is recommended, and required, with unified kernel images,
 
 | Key | Trigger | Procedure |
 |-----|---------|-----------|
-| Passphrase | User request, suspected exposure | New Argon2id wrapper, old one deleted; older backups keep the old wrapper, so a change declared as a suspected exposure offers a DEK rotation (D106); any DEK rotation rewrites the DEK-keyed commitment to HK of section 2 in the same transaction (D121) |
+| Passphrase | User request, suspected exposure | New Argon2id wrapper, old one deleted; older backups keep the old wrapper, so a change declared as a suspected exposure offers a DEK rotation (D106); any DEK rotation rewrites the DEK-keyed commitment to HK of section 2 in the same transaction (D121). The member is unlocked and types the passphrase there is; what is left after a crash is below |
 | Passkey | New authenticator, lost authenticator, instance rename | V0.1: register or remove the credential with a step-up, no wrapper involved; after a rename or a restore, or when every passkey is lost, re-enroll with an enrollment token from `vilicus member reenroll` and the member's own passphrase (see D51, D77, section 3). With PRF unlock: add wrapper (unlocked session), delete wrapper of a lost one |
 | Recovery secret | After use, or on request | Generate new, show once, delete old wrapper |
 | Member DEK | Completed recovery; suspected key exposure | Generate new DEK, rekey every member database file and the state stores of their plugins, re-wrap the member key pair and inbox key pair, and re-issue or revoke every delegation of that member when delegations exist; heavy, offered as a maintenance task |
@@ -187,6 +187,20 @@ A TPM with PCR binding is recommended, and required, with unified kernel images,
 | Security adapter secrets | TPM change, restore on another host, vendor credential change, change of the boot signing key | Entered again at the host CLI and sealed to the current TPM under the signed boot policy; never restored from a backup (D78, D108) |
 | Audit key | Admin request | New chain segment, old head hash anchored |
 | Algorithms | Deprecation of a primitive | Wrapper header carries an algorithm identifier; new wrappers use the new one; old ones are rewritten at the next unlock |
+
+### A change of the passphrase
+
+One write of `wrappers.db` has all of it (D207): the wrapper that the next passphrase opens in the place of the very wrapper that the former one opened, and with other keys the next DEK under both the passphrase and a new recovery secret, the private keys of the member and the commitment to HK under that DEK. `core.db` has an intent with the id of the new wrapper before it. Whether `wrappers.db` has that wrapper decides, whoever looks:
+
+| The Core ends | The member unlocks with | What happens at the next start |
+|---|---|---|
+| before the intent | the former passphrase | nothing |
+| after the intent, before the write | the former one | the intent goes; the counter finds a write that never came, which is told as after any crash at that point |
+| after the write | the next one | the adults are told and the audit log has it, once |
+
+With other keys the member is locked first, and each of their module files and each state store of their plugins (D216) is copied and re-keyed in a directory beside it, before the intent. From that lock until the change is over nothing opens a file of theirs, whoever asks, and nothing is written unless each file has its whole copy and is as it was copied. After the write the copies take the place of the files, each with its epoch. A crash in between leaves copies whose epoch names the version of the DEK they are for: the next unlock puts them in place when it is the version it opened, and removes them otherwise. No file is ever half under one key and half under another. What a connection left in the log of a file goes with the former key, once the copy counts. The keys of the household and its files stay as they are: the member holds the same household key under a new wrapper. A member who was added and is not admitted yet has no household key, and so nothing to seal `wrappers.db` with: they change neither their passphrase nor their keys before they are admitted (D207).
+
+What is outside of the host stays as it was: a copy or a backup of `wrappers.db` from before is opened by the former passphrase and the former recovery secret (R242).
 
 ### Migrations and keys
 

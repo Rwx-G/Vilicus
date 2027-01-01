@@ -326,6 +326,50 @@ fn the_kill_switch_names_who_did_it_and_a_new_browser_whose_it_is() {
     }
 }
 
+/// Story 9.9 and D213, point 2: whose account it is that changed is a member or the instance admin, and each change is told
+/// as what it is. Whoever waits to be admitted is told of a change of their own, and of no other.
+#[test]
+fn a_change_of_an_account_names_whose_it_is() {
+    let (_, mut store) = new_store("shown-account");
+    settle(&mut store, &[ella(), noe()], None);
+    let changed = |member, change| -> Alert {
+        AdultsAlert::AccountChanged {
+            change,
+            member,
+            passkeys: 2,
+            devices: 1,
+            at: noon(),
+        }
+        .into()
+    };
+    for change in AccountChange::ALL {
+        for member in [Some(ella()), None] {
+            let alert = changed(member, change);
+            let stored = alert.stored_form().parameters;
+            raise(&mut store, &alert);
+            let subject = listed(&mut store, noe()).alerts.remove(0).subject;
+            let AlertSubject::Adults(AlertToAdults::AccountChanged(about)) = &subject else {
+                panic!("another kind");
+            };
+            assert!(match &about.whose {
+                ShownActor::Member(whose) => member.is_some() && !whose.is_you,
+                ShownActor::Administrator => member.is_none(),
+                ShownActor::Host => false,
+            });
+            assert_eq!((about.passkeys_then, about.devices_then), (2, 1));
+            let told = to_json(&about.change).as_str().to_owned();
+            let told = told.split('"').nth(3).expect("a kind").to_owned();
+            assert!(
+                stored.contains(&format!("change={told};")),
+                "{told}: {stored}"
+            );
+        }
+        assert!(changed(Some(noe()), change).is_about(noe()));
+        assert!(!changed(Some(ella()), change).is_about(noe()));
+        assert!(!changed(None, change).is_about(noe()));
+    }
+}
+
 /// D213 and R234: whoever is added reads what is about themselves until they are admitted, and nothing else of what was
 /// told meanwhile after it either. What is raised from then on they have as the others do.
 #[test]
@@ -347,7 +391,16 @@ fn whoever_is_not_admitted_has_what_is_about_them_alone() {
         devices: 1,
     };
     raise(&mut store, &added.into());
-    let about_them = ["adults.adult_added"];
+    let changed = |member| AdultsAlert::AccountChanged {
+        change: AccountChange::PasskeyAdded,
+        member: Some(member),
+        passkeys: 2,
+        devices: 1,
+        at: noon(),
+    };
+    raise(&mut store, &changed(ella()).into());
+    raise(&mut store, &changed(noe()).into());
+    let about_them = ["adults.account_changed", "adults.adult_added"];
     for is_addressed in [false, true] {
         if is_addressed {
             within(&mut store, |tables| {
@@ -362,7 +415,7 @@ fn whoever_is_not_admitted_has_what_is_about_them_alone() {
         assert_eq!(kinds(&list), about_them, "addressed: {is_addressed}");
         assert!(list.is_waiting && list.left_out.all == 0);
         let of_ella = listed(&mut store, ella());
-        assert!(of_ella.alerts.len() == 3 && !of_ella.is_waiting);
+        assert!(of_ella.alerts.len() == 5 && !of_ella.is_waiting);
     }
     // They cannot mark what they are not shown.
     let ids: Vec<_> = all(&mut store).iter().map(|one| one.id).collect();
@@ -371,14 +424,14 @@ fn whoever_is_not_admitted_has_what_is_about_them_alone() {
         queue::mark_seen(tables, noe(), seen)?;
         tables.alerts_seen(AlertRecipient::Member(noe()))
     });
-    assert_eq!(marked.len(), 1);
+    assert_eq!(marked.len(), 2);
 
     within(&mut store, |tables| tables.remove_addition(noe()));
     let admitted = listed(&mut store, noe());
     assert!(!admitted.is_waiting);
     assert_eq!(kinds(&admitted), about_them, "nothing of before");
     raise(&mut store, &refused(ella()));
-    assert_eq!(listed(&mut store, noe()).alerts.len(), 2);
+    assert_eq!(listed(&mut store, noe()).alerts.len(), 3);
 }
 
 /// D213: whoever cannot come in, and whoever is not admitted, holds no alert back from leaving a full queue. That nobody

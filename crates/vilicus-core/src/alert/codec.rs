@@ -11,7 +11,10 @@ use vilicus_types::{
     UtcMillis,
 };
 
-use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck, SocketName};
+use super::{
+    AccountChange, AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck,
+    SocketName,
+};
 use crate::availability::Fault;
 use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
@@ -92,6 +95,13 @@ named! {
         OtherUnit => "other_unit",
         OtherUnitDeclared => "other_unit_declared",
         NotRoot => "not_root",
+    }
+    AccountChange {
+        PasskeyAdded => "passkey_added",
+        PasskeyRemoved => "passkey_removed",
+        Passphrase => "passphrase",
+        PassphraseAndKeys => "passphrase_and_keys",
+        Destination => "destination",
     }
     MemberKeyCheck {
         RecordSet => "record_set",
@@ -251,6 +261,7 @@ stored! {
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        AccountChanged = "account_changed" { change, member, passkeys, devices, at },
         ExposureChanged = "exposure_changed" { is_as_asked, is_public, has_overlay, at },
         ExposureChanging = "exposure_changing" { is_public, has_overlay, at },
         ExposureUnknown = "exposure_unknown" { at },
@@ -292,6 +303,7 @@ stored! {
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        AccountChanged = "account_changed" { change, passkeys, devices, at },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -357,6 +369,10 @@ impl Alert {
             | AdultsAlert::AdultAdded { member: about, .. }
             | AdultsAlert::AdditionEnded { member: about, .. }
             | AdultsAlert::DevicePaired { member: about, .. }
+            | AdultsAlert::AccountChanged {
+                member: Some(about),
+                ..
+            }
             | AdultsAlert::KillSwitchTriggered {
                 member: Some(about),
                 ..
@@ -368,7 +384,7 @@ impl Alert {
 
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
     /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance,
-    /// the passkey of the administrator that nobody checked, and the loss of other alerts.
+    /// the account of the administrator, and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -391,6 +407,7 @@ impl Alert {
                     | InstanceAdminAlert::MemberEnrolled { .. }
                     | InstanceAdminAlert::HouseholdUnknown
                     | InstanceAdminAlert::AdministratorUnchecked { .. }
+                    | InstanceAdminAlert::AccountChanged { .. }
             ),
         }
     }

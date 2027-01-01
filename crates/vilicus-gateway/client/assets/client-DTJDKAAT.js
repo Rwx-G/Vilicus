@@ -670,17 +670,17 @@ var routes = {
   /** Proves it, and the session goes on. */
   prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
-  testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  testDestination: { method: "POST", path: "/api/v1/destination", takesId: false, changesState: true, inSession: true },
   /**
    * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
    * still theirs. Nothing is confirmed first, since nothing would change.
    */
   testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
-  confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
+  confirmDestination: { method: "POST", path: "/api/v1/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
    * before and not confirmed is over.
@@ -722,6 +722,20 @@ var routes = {
   unlock: { method: "POST", path: "/api/v1/unlock", takesId: false, changesState: true, inSession: true },
   /** Locks it at once, wherever it was unlocked. */
   lock: { method: "POST", path: "/api/v1/lock", takesId: false, changesState: true, inSession: true },
+  /** What somebody sees of their own account: their passkeys, their devices and where they are alerted. */
+  profile: { method: "GET", path: "/api/v1/profile", takesId: false, changesState: false, inSession: true },
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  setLanguage: { method: "POST", path: "/api/v1/profile/language", takesId: false, changesState: true, inSession: true },
+  /** Begins another passkey for whoever is logged in. */
+  beginPasskey: { method: "POST", path: "/api/v1/profile/passkeys/begin", takesId: false, changesState: false, inSession: true },
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  addPasskey: { method: "POST", path: "/api/v1/profile/passkeys/add", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove a passkey. The last one is not removed. */
+  removePasskey: { method: "POST", path: "/api/v1/profile/passkeys/remove", takesId: false, changesState: true, inSession: true },
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  changePassphrase: { method: "POST", path: "/api/v1/profile/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  confirmNewRecoverySecret: { method: "POST", path: "/api/v1/profile/passphrase/recovery-secret", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1297,8 +1311,13 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && isOptionalNumber(value["enrollment_seconds_left"]);
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && isOptionalNumber(value["enrollment_seconds_left"]) && Array.isArray(value["notices"]) && value["notices"].every(isAccountNotice);
 }
+var NOTICE_KINDS = {
+  one_passkey: null,
+  no_destination: null
+};
+var isAccountNotice = (value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(NOTICE_KINDS, value["kind"]);
 function isAccount(value) {
   if (!hasFields(value)) {
     return false;
@@ -1375,7 +1394,13 @@ function isNamedMember(value) {
   return hasFields(value) && isNewMember(value["member"]) && isOptionalNumber(value["seconds_left"]);
 }
 function isNewPasskey(value) {
-  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && isOptionalText(value["name"]) && isOptionalNumber(value["seconds_left"]) && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
+  return isToMake(value) && typeof value["device"] === "string" && isOptionalText(value["name"]) && isOptionalNumber(value["seconds_left"]);
+}
+function isAnotherPasskey(value) {
+  return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one) => typeof one === "string");
+}
+function isToMake(value) {
+  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
   );
 }
@@ -1406,6 +1431,14 @@ function isStepUpPrompt(value) {
 }
 function isDestinationNext(value) {
   return hasFields(value) && (value["kind"] === "typed" || value["kind"] === "confirmed" && isStepUpPrompt(value["value"]));
+}
+function isPassphraseNext(value) {
+  return hasFields(value) && (value["kind"] === "recovery_secret" && isShownSecret(value["value"]) || value["kind"] === "confirmed" && isStepUpPrompt(value["value"]));
+}
+function isProfile(value) {
+  const isPasskey = (one) => hasFields(one) && typeof one["credential"] === "string" && typeof one["registered_at"] === "string" && ["string", "undefined"].includes(typeof one["signed_in_at"]) && typeof one["is_synced"] === "boolean";
+  const isDestination = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["language"] === "string" && typeof one["confirmed_at"] === "string" && typeof one["is_failing"] === "boolean";
+  return hasFields(value) && Array.isArray(value["passkeys"]) && value["passkeys"].every(isPasskey) && typeof value["devices"] === "number" && (value["destination"] === void 0 || isDestination(value["destination"]));
 }
 function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
@@ -1932,6 +1965,7 @@ var en = {
   "alerts.nothing.explanation": "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
   "alerts.nothing.back": "Go back and send another",
   "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.changed_in_doubt": "Vilicus did not answer. Go back to your account: it says since when alerts go where they go.",
   "alerts.back": "Go back",
   "alerts.confirm": "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
@@ -1965,7 +1999,7 @@ var en = {
   "setup.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a backup secret again, the one on your paper is good for nothing: start again with a new one.",
   "setup.finished": "Vilicus is set up",
   "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next comes the first member of the household.",
-  "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
+  "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. You can add it under “Your account”.",
   "recovery.title": "Come back as the administrator",
   "recovery.explanation": "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
   "recovery.code_never_here": "Never type the admin recovery code on this page. It is typed at the server only.",
@@ -2094,6 +2128,83 @@ var en = {
   "passkey.of_member": "The passkey you chose is yours as a member. The one for the administration begins with “Administration”. Try again with that one.",
   "sign_in.two": "You have two passkeys here. The one that begins with “Member” and your name is yours in the household. The one that begins with “Administration” only administers Vilicus.",
   "action.administer": "Administer Vilicus",
+  "notice.one_passkey": "You have only one passkey",
+  "notice.one_passkey.why": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more, and this version of Vilicus cannot let you in again yet. With a second one on another device you go on.",
+  "notice.one_passkey.why.administrator": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more without the server and the code on your paper. With a second one on another device you go on.",
+  "notice.one_passkey.go": "Add a second passkey",
+  "notice.no_destination": "Alerts do not reach you",
+  "notice.no_destination.why": "For more than a day, Vilicus has had no place where it can alert you when no page is open. If somebody else used your account, you would not learn of it.",
+  "notice.no_destination.go": "Choose where Vilicus alerts you",
+  "profile.title": "Your account",
+  "profile.trying": "One moment.",
+  "profile.back": "Back to your account",
+  "profile.passkeys": "Your passkeys",
+  "profile.passkey.since": "Passkey added on {when:instant}",
+  "profile.passkey.synced": "The service that keeps it for you may copy it to your other devices.",
+  "profile.passkey.bound": "It stays on the device or the security key it was made on.",
+  "profile.passkey.used": "Last used to sign in on {when:instant}",
+  "profile.passkey.unused": "Not used to sign in yet",
+  "profile.passkey.remove": "Remove this passkey",
+  "profile.add": "Add a passkey",
+  "profile.add.how": "Your browser asks where the new one is to be kept: choose another device or a security key. Then you confirm it with a passkey that you have already.",
+  "profile.add.held": "The device you chose has a passkey of yours already. Choose another one.",
+  "profile.add.confirm": "If you confirm, whoever has the new passkey signs in as you.",
+  "profile.add.confirm.with": "Use a passkey that you had before, not the new one. If you do not confirm, the new one opens nothing, and you can delete it from your device.",
+  "profile.add.done": "You can sign in with the new passkey now.",
+  "profile.add.not_done": "The new passkey opens nothing: delete it from the device it is on.",
+  "profile.add.in_doubt": "Go back to your account: if the new passkey is in the list, it is good. If not, it opens nothing: delete it from the device it is on.",
+  "profile.remove.confirm": "If you confirm, this passkey no longer signs you in:",
+  "profile.remove.confirm.sessions": "You are then signed out everywhere else. What is unlocked stays unlocked until its time is over.",
+  "profile.remove.confirm.with": "Confirm with a passkey that you keep, not with this one: it shows that you still have it.",
+  "profile.remove.done": "It opens nothing any more: delete it from your device too.",
+  "profile.remove.not_done": "This passkey is still good. Do not delete it from your device.",
+  "profile.remove.in_doubt": "Do not delete it from your device yet. Go back to your account: as long as it is in the list, it is good.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number} browser is paired with your account.",
+      other: "{devices:number} browsers are paired with your account."
+    }
+  },
+  "profile.passphrase": "It unlocks your data. If somebody may know it, change it now.",
+  "profile.passphrase.locked": "To change it, unlock your data first, on the home page.",
+  "profile.passphrase.not_admitted": "You cannot change it yet. It will be possible once another adult has let you into what the household shares.",
+  "profile.passphrase.not_admitted.meanwhile": "If you fear that somebody knows it, have another adult suspend your account on the server. Then nobody can sign in as you, and neither can you. Your data stays. This version of Vilicus cannot end a suspension yet.",
+  "profile.destination": "Your alerts",
+  "profile.destination.none": "There is no place where Vilicus can alert you.",
+  "profile.destination.server": "Vilicus alerts you through this server:",
+  "profile.destination.failing": "The last alert did not arrive there.",
+  "profile.destination.since": "Since {when:instant}",
+  "profile.destination.changed": "Alerts go where the test arrived from now on. If that is another place than before, one last alert goes to the one before.",
+  "profile.language.everywhere": "It changes on all your devices, and for the alerts too.",
+  "passphrase.title": "Change your passphrase",
+  "passphrase.known": "Could somebody else know the one you have now?",
+  "passphrase.known.no": "No, I just want another one",
+  "passphrase.known.yes": "Yes, or I am not sure",
+  "passphrase.known.choose": "Say first whether somebody else could know it.",
+  "passphrase.keys.why": "Another passphrase alone is not enough then: Vilicus changes your key too.",
+  "passphrase.keys.paper": "You get a new recovery secret. Have pen and paper ready.",
+  "passphrase.keys.locks": "Your data is locked, and you are signed out everywhere else. You unlock it with the new passphrase.",
+  "passphrase.keys.copies": "Whoever has a copy of the server from before still opens what was in it, with the passphrase of that time.",
+  "passphrase.current": "The passphrase you have now",
+  "passphrase.next": "The new one",
+  "passphrase.chosen": "New passphrase",
+  "passphrase.paper": "Write down your new recovery secret",
+  "passphrase.paper.why": "It takes the place of the one on your paper. Nothing has changed yet.",
+  "passphrase.paper.former": "Keep the paper from before until this page says that the change is done. Then it opens nothing any more, and you destroy it.",
+  "passphrase.paper.once": "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, nothing changes, and this secret is good for nothing.",
+  "passphrase.confirm": "If you confirm, the new passphrase unlocks your data, and the one from before no longer does.",
+  "passphrase.confirm.keys": "Your key changes too: then the paper you just wrote is the good one, and the one from before opens nothing. Keep both until this page says that it is done.",
+  "passphrase.confirm.locks": "Your data is then locked, and you are signed out everywhere else.",
+  "passphrase.done": "Use the new passphrase from now on.",
+  "passphrase.done.keys": "The new paper is the good one. Destroy the one from before: it opens nothing any more. Your data is locked: unlock it on the home page, with the new passphrase.",
+  "passphrase.not_done": "Your passphrase is still the one from before.",
+  "passphrase.not_done.keys": "This change was not made. Cross out the paper you wrote for it: it opens nothing. Keep the one you had. If your data is locked now, unlock it with the passphrase you had. Files that are damaged, or a server without room for a copy of them, can be the reason: another passphrase alone needs no copy.",
+  "passphrase.in_doubt": "Lock your data and unlock it: the passphrase that works is the one that counts.",
+  "passphrase.in_doubt.keys": "Keep both papers. Lock your data and unlock it: if the new passphrase works, the new paper is the good one. If the one from before works, so does the paper from before.",
+  "passphrase.over": "Your data was locked, so the change you began here was not made. If you wrote a new secret down for it, cross that one out. If you changed your passphrase in another window, what that window says counts.",
+  "passphrase.paper.over": "The secret you were shown here is good for nothing any more: this took too long, Vilicus was restarted, or you began again in another window. Cross it out. Nothing was changed here. Start again.",
+  "passphrase.known.no.keys": "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
   "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
@@ -2188,7 +2299,7 @@ var en = {
   "pair.passkey.synchronised": "If your passkeys follow you through an account or a password manager, sign in to it on this device first. If that is not possible here, use the phone that has your passkey.",
   "pair.passkey.phone": "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
   "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
-  "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+  "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now. Open Vilicus on that computer first, and add another passkey under “Your account”, on your phone or on a security key.",
   "pair.steps": "Then at the server",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
@@ -2470,6 +2581,10 @@ var en = {
   "audit.did.member.logout": "Sign out",
   "audit.did.member.step_up": "Confirm an action with a passkey",
   "audit.did.member.add_passkey": "Add a passkey",
+  "audit.did.member.remove_passkey": "Remove a passkey",
+  "audit.did.member.change_passphrase": "Change the passphrase",
+  "audit.did.member.destination": "Set where a member is alerted",
+  "audit.did.member.change_destination": "Ask to change where a member is alerted",
   "audit.did.member.use_session": "Use a session",
   "audit.did.member.prove_session": "Show with a passkey who is there",
   "audit.did.member.enroll": "Add a member",
@@ -2647,6 +2762,8 @@ var en = {
   "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
   "alert.field.passkeys_then": "Passkeys they had then: {count:number}",
   "alert.field.devices_then": "Paired browsers then, with the new one: {count:number}",
+  "alert.field.paired_then": "Paired browsers then: {count:number}",
+  "alert.field.account": "Whose account",
   "alert.field.not_as_asked": "It is not as it was asked for.",
   "alert.field.public": "With an address that the internet may reach.",
   "alert.field.not_public": "Without an address that the internet can reach.",
@@ -2684,6 +2801,11 @@ var en = {
   "alert.cause.clock_jump": "The clock of the server jumped.",
   "alert.cause.clock_behind": "The clock of the server was behind.",
   "alert.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "alert.change.passkey_added": "A passkey was added.",
+  "alert.change.passkey_removed": "A passkey was removed.",
+  "alert.change.passphrase": "The words that open the data were changed.",
+  "alert.change.passphrase_and_keys": "The words that open the data, the keys and the recovery paper were changed, because somebody else may have known them.",
+  "alert.change.destination": "The alerts go to another place.",
   "alert.adults.member_key_refused": "The keys of a member did not pass a check",
   "alert.adults.member_key_refused.do": "Vilicus gave them no access to the data of the household. What is stored of their keys was changed or damaged. Ask the person who looks after the server what its log says.",
   "alert.adults.wrappers_refused": "The file with the keys of the household was changed",
@@ -2695,7 +2817,7 @@ var en = {
   "alert.adults.wrappers_missing": "The file with the keys of the household is missing",
   "alert.adults.wrappers_missing.do": "Nobody can unlock their data until it is put back. Ask the person who looks after the server to put it back from a backup.",
   "alert.adults.passkey_counter": "A passkey may have been copied",
-  "alert.adults.passkey_counter.do": "Vilicus refused it, because its counter did not go up. If it is yours, do not use it any more, and tell the person who looks after the server. This version cannot replace it yet.",
+  "alert.adults.passkey_counter.do": "Vilicus refused it, because its counter did not go up. If it is yours, do not use it any more: add another one under “Your account”, remove this one there, and tell the person who looks after the server.",
   "alert.adults.wrappers_unchecked": "Vilicus could not tell whether the keys of the household were up to date",
   "alert.adults.wrappers_unchecked.do": "It had just got a new file of its own, so an older file of keys would not have been noticed until now. Ask the person who looks after the server whether they put something back.",
   "alert.adults.wrapper_write_missing": "The last change of the keys of the household is missing",
@@ -2740,6 +2862,8 @@ var en = {
   "alert.adults.exposure_unknown.do": "Somebody changed it at the server. The internet may reach the page where one signs in. “sudo vilicus status” at the server looks again. If nobody told you, ask who has access to the server.",
   "alert.adults.device_paired": "A browser was paired with a member at the server",
   "alert.adults.device_paired.do": "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
+  "alert.adults.account_changed": "An account was changed",
+  "alert.adults.account_changed.do": "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey that is not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
   "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
   "alert.adults.kill_switch_triggered.do": "What each of you had unlocked was locked with it: unlock it again as usual. They stay stopped until an adult lets them act again, from the notice on each page. Ask first why they were stopped.",
   "alert.adults.kill_switch_lifted": "An adult let the assistants and the plugins act again",
@@ -2806,6 +2930,8 @@ var en = {
   "alert.administrator.notifications_held.do": "Vilicus held some back. The next one tells of all that waits, and no alert is lost: each is on this page of the account it is for.",
   "alert.administrator.administrator_unchecked": "It was not checked that the passkey of the administration is yours",
   "alert.administrator.administrator_unchecked.do": "That step was passed over at the server, so the passkey may be somebody else’s. Ask for another recovery paper on the home page, then run “sudo vilicus bootstrap finish” at the server, with a private window open.",
+  "alert.administrator.account_changed": "Your account was changed",
+  "alert.administrator.account_changed.do": "If it was you, there is nothing to do. If not, or if there is a passkey or a browser more than you know of, somebody else came in as you. Look at “Your account”, remove the passkey that is not yours, and tell the person who looks after the server at once.",
   "alert.administrator.alerts_dropped": "There were too many alerts to keep them all",
   "alert.administrator.alerts_dropped.do": "Some that were not about security are gone, and are not shown here. The log of the server says more: “sudo journalctl -u vilicus-core”.",
   "text.foreign": "{words:text}",
@@ -2934,6 +3060,13 @@ var en = {
   "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url": "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
+  "error.passphrase.unchanged": "This is the passphrase you have already. Choose another one.",
+  "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
+  "error.passkey.last": "This is your only passkey. Add another one first.",
+  "error.passkey.confirms_itself": "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.not_admitted": "You can only change your passphrase once another adult has let you into what the household shares. Nothing has changed.",
+  "error.passphrase.no_room": "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
+  "error.account.being_checked": "Your passkey, or this browser, is still to be checked at the server. Finish that there first, then come back.",
   "error.audit_log.unread": "Vilicus could not read its audit log just now. This does not mean that it is empty. Try again in a moment.",
   "error.audit_log.in_flight": "The audit log is being read for you already, in another tab or browser. Try again in a moment.",
   "error.audit_log.locked": "Your data is locked, and what the audit log says about you with it. Unlock it on the home page.",
@@ -3040,6 +3173,7 @@ var fr = {
   "alerts.nothing.explanation": "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
   "alerts.nothing.back": "Revenir et en envoyer un autre",
   "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit si cette étape est faite.",
+  "alerts.changed_in_doubt": "Vilicus n’a pas répondu. Reviens à ton compte : il dit depuis quand les alertes vont là où elles vont.",
   "alerts.back": "Revenir",
   "alerts.confirm": "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
@@ -3073,7 +3207,7 @@ var fr = {
   "setup.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
   "setup.finished": "Vilicus est prêt",
   "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
-  "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+  "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Tu peux l’ajouter sous « Ton compte ».",
   "recovery.title": "Revenir comme administrateur",
   "recovery.explanation": "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
   "recovery.code_never_here": "Ne tape jamais le code de secours de l’administrateur sur cette page. Il se tape uniquement sur le serveur.",
@@ -3203,6 +3337,84 @@ var fr = {
   "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par « Administration ». Réessaie avec elle.",
   "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par « Membre » et ton nom est la tienne dans le foyer. Celle qui commence par « Administration » ne sert qu’à administrer Vilicus.",
   "action.administer": "Administrer Vilicus",
+  "notice.one_passkey": "Tu n’as qu’une clé d’accès",
+  "notice.one_passkey.why": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter, et cette version de Vilicus ne sait pas encore te faire revenir. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why.administrator": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter sans le serveur et le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.go": "Ajouter une deuxième clé d’accès",
+  "notice.no_destination": "Les alertes ne te parviennent pas",
+  "notice.no_destination.why": "Depuis plus d’un jour, Vilicus n’a aucun endroit où t’alerter quand aucune page n’est ouverte. Si quelqu’un d’autre utilisait ton compte, tu ne l’apprendrais pas.",
+  "notice.no_destination.go": "Choisir où Vilicus t’alerte",
+  "profile.title": "Ton compte",
+  "profile.trying": "Un instant.",
+  "profile.back": "Revenir à ton compte",
+  "profile.passkeys": "Tes clés d’accès",
+  "profile.passkey.since": "Clé d’accès ajoutée le {when:instant}",
+  "profile.passkey.synced": "Le service qui la garde pour toi peut la copier sur tes autres appareils.",
+  "profile.passkey.bound": "Elle reste sur l’appareil ou la clé de sécurité où elle a été créée.",
+  "profile.passkey.used": "Dernière connexion avec elle le {when:instant}",
+  "profile.passkey.unused": "Aucune connexion avec elle jusqu’ici",
+  "profile.passkey.remove": "Retirer cette clé d’accès",
+  "profile.add": "Ajouter une clé d’accès",
+  "profile.add.how": "Ton navigateur demande où garder la nouvelle : choisis un autre appareil ou une clé de sécurité. Ensuite, tu la confirmes avec une clé d’accès que tu as déjà.",
+  "profile.add.held": "L’appareil choisi a déjà une clé d’accès à toi. Prends-en un autre.",
+  "profile.add.confirm": "Si tu confirmes, qui a la nouvelle clé d’accès se connecte à ta place.",
+  "profile.add.confirm.with": "Prends une clé d’accès que tu avais avant, pas la nouvelle. Si tu ne confirmes pas, la nouvelle n’ouvre rien, et tu peux l’effacer de ton appareil.",
+  "profile.add.done": "Tu peux maintenant te connecter avec la nouvelle clé d’accès.",
+  "profile.add.not_done": "La nouvelle clé d’accès n’ouvre rien : efface-la de l’appareil où elle est.",
+  "profile.add.in_doubt": "Reviens à ton compte : si la nouvelle clé d’accès est dans la liste, elle est bonne. Sinon elle n’ouvre rien : efface-la de l’appareil où elle est.",
+  "profile.remove.confirm": "Si tu confirmes, cette clé d’accès ne te connecte plus :",
+  "profile.remove.confirm.sessions": "Toutes tes autres sessions prennent alors fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
+  "profile.remove.confirm.with": "Confirme avec une clé d’accès que tu gardes, pas avec celle-ci : cela montre que tu l’as encore.",
+  "profile.remove.done": "Elle n’ouvre plus rien : efface-la aussi de ton appareil.",
+  "profile.remove.not_done": "Cette clé d’accès est toujours bonne. Ne l’efface pas de ton appareil.",
+  "profile.remove.in_doubt": "Ne l’efface pas encore de ton appareil. Reviens à ton compte : tant qu’elle est dans la liste, elle est bonne.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number} navigateur est associé à ton compte.",
+      many: "{devices:number} de navigateurs sont associés à ton compte.",
+      other: "{devices:number} navigateurs sont associés à ton compte."
+    }
+  },
+  "profile.passphrase": "Elle déverrouille tes données. Si quelqu’un peut la connaître, change-la maintenant.",
+  "profile.passphrase.locked": "Pour la changer, déverrouille d’abord tes données, sur la page d’accueil.",
+  "profile.passphrase.not_admitted": "Tu ne peux pas encore la changer. Ce sera possible quand un autre adulte t’aura ouvert ce que le foyer partage.",
+  "profile.passphrase.not_admitted.meanwhile": "Si tu crains que quelqu’un la connaisse, demande à un autre adulte de suspendre ton compte sur le serveur. Plus personne ne pourra alors se connecter à ta place, et toi non plus. Tes données restent. Cette version de Vilicus ne sait pas encore mettre fin à une suspension.",
+  "profile.destination": "Tes alertes",
+  "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
+  "profile.destination.server": "Vilicus t’alerte par ce serveur :",
+  "profile.destination.failing": "La dernière alerte n’y est pas arrivée.",
+  "profile.destination.since": "Depuis le {when:instant}",
+  "profile.destination.changed": "Les alertes vont maintenant là où le test est arrivé. Si ce n’est pas le même endroit qu’avant, une dernière alerte part vers celui d’avant.",
+  "profile.language.everywhere": "Elle change sur tous tes appareils, et pour les alertes aussi.",
+  "passphrase.title": "Changer ta phrase secrète",
+  "passphrase.known": "Est-ce que quelqu’un d’autre peut connaître celle que tu as maintenant ?",
+  "passphrase.known.no": "Non, j’en veux juste une autre",
+  "passphrase.known.yes": "Oui, ou je ne sais pas",
+  "passphrase.known.choose": "Dis d’abord si quelqu’un d’autre peut la connaître.",
+  "passphrase.keys.why": "Une autre phrase secrète ne suffit pas dans ce cas : Vilicus change aussi ta clé.",
+  "passphrase.keys.paper": "Tu reçois un nouveau secret de secours. Prépare de quoi écrire.",
+  "passphrase.keys.locks": "Tes données sont verrouillées, et toutes tes autres sessions prennent fin. Tu les déverrouilles avec la nouvelle phrase secrète.",
+  "passphrase.keys.copies": "Qui a une copie du serveur d’avant ouvre toujours ce qu’elle contient, avec la phrase secrète de ce moment-là.",
+  "passphrase.current": "La phrase secrète que tu as maintenant",
+  "passphrase.next": "La nouvelle",
+  "passphrase.chosen": "Nouvelle phrase secrète",
+  "passphrase.paper": "Note ton nouveau secret de secours",
+  "passphrase.paper.why": "Il remplace celui de ton papier. Rien n’a encore changé.",
+  "passphrase.paper.former": "Garde le papier d’avant tant que cette page ne dit pas que le changement est fait. Ensuite il n’ouvre plus rien, et tu le détruis.",
+  "passphrase.paper.once": "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, rien ne change, et ce secret ne sert à rien.",
+  "passphrase.confirm": "Si tu confirmes, la nouvelle phrase secrète déverrouille tes données, et celle d’avant ne le fait plus.",
+  "passphrase.confirm.keys": "Ta clé change aussi : le papier que tu viens d’écrire est alors le bon, et celui d’avant n’ouvre plus rien. Garde les deux tant que cette page ne dit pas que c’est fait.",
+  "passphrase.confirm.locks": "Tes données sont alors verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.done": "Utilise la nouvelle phrase secrète à partir de maintenant.",
+  "passphrase.done.keys": "Le nouveau papier est le bon. Détruis celui d’avant : il n’ouvre plus rien. Tes données sont verrouillées : déverrouille-les sur la page d’accueil, avec la nouvelle phrase secrète.",
+  "passphrase.not_done": "Ta phrase secrète est toujours celle d’avant.",
+  "passphrase.not_done.keys": "Ce changement n’a pas été fait. Raye le papier que tu as écrit pour lui : il n’ouvre rien. Garde celui que tu avais. Si tes données sont maintenant verrouillées, déverrouille-les avec la phrase secrète que tu avais. Des fichiers abîmés, ou un serveur sans place pour les copier, peuvent en être la cause : changer la phrase secrète seule ne demande pas de copie.",
+  "passphrase.in_doubt": "Verrouille tes données et déverrouille-les : la phrase secrète qui marche est la bonne.",
+  "passphrase.in_doubt.keys": "Garde les deux papiers. Verrouille tes données et déverrouille-les : si la nouvelle phrase secrète marche, le nouveau papier est le bon. Si c’est celle d’avant, le papier d’avant est le bon.",
+  "passphrase.over": "Tes données ont été verrouillées, donc le changement commencé ici n’a pas été fait. Si tu as noté un nouveau secret pour lui, raye-le. Si tu as changé ta phrase secrète dans une autre fenêtre, c’est ce que dit cette fenêtre qui compte.",
+  "passphrase.paper.over": "Le secret affiché ici ne sert plus à rien : cela a pris trop de temps, Vilicus a redémarré, ou tu as recommencé dans une autre fenêtre. Raye-le. Rien n’a été changé ici. Recommence.",
+  "passphrase.known.no.keys": "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
   "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert : cette version de Vilicus ne sait pas encore le faire.",
@@ -3306,7 +3518,7 @@ var fr = {
   "pair.passkey.synchronised": "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil. Si ce n’est pas possible ici, utilise le téléphone qui a ta clé d’accès.",
   "pair.passkey.phone": "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
   "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi : tu la branches ici, ou tu la poses contre le téléphone.",
-  "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+  "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là. Ouvre d’abord Vilicus sur cet ordinateur, et ajoute une autre clé d’accès sous « Ton compte », sur ton téléphone ou sur une clé de sécurité.",
   "pair.steps": "Ensuite, sur le serveur",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
@@ -3594,6 +3806,10 @@ var fr = {
   "audit.did.member.logout": "Se déconnecter",
   "audit.did.member.step_up": "Confirmer une action avec une clé d’accès",
   "audit.did.member.add_passkey": "Ajouter une clé d’accès",
+  "audit.did.member.remove_passkey": "Retirer une clé d’accès",
+  "audit.did.member.change_passphrase": "Changer la phrase secrète",
+  "audit.did.member.destination": "Régler où un membre reçoit ses alertes",
+  "audit.did.member.change_destination": "Demander à changer où un membre reçoit ses alertes",
   "audit.did.member.use_session": "Utiliser une session",
   "audit.did.member.prove_session": "Montrer avec une clé d’accès qui est là",
   "audit.did.member.enroll": "Ajouter un membre",
@@ -3780,6 +3996,8 @@ var fr = {
   "alert.field.unpaired_devices": "Navigateurs qui ne sont plus associés : {count:number}",
   "alert.field.passkeys_then": "Clés d’accès à ce moment-là : {count:number}",
   "alert.field.devices_then": "Navigateurs associés à ce moment-là, avec le nouveau : {count:number}",
+  "alert.field.paired_then": "Navigateurs associés à ce moment-là : {count:number}",
+  "alert.field.account": "Le compte de",
   "alert.field.not_as_asked": "Ce n’est pas ce qui avait été demandé.",
   "alert.field.public": "Avec une adresse qu’on peut joindre depuis internet.",
   "alert.field.not_public": "Sans adresse qu’on puisse joindre depuis internet.",
@@ -3817,6 +4035,11 @@ var fr = {
   "alert.cause.clock_jump": "L’horloge du serveur a fait un saut.",
   "alert.cause.clock_behind": "L’horloge du serveur était en retard.",
   "alert.cause.delay_disagreement": "L’horloge du serveur et le temps que Vilicus a compté ne concordent pas.",
+  "alert.change.passkey_added": "Une clé d’accès a été ajoutée.",
+  "alert.change.passkey_removed": "Une clé d’accès a été retirée.",
+  "alert.change.passphrase": "Les mots qui ouvrent les données ont été changés.",
+  "alert.change.passphrase_and_keys": "Les mots qui ouvrent les données, les clés et le papier de secours ont été changés, car quelqu’un d’autre les connaissait peut-être.",
+  "alert.change.destination": "Les alertes vont ailleurs.",
   "alert.adults.member_key_refused": "Les clés d’un membre n’ont pas passé une vérification",
   "alert.adults.member_key_refused.do": "Vilicus ne lui a pas donné accès aux données du foyer. Ce qui est gardé de ses clés a été changé ou abîmé. Demande à la personne qui s’occupe du serveur ce que dit le journal du serveur.",
   "alert.adults.wrappers_refused": "Le fichier des clés du foyer a été modifié",
@@ -3828,7 +4051,7 @@ var fr = {
   "alert.adults.wrappers_missing": "Le fichier des clés du foyer a disparu",
   "alert.adults.wrappers_missing.do": "Personne ne peut déverrouiller ses données tant qu’il n’est pas remis. Demande à la personne qui s’occupe du serveur de le remettre depuis une sauvegarde.",
   "alert.adults.passkey_counter": "Une clé d’accès a peut-être été copiée",
-  "alert.adults.passkey_counter.do": "Vilicus l’a refusée, car son compteur n’a pas avancé. Si c’est la tienne, ne t’en sers plus, et préviens la personne qui s’occupe du serveur. Cette version ne sait pas encore la remplacer.",
+  "alert.adults.passkey_counter.do": "Vilicus l’a refusée, car son compteur n’a pas avancé. Si c’est la tienne, ne t’en sers plus : ajoutes-en une autre dans « Ton compte », retires-y celle-ci, et préviens la personne qui s’occupe du serveur.",
   "alert.adults.wrappers_unchecked": "Vilicus n’a pas pu savoir si les clés du foyer étaient à jour",
   "alert.adults.wrappers_unchecked.do": "Il venait d’avoir un nouveau fichier à lui : un ancien fichier de clés serait passé inaperçu jusqu’ici. Demande à la personne qui s’occupe du serveur si elle a remis quelque chose.",
   "alert.adults.wrapper_write_missing": "Le dernier changement des clés du foyer manque",
@@ -3873,6 +4096,8 @@ var fr = {
   "alert.adults.exposure_unknown.do": "Quelqu’un a changé ce réglage sur le serveur. La page de connexion est peut-être visible depuis internet. « sudo vilicus status » sur le serveur regarde à nouveau. Si personne ne t’en a parlé, demande qui a accès au serveur.",
   "alert.adults.device_paired": "Un navigateur a été associé à un membre sur le serveur",
   "alert.adults.device_paired.do": "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
+  "alert.adults.account_changed": "Un compte a été changé",
+  "alert.adults.account_changed.do": "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place : regarde « Ton compte » et retire la clé d’accès qui n’est pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
   "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
   "alert.adults.kill_switch_triggered.do": "Ce que chacun avait déverrouillé a été verrouillé en même temps : déverrouille-le comme d’habitude. Ils restent arrêtés jusqu’à ce qu’un adulte les laisse agir à nouveau, depuis l’avis sur chaque page. Demande d’abord pourquoi ils ont été arrêtés.",
   "alert.adults.kill_switch_lifted": "Un adulte a laissé les assistants et les plugins agir à nouveau",
@@ -3939,6 +4164,8 @@ var fr = {
   "alert.administrator.notifications_held.do": "Vilicus en a retenu. La prochaine parlera de tout ce qui attend, et aucune alerte n’est perdue : chacune est sur cette page, dans le compte concerné.",
   "alert.administrator.administrator_unchecked": "Personne n’a vérifié que la clé d’accès de l’administration est la tienne",
   "alert.administrator.administrator_unchecked.do": "Cette étape a été sautée sur le serveur : la clé est peut-être à quelqu’un d’autre. Demande un autre papier de secours depuis l’accueil, puis lance « sudo vilicus bootstrap finish » sur le serveur, avec une fenêtre privée ouverte.",
+  "alert.administrator.account_changed": "Ton compte a été changé",
+  "alert.administrator.account_changed.do": "Si c’était toi, il n’y a rien à faire. Sinon, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place. Regarde « Ton compte », retire la clé d’accès qui n’est pas à toi, et préviens tout de suite la personne qui s’occupe du serveur.",
   "alert.administrator.alerts_dropped": "Il y avait trop d’alertes pour toutes les garder",
   "alert.administrator.alerts_dropped.do": "Certaines, qui ne concernaient pas la sécurité, ont disparu et ne sont pas montrées ici. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
   "text.foreign": "{words:text}",
@@ -4067,6 +4294,13 @@ var fr = {
   "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url": "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
+  "error.passphrase.unchanged": "C’est la phrase secrète que tu as déjà. Choisis-en une autre.",
+  "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
+  "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
+  "error.passkey.confirms_itself": "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre : c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.not_admitted": "Tu ne peux changer ta phrase secrète que quand un autre adulte t’a ouvert ce que le foyer partage. Rien n’a changé.",
+  "error.passphrase.no_room": "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
+  "error.account.being_checked": "Ta clé d’accès, ou ce navigateur, doit encore être vérifiée sur le serveur. Termine d’abord cela là-bas, puis reviens.",
   "error.audit_log.unread": "Vilicus n’a pas pu lire son journal d’audit à l’instant. Cela ne veut pas dire qu’il est vide. Réessaie dans un moment.",
   "error.audit_log.in_flight": "Le journal d’audit est déjà en train d’être lu pour toi, dans un autre onglet ou navigateur. Réessaie dans un instant.",
   "error.audit_log.locked": "Tes données sont verrouillées, et ce que le journal d’audit dit de toi aussi. Déverrouille-les sur la page d’accueil.",
@@ -4428,28 +4662,64 @@ async function checkPasskey() {
   return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
 }
 var algorithms = { es256: -7, rs256: -257 };
+async function madeBy(asked, label, held = [], signal = null) {
+  const credential = await navigator.credentials.create({
+    ...signal && { signal },
+    publicKey: {
+      challenge: bytesFromBase64Url(asked.challenge),
+      rp: { id: asked.rp_id, name: "Vilicus" },
+      user: {
+        id: bytesFromBase64Url(asked.user_handle),
+        name: label,
+        displayName: label
+      },
+      pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
+      excludeCredentials: held.map((id) => ({ type: "public-key", id: bytesFromBase64Url(id) })),
+      timeout: asked.timeout_seconds * 1e3,
+      attestation: "none",
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
+    }
+  });
+  return credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse ? { id: credential.rawId, response: credential.response } : { kind: "not_given" };
+}
+var isCalled = (error, called) => error instanceof DOMException && error.name === called;
+var whyNone = (error) => ({ kind: isCalled(error, "SecurityError") ? "other_address" : "not_given" });
 async function created(asked, label) {
   try {
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        challenge: bytesFromBase64Url(asked.challenge),
-        rp: { id: asked.rp_id, name: "Vilicus" },
-        user: {
-          id: bytesFromBase64Url(asked.user_handle),
-          name: label,
-          displayName: label
-        },
-        pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
-        timeout: asked.timeout_seconds * 1e3,
-        attestation: "none",
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
-      }
-    });
-    const isPasskey = credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
-    return isPasskey ? credential.response : { kind: "not_given" };
+    const made = await madeBy(asked, label);
+    return "kind" in made ? made : made.response;
   } catch (error) {
-    return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
+    return whyNone(error);
   }
+}
+async function makeAnother(ofWhom, signal) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { outcome: { kind: "no_passkeys" } };
+  }
+  const begun = await read(routes.beginPasskey, isAnotherPasskey);
+  if (begun.kind !== "answered") {
+    return { outcome: begun };
+  }
+  const asked = begun.answer;
+  const host = asked.rp_id;
+  const label = ofWhom === void 0 ? text("passkey.name.administration", { host }) : text("passkey.name.member", { name: ofWhom, host });
+  let passkey;
+  try {
+    passkey = await madeBy(asked, label, asked.held, signal);
+  } catch (error) {
+    return { outcome: isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error) };
+  }
+  if ("kind" in passkey) {
+    return { outcome: passkey };
+  }
+  const { id, response } = passkey;
+  const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+  const made = {
+    registration: asked.registration,
+    client_data: encoded(response.clientDataJSON),
+    attestation_object: encoded(response.attestationObject)
+  };
+  return { outcome: await change(routes.addPasskey, made, isStepUpPrompt), credential: encoded(id) };
 }
 async function makePasskey(owner, begin, nameIn) {
   if (typeof PublicKeyCredential === "undefined") {
@@ -4948,6 +5218,62 @@ var ClockNotice = class extends Component {
 };
 customElements.define("vilicus-clock-notice", ClockNotice);
 
+// src/account-notice.ts
+var TEXTS = {
+  no_destination: { title: "notice.no_destination", button: "notice.no_destination.go" },
+  one_passkey: { title: "notice.one_passkey", button: "notice.one_passkey.go" }
+};
+var whyAnotherPasskey = (isAdmin) => isAdmin ? "notice.one_passkey.why.administrator" : "notice.one_passkey.why";
+var AccountNotices = class extends Component {
+  static properties = {
+    notices: { attribute: false },
+    isAdmin: { attribute: false }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.notices = [];
+    this.isAdmin = false;
+  }
+  toProfile = () => {
+    this.dispatchEvent(new Event("going"));
+  };
+  render() {
+    const [notice] = this.notices;
+    return b2`<div role="status">${notice === void 0 ? A : this.shown(notice)}</div>`;
+  }
+  shown({ kind }) {
+    const { title, button } = TEXTS[kind];
+    const why = kind === "one_passkey" ? whyAnotherPasskey(this.isAdmin) : "notice.no_destination.why";
+    return b2`<section>
+      <h2>${text(title)}</h2>
+      <p>${text(why)}</p>
+      <button type="button" class="other" @click=${this.toProfile}>${text(button)}</button>
+    </section>`;
+  }
+};
+customElements.define("vilicus-account-notice", AccountNotices);
+
 // src/instance.ts
 var asking = {
   title: "instance.asking",
@@ -4994,6 +5320,7 @@ var pages = {
   "/enroll": "enroll_from_host",
   "/pair": "pair",
   "/check": "check",
+  "/profile": "profile",
   "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
@@ -5015,15 +5342,16 @@ var signedOut = {
   offer: "sign_in",
   language: "of_browser"
 };
-function signedIn({ member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left }) {
+function signedIn(state) {
+  const { member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left, notices } = state;
   if (account.kind === "member") {
     const member = account.value;
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view2 = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view2, member, own, language: spoken, ...left !== void 0 && { overAt: Date.now() + left * 1e3 } };
+    return { ...view2, member, own, notices, language: spoken, ...left !== void 0 && { overAt: Date.now() + left * 1e3 } };
   }
   const view = setup ? stepView(setup, proof_minutes) : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
-  return { ...view, language: "of_browser" };
+  return { ...view, own, notices, language: "of_browser" };
 }
 function memberView({ unlocked_minutes, has_household }, proofMinutes) {
   const advice = has_household ? {} : { advice: "member.no_household" };
@@ -5320,6 +5648,7 @@ function enrollStepErrorKey(outcome) {
   const isElsewhere = isRefused("session.ended") || outcome.kind === "unsigned" && outcome.why === "no_session";
   return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
 }
+var passphraseErrorKey = (outcome) => refusedKey(outcome);
 var unlockErrorKey = (outcome) => refusedKey(outcome);
 function enrollErrorKey(failure) {
   switch (failure.kind) {
@@ -5780,9 +6109,15 @@ var ConfirmDestination = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
+var ConfirmOwnDestination = class extends ConfirmDestination {
+  actionName = "member.change_destination";
+};
+customElements.define("vilicus-confirm-own-destination", ConfirmOwnDestination);
 var SetupDestination = class extends Component {
   static properties = {
     isEnrolling: {},
+    ofMember: { attribute: false },
+    isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
@@ -5798,6 +6133,8 @@ var SetupDestination = class extends Component {
   constructor() {
     super();
     this.isEnrolling = false;
+    this.ofMember = false;
+    this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
     this.isSent = false;
@@ -5815,7 +6152,7 @@ var SetupDestination = class extends Component {
     this.isElsewhere = sent === ELSEWHERE;
   }
   owner() {
-    return this.isEnrolling ? "member" : "administrator";
+    return this.isEnrolling || this.ofMember ? "member" : "administrator";
   }
   typed(id) {
     return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
@@ -5862,6 +6199,9 @@ var SetupDestination = class extends Component {
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
         this.asked = outcome.answer.value;
+        await this.updateComplete;
+        const step = this.renderRoot.querySelector("vilicus-confirm-own-destination, vilicus-confirm-destination");
+        await step?.focusTitle();
       } else {
         await this.testWent();
       }
@@ -5934,7 +6274,8 @@ var SetupDestination = class extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "push.over") {
       await this.startAgain();
     }
-    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : this.errorKey(outcome);
+    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
+    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
     await this.showFrom("input");
   };
   render() {
@@ -5946,7 +6287,7 @@ var SetupDestination = class extends Component {
     }
     if (this.asked !== null) {
       return b2`
-        <vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>
+        ${this.ofMember ? b2`<vilicus-confirm-own-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-own-destination>` : b2`<vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>`}
         <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
       `;
     }
@@ -5992,7 +6333,7 @@ var SetupDestination = class extends Component {
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.server === "home" ? this.isEnrolling ? this.namedByAdministrator() : this.home() : A}
+        ${this.server === "home" ? this.owner() === "member" ? this.namedByAdministrator() : this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
       ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
@@ -6823,6 +7164,12 @@ var EVENT = {
   consumer: { shownAs: "word", titled: "alert.field.consumer" },
   dead_letter: { shownAs: "word", titled: "alert.field.dead_letter" }
 };
+var CHANGED = {
+  change: { shownAs: "change" },
+  passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+  devices_then: { shownAs: "count", says: "alert.field.paired_then" },
+  at: AT
+};
 var SOCKET = { shownAs: "word", titled: "alert.field.socket" };
 var FIELDS = {
   "adults.member_key_refused": { member: MEMBER },
@@ -6874,6 +7221,7 @@ var FIELDS = {
   },
   "adults.kill_switch_triggered": { by: { shownAs: "doer" }, at: AT },
   "adults.kill_switch_lifted": { by: { shownAs: "doer" }, at: AT },
+  "adults.account_changed": { whose: { shownAs: "actor", titled: "alert.field.account" }, ...CHANGED },
   "administrator.migration_failed": FILE,
   "administrator.newer_than_code": FILE,
   "administrator.dead_letter": EVENT,
@@ -6915,6 +7263,7 @@ var FIELDS = {
   "administrator.certificate_expiring": { ends_at: ENDS_AT },
   "administrator.notifications_held": { recipient: { shownAs: "actor", titled: "alert.field.recipient" } },
   "administrator.administrator_unchecked": { at: AT },
+  "administrator.account_changed": CHANGED,
   "administrator.alerts_dropped": {}
 };
 var MEGABYTE = 1e6;
@@ -6923,6 +7272,13 @@ var CAUSES = {
   clock_jump: "alert.cause.clock_jump",
   clock_behind: "alert.cause.clock_behind",
   delay_disagreement: "alert.cause.delay_disagreement"
+};
+var CHANGES = {
+  passkey_added: "alert.change.passkey_added",
+  passkey_removed: "alert.change.passkey_removed",
+  passphrase: "alert.change.passphrase",
+  passphrase_and_keys: "alert.change.passphrase_and_keys",
+  destination: "alert.change.destination"
 };
 var AlertParts = class extends Component {
   static properties = {
@@ -6979,6 +7335,8 @@ var AlertParts = class extends Component {
       }
       case "cause":
         return b2`<p>${text(CAUSES[carried])}</p>`;
+      case "change":
+        return b2`<p>${text(CHANGES[carried.kind])}</p>`;
       case "port":
         return b2`<p>${text("private.port.is", { port: carried.toString() })}</p>`;
       case "count":
@@ -7391,6 +7749,10 @@ var ACTIONS = {
   "member.logout": "audit.did.member.logout",
   "member.step_up": "audit.did.member.step_up",
   "member.add_passkey": "audit.did.member.add_passkey",
+  "member.remove_passkey": "audit.did.member.remove_passkey",
+  "member.change_passphrase": "audit.did.member.change_passphrase",
+  "member.destination": "audit.did.member.destination",
+  "member.change_destination": "audit.did.member.change_destination",
   "member.use_session": "audit.did.member.use_session",
   "member.prove_session": "audit.did.member.prove_session",
   "member.enroll": "audit.did.member.enroll",
@@ -8286,6 +8648,7 @@ var Pair = class extends Component {
     if (asked.answer.kind === "over") {
       this.error = "pair.over";
     } else if (await this.keep(shown, asked.answer.value.user_handle)) {
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     } else {
@@ -8434,6 +8797,889 @@ var PasskeyCheck = class extends Component {
   }
 };
 customElements.define("vilicus-passkey-check", PasskeyCheck);
+
+// src/setup-secret.ts
+var TEXTS2 = {
+  backup: {
+    showing: "setup.secret.show",
+    warning: "setup.secret.once",
+    typing: "setup.secret.type",
+    in_doubt: "setup.secret.in_doubt"
+  },
+  member: {
+    showing: "enroll.secret.show",
+    warning: "enroll.secret.once",
+    typing: "enroll.secret.type",
+    in_doubt: "enroll.secret.in_doubt"
+  },
+  next: {
+    showing: "enroll.secret.show",
+    warning: "passphrase.paper.once",
+    typing: "enroll.secret.type",
+    in_doubt: "error.retryable"
+  }
+};
+var SetupSecret = class extends Component {
+  static properties = {
+    member: {},
+    next: { attribute: false },
+    whenWritten: { attribute: false },
+    shown: { state: true },
+    isWritten: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      .secret {
+        margin: 1.25rem 0;
+        padding: 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        font: 1.25rem / 1.7 ui-monospace, monospace;
+        overflow-wrap: anywhere;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.next = void 0;
+    this.whenWritten = () => void 0;
+    this.shown = null;
+    this.isWritten = false;
+    this.error = null;
+    this.isTrying = false;
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.shown = null;
+  }
+  begin = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    if (this.next !== void 0) {
+      this.shown = this.next;
+      await this.showFrom("h2");
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const route = this.member === void 0 ? routes.beginBackupSecret : routes.beginRecoverySecret;
+    const outcome = await read(route, isShownSecret);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = outcome.answer;
+      this.isWritten = false;
+      await this.showFrom("h2");
+      return;
+    }
+    this.error = isInDoubt(outcome) ? "error.retryable" : this.errorKey(outcome);
+  };
+  errorKey(outcome) {
+    return this.member === void 0 ? secretErrorKey(outcome) : enrollStepErrorKey(outcome);
+  }
+  putOnPaper = () => this.turn(true);
+  showAgain = () => this.turn(false);
+  turn(isWritten) {
+    this.isWritten = isWritten;
+    this.error = null;
+    return this.showFrom(isWritten ? "input" : "h2");
+  }
+  async showFrom(selector) {
+    await this.updateComplete;
+    this.renderRoot.querySelector(selector)?.focus();
+  }
+  giveGroups = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
+    if (this.next !== void 0) {
+      await this.giveOfNext(groups);
+      return;
+    }
+    const route = this.member === void 0 ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
+    const outcome = await change(route, { groups }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = null;
+      this.dispatchEvent(new Event("kept"));
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
+      this.shown = null;
+    }
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : this.errorKey(outcome);
+    await this.showFrom("input");
+  };
+  async giveOfNext(groups) {
+    const outcome = await change(routes.confirmNewRecoverySecret, { groups }, isStepUpPrompt);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = null;
+      this.whenWritten(outcome.answer);
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
+      this.shown = null;
+      this.dispatchEvent(new Event("over"));
+      return;
+    }
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
+    await this.showFrom("input");
+  }
+  texts() {
+    if (this.next !== void 0) {
+      return TEXTS2.next;
+    }
+    return this.member === void 0 ? TEXTS2.backup : TEXTS2.member;
+  }
+  render() {
+    return b2`
+      ${this.shownStep()}
+      <div class="said" role="status">${this.said()}</div>
+    `;
+  }
+  shownStep() {
+    if (this.shown === null) {
+      return b2`
+        ${this.member === void 0 ? this.beforeBackup() : this.next === void 0 ? this.beforeMember(this.member) : this.beforeNext(this.member)}
+        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
+      `;
+    }
+    return this.isWritten ? this.asked(this.shown) : this.secret(this.shown);
+  }
+  beforeBackup() {
+    return b2`
+      <ul>
+        <li>${text("setup.secret.paper")}</li>
+        <li>${text("setup.secret.what_for")}</li>
+        <li>${text("setup.secret.not_admin_code")}</li>
+      </ul>
+    `;
+  }
+  /**
+   * Whoever set the instance up has two papers by now. Which one is which, what each opens and where it goes is said
+   * before the third is written, since nobody finds that out from the papers later.
+   */
+  beforeMember(ofWhom) {
+    return b2`
+      <h2>${text("enroll.papers.new")}</h2>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+      </ul>
+      <h2>${text("enroll.papers.before")}</h2>
+      <p>${text("enroll.papers.before.explanation")}</p>
+      <ul>
+        <li>
+          <strong>${text("enroll.papers.backup.title")}</strong>
+          ${text("enroll.papers.backup")}
+        </li>
+        <li>
+          <strong>${text("enroll.papers.admin.title")}</strong>
+          ${text("enroll.papers.admin")}
+        </li>
+      </ul>
+    `;
+  }
+  /** The paper there is is good until the change is confirmed, and for nothing after that. */
+  beforeNext(ofWhom) {
+    return b2`
+      <h1 tabindex="-1">${text("passphrase.paper")}</h1>
+      <p>${text("passphrase.paper.why")}</p>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+        <li>${text("passphrase.paper.former")}</li>
+      </ul>
+    `;
+  }
+  secret({ secret }) {
+    return b2`
+      <h2 tabindex="-1">${this.member === void 0 ? text("setup.secret.write") : text("enroll.papers.new.title", { name: this.member })}</h2>
+      <p class="secret" translate="no">${text("setup.secret.words", { secret })}</p>
+      <p>${text(this.texts().warning)}</p>
+      <button type="button" @click=${this.putOnPaper}>${text("setup.secret.written")}</button>
+    `;
+  }
+  asked({ groups }) {
+    return b2`
+      <form @submit=${this.giveGroups}>
+        <h2>${text(this.texts().typing)}</h2>
+        ${groups.map(
+      (group) => b2`<p>
+            <label>
+              ${text("setup.secret.group", { group })}
+              <input type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+            </label>
+          </p>`
+    )}
+        <button ?disabled=${this.isTrying}>${text("setup.secret.confirm")}</button>
+        <button type="button" @click=${this.showAgain}>${text("setup.secret.see_again")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-secret", SetupSecret);
+
+// src/change-passphrase.ts
+var ENDS = {
+  done: "passphrase.done",
+  not_done: "passphrase.not_done",
+  in_doubt: "passphrase.in_doubt"
+};
+var ENDS_OF_KEYS = {
+  done: "passphrase.done.keys",
+  not_done: "passphrase.not_done.keys",
+  in_doubt: "passphrase.in_doubt.keys"
+};
+var ConfirmPassphrase = class extends Confirm {
+  actionName = "member.change_passphrase";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["wrapper", "with_keys"]);
+    bytesOf(field("wrapper"));
+    const withKeys = field("with_keys");
+    if (typeof withKeys !== "boolean") {
+      throw new RangeError("it does not say whether the keys change");
+    }
+    return { withKeys };
+  }
+  describe({ withKeys }) {
+    return b2`
+      <p>${text("passphrase.confirm")}</p>
+      ${withKeys ? b2`<p>${text("passphrase.confirm.keys")}</p>
+            <p>${text("passphrase.confirm.locks")}</p>` : A}
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+  describeEnd({ withKeys }, end) {
+    return b2`<p>${withKeys ? text(ENDS_OF_KEYS[end]) : text(ENDS[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-passphrase", ConfirmPassphrase);
+var LOCKED = ["unlock.needed", "unlock.locked_meanwhile"];
+function fieldOf(code) {
+  if (code === "passphrase.no_room" || code === "passphrase.not_admitted") {
+    return null;
+  }
+  return code === "unlock.passphrase" ? "current" : code.startsWith("passphrase.") ? "chosen" : null;
+}
+var ChangePassphrase = class extends Component {
+  static properties = {
+    member: { attribute: false },
+    isLocked: { attribute: false },
+    whenOver: { attribute: false },
+    isKnown: { state: true },
+    isSeen: { state: true },
+    secret: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    wrong: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=password] {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.member = "";
+    this.isLocked = false;
+    this.whenOver = () => void 0;
+    this.isKnown = null;
+    this.isSeen = false;
+    this.secret = null;
+    this.asked = null;
+    this.error = null;
+    this.wrong = null;
+    this.isTrying = false;
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.secret = null;
+  }
+  updated(changed) {
+    if (changed.has("isLocked") && this.isLocked && this.asked === null && !this.isTrying) {
+      this.whenOver("passphrase.over");
+    }
+  }
+  /** Has a reader begin at the title of the step. */
+  async focusTitle() {
+    await this.updateComplete;
+    const step = this.renderRoot.querySelector("vilicus-confirm-passphrase, vilicus-setup-secret");
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+  turn = () => {
+    this.isSeen = !this.isSeen;
+  };
+  takeUnknown = () => {
+    this.isKnown = false;
+  };
+  takeKnown = () => {
+    this.isKnown = true;
+  };
+  give = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    if (this.isKnown === null) {
+      this.error = "passphrase.known.choose";
+      return;
+    }
+    const fields = ["current", "chosen", "again"].map((id) => this.renderRoot.querySelector(`#${id}`));
+    const [current = "", chosen = "", again = ""] = fields.map((field) => field?.value);
+    if (chosen !== again) {
+      this.error = "enroll.passphrase.differ";
+      this.wrong = "chosen";
+      fields[1]?.focus();
+      return;
+    }
+    this.isTrying = true;
+    this.isSeen = false;
+    this.error = null;
+    this.wrong = null;
+    const outcome = await change(routes.changePassphrase, { current, chosen, with_keys: this.isKnown }, isPassphraseNext);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      const { answer } = outcome;
+      if (answer.kind === "confirmed") {
+        this.asked = answer.value;
+      } else {
+        this.secret = answer.value;
+      }
+      await this.focusTitle();
+      return;
+    }
+    const code = outcome.kind === "refused" ? outcome.error.code : "";
+    if (LOCKED.includes(code)) {
+      this.whenOver("passphrase.over");
+      return;
+    }
+    if (code === "unlock.tries_used" || code === "session.unproven") {
+      this.dispatchEvent(new Event(code === "session.unproven" ? "unproven" : "exhausted"));
+      return;
+    }
+    this.error = outcome.kind === "no_answer" ? "error.retryable" : passphraseErrorKey(outcome);
+    this.wrong = fieldOf(code);
+    await this.updateComplete;
+    (this.wrong === "chosen" ? fields[1] : fields[0])?.focus();
+  };
+  paperIsWritten = async (asked) => {
+    this.secret = null;
+    this.asked = asked;
+    await this.focusTitle();
+  };
+  /** The new paper is good for nothing, what was typed is gone, and nothing changed. */
+  startAgain = async () => {
+    this.secret = null;
+    this.asked = null;
+    this.error = "passphrase.paper.over";
+    await this.updateComplete;
+    this.renderRoot.querySelector(".said")?.focus();
+  };
+  done = () => {
+    this.dispatchEvent(new Event("changed"));
+  };
+  render() {
+    if (this.asked !== null) {
+      return b2`<vilicus-confirm-passphrase
+        .asked=${this.asked}
+        @confirmed=${this.done}
+      ></vilicus-confirm-passphrase>`;
+    }
+    if (this.secret !== null) {
+      return b2`<vilicus-setup-secret
+        .member=${this.member}
+        .next=${this.secret}
+        .whenWritten=${this.paperIsWritten}
+        @over=${this.startAgain}
+      ></vilicus-setup-secret>`;
+    }
+    const type = this.isSeen ? "text" : "password";
+    return b2`
+      <form @submit=${this.give}>
+        <h1 tabindex="-1">${text("passphrase.title")}</h1>
+        <fieldset>
+          <legend>${text("passphrase.known")}</legend>
+          <label class="choice">
+            <input type="radio" name="known" ?checked=${this.isKnown === false} @change=${this.takeUnknown} />
+            <span>${text("passphrase.known.no")}</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="known" ?checked=${this.isKnown === true} @change=${this.takeKnown} />
+            <span>${text("passphrase.known.yes")}</span>
+          </label>
+        </fieldset>
+        ${this.isKnown === true ? b2`<ul>
+              <li>${text("passphrase.keys.why")}</li>
+              <li>${text("passphrase.keys.paper")}</li>
+              <li>${text("passphrase.keys.locks")}</li>
+              <li>${text("passphrase.keys.copies")}</li>
+            </ul>` : A}
+        ${this.isKnown === false ? b2`<p class="quiet">${text("passphrase.known.no.keys")}</p>` : A}
+        <p>
+          <label for="current">${text("passphrase.current")}</label>
+          <input id="current" type=${type} required aria-invalid=${this.wrong === "current"} autocomplete="off" autocapitalize="none" spellcheck="false" />
+        </p>
+        <h2>${text("passphrase.next")}</h2>
+        <ul>
+          <li>${text("enroll.passphrase.method")}</li>
+          <li>${text("enroll.passphrase.own")}</li>
+          <li>${text("enroll.passphrase.browser")}</li>
+        </ul>
+        <p>
+          <label for="chosen">${text("passphrase.chosen")}</label>
+          <input id="chosen" type=${type} required aria-invalid=${this.wrong === "chosen"} autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <p>
+          <label for="again">${text("enroll.passphrase.again")}</label>
+          <input id="again" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <div class="said" role="status" tabindex="-1">${this.said()}</div>
+        <button ?disabled=${this.isTrying}>${text("enroll.passphrase.give")}</button>
+        <button type="button" class="other" @click=${this.turn}>
+          ${this.isSeen ? text("enroll.passphrase.hide") : text("enroll.passphrase.see")}
+        </button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-change-passphrase", ChangePassphrase);
+
+// src/profile.ts
+var LANGUAGES2 = { fr: "enroll.language.french", en: "enroll.language.english" };
+var kindOf = (isSynced) => isSynced ? "profile.passkey.synced" : "profile.passkey.bound";
+var ADDED = {
+  done: "profile.add.done",
+  not_done: "profile.add.not_done",
+  in_doubt: "profile.add.in_doubt"
+};
+var REMOVED = {
+  done: "profile.remove.done",
+  not_done: "profile.remove.not_done",
+  in_doubt: "profile.remove.in_doubt"
+};
+var ConfirmPasskey = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    made: { attribute: false }
+  };
+  actionName = "member.add_passkey";
+  constructor() {
+    super();
+    this.made = void 0;
+  }
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["credential", "public_key", "user_handle", "sign_count", "backup_eligible", "backed_up"]);
+    const isSynced = field("backup_eligible");
+    if (typeof isSynced !== "boolean" || base64UrlFromBytes(bytesOf(field("credential"))) !== this.made) {
+      throw new RangeError("it is not the passkey that was made");
+    }
+    return { isSynced };
+  }
+  describe({ isSynced }) {
+    return b2`
+      <p>${text("profile.add.confirm")}</p>
+      <p>${text(kindOf(isSynced))}</p>
+      <p>${text("profile.add.confirm.with")}</p>
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+  describeEnd(_added, end) {
+    return b2`<p>${text(ADDED[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-passkey", ConfirmPasskey);
+var ConfirmPasskeyRemoval = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    held: { attribute: false }
+  };
+  actionName = "member.remove_passkey";
+  constructor() {
+    super();
+    this.held = void 0;
+  }
+  understand(parameters) {
+    const credential = base64UrlFromBytes(bytesOf(fieldsOf(parameters, ["credential"])("credential")));
+    const one = this.held?.find((held) => held.credential === credential);
+    if (one === void 0) {
+      throw new RangeError("it is none of the passkeys that were shown");
+    }
+    return one;
+  }
+  describeEnd(_one, end) {
+    return b2`<p>${text(REMOVED[end])}</p>`;
+  }
+  describe(one) {
+    return b2`
+      <p>${text("profile.remove.confirm")}</p>
+      <p><strong>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong></p>
+      <p>
+        ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
+      </p>
+      <p>${text("profile.remove.confirm.sessions")}</p>
+      <p>${text("profile.remove.confirm.with")}</p>
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-confirm-passkey-removal", ConfirmPasskeyRemoval);
+function reasonOf5(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+    case "held":
+      return "profile.add.held";
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+  }
+}
+var OwnAccount = class extends Component {
+  static properties = {
+    member: { attribute: false },
+    own: { attribute: false },
+    whenTold: { attribute: false },
+    profile: { state: true },
+    doing: { state: true },
+    error: { state: true },
+    note: { state: true },
+    isLeftOver: { state: true },
+    isTrying: { state: true },
+    chosen: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      ul.passkeys {
+        padding: 0;
+        list-style: none;
+      }
+      ul.passkeys li {
+        margin-bottom: 1.25rem;
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  constructor() {
+    super();
+    this.member = void 0;
+    this.own = void 0;
+    this.whenTold = async () => void 0;
+    this.profile = null;
+    this.doing = null;
+    this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
+    this.isTrying = false;
+    this.chosen = null;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(this.hear);
+    void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  /** Whether something was begun that is lost if this goes: what is typed, or half on paper, or asked of a passkey. */
+  get isUnderWay() {
+    return this.doing !== null || this.isTrying;
+  }
+  async readIt() {
+    const outcome = await read(routes.profile, isProfile);
+    if (outcome.kind === "answered") {
+      this.profile = outcome.answer;
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
+      this.dispatchEvent(new Event("unproven"));
+    } else {
+      this.error = reasonOf5(outcome);
+    }
+  }
+  /** Another page changed something. What does not come leaves what is shown as it is. */
+  hear = async ({ everything, records }) => {
+    if (this.isUnderWay || !(everything || records.some(({ id }) => id === this.own))) {
+      return;
+    }
+    const outcome = await readAgain(this.gone.signal, routes.profile, isProfile);
+    if (outcome.kind === "answered" && !this.isUnderWay) {
+      this.profile = outcome.answer;
+    }
+  };
+  /** Asks for something that is to be confirmed then. */
+  async begin(ask2) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
+    const begun = await ask2();
+    this.isTrying = false;
+    if ("asked" in begun) {
+      await this.turnTo(begun);
+      return;
+    }
+    this.error = reasonOf5(begun);
+    await this.updateComplete;
+    this.renderRoot.querySelector(".said")?.focus();
+  }
+  add = () => this.begin(async () => {
+    const { outcome, credential } = await makeAnother(this.member?.name, this.gone.signal);
+    if (outcome.kind === "answered") {
+      return { kind: "adding", asked: outcome.answer, made: credential };
+    }
+    this.isLeftOver = credential !== void 0;
+    return outcome;
+  });
+  takeAway = ({ credential }) => this.begin(async () => {
+    const outcome = await change(routes.removePasskey, { credential }, isStepUpPrompt);
+    return outcome.kind === "answered" ? { kind: "removing", asked: outcome.answer } : outcome;
+  });
+  changePassphrase = () => this.turnTo({ kind: "passphrase" });
+  changeDestination = () => this.turnTo({ kind: "destination" });
+  async turnTo(doing) {
+    this.doing = doing;
+    this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
+    await this.updateComplete;
+    const step = this.renderRoot.querySelector(
+      "vilicus-confirm-passkey, vilicus-confirm-passkey-removal, vilicus-change-passphrase"
+    );
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+  /** Back to the account, which says what there is now and nothing of what there was. */
+  goBack = async () => {
+    this.profile = null;
+    await this.turnTo(null);
+    await this.readIt();
+  };
+  hasChanged = () => {
+    this.dispatchEvent(new Event("changed"));
+  };
+  destinationIsKept = async () => {
+    this.hasChanged();
+    await this.goBack();
+    this.note = "profile.destination.changed";
+  };
+  /** The passphrase was wrong too often, and a passkey is due: that is for the page around this. */
+  isExhausted = () => {
+    this.doing = null;
+    this.dispatchEvent(new Event("exhausted"));
+  };
+  /** So is one, since the member was away: what they typed has to be typed again. */
+  isUnproven = () => {
+    this.doing = null;
+    this.dispatchEvent(new Event("unproven"));
+  };
+  isOver = async (why) => {
+    this.dispatchEvent(new Event("over"));
+    await this.goBack();
+    this.error = why;
+  };
+  async setSpoken(chosen) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.chosen = chosen;
+    this.error = null;
+    this.note = null;
+    const outcome = await change(routes.setLanguage, { language: chosen }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      await this.whenTold(outcome.answer);
+    } else {
+      this.error = reasonOf5(outcome);
+      if (isInDoubt(outcome)) {
+        this.hasChanged();
+      }
+    }
+    this.chosen = null;
+  }
+  render() {
+    return this.doing === null ? this.account() : this.done(this.doing);
+  }
+  done(doing) {
+    switch (doing.kind) {
+      case "adding":
+        return b2`<vilicus-confirm-passkey .asked=${doing.asked} .made=${doing.made} @confirmed=${this.hasChanged}></vilicus-confirm-passkey>
+          ${this.wayBack()}`;
+      case "removing":
+        return b2`<vilicus-confirm-passkey-removal
+            .asked=${doing.asked}
+            .held=${this.profile?.passkeys}
+            @confirmed=${this.hasChanged}
+          ></vilicus-confirm-passkey-removal>
+          ${this.wayBack()}`;
+      case "passphrase":
+        return b2`<vilicus-change-passphrase
+            .member=${this.member?.name ?? ""}
+            .isLocked=${this.member?.unlocked_minutes === void 0}
+            .whenOver=${this.isOver}
+            @changed=${this.hasChanged}
+            @unproven=${this.isUnproven}
+            @exhausted=${this.isExhausted}
+          ></vilicus-change-passphrase>
+          ${this.wayBack()}`;
+      case "destination":
+        return b2`<h1 tabindex="-1">${text("alerts.change")}</h1>
+          <p>${text("alerts.change.explanation")}</p>
+          <vilicus-setup-destination
+            .ofMember=${this.member !== void 0}
+            .isOnAccount=${true}
+            @kept=${this.destinationIsKept}
+          ></vilicus-setup-destination>
+          ${this.wayBack()}`;
+    }
+  }
+  wayBack() {
+    return b2`<button type="button" class="other" @click=${this.goBack}>${text("profile.back")}</button>`;
+  }
+  account() {
+    const { profile, member } = this;
+    return b2`
+      <h1 tabindex="-1">${text("profile.title")}</h1>
+      <div class="said" role="status" tabindex="-1">
+        ${this.isTrying ? b2`<p class="quiet">${text("profile.trying")}</p>` : A}
+        ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+        ${this.note === null ? A : b2`<p>${text(this.note)}</p>`}
+        ${this.isLeftOver ? b2`<p>${text("profile.add.not_done")}</p>` : A}
+      </div>
+      ${profile === null ? A : b2`${this.passkeys(profile)} ${member === void 0 ? A : this.passphrase(member)}
+          ${this.destination(profile.destination)}`}
+      ${member === void 0 ? A : this.spoken()}
+    `;
+  }
+  passkeys({ passkeys, devices }) {
+    return b2`
+      <h2>${text("profile.passkeys")}</h2>
+      ${passkeys.length === 1 ? b2`<p><strong>${text("notice.one_passkey")}</strong></p><p>${text(whyAnotherPasskey(this.member === void 0))}</p>` : A}
+      <ul class="passkeys">
+        ${passkeys.map(
+      (one, place) => b2`<li>
+            <strong id=${`passkey-${place}`}>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong>
+            <p>${text(kindOf(one.is_synced))}</p>
+            <p class="quiet">
+              ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
+            </p>
+            ${passkeys.length === 1 ? A : b2`<button
+                  type="button"
+                  class="other"
+                  aria-describedby=${`passkey-${place}`}
+                  ?disabled=${this.isTrying}
+                  @click=${() => this.takeAway(one)}
+                >
+                  ${text("profile.passkey.remove")}
+                </button>`}
+          </li>`
+    )}
+      </ul>
+      <p>${text("profile.add.how")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.add}>${text("profile.add")}</button>
+      <p class="quiet">${text("profile.devices", { devices })}</p>
+    `;
+  }
+  passphrase({ unlocked_minutes, has_household }) {
+    if (!has_household) {
+      return b2`
+        <h2>${text("enroll.passphrase.field")}</h2>
+        <p>${text("profile.passphrase.not_admitted")}</p>
+        <p>${text("profile.passphrase.not_admitted.meanwhile")}</p>
+      `;
+    }
+    return b2`
+      <h2>${text("enroll.passphrase.field")}</h2>
+      ${unlocked_minutes === void 0 ? b2`<p>${text("profile.passphrase.locked")}</p>` : b2`<p>${text("profile.passphrase")}</p>
+            <button type="button" class="other" @click=${this.changePassphrase}>${text("passphrase.title")}</button>`}
+    `;
+  }
+  destination(own) {
+    return b2`
+      <h2>${text("profile.destination")}</h2>
+      ${own === void 0 ? b2`<p>${text("profile.destination.none")}</p>` : b2`<p>${text("profile.destination.server")}</p>
+            <vilicus-foreign-text .foreign=${{ foreign: own.host }}></vilicus-foreign-text>
+            <p class="quiet">${text("profile.destination.since", { when: new Date(own.confirmed_at) })}</p>
+            ${own.is_failing ? b2`<p class="wrong">${text("profile.destination.failing")}</p>` : A}`}
+      <button type="button" class="other" @click=${this.changeDestination}>${text("alerts.change")}</button>
+    `;
+  }
+  spoken() {
+    return b2`
+      <fieldset>
+        <legend>${text("enroll.language")}</legend>
+        ${languages.map(
+      (one) => b2`<label class="choice">
+            <input
+              type="radio"
+              name="language"
+              .checked=${one === (this.chosen ?? language())}
+              ?disabled=${this.isTrying}
+              @change=${() => this.setSpoken(one)}
+            />
+            <span>${text(LANGUAGES2[one])}</span>
+          </label>`
+    )}
+      </fieldset>
+      <p class="quiet">${text("profile.language.everywhere")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-profile", OwnAccount);
 
 // src/replace-code.ts
 var ConfirmReplacing = class extends Confirm {
@@ -8949,195 +10195,6 @@ var SetupName = class extends Component {
   }
 };
 customElements.define("vilicus-setup-name", SetupName);
-
-// src/setup-secret.ts
-var TEXTS = {
-  backup: {
-    showing: "setup.secret.show",
-    warning: "setup.secret.once",
-    typing: "setup.secret.type",
-    in_doubt: "setup.secret.in_doubt"
-  },
-  member: {
-    showing: "enroll.secret.show",
-    warning: "enroll.secret.once",
-    typing: "enroll.secret.type",
-    in_doubt: "enroll.secret.in_doubt"
-  }
-};
-var SetupSecret = class extends Component {
-  static properties = {
-    member: {},
-    shown: { state: true },
-    isWritten: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [
-    controls,
-    steps,
-    i`
-      .secret {
-        margin: 1.25rem 0;
-        padding: 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        font: 1.25rem / 1.7 ui-monospace, monospace;
-        overflow-wrap: anywhere;
-      }
-    `
-  ];
-  constructor() {
-    super();
-    this.shown = null;
-    this.isWritten = false;
-    this.error = null;
-    this.isTrying = false;
-  }
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    this.shown = null;
-  }
-  begin = async () => {
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const route = this.member === void 0 ? routes.beginBackupSecret : routes.beginRecoverySecret;
-    const outcome = await read(route, isShownSecret);
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.shown = outcome.answer;
-      this.isWritten = false;
-      await this.showFrom("h2");
-      return;
-    }
-    this.error = isInDoubt(outcome) ? "error.retryable" : this.errorKey(outcome);
-  };
-  errorKey(outcome) {
-    return this.member === void 0 ? secretErrorKey(outcome) : enrollStepErrorKey(outcome);
-  }
-  putOnPaper = () => this.turn(true);
-  showAgain = () => this.turn(false);
-  turn(isWritten) {
-    this.isWritten = isWritten;
-    this.error = null;
-    return this.showFrom(isWritten ? "input" : "h2");
-  }
-  async showFrom(selector) {
-    await this.updateComplete;
-    this.renderRoot.querySelector(selector)?.focus();
-  }
-  giveGroups = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
-    const route = this.member === void 0 ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
-    const outcome = await change(route, { groups }, isSessionState);
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.shown = null;
-      this.dispatchEvent(new Event("kept"));
-      return;
-    }
-    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
-      this.shown = null;
-    }
-    this.error = isInDoubt(outcome) ? this.texts().in_doubt : this.errorKey(outcome);
-    await this.showFrom("input");
-  };
-  texts() {
-    return this.member === void 0 ? TEXTS.backup : TEXTS.member;
-  }
-  render() {
-    return b2`
-      ${this.shownStep()}
-      <div class="said" role="status">${this.said()}</div>
-    `;
-  }
-  shownStep() {
-    if (this.shown === null) {
-      return b2`
-        ${this.member === void 0 ? this.beforeBackup() : this.beforeMember(this.member)}
-        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
-      `;
-    }
-    return this.isWritten ? this.asked(this.shown) : this.secret(this.shown);
-  }
-  beforeBackup() {
-    return b2`
-      <ul>
-        <li>${text("setup.secret.paper")}</li>
-        <li>${text("setup.secret.what_for")}</li>
-        <li>${text("setup.secret.not_admin_code")}</li>
-      </ul>
-    `;
-  }
-  /**
-   * Whoever set the instance up has two papers by now. Which one is which, what each opens and where it goes is said
-   * before the third is written, since nobody finds that out from the papers later.
-   */
-  beforeMember(ofWhom) {
-    return b2`
-      <h2>${text("enroll.papers.new")}</h2>
-      <ul>
-        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
-        <li>${text("enroll.papers.new.opens")}</li>
-        <li>${text("enroll.papers.new.place")}</li>
-      </ul>
-      <h2>${text("enroll.papers.before")}</h2>
-      <p>${text("enroll.papers.before.explanation")}</p>
-      <ul>
-        <li>
-          <strong>${text("enroll.papers.backup.title")}</strong>
-          ${text("enroll.papers.backup")}
-        </li>
-        <li>
-          <strong>${text("enroll.papers.admin.title")}</strong>
-          ${text("enroll.papers.admin")}
-        </li>
-      </ul>
-    `;
-  }
-  secret({ secret }) {
-    return b2`
-      <h2 tabindex="-1">${this.member === void 0 ? text("setup.secret.write") : text("enroll.papers.new.title", { name: this.member })}</h2>
-      <p class="secret" translate="no">${text("setup.secret.words", { secret })}</p>
-      <p>${text(this.texts().warning)}</p>
-      <button type="button" @click=${this.putOnPaper}>${text("setup.secret.written")}</button>
-    `;
-  }
-  asked({ groups }) {
-    return b2`
-      <form @submit=${this.giveGroups}>
-        <h2>${text(this.texts().typing)}</h2>
-        ${groups.map(
-      (group) => b2`<p>
-            <label>
-              ${text("setup.secret.group", { group })}
-              <input type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
-            </label>
-          </p>`
-    )}
-        <button ?disabled=${this.isTrying}>${text("setup.secret.confirm")}</button>
-        <button type="button" @click=${this.showAgain}>${text("setup.secret.see_again")}</button>
-      </form>
-    `;
-  }
-  said() {
-    if (this.isTrying) {
-      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
-    }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
-  }
-};
-customElements.define("vilicus-setup-secret", SetupSecret);
 
 // src/stop-everything.ts
 var SLOW_MS = 4e3;
@@ -9700,7 +10757,7 @@ var Shell = class extends Component {
     }
     const { signings } = this;
     const view = await this.viewNow(isByItself);
-    if (signings === this.signings) {
+    if (signings === this.signings && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
     this.endSilence();
@@ -9715,6 +10772,14 @@ var Shell = class extends Component {
         await this.focusTitle();
       }
     }
+  }
+  /**
+   * Whether `view` would take a change of the account from the screen, with what is typed or half on paper, although nobody
+   * said that it is over: Vilicus is away for a moment, or asks for a passkey. What the member does next is told either.
+   */
+  wouldInterrupt({ again, offer }) {
+    const isUnderWay = this.renderRoot.querySelector("vilicus-profile")?.isUnderWay === true;
+    return isUnderWay && (again !== "when_seen" || offer === "prove");
   }
   /**
    * What there is to show: of the instance, or once it is known, of the setup or of the session. Nothing but a session
@@ -9746,7 +10811,7 @@ var Shell = class extends Component {
     const { signings } = this;
     const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
     const view = sessionView(await readAgain(signal, routes.session, isSessionState));
-    if (signings === this.signings && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen" && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
   };
@@ -9935,7 +11000,7 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts";
+    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts, vilicus-profile";
     const page = this.renderRoot.querySelector(pages2);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
@@ -9945,6 +11010,9 @@ var Shell = class extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
+    if (this.page === "profile") {
+      return this.isSignedIn ? "profile" : "home";
+    }
     if (this.page === "alerts") {
       return this.isAdmin || this.isOfMember ? "alerts" : "home";
     }
@@ -9997,6 +11065,8 @@ var Shell = class extends Component {
         return "pair.title";
       case "check":
         return "check.title";
+      case "profile":
+        return "profile.title";
       case "not_found":
         return "page.not_found";
       case "alerts":
@@ -10019,6 +11089,15 @@ var Shell = class extends Component {
       history.pushState(null, "", link.href);
     }
     void this.arrive();
+  };
+  goToProfile = () => {
+    history.pushState(null, "", "/profile");
+    void this.arrive();
+  };
+  /** What the Core said of the session as the language changed. Whoever chose it stays at their choice. */
+  hasTold = async (answer) => {
+    this.signings += 1;
+    await this.present(sessionView({ kind: "answered", answer }));
   };
   updated() {
     const { offer } = this.instance;
@@ -10050,6 +11129,11 @@ var Shell = class extends Component {
                 .whenTold=${this.hearStopped}
               ></vilicus-kill-switch-notice>
               <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
+        ${this.isSignedIn && this.shown !== "profile" ? b2`<vilicus-account-notice
+              .notices=${this.instance.notices ?? []}
+              .isAdmin=${this.isAdmin}
+              @going=${this.goToProfile}
+            ></vilicus-account-notice>` : A}
         ${this.pageShown()}
       </main>
     `;
@@ -10100,6 +11184,19 @@ var Shell = class extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "profile":
+        return b2`
+          <vilicus-profile
+            .member=${this.instance.member}
+            .own=${this.instance.own}
+            .whenTold=${this.hasTold}
+            @changed=${this.timeIsOver}
+            @unproven=${this.passkeyIsDue}
+            @exhausted=${this.triesAreUsed}
+            @over=${this.timeIsOver}
+          ></vilicus-profile>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "members":
         return b2`
           <vilicus-member-list></vilicus-member-list>
@@ -10168,6 +11265,7 @@ var Shell = class extends Component {
   linksOfAdmin() {
     return b2`
       <ul>
+        <li>${this.linkTo("/profile", "profile.title")}</li>
         <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
@@ -10252,13 +11350,14 @@ var Shell = class extends Component {
       case "administers":
         return this.administering();
       case "unlock":
-        return b2`${this.unlocking(false)}${this.leavingSession()}`;
+        return b2`${this.unlocking(false)}<p>${this.linkTo("/profile", "profile.title")}</p>${this.leavingSession()}`;
       case "unlocked":
         return b2`
           ${this.isChanging ? b2`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : A}
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/profile", "profile.title")}</p>
           <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}

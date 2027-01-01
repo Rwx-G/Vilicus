@@ -24,7 +24,7 @@ use vilicus_proto::client::{
     Account, AlertList, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext,
     DeviceNonce, InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList,
     NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm,
-    PendingDevice, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
+    PendingDevice, Profile, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
     SinkStatus, SinkTaking, StepUpResult, UnseenAlerts,
 };
 use vilicus_proto::frame::{read_message, write_message};
@@ -385,6 +385,7 @@ pub(crate) fn state() -> SessionState {
         setup: None,
         enrollment: None,
         enrollment_seconds_left: None,
+        notices: Vec::new(),
     }
 }
 
@@ -512,7 +513,14 @@ impl FakeCore {
                     nonce: ByteString(vec![2; 32]),
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
-                    SessionRequest::State => GatewayReply::Session(self::state()),
+                    SessionRequest::State | SessionRequest::SetLanguage(_) => {
+                        GatewayReply::Session(self::state())
+                    }
+                    SessionRequest::Profile => GatewayReply::Profile(Profile {
+                        passkeys: Vec::new(),
+                        devices: 1,
+                        destination: None,
+                    }),
                     SessionRequest::BeginMemberPasskey => {
                         GatewayReply::EnrollmentBegun(new_passkey())
                     }
@@ -593,6 +601,11 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::BeginPasskey
+                    | SessionRequest::AddPasskey(_)
+                    | SessionRequest::RemovePasskey(_)
+                    | SessionRequest::ChangePassphrase(_)
+                    | SessionRequest::ConfirmNewRecoverySecret(_)
                     | SessionRequest::AuditLog(Some(_))
                     | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::BeginEnrollment(_)

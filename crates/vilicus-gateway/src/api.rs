@@ -59,6 +59,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PassphraseTooLong
         | ApiError::PassphraseCharacter
         | ApiError::PassphraseGuessable
+        | ApiError::PassphraseUnchanged
         | ApiError::UnlockWindowRefused => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
@@ -111,6 +112,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::KillSwitchChanged
         | ApiError::DestinationsFull
         | ApiError::OtherHousehold
+        | ApiError::PasskeyLast
+        | ApiError::AccountBeingChecked
+        | ApiError::PasskeyConfirmsItself
+        | ApiError::NoRoomForKeys
+        | ApiError::NotAdmitted
+        | ApiError::OwnDataLocked
         | ApiError::AuditLogPageOver
         | ApiError::LockedMeanwhile => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries

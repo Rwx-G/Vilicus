@@ -15,6 +15,7 @@ import {
 } from "./api/request.ts";
 import { followChanges, whenChanged } from "./changes.ts";
 import "./clock-notice.ts";
+import "./account-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
@@ -36,6 +37,8 @@ import "./member-list.ts";
 import "./pair.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
+import type { OwnAccount } from "./profile.ts";
+import "./profile.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
@@ -301,7 +304,7 @@ class Shell extends Component {
     const { signings } = this;
     const view = await this.viewNow(isByItself);
     // What the member did meanwhile says more than an answer from before it.
-    if (signings === this.signings) {
+    if (signings === this.signings && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
     this.endSilence();
@@ -317,6 +320,15 @@ class Shell extends Component {
         await this.focusTitle();
       }
     }
+  }
+
+  /**
+   * Whether `view` would take a change of the account from the screen, with what is typed or half on paper, although nobody
+   * said that it is over: Vilicus is away for a moment, or asks for a passkey. What the member does next is told either.
+   */
+  private wouldInterrupt({ again, offer }: InstanceView): boolean {
+    const isUnderWay = this.renderRoot.querySelector<OwnAccount>("vilicus-profile")?.isUnderWay === true;
+    return isUnderWay && (again !== "when_seen" || offer === "prove");
   }
 
   /**
@@ -350,7 +362,7 @@ class Shell extends Component {
     const { signings } = this;
     const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
     const view = sessionView(await readAgain(signal, routes.session, isSessionState));
-    if (signings === this.signings && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen" && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
   };
@@ -579,7 +591,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts";
+    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts, vilicus-profile";
     const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
@@ -590,6 +602,9 @@ class Shell extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
+    if (this.page === "profile") {
+      return this.isSignedIn ? "profile" : "home";
+    }
     if (this.page === "alerts") {
       return this.isAdmin || this.isOfMember ? "alerts" : "home";
     }
@@ -654,6 +669,8 @@ class Shell extends Component {
         return "pair.title";
       case "check":
         return "check.title";
+      case "profile":
+        return "profile.title";
       case "not_found":
         return "page.not_found";
       case "alerts":
@@ -678,6 +695,17 @@ class Shell extends Component {
       history.pushState(null, "", link.href);
     }
     void this.arrive();
+  };
+
+  private readonly goToProfile = (): void => {
+    history.pushState(null, "", "/profile");
+    void this.arrive();
+  };
+
+  /** What the Core said of the session as the language changed. Whoever chose it stays at their choice. */
+  private readonly hasTold = async (answer: SessionState): Promise<void> => {
+    this.signings += 1;
+    await this.present(sessionView({ kind: "answered", answer }));
   };
 
   protected override updated(): void {
@@ -714,6 +742,13 @@ class Shell extends Component {
                 .whenTold=${this.hearStopped}
               ></vilicus-kill-switch-notice>
               <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>`
+          : nothing}
+        ${this.isSignedIn && this.shown !== "profile"
+          ? html`<vilicus-account-notice
+              .notices=${this.instance.notices ?? []}
+              .isAdmin=${this.isAdmin}
+              @going=${this.goToProfile}
+            ></vilicus-account-notice>`
           : nothing}
         ${this.pageShown()}
       </main>
@@ -770,6 +805,19 @@ class Shell extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "profile":
+        return html`
+          <vilicus-profile
+            .member=${this.instance.member}
+            .own=${this.instance.own}
+            .whenTold=${this.hasTold}
+            @changed=${this.timeIsOver}
+            @unproven=${this.passkeyIsDue}
+            @exhausted=${this.triesAreUsed}
+            @over=${this.timeIsOver}
+          ></vilicus-profile>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "members":
         return html`
           <vilicus-member-list></vilicus-member-list>
@@ -852,6 +900,7 @@ class Shell extends Component {
   private linksOfAdmin(): TemplateResult {
     return html`
       <ul>
+        <li>${this.linkTo("/profile", "profile.title")}</li>
         <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
@@ -937,13 +986,14 @@ class Shell extends Component {
       case "administers":
         return this.administering();
       case "unlock":
-        return html`${this.unlocking(false)}${this.leavingSession()}`;
+        return html`${this.unlocking(false)}<p>${this.linkTo("/profile", "profile.title")}</p>${this.leavingSession()}`;
       case "unlocked":
         return html`
           ${this.isChanging ? html`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : nothing}
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/profile", "profile.title")}</p>
           <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}

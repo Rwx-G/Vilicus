@@ -319,6 +319,11 @@ impl<P: AsRef<str>> CheckedPassphrase<P> {
         self.text.as_ref()
     }
 
+    /// Whether `other` is the same passphrase, however its characters are composed.
+    pub(crate) fn is_same_as<O: AsRef<str>>(&self, other: &CheckedPassphrase<O>) -> bool {
+        self.nfc().eq(other.nfc())
+    }
+
     /// The passphrase's characters in NFC, as the derivation takes them.
     fn nfc(&self) -> impl Iterator<Item = char> + '_ {
         nfc::nfc(self.text.as_ref())
@@ -415,6 +420,24 @@ impl UnlockGate {
             kind,
             device: None,
         })
+    }
+
+    /// Marks a request of `member` in flight on both sides, while the passphrase or the keys of the member change: `None`,
+    /// and nothing is marked, while one is on either. It holds no delay back and has none.
+    pub(crate) fn begin_change(&self, member: Id) -> Option<[UnlockTicket; 2]> {
+        let mut members = self.members();
+        let state = members.entry(member).or_default();
+        if !state.in_flight.is_empty() {
+            return None;
+        }
+        let kinds = [FirstFactorKind::PasskeyLogin, FirstFactorKind::HostCli];
+        state.in_flight.extend(kinds);
+        Some(kinds.map(|kind| UnlockTicket {
+            gate: self.clone(),
+            member,
+            kind,
+            device: None,
+        }))
     }
 
     /// How many wrong passphrases were typed for `member` at the host in a row, since the last right one there.

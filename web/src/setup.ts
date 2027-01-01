@@ -173,6 +173,9 @@ export function enrollStepErrorKey(outcome: Failure): TextKey {
   return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
 }
 
+/** What a member is told when the passphrase they chose instead of theirs was refused. */
+export const passphraseErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
 /** What a member is told when their data was not unlocked, or not locked. */
 export const unlockErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
 

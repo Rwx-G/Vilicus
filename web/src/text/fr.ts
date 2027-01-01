@@ -131,6 +131,8 @@ export const fr = {
     "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
   "alerts.nothing.back": "Revenir et en envoyer un autre",
   "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit si cette étape est faite.",
+  "alerts.changed_in_doubt":
+    "Vilicus n’a pas répondu. Reviens à ton compte\u202f: il dit depuis quand les alertes vont là où elles vont.",
   "alerts.back": "Revenir",
   "alerts.confirm":
     "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
@@ -175,7 +177,7 @@ export const fr = {
   "setup.finished.explanation":
     "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
   "setup.second_passkey":
-    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Tu peux l’ajouter sous «\u202fTon compte\u202f».",
   "recovery.title": "Revenir comme administrateur",
   "recovery.explanation":
     "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
@@ -357,6 +359,109 @@ export const fr = {
   "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par «\u202fAdministration\u202f». Réessaie avec elle.",
   "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par «\u202fMembre\u202f» et ton nom est la tienne dans le foyer. Celle qui commence par «\u202fAdministration\u202f» ne sert qu’à administrer Vilicus.",
   "action.administer": "Administrer Vilicus",
+  "notice.one_passkey": "Tu n’as qu’une clé d’accès",
+  "notice.one_passkey.why":
+    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter, et cette version de Vilicus ne sait pas encore te faire revenir. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why.administrator":
+    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter sans le serveur et le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.go": "Ajouter une deuxième clé d’accès",
+  "notice.no_destination": "Les alertes ne te parviennent pas",
+  "notice.no_destination.why":
+    "Depuis plus d’un jour, Vilicus n’a aucun endroit où t’alerter quand aucune page n’est ouverte. Si quelqu’un d’autre utilisait ton compte, tu ne l’apprendrais pas.",
+  "notice.no_destination.go": "Choisir où Vilicus t’alerte",
+  "profile.title": "Ton compte",
+  "profile.trying": "Un instant.",
+  "profile.back": "Revenir à ton compte",
+  "profile.passkeys": "Tes clés d’accès",
+  "profile.passkey.since": "Clé d’accès ajoutée le {when:instant}",
+  "profile.passkey.synced": "Le service qui la garde pour toi peut la copier sur tes autres appareils.",
+  "profile.passkey.bound": "Elle reste sur l’appareil ou la clé de sécurité où elle a été créée.",
+  "profile.passkey.used": "Dernière connexion avec elle le {when:instant}",
+  "profile.passkey.unused": "Aucune connexion avec elle jusqu’ici",
+  "profile.passkey.remove": "Retirer cette clé d’accès",
+  "profile.add": "Ajouter une clé d’accès",
+  "profile.add.how":
+    "Ton navigateur demande où garder la nouvelle\u202f: choisis un autre appareil ou une clé de sécurité. Ensuite, tu la confirmes avec une clé d’accès que tu as déjà.",
+  "profile.add.held": "L’appareil choisi a déjà une clé d’accès à toi. Prends-en un autre.",
+  "profile.add.confirm": "Si tu confirmes, qui a la nouvelle clé d’accès se connecte à ta place.",
+  "profile.add.confirm.with":
+    "Prends une clé d’accès que tu avais avant, pas la nouvelle. Si tu ne confirmes pas, la nouvelle n’ouvre rien, et tu peux l’effacer de ton appareil.",
+  "profile.add.done": "Tu peux maintenant te connecter avec la nouvelle clé d’accès.",
+  "profile.add.not_done": "La nouvelle clé d’accès n’ouvre rien\u202f: efface-la de l’appareil où elle est.",
+  "profile.add.in_doubt":
+    "Reviens à ton compte\u202f: si la nouvelle clé d’accès est dans la liste, elle est bonne. Sinon elle n’ouvre rien\u202f: efface-la de l’appareil où elle est.",
+  "profile.remove.confirm": "Si tu confirmes, cette clé d’accès ne te connecte plus\u202f:",
+  "profile.remove.confirm.sessions":
+    "Toutes tes autres sessions prennent alors fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
+  "profile.remove.confirm.with":
+    "Confirme avec une clé d’accès que tu gardes, pas avec celle-ci\u202f: cela montre que tu l’as encore.",
+  "profile.remove.done": "Elle n’ouvre plus rien\u202f: efface-la aussi de ton appareil.",
+  "profile.remove.not_done": "Cette clé d’accès est toujours bonne. Ne l’efface pas de ton appareil.",
+  "profile.remove.in_doubt":
+    "Ne l’efface pas encore de ton appareil. Reviens à ton compte\u202f: tant qu’elle est dans la liste, elle est bonne.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number}\u00a0navigateur est associé à ton compte.",
+      many: "{devices:number}\u00a0de navigateurs sont associés à ton compte.",
+      other: "{devices:number}\u00a0navigateurs sont associés à ton compte.",
+    },
+  },
+  "profile.passphrase": "Elle déverrouille tes données. Si quelqu’un peut la connaître, change-la maintenant.",
+  "profile.passphrase.locked": "Pour la changer, déverrouille d’abord tes données, sur la page d’accueil.",
+  "profile.passphrase.not_admitted":
+    "Tu ne peux pas encore la changer. Ce sera possible quand un autre adulte t’aura ouvert ce que le foyer partage.",
+  "profile.passphrase.not_admitted.meanwhile":
+    "Si tu crains que quelqu’un la connaisse, demande à un autre adulte de suspendre ton compte sur le serveur. Plus personne ne pourra alors se connecter à ta place, et toi non plus. Tes données restent. Cette version de Vilicus ne sait pas encore mettre fin à une suspension.",
+  "profile.destination": "Tes alertes",
+  "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
+  "profile.destination.server": "Vilicus t’alerte par ce serveur\u202f:",
+  "profile.destination.failing": "La dernière alerte n’y est pas arrivée.",
+  "profile.destination.since": "Depuis le {when:instant}",
+  "profile.destination.changed":
+    "Les alertes vont maintenant là où le test est arrivé. Si ce n’est pas le même endroit qu’avant, une dernière alerte part vers celui d’avant.",
+  "profile.language.everywhere": "Elle change sur tous tes appareils, et pour les alertes aussi.",
+  "passphrase.title": "Changer ta phrase secrète",
+  "passphrase.known": "Est-ce que quelqu’un d’autre peut connaître celle que tu as maintenant\u202f?",
+  "passphrase.known.no": "Non, j’en veux juste une autre",
+  "passphrase.known.yes": "Oui, ou je ne sais pas",
+  "passphrase.known.choose": "Dis d’abord si quelqu’un d’autre peut la connaître.",
+  "passphrase.keys.why": "Une autre phrase secrète ne suffit pas dans ce cas\u202f: Vilicus change aussi ta clé.",
+  "passphrase.keys.paper": "Tu reçois un nouveau secret de secours. Prépare de quoi écrire.",
+  "passphrase.keys.locks":
+    "Tes données sont verrouillées, et toutes tes autres sessions prennent fin. Tu les déverrouilles avec la nouvelle phrase secrète.",
+  "passphrase.keys.copies":
+    "Qui a une copie du serveur d’avant ouvre toujours ce qu’elle contient, avec la phrase secrète de ce moment-là.",
+  "passphrase.current": "La phrase secrète que tu as maintenant",
+  "passphrase.next": "La nouvelle",
+  "passphrase.chosen": "Nouvelle phrase secrète",
+  "passphrase.paper": "Note ton nouveau secret de secours",
+  "passphrase.paper.why": "Il remplace celui de ton papier. Rien n’a encore changé.",
+  "passphrase.paper.former":
+    "Garde le papier d’avant tant que cette page ne dit pas que le changement est fait. Ensuite il n’ouvre plus rien, et tu le détruis.",
+  "passphrase.paper.once":
+    "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, rien ne change, et ce secret ne sert à rien.",
+  "passphrase.confirm":
+    "Si tu confirmes, la nouvelle phrase secrète déverrouille tes données, et celle d’avant ne le fait plus.",
+  "passphrase.confirm.keys":
+    "Ta clé change aussi\u202f: le papier que tu viens d’écrire est alors le bon, et celui d’avant n’ouvre plus rien. Garde les deux tant que cette page ne dit pas que c’est fait.",
+  "passphrase.confirm.locks": "Tes données sont alors verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.done": "Utilise la nouvelle phrase secrète à partir de maintenant.",
+  "passphrase.done.keys":
+    "Le nouveau papier est le bon. Détruis celui d’avant\u202f: il n’ouvre plus rien. Tes données sont verrouillées\u202f: déverrouille-les sur la page d’accueil, avec la nouvelle phrase secrète.",
+  "passphrase.not_done": "Ta phrase secrète est toujours celle d’avant.",
+  "passphrase.not_done.keys":
+    "Ce changement n’a pas été fait. Raye le papier que tu as écrit pour lui\u202f: il n’ouvre rien. Garde celui que tu avais. Si tes données sont maintenant verrouillées, déverrouille-les avec la phrase secrète que tu avais. Des fichiers abîmés, ou un serveur sans place pour les copier, peuvent en être la cause\u202f: changer la phrase secrète seule ne demande pas de copie.",
+  "passphrase.in_doubt":
+    "Verrouille tes données et déverrouille-les\u202f: la phrase secrète qui marche est la bonne.",
+  "passphrase.in_doubt.keys":
+    "Garde les deux papiers. Verrouille tes données et déverrouille-les\u202f: si la nouvelle phrase secrète marche, le nouveau papier est le bon. Si c’est celle d’avant, le papier d’avant est le bon.",
+  "passphrase.over":
+    "Tes données ont été verrouillées, donc le changement commencé ici n’a pas été fait. Si tu as noté un nouveau secret pour lui, raye-le. Si tu as changé ta phrase secrète dans une autre fenêtre, c’est ce que dit cette fenêtre qui compte.",
+  "passphrase.paper.over":
+    "Le secret affiché ici ne sert plus à rien\u202f: cela a pris trop de temps, Vilicus a redémarré, ou tu as recommencé dans une autre fenêtre. Raye-le. Rien n’a été changé ici. Recommence.",
+  "passphrase.known.no.keys":
+    "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
   "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: cette version de Vilicus ne sait pas encore le faire.",
@@ -478,7 +583,7 @@ export const fr = {
     "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
   "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi\u202f: tu la branches ici, ou tu la poses contre le téléphone.",
   "pair.passkey.elsewhere":
-    "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+    "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là. Ouvre d’abord Vilicus sur cet ordinateur, et ajoute une autre clé d’accès sous «\u202fTon compte\u202f», sur ton téléphone ou sur une clé de sécurité.",
   "pair.steps": "Ensuite, sur le serveur",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
@@ -794,6 +899,10 @@ export const fr = {
   "audit.did.member.logout": "Se déconnecter",
   "audit.did.member.step_up": "Confirmer une action avec une clé d’accès",
   "audit.did.member.add_passkey": "Ajouter une clé d’accès",
+  "audit.did.member.remove_passkey": "Retirer une clé d’accès",
+  "audit.did.member.change_passphrase": "Changer la phrase secrète",
+  "audit.did.member.destination": "Régler où un membre reçoit ses alertes",
+  "audit.did.member.change_destination": "Demander à changer où un membre reçoit ses alertes",
   "audit.did.member.use_session": "Utiliser une session",
   "audit.did.member.prove_session": "Montrer avec une clé d’accès qui est là",
   "audit.did.member.enroll": "Ajouter un membre",
@@ -990,6 +1099,8 @@ export const fr = {
   "alert.field.unpaired_devices": "Navigateurs qui ne sont plus associés\u202f: {count:number}",
   "alert.field.passkeys_then": "Clés d’accès à ce moment-là\u202f: {count:number}",
   "alert.field.devices_then": "Navigateurs associés à ce moment-là, avec le nouveau\u202f: {count:number}",
+  "alert.field.paired_then": "Navigateurs associés à ce moment-là\u202f: {count:number}",
+  "alert.field.account": "Le compte de",
   "alert.field.not_as_asked": "Ce n’est pas ce qui avait été demandé.",
   "alert.field.public": "Avec une adresse qu’on peut joindre depuis internet.",
   "alert.field.not_public": "Sans adresse qu’on puisse joindre depuis internet.",
@@ -1027,6 +1138,12 @@ export const fr = {
   "alert.cause.clock_jump": "L’horloge du serveur a fait un saut.",
   "alert.cause.clock_behind": "L’horloge du serveur était en retard.",
   "alert.cause.delay_disagreement": "L’horloge du serveur et le temps que Vilicus a compté ne concordent pas.",
+  "alert.change.passkey_added": "Une clé d’accès a été ajoutée.",
+  "alert.change.passkey_removed": "Une clé d’accès a été retirée.",
+  "alert.change.passphrase": "Les mots qui ouvrent les données ont été changés.",
+  "alert.change.passphrase_and_keys":
+    "Les mots qui ouvrent les données, les clés et le papier de secours ont été changés, car quelqu’un d’autre les connaissait peut-être.",
+  "alert.change.destination": "Les alertes vont ailleurs.",
   "alert.adults.member_key_refused": "Les clés d’un membre n’ont pas passé une vérification",
   "alert.adults.member_key_refused.do":
     "Vilicus ne lui a pas donné accès aux données du foyer. Ce qui est gardé de ses clés a été changé ou abîmé. Demande à la personne qui s’occupe du serveur ce que dit le journal du serveur.",
@@ -1044,7 +1161,7 @@ export const fr = {
     "Personne ne peut déverrouiller ses données tant qu’il n’est pas remis. Demande à la personne qui s’occupe du serveur de le remettre depuis une sauvegarde.",
   "alert.adults.passkey_counter": "Une clé d’accès a peut-être été copiée",
   "alert.adults.passkey_counter.do":
-    "Vilicus l’a refusée, car son compteur n’a pas avancé. Si c’est la tienne, ne t’en sers plus, et préviens la personne qui s’occupe du serveur. Cette version ne sait pas encore la remplacer.",
+    "Vilicus l’a refusée, car son compteur n’a pas avancé. Si c’est la tienne, ne t’en sers plus\u202f: ajoutes-en une autre dans «\u202fTon compte\u202f», retires-y celle-ci, et préviens la personne qui s’occupe du serveur.",
   "alert.adults.wrappers_unchecked": "Vilicus n’a pas pu savoir si les clés du foyer étaient à jour",
   "alert.adults.wrappers_unchecked.do":
     "Il venait d’avoir un nouveau fichier à lui\u202f: un ancien fichier de clés serait passé inaperçu jusqu’ici. Demande à la personne qui s’occupe du serveur si elle a remis quelque chose.",
@@ -1110,6 +1227,9 @@ export const fr = {
   "alert.adults.device_paired": "Un navigateur a été associé à un membre sur le serveur",
   "alert.adults.device_paired.do":
     "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
+  "alert.adults.account_changed": "Un compte a été changé",
+  "alert.adults.account_changed.do":
+    "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place\u202f: regarde «\u202fTon compte\u202f» et retire la clé d’accès qui n’est pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
   "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
   "alert.adults.kill_switch_triggered.do":
     "Ce que chacun avait déverrouillé a été verrouillé en même temps\u202f: déverrouille-le comme d’habitude. Ils restent arrêtés jusqu’à ce qu’un adulte les laisse agir à nouveau, depuis l’avis sur chaque page. Demande d’abord pourquoi ils ont été arrêtés.",
@@ -1211,6 +1331,9 @@ export const fr = {
     "Personne n’a vérifié que la clé d’accès de l’administration est la tienne",
   "alert.administrator.administrator_unchecked.do":
     "Cette étape a été sautée sur le serveur\u202f: la clé est peut-être à quelqu’un d’autre. Demande un autre papier de secours depuis l’accueil, puis lance «\u202fsudo vilicus bootstrap finish\u202f» sur le serveur, avec une fenêtre privée ouverte.",
+  "alert.administrator.account_changed": "Ton compte a été changé",
+  "alert.administrator.account_changed.do":
+    "Si c’était toi, il n’y a rien à faire. Sinon, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place. Regarde «\u202fTon compte\u202f», retire la clé d’accès qui n’est pas à toi, et préviens tout de suite la personne qui s’occupe du serveur.",
   "alert.administrator.alerts_dropped": "Il y avait trop d’alertes pour toutes les garder",
   "alert.administrator.alerts_dropped.do":
     "Certaines, qui ne concernaient pas la sécurité, ont disparu et ne sont pas montrées ici. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
@@ -1391,6 +1514,16 @@ export const fr = {
   "error.audit_sink.url":
     "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
+  "error.passphrase.unchanged": "C’est la phrase secrète que tu as déjà. Choisis-en une autre.",
+  "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
+  "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
+  "error.passkey.confirms_itself":
+    "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre\u202f: c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.not_admitted":
+    "Tu ne peux changer ta phrase secrète que quand un autre adulte t’a ouvert ce que le foyer partage. Rien n’a changé.",
+  "error.passphrase.no_room":
+    "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
+  "error.account.being_checked": "Ta clé d’accès, ou ce navigateur, doit encore être vérifiée sur le serveur. Termine d’abord cela là-bas, puis reviens.",
   "error.audit_log.unread": "Vilicus n’a pas pu lire son journal d’audit à l’instant. Cela ne veut pas dire qu’il est vide. Réessaie dans un moment.",
   "error.audit_log.in_flight": "Le journal d’audit est déjà en train d’être lu pour toi, dans un autre onglet ou navigateur. Réessaie dans un instant.",
   "error.audit_log.locked": "Tes données sont verrouillées, et ce que le journal d’audit dit de toi aussi. Déverrouille-les sur la page d’accueil.",

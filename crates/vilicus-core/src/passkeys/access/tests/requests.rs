@@ -159,6 +159,7 @@ impl Page {
                 | "replaceRecoveryCode"
                 | "beginMemberPasskey"
                 | "testDestinationAgain"
+                | "beginPasskey"
                 | "beginRecoverySecret",
             ) => self.next("POST", path, b""),
             (Method::Post, "logout") => self.logout(),
@@ -180,9 +181,14 @@ impl Page {
             (Method::Post, "confirmDestination" | "finishEnrollment") => {
                 self.post(path, &sample::typed_reference())
             }
-            (Method::Post, "confirmBackupSecret" | "confirmRecoverySecret") => {
-                self.post(path, &sample::retyped_groups())
-            }
+            (
+                Method::Post,
+                "confirmBackupSecret" | "confirmRecoverySecret" | "confirmNewRecoverySecret",
+            ) => self.post(path, &sample::retyped_groups()),
+            (Method::Post, "setLanguage") => self.post(path, &sample::chosen_language()),
+            (Method::Post, "addPasskey") => self.post(path, &sample::passkey_to_add()),
+            (Method::Post, "removePasskey") => self.post(path, &sample::passkey_to_remove()),
+            (Method::Post, "changePassphrase") => self.post(path, &sample::passphrase_change()),
             (Method::Post, "beginEnrollment") => self.post(path, &sample::new_member()),
             (Method::Post, "openEnrollment") => self.post(path, &sample::made_passkey()),
             (Method::Post, "setPassphrase") => self.post(path, &sample::new_passphrase()),

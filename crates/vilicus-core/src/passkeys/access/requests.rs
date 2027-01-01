@@ -90,6 +90,13 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::TestMemberDestination(_)
         | SessionRequest::FinishEnrollment(_)
         | SessionRequest::Unlock(_)
+        | SessionRequest::Profile
+        | SessionRequest::SetLanguage(_)
+        | SessionRequest::BeginPasskey
+        | SessionRequest::AddPasskey(_)
+        | SessionRequest::RemovePasskey(_)
+        | SessionRequest::ChangePassphrase(_)
+        | SessionRequest::ConfirmNewRecoverySecret(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
@@ -152,6 +159,13 @@ impl Of {
             | SessionRequest::OpenEnrollment(_)
             | SessionRequest::Unlock(_)
             | SessionRequest::Lock(_)
+            | SessionRequest::Profile
+            | SessionRequest::SetLanguage(_)
+            | SessionRequest::BeginPasskey
+            | SessionRequest::AddPasskey(_)
+            | SessionRequest::RemovePasskey(_)
+            | SessionRequest::ChangePassphrase(_)
+            | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::ExternalContent(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::Members

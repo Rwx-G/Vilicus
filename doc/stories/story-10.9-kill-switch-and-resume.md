@@ -76,6 +76,7 @@ So that I can stop every assistant and plugin activity at once when something lo
 - **Detectors** (AC6): the first one comes with Story 10.8, and its test with it.
 - **Every plugin is stopped**, since no manifest says which has a network effect (R277). None is exempt: the plugin that mails home alerts does not exist.
 - **`vilicus status`** does not say that the kill switch holds. The pages and the alert do.
+- **A plugin that is removed by itself**: `Tokens::goes_on` knows the kill switch, a revocation and a suspension, and not that one instance was stopped. A call of it that waits for its turn is still done, where its state is refused (`StateRefused::Removed`). It is for the story that removes plugins.
 - **An instance with egress** does not exist. The story that gives it rules at the proxy takes them away as it is cut off (Story 10.11).
 - **In the client**: the pages that finish something (a new destination, another recovery code) have no change stream, so the notice is there from when they open or not at all; a session that waits for a passkey is not told that everything is stopped already; when the connection goes while the page looks again, "not available" takes the place of the open question and of the command; before there is an adult, the administrator is told that an adult resumes, as if there were one.
 - **The reference host** (AC3): the time was taken in the build container. Story 14.1 takes it there.

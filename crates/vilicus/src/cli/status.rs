@@ -724,7 +724,7 @@ fn files(files: &[FileHealth], report: &mut Report) {
                 true,
             ),
             AvailabilityState::Faulted => (
-                "the module failed, and is not used until the next unlock",
+                "the module failed, and is not used until the Core starts again",
                 true,
             ),
             AvailabilityState::NewerThanCode => (
@@ -741,8 +741,13 @@ fn files(files: &[FileHealth], report: &mut Report) {
         };
         let _ = writeln!(lines, "  {file_of}: {state}.");
         if is_to_see_to {
+            let help = if file.state == AvailabilityState::Faulted {
+                " `sudo systemctl restart vilicus.target` has it used again, and locks every member."
+            } else {
+                ""
+            };
             report.needs(format!(
-                "{file_of}: {state}. `journalctl -u vilicus-core` says more."
+                "{file_of}: {state}. `journalctl -u vilicus-core` says more.{help}"
             ));
         }
     }

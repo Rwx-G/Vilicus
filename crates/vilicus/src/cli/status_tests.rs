@@ -400,7 +400,8 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         ),
         (
             but(|on| on.files.push(file(AvailabilityState::Faulted))),
-            "journalctl -u vilicus-core",
+            "not used until the Core starts again. `journalctl -u vilicus-core` says more. `sudo systemctl restart \
+             vilicus.target` has it used again",
         ),
         (
             but(|on| on.files.push(file(AvailabilityState::NewerThanCode))),

@@ -781,6 +781,22 @@ fn a_long_record_ends_no_list() {
             assert_eq!(one.fields[1].1, text(body));
         }
     }
+
+    // A call that read all of it gives nothing of what is older than the first that does not fit, though some of it would.
+    let given = given_by(&handle, module, &mut stamper, |records| {
+        let (mut after, mut has_more) = (None, true);
+        while has_more {
+            let page = records.find("letters", &[], after)?;
+            has_more = page.has_more;
+            after = page.records.last().map(|last| last.id);
+            page.records
+                .iter()
+                .try_for_each(|one| records.give(one.id))?;
+        }
+        Ok(())
+    });
+    assert_eq!(ids_of(&given), expected[..1]);
+    assert_eq!((given.has_more, given.after), (true, Some(expected[0])));
 }
 
 /// Story 10.4 (D70): a structured field of another adult is seen as theirs and does not taint; one of a stranger does.

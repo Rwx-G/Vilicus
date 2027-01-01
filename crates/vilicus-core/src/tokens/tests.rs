@@ -404,7 +404,7 @@ fn no_token_is_issued_before_it_is_known_who_is_suspended() {
         tokens: Tokens::new(on, trail),
         ..host
     };
-    let mut plugin = another.open(Instance::plugin("double").expect("a plugin"));
+    let mut plugin = another.open(Instance::plugin("double", id(90)).expect("a plugin"));
     let asked = |open: &Open, member| open.held.issue(grant(id(member)));
     assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
     // To say it of one member tells nothing of the others.

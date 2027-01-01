@@ -122,7 +122,7 @@ impl Home {
 
 /// A plugin, and a connection of it that was verified.
 fn plugin_peer() -> (Arc<Instance>, Arc<Connection>) {
-    let instance = Arc::new(Instance::plugin("double").expect("a plugin"));
+    let instance = Instance::plugin("double", crate::tokens::tests::id(90));
     let peer = Peer::Unit(instance.unit().clone());
     (instance, Arc::new(Connection::new(peer)))
 }

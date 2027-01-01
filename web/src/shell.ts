@@ -15,6 +15,7 @@ import {
 } from "./api/request.ts";
 import { followChanges, whenChanged } from "./changes.ts";
 import "./clock-notice.ts";
+import "./account-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
@@ -30,6 +31,7 @@ import "./admin-recovery.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
+import "./profile.ts";
 import "./replace-code.ts";
 import "./setup-admin.ts";
 import "./setup-check.ts";
@@ -516,7 +518,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink");
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-profile");
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -526,6 +528,9 @@ class Shell extends Component {
    * another member, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
+    if (this.page === "profile") {
+      return this.isSignedIn ? "profile" : "home";
+    }
     if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
       return this.page;
     }
@@ -569,6 +574,8 @@ class Shell extends Component {
         return "enroll_host.title";
       case "check":
         return "check.title";
+      case "profile":
+        return "profile.title";
       case "not_found":
         return "page.not_found";
       default:
@@ -590,6 +597,15 @@ class Shell extends Component {
     }
     void this.arrive();
   };
+
+  private readonly goToProfile = (): void => {
+    history.pushState(null, "", "/profile");
+    void this.arrive();
+  };
+
+  /** What the Core said of the session as something of the account changed, such as the language. */
+  private readonly hasTold = (answer: SessionState): Promise<void> =>
+    this.showSetup(async () => sessionView({ kind: "answered", answer }));
 
   protected override updated(): void {
     const { offer } = this.instance;
@@ -619,6 +635,9 @@ class Shell extends Component {
           ></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
+        ${this.isSignedIn && this.shown !== "profile"
+          ? html`<vilicus-account-notice .notices=${this.instance.notices ?? []} @going=${this.goToProfile}></vilicus-account-notice>`
+          : nothing}
         ${this.pageShown()}
       </main>
     `;
@@ -663,6 +682,18 @@ class Shell extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "profile":
+        return html`
+          <vilicus-profile
+            .member=${this.instance.member}
+            .whenTold=${this.hasTold}
+            @changed=${this.timeIsOver}
+            @unproven=${this.passkeyIsDue}
+            @exhausted=${this.triesAreUsed}
+            @over=${this.timeIsOver}
+          ></vilicus-profile>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "private_destinations":
         return html`
           <vilicus-private-destinations></vilicus-private-destinations>
@@ -712,6 +743,7 @@ class Shell extends Component {
   private linksOfAdmin(): TemplateResult {
     return html`
       <ul>
+        <li>${this.linkTo("/profile", "profile.title")}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
       </ul>
@@ -795,13 +827,14 @@ class Shell extends Component {
       case "administers":
         return this.administering();
       case "unlock":
-        return html`${this.unlocking(false)}${this.leavingSession()}`;
+        return html`${this.unlocking(false)}<p>${this.linkTo("/profile", "profile.title")}</p>${this.leavingSession()}`;
       case "unlocked":
         return html`
           ${this.isChanging ? html`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : nothing}
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/profile", "profile.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;

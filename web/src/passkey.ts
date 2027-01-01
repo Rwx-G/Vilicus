@@ -3,6 +3,7 @@
  * gives is good is decided by the Core alone.
  */
 import {
+  type AnotherPasskey,
   type CheckNumber,
   type LoginChallenge,
   type MadePasskey,
@@ -18,6 +19,7 @@ import {
 import {
   change,
   changeSession,
+  isAnotherPasskey,
   isCheckNumber,
   isDeviceNonce,
   isLoggedIn,
@@ -26,6 +28,7 @@ import {
   isRecoveryStep,
   isSessionState,
   isSetupEnd,
+  isStepUpPrompt,
   isStepUpResult,
   type Outcome,
   read,
@@ -191,32 +194,90 @@ export async function checkPasskey(): Promise<Checked> {
 
 const algorithms = { es256: -7, rs256: -257 } as const satisfies Record<NewPasskey["algorithms"][number]["kind"], number>;
 
+/** What a browser is told of a passkey it is to have made. */
+type ToMake = Pick<NewPasskey, "challenge" | "rp_id" | "user_handle" | "algorithms" | "timeout_seconds">;
+
 /**
  * What the browser made for `asked`: a passkey whose owner is verified each time. `label` is what its owner reads in the
- * list of their device, long after. An authenticator may cut it after 64 bytes, so what tells it apart comes first.
+ * list of their device, long after. An authenticator may cut it after 64 bytes, so what tells it apart comes first. One
+ * that has a passkey of `held` makes no other, and the browser throws then as it does for all that fails.
  */
-async function created(asked: NewPasskey, label: string): Promise<AuthenticatorAttestationResponse | NoAssertion> {
-  try {
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        challenge: bytesFromBase64Url(asked.challenge),
-        rp: { id: asked.rp_id, name: "Vilicus" },
-        user: {
-          id: bytesFromBase64Url(asked.user_handle),
-          name: label,
-          displayName: label,
-        },
-        pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
-        timeout: asked.timeout_seconds * 1000,
-        attestation: "none",
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+async function madeBy(
+  asked: ToMake,
+  label: string,
+  held: AnotherPasskey["held"] = [],
+): Promise<AuthenticatorAttestationResponse | NoAssertion> {
+  const credential = await navigator.credentials.create({
+    publicKey: {
+      challenge: bytesFromBase64Url(asked.challenge),
+      rp: { id: asked.rp_id, name: "Vilicus" },
+      user: {
+        id: bytesFromBase64Url(asked.user_handle),
+        name: label,
+        displayName: label,
       },
-    });
-    const isPasskey =
-      credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
-    return isPasskey ? (credential.response as AuthenticatorAttestationResponse) : { kind: "not_given" };
+      pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
+      excludeCredentials: held.map((id) => ({ type: "public-key", id: bytesFromBase64Url(id) })),
+      timeout: asked.timeout_seconds * 1000,
+      attestation: "none",
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+    },
+  });
+  const isPasskey =
+    credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
+  return isPasskey ? (credential.response as AuthenticatorAttestationResponse) : { kind: "not_given" };
+}
+
+const isCalled = (error: unknown, called: string): boolean => error instanceof DOMException && error.name === called;
+
+/** Why the browser made none. */
+const whyNone = (error: unknown): NoAssertion => ({ kind: isCalled(error, "SecurityError") ? "other_address" : "not_given" });
+
+async function created(asked: ToMake, label: string): Promise<AuthenticatorAttestationResponse | NoAssertion> {
+  try {
+    return await madeBy(asked, label);
   } catch (error) {
-    return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
+    return whyNone(error);
+  }
+}
+
+/** Why there is no other passkey to confirm. */
+export type AnotherFailure =
+  | Exclude<Outcome<never>, { kind: "answered" }>
+  | NoAssertion
+  /** The authenticator that was chosen has one of them. */
+  | { readonly kind: "held" };
+
+/**
+ * Has whoever is signed in make another passkey (Story 9.9), and gives what they confirm then with one that they have. `ofWhom`
+ * is the name of the member, and nothing for the administrator. The key of this browser stays as it is.
+ */
+export async function makeAnother(ofWhom: string | undefined): Promise<Outcome<StepUpPrompt> | AnotherFailure> {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  const begun = await read(routes.beginPasskey, isAnotherPasskey);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const asked: AnotherPasskey = begun.answer;
+  const host = asked.rp_id;
+  const label =
+    ofWhom === undefined ? text("passkey.name.administration", { host }) : text("passkey.name.member", { name: ofWhom, host });
+  try {
+    const passkey = await madeBy(asked, label, asked.held);
+    if ("kind" in passkey) {
+      return passkey;
+    }
+    const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
+    const made = {
+      registration: asked.registration,
+      client_data: encoded(passkey.clientDataJSON),
+      attestation_object: encoded(passkey.attestationObject),
+    };
+    return await change(routes.addPasskey, made, isStepUpPrompt);
+  } catch (error) {
+    return isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error);
   }
 }
 

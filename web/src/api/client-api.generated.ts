@@ -88,6 +88,8 @@ export type ErrorCode =
   | "passphrase.too_long"
   | "passphrase.character"
   | "passphrase.too_guessable"
+  | "passphrase.unchanged"
+  | "unlock.needed"
   | "unlock.passphrase"
   | "unlock.tries_used"
   | "unlock.too_soon"
@@ -105,6 +107,7 @@ export type ErrorCode =
   | "push.reference"
   | "login.refused"
   | "passkey.changed"
+  | "passkey.last"
   | "login.expired"
   | "check.not_awaited"
   | "check.of_member"
@@ -181,6 +184,8 @@ export type ErrorMessageKey =
   | "error.passphrase.too_long"
   | "error.passphrase.character"
   | "error.passphrase.too_guessable"
+  | "error.passphrase.unchanged"
+  | "error.unlock.needed"
   | "error.unlock.passphrase"
   | "error.unlock.tries_used"
   | "error.unlock.too_soon"
@@ -198,6 +203,7 @@ export type ErrorMessageKey =
   | "error.push.reference"
   | "error.login.refused"
   | "error.passkey.changed"
+  | "error.passkey.last"
   | "error.login.expired"
   | "error.check.not_awaited"
   | "error.check.of_member"
@@ -508,6 +514,16 @@ export type EnrollmentStep =
   /** Where Vilicus alerts them when no page is open. */
   | { readonly kind: "destination"; readonly value: DestinationStep };
 
+/** Something about their own account that a member has to know. It keeps them from nothing. */
+export type AccountNotice =
+  /**
+   * They have one passkey: without it, or once it is refused, they have to be enrolled again or to use their
+   * recovery secret.
+   */
+  | { readonly kind: "one_passkey" }
+  /** Nothing told to them out of the browser has arrived for a day. */
+  | { readonly kind: "no_destination" };
+
 /** Who is logged in. */
 export interface SessionState {
   /** Their id. The administrator has one of their own, whoever they are as a member. */
@@ -520,6 +536,8 @@ export interface SessionState {
   readonly setup?: SetupStep;
   /** What the enrollment waits for that this session is of. Absent in any other. */
   readonly enrollment?: EnrollmentStep;
+  /** What every page says to them until they did something about it. */
+  readonly notices: ReadonlyArray<AccountNotice>;
 }
 
 /** A session that was just opened. */
@@ -716,6 +734,100 @@ export interface UnlockRequest {
 export type LockScope =
   /** Their own data, in every browser of theirs and for what works for them. */
   | { readonly kind: "own_data" };
+
+/** A passkey, to the member it is of. */
+export interface OwnPasskey {
+  /** Its credential id. */
+  readonly credential: Base64Url;
+  /** When it was registered. */
+  readonly registered_at: Timestamp;
+  /** When it last opened a session. Absent when it never did. */
+  readonly signed_in_at?: Timestamp;
+  /** Whether whoever keeps it may copy it to other devices. */
+  readonly is_synced: boolean;
+}
+
+/** Where somebody is alerted, to themselves. The topic and the token are told to nobody again. */
+export interface OwnDestination {
+  /** The host name of the server. */
+  readonly host: string;
+  /** Its port. */
+  readonly port: Uint16;
+  /** The language of what is sent there. */
+  readonly language: Language;
+  /** Whether the last notification did not arrive. */
+  readonly is_failing: boolean;
+}
+
+/** What somebody sees of their own account, beside who they are. */
+export interface Profile {
+  /** Their passkeys, in the order they were registered. */
+  readonly passkeys: ReadonlyArray<OwnPasskey>;
+  /** How many browsers and devices are paired with them. */
+  readonly devices: Uint16;
+  /** Where they are alerted when no page is open. Absent when it is nowhere. */
+  readonly destination?: OwnDestination;
+}
+
+/** The language a member wants to read. */
+export interface ChosenLanguage {
+  /** It. */
+  readonly language: Language;
+}
+
+/** What a browser gives an authenticator, to make another passkey for whoever is logged in. */
+export interface AnotherPasskey {
+  /** Comes back with the passkey. */
+  readonly registration: Base64Url;
+  /** What the passkey is made for. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** What the passkey keeps, to say whose it is: the same as the others of its member. */
+  readonly user_handle: Base64Url;
+  /** The algorithms its key may have, the preferred one first. */
+  readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
+  /** The passkeys there are. An authenticator that has one of them makes no other. */
+  readonly held: ReadonlyArray<Base64Url>;
+  /** How long the browser may ask the person, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** Another passkey, as an authenticator made it. It is good for nothing before its member confirmed it. */
+export interface PasskeyToAdd {
+  /** The id of the registration. */
+  readonly registration: Base64Url;
+  /** `clientDataJSON`. */
+  readonly client_data: Base64Url;
+  /** `attestationObject`. */
+  readonly attestation_object: Base64Url;
+}
+
+/** A passkey that its member wants to remove. */
+export interface PasskeyToRemove {
+  /** Its credential id. */
+  readonly credential: Base64Url;
+}
+
+/** What comes next for a passphrase that was taken. Nothing changed yet. */
+export type PassphraseNext =
+  /** The next recovery secret, which is written down first. */
+  | { readonly kind: "recovery_secret"; readonly value: ShownSecret }
+  /** The member confirms the change. */
+  | { readonly kind: "confirmed"; readonly value: StepUpPrompt };
+
+/** Another passphrase in the place of the one there is. Both are in this request alone, and nothing stores them. */
+export interface PassphraseChange {
+  /** The one there is. */
+  readonly current: string;
+  /** The next one. */
+  readonly chosen: string;
+  /**
+   * Whether somebody else may know the one there is. The key of the member is another then too, and so is their
+   * recovery secret.
+   */
+  readonly with_keys: boolean;
+}
 
 /** What a logout ends. */
 export type LogoutScope =
@@ -978,17 +1090,17 @@ export const routes = {
   /** Proves it, and the session goes on. */
   prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
-  testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  testDestination: { method: "POST", path: "/api/v1/destination", takesId: false, changesState: true, inSession: true },
   /**
    * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
    * still theirs. Nothing is confirmed first, since nothing would change.
    */
   testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
-  confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
+  confirmDestination: { method: "POST", path: "/api/v1/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
    * before and not confirmed is over.
@@ -1030,6 +1142,20 @@ export const routes = {
   unlock: { method: "POST", path: "/api/v1/unlock", takesId: false, changesState: true, inSession: true },
   /** Locks it at once, wherever it was unlocked. */
   lock: { method: "POST", path: "/api/v1/lock", takesId: false, changesState: true, inSession: true },
+  /** What somebody sees of their own account: their passkeys, their devices and where they are alerted. */
+  profile: { method: "GET", path: "/api/v1/profile", takesId: false, changesState: false, inSession: true },
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  setLanguage: { method: "POST", path: "/api/v1/profile/language", takesId: false, changesState: true, inSession: true },
+  /** Begins another passkey for whoever is logged in. */
+  beginPasskey: { method: "POST", path: "/api/v1/profile/passkeys/begin", takesId: false, changesState: false, inSession: true },
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  addPasskey: { method: "POST", path: "/api/v1/profile/passkeys/add", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove a passkey. The last one is not removed. */
+  removePasskey: { method: "POST", path: "/api/v1/profile/passkeys/remove", takesId: false, changesState: true, inSession: true },
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  changePassphrase: { method: "POST", path: "/api/v1/profile/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  confirmNewRecoverySecret: { method: "POST", path: "/api/v1/profile/passphrase/recovery-secret", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1109,11 +1235,11 @@ export interface Calls {
   /** Proves it, and the session goes on. */
   readonly prove: Call<SessionProof>;
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: Call<PushDestination>;
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
   readonly confirmDestination: Call<TypedReference>;
   /** Shows that it was written down. Only then backups are made for it. */
   readonly confirmBackupSecret: Call<RetypedGroups>;
@@ -1139,6 +1265,16 @@ export interface Calls {
   readonly unlock: Call<UnlockRequest>;
   /** Locks it at once, wherever it was unlocked. */
   readonly lock: Call<LockScope>;
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  readonly setLanguage: Call<ChosenLanguage>;
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  readonly addPasskey: Call<PasskeyToAdd>;
+  /** Asks to remove a passkey. The last one is not removed. */
+  readonly removePasskey: Call<PasskeyToRemove>;
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  readonly changePassphrase: Call<PassphraseChange>;
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  readonly confirmNewRecoverySecret: Call<RetypedGroups>;
   /** Logs out. */
   readonly logout: Call<LogoutScope>;
   /** Confirms a request that waits for it, which the server then executes. */
@@ -1242,8 +1378,8 @@ export interface Answers {
   /** Proves it, and the session goes on. */
   readonly prove: SessionState;
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
   readonly testDestination: DestinationNext;
   /**
@@ -1251,7 +1387,7 @@ export interface Answers {
    * still theirs. Nothing is confirmed first, since nothing would change.
    */
   readonly testDestinationAgain: DestinationNext;
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
   readonly confirmDestination: SessionState;
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
@@ -1294,6 +1430,20 @@ export interface Answers {
   readonly unlock: SessionState;
   /** Locks it at once, wherever it was unlocked. */
   readonly lock: LockScope;
+  /** What somebody sees of their own account: their passkeys, their devices and where they are alerted. */
+  readonly profile: Profile;
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  readonly setLanguage: SessionState;
+  /** Begins another passkey for whoever is logged in. */
+  readonly beginPasskey: AnotherPasskey;
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  readonly addPasskey: StepUpPrompt;
+  /** Asks to remove a passkey. The last one is not removed. */
+  readonly removePasskey: StepUpPrompt;
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  readonly changePassphrase: PassphraseNext;
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  readonly confirmNewRecoverySecret: StepUpPrompt;
   /** Logs out. */
   readonly logout: LogoutScope;
   /** Confirms a request that waits for it, which the server then executes. */

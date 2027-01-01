@@ -141,11 +141,12 @@ async function arrivedAt(topic, count) {
   return pushed.at(-1).text.match(/\((\w{8})\)$/)[1];
 }
 
-/** The reference of the last test that came to `topic`. An alert that comes meanwhile has none. */
+/** The reference of the last test that came to `topic`. An alert about security that comes meanwhile has another text. */
 async function referenceAt(topic) {
-  const tests = (await host({ pushed: {} })).filter((one) => /\(\w{8}\)$/.test(one.text));
-  assert.equal(tests.at(-1).topic, topic);
-  return tests.at(-1).text.match(/\((\w{8})\)$/)[1];
+  const isTest = (one) => one.topic === topic && /attention\. \(\w{8}\)$/.test(one.text);
+  const last = (await host({ pushed: {} })).findLast(isTest);
+  assert.ok(last !== undefined, `nothing came to ${topic}`);
+  return last.text.match(/\((\w{8})\)$/)[1];
 }
 
 /** What the page of another browser shows first. */
@@ -807,6 +808,174 @@ async function unlockAndLock() {
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
 }
 
+test(`Story 9.9: a member changes their passkeys, passphrase, language and destination, in ${browser?.name}`, async () => {
+  await changeAccount();
+  assert.deepEqual(faults, []);
+});
+
+/** Story 9.9: the member that {@link unlockAndLock} left, who is signed in and locked, with one passkey. */
+async function changeAccount() {
+  const other = language;
+  let spoken = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(spoken, key, ...given);
+  const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
+  const shown = (key, level = 1) => page.getByRole("heading", { level, name: said(key), exact: true });
+  const told = (key) => page.getByRole("status").getByText(said(key), { exact: true }).waitFor();
+  const radio = (key) => page.getByRole("radio", { name: said(key), exact: true });
+  const typed = (key, value) => page.getByLabel(said(key), { exact: true }).fill(value);
+  const back = async () => {
+    await pressed("profile.back").click();
+    await shown("profile.title").waitFor();
+  };
+  const confirms = async (passkey) => {
+    await shown("confirm.waiting").waitFor();
+    if (passkey !== undefined) {
+      await held.holds(passkey);
+    }
+    await pressed("action.confirm").click();
+    await shown("confirm.done").waitFor();
+  };
+  const unlock = async (passphrase) => {
+    await page.goto(`${ORIGIN}/`);
+    await shown("member.locked").waitFor();
+    await typed("enroll.passphrase.field", passphrase);
+    await pressed("unlock.give").click();
+    await shown("session.signed_in").waitFor();
+  };
+  const goToProfile = async () => {
+    await page.goto(`${ORIGIN}/profile`);
+    await shown("profile.title").waitFor();
+  };
+  const passkeys = page.locator("ul.passkeys > li");
+
+  // AC7: somebody with one passkey is told why another one is good, and is led to where they add it.
+  await page.goto(`${ORIGIN}/`);
+  await shown("member.locked").waitFor();
+  await shown("notice.one_passkey", 2).waitFor();
+  await shoot("one-passkey");
+  await pressed("notice.one_passkey.go").click();
+  await shown("profile.title").waitFor();
+  await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
+  assert.equal(await passkeys.count(), 1);
+  assert.equal(await pressed("profile.passkey.remove").count(), 0, "the last one stays");
+  await shoot("profile");
+
+  // AC1: the device that has one makes no other. Another one does, and the first confirms it.
+  await pressed("profile.add").click();
+  await told("profile.add.held");
+  const [first] = await held.passkeys();
+  await held.plug();
+  await pressed("profile.add").click();
+  await shown("confirm.waiting").waitFor();
+  const [second] = await held.passkeys();
+  assert.notEqual(second.credentialId, first.credentialId);
+  await shoot("add-passkey");
+  await confirms(first);
+  await back();
+  await passkeys.first().waitFor();
+  assert.equal(await passkeys.count(), 2);
+  await shoot("two-passkeys");
+  await page.goto(`${ORIGIN}/`);
+  await shown("member.locked").waitFor();
+  assert.equal(await shown("notice.one_passkey", 2).count(), 0);
+
+  // The first goes, confirmed with the one that is kept.
+  await goToProfile();
+  await pressed("profile.passkey.remove").first().click();
+  await shown("confirm.waiting").waitFor();
+  await shoot("remove-passkey");
+  await confirms(second);
+  await back();
+  await passkeys.first().waitFor();
+  assert.equal(await passkeys.count(), 1);
+
+  // AC6: the page is in the other language at once, and nothing is confirmed.
+  await radio(other === "fr" ? "enroll.language.french" : "enroll.language.english").check();
+  spoken = other;
+  await shown("profile.title").waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), spoken);
+  await shoot("profile-other-language");
+
+  // AC2: another passphrase, in the place of the one there is.
+  await unlock(ella.passphrase);
+  await goToProfile();
+  const change = async (current, chosen, known) => {
+    await pressed("passphrase.title").click();
+    await shown("passphrase.title").waitFor();
+    await radio(known).check();
+    await typed("passphrase.current", current);
+    await typed("passphrase.chosen", chosen);
+    await typed("enroll.passphrase.again", chosen);
+    await shoot("passphrase");
+    await pressed("enroll.passphrase.give").click();
+  };
+  const [next, last] = [0, 1].map(() => randomBytes(24).toString("hex").match(/.{8}/g).join(" "));
+  await change(ella.passphrase, ella.passphrase, "passphrase.known.no");
+  await told("error.passphrase.unchanged");
+  await back();
+  await change(ella.passphrase, next, "passphrase.known.no");
+  await confirms();
+  await back();
+  await pressed("window.lock").click();
+  await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
+  await unlock(next);
+
+  // Somebody may know it: a new paper, and the data is locked until the new passphrase is given.
+  await goToProfile();
+  await change(next, last, "passphrase.known.yes");
+  await shown("passphrase.paper").waitFor();
+  await shoot("new-paper");
+  await pressed("enroll.secret.show").click();
+  const secret = await page.locator(".secret").textContent();
+  assert.match(secret, /^R/);
+  await pressed("setup.secret.written").click();
+  const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret))).value;
+  for (const right of [false, true]) {
+    for (const [each, group] of groups.entries()) {
+      await page.getByRole("textbox").nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
+    }
+    await pressed("setup.secret.confirm").click();
+    await (right ? shown("confirm.waiting").waitFor() : told("error.setup.secret_not_copied"));
+  }
+  await page.getByText(said("passphrase.confirm.keys"), { exact: true }).waitFor();
+  await shoot("confirm-keys");
+  await confirms();
+  await unlock(last);
+
+  // AC5: where they are alerted, after a confirmation and a test that arrived.
+  await goToProfile();
+  await pressed("alerts.change").click();
+  await shown("alerts.change").waitFor();
+  await radio("alerts.server.app").check();
+  const topic = await page.locator("code").textContent();
+  await pressed("alerts.send").click();
+  await shown("confirm.waiting").waitFor();
+  await pressed("action.confirm").click();
+  const reference = page.getByRole("textbox", { name: said("alerts.reference"), exact: true });
+  await reference.waitFor();
+  await reference.fill(await referenceAt(topic));
+  await shoot("destination-of-member");
+  await pressed("alerts.check").click();
+  await shown("profile.title").waitFor();
+  await page.getByText("ntfy.sh", { exact: true }).waitFor();
+
+  const log = String(await host({ audited: {} }));
+  for (const action of [
+    "member.add_passkey", "member.remove_passkey", "member.change_passphrase", "member.change_destination", "member.destination",
+  ]) {
+    assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
+  }
+  for (const each of [next, last, secret]) {
+    assert.ok(!log.includes(each));
+  }
+  assert.ok(!answers.join().includes(last));
+
+  // Signed out, the page speaks as the browser does.
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+}
+
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
 async function enrollFirstMember() {
   await page.evaluate(withAnotherTab);
@@ -958,7 +1127,6 @@ async function enrollFirstMember() {
   assert.equal(answers.filter((answer) => answer.includes(secret)).length, 1);
 
   // AC3: the server of the administrator is offered, and nothing is stored before the reference is typed.
-  const before = (await host({ pushed: {} })).length;
   await page.getByRole("radio", { name: said("alerts.server.offered"), exact: true }).check();
   const topic = await page.locator("code").textContent();
   assert.ok(!(await host({ pushed: {} })).some((sent) => JSON.stringify(sent).includes(topic)), "it is a topic of their own");
@@ -971,7 +1139,7 @@ async function enrollFirstMember() {
   await pressed("alerts.check").click();
   await told("error.push.reference");
   assert.ok(!String(await host({ audited: {} })).includes("member.enroll Done"));
-  await reference.fill(await arrivedAt(topic, before + 1));
+  await reference.fill(await referenceAt(topic));
   await pressed("alerts.check").click();
   await shown("session.signed_in").waitFor();
   await told("member.unlocked");

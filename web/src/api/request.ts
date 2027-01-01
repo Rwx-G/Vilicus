@@ -1,5 +1,7 @@
 import type {
   Account,
+  AccountNotice,
+  AnotherPasskey,
   ApiError,
   Call,
   Changed,
@@ -18,6 +20,8 @@ import type {
   NewPasskey,
   NamedDestinations,
   ClockStatus,
+  PassphraseNext,
+  Profile,
   PushServer,
   RecoveryStep,
   SinkStatus,
@@ -389,9 +393,20 @@ export function isSessionState(value: unknown): value is SessionState {
     typeof value["proof_minutes"] === "number" &&
     isAccount(value["account"]) &&
     (value["setup"] === undefined || isSetupStep(value["setup"])) &&
-    (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"]))
+    (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"])) &&
+    Array.isArray(value["notices"]) &&
+    value["notices"].every(isAccountNotice)
   );
 }
+
+/** Each kind of an `AccountNotice`, or this does not compile. */
+const NOTICE_KINDS = {
+  one_passkey: null,
+  no_destination: null,
+} satisfies Record<AccountNotice["kind"], null>;
+
+const isAccountNotice = (value: unknown): value is AccountNotice =>
+  hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(NOTICE_KINDS, value["kind"]);
 
 function isAccount(value: unknown): value is Account {
   if (!hasFields(value)) {
@@ -500,13 +515,24 @@ export function isNewMember(value: unknown): value is NewMember {
 
 export function isNewPasskey(value: unknown): value is NewPasskey {
   return (
+    isToMake(value) &&
+    typeof value["device"] === "string" &&
+    ["string", "undefined"].includes(typeof value["name"])
+  );
+}
+
+export function isAnotherPasskey(value: unknown): value is AnotherPasskey {
+  return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one: unknown) => typeof one === "string");
+}
+
+/** What every passkey that is to be made has. */
+function isToMake(value: unknown): value is Record<string, unknown> {
+  return (
     hasFields(value) &&
     typeof value["registration"] === "string" &&
     typeof value["challenge"] === "string" &&
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
-    typeof value["device"] === "string" &&
-    ["string", "undefined"].includes(typeof value["name"]) &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(
@@ -548,6 +574,36 @@ export function isStepUpPrompt(value: unknown): value is StepUpPrompt {
 
 export function isDestinationNext(value: unknown): value is DestinationNext {
   return hasFields(value) && (value["kind"] === "typed" || (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])));
+}
+
+export function isPassphraseNext(value: unknown): value is PassphraseNext {
+  return (
+    hasFields(value) &&
+    ((value["kind"] === "recovery_secret" && isShownSecret(value["value"])) ||
+      (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])))
+  );
+}
+
+export function isProfile(value: unknown): value is Profile {
+  const isPasskey = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["credential"] === "string" &&
+    typeof one["registered_at"] === "string" &&
+    ["string", "undefined"].includes(typeof one["signed_in_at"]) &&
+    typeof one["is_synced"] === "boolean";
+  const isDestination = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["host"] === "string" &&
+    typeof one["port"] === "number" &&
+    typeof one["language"] === "string" &&
+    typeof one["is_failing"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["passkeys"]) &&
+    value["passkeys"].every(isPasskey) &&
+    typeof value["devices"] === "number" &&
+    (value["destination"] === undefined || isDestination(value["destination"]))
+  );
 }
 
 export function isNamedDestinations(value: unknown): value is NamedDestinations {

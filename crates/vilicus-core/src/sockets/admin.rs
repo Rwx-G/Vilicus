@@ -650,12 +650,13 @@ impl AdminService {
     /// Whom `request` is about, whatever comes of it, and who added them if it is the check of somebody who was added. Of a
     /// search that is known once it found them. A command about a member that is not here has an entry that nobody is shown.
     ///
-    /// An addition is about the adult whose passphrase is typed for it, as nobody else is a member yet.
+    /// An addition and a refusal are about the adult whose passphrase is typed for them: of the one nobody else is a member
+    /// yet, and of the other nobody else stays one.
     async fn subjects(&self, request: &AdminRequest) -> (Option<Id>, Option<Id>) {
         let access = &self.names.access;
         let about = match request {
             AdminRequest::Unlock { member, .. } => Some(*member),
-            AdminRequest::AddAdult { by, .. } => Some(*by),
+            AdminRequest::AddAdult { by, .. } | AdminRequest::RefuseAdult { by, .. } => Some(*by),
             AdminRequest::CancelAddition => access.adder_under_way(),
             AdminRequest::AddedMemberSignOut { member }
             | AdminRequest::AddedMemberSignedIn { member } => {

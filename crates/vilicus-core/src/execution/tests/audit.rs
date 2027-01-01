@@ -764,6 +764,10 @@ fn read_by(kind: Kind) -> (bool, bool) {
         // Of whose passphrase was typed.
         | Kind::AddAdult
         | Kind::AuthorizedAddition
+        | Kind::RefuseAdult
+        | Kind::AuthorizedRefusal
+        // Of whoever was admitted.
+        | Kind::Admitted
         | Kind::Action
         | Kind::Refusal
         | Kind::Unlock
@@ -791,6 +795,7 @@ fn read_by(kind: Kind) -> (bool, bool) {
         // Every member, listed for root at the host.
         Kind::Members
         | Kind::MayAddAdult
+        | Kind::MayRefuseAdult
         // The command is about somebody who is not there, or not yet.
         | Kind::FindMember
         | Kind::MayEnrollFirst

@@ -16,8 +16,15 @@ pub(crate) async fn list(access: &Access, by: &Admitted) -> Result<MemberList, A
         told.member_list_is_read_by(admin);
         let (suspended, additions) = (tables.suspended_members()?, tables.additions()?);
         // Whoever was refused is no member any more, though their keys are still to go (D212).
-        let is_refused = |id| additions.iter().any(|added| added.member == id && added.refused.is_some());
-        let members = tables.members()?.into_iter().filter(|row| !is_refused(row.id));
+        let is_refused = |id| {
+            additions
+                .iter()
+                .any(|added| added.member == id && added.refused.is_some())
+        };
+        let members = tables
+            .members()?
+            .into_iter()
+            .filter(|row| !is_refused(row.id));
         // A suspension locks its member in a transaction too, so none is half done here.
         let members = members.map(|row| ListedMember {
             is_unlocked: told.household().left(row.id).is_some(),

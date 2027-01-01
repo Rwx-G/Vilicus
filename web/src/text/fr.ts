@@ -547,6 +547,13 @@ export const fr = {
   "action.confirm": "Confirmer avec une clé d’accès",
   "action.show_again": "Afficher de nouveau",
   "action.next": "Afficher l’action suivante",
+  "members.title": "Membres du foyer",
+  "members.explanation": "Tu vois qui fait partie du foyer et où en est chaque compte. L’administration n’a aucune clé de leurs données.",
+  "members.none": "Aucun membre pour l’instant.",
+  "members.unlocked": "Données déverrouillées",
+  "members.locked": "Données verrouillées",
+  "members.active": "Compte actif",
+  "members.suspended": "Compte suspendu\u202f: personne ne peut s’y connecter",
   "private.title": "Serveurs du réseau de la maison",
   "private.explanation":
     "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",

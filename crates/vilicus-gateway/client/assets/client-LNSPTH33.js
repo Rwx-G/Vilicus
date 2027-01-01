@@ -727,6 +727,8 @@ var routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The members, for the instance admin. */
+  members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -1301,6 +1303,10 @@ function isDestinationNext(value) {
 function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+function isMemberList(value) {
+  const isOne = (one) => hasFields(one) && typeof one["name"] === "string" && typeof one["is_unlocked"] === "boolean" && typeof one["is_suspended"] === "boolean";
+  return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
 }
 function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
@@ -2118,6 +2124,13 @@ var en = {
   "action.confirm": "Confirm with a passkey",
   "action.show_again": "Show again",
   "action.next": "Show the next action",
+  "members.title": "Members of the household",
+  "members.explanation": "You see who is in the household and how each account stands. The administration has no key to their data.",
+  "members.none": "There is no member yet.",
+  "members.unlocked": "Data unlocked",
+  "members.locked": "Data locked",
+  "members.active": "Account active",
+  "members.suspended": "Account suspended: nobody can sign in with it",
   "private.title": "Servers on the household network",
   "private.explanation": "Vilicus reaches nothing on your own network, except the servers you name here. You need this if your notifications go to a server at home.",
   "private.none": "You have named none yet.",
@@ -2763,6 +2776,13 @@ var fr = {
   "action.confirm": "Confirmer avec une clé d’accès",
   "action.show_again": "Afficher de nouveau",
   "action.next": "Afficher l’action suivante",
+  "members.title": "Membres du foyer",
+  "members.explanation": "Tu vois qui fait partie du foyer et où en est chaque compte. L’administration n’a aucune clé de leurs données.",
+  "members.none": "Aucun membre pour l’instant.",
+  "members.unlocked": "Données déverrouillées",
+  "members.locked": "Données verrouillées",
+  "members.active": "Compte actif",
+  "members.suspended": "Compte suspendu : personne ne peut s’y connecter",
   "private.title": "Serveurs du réseau de la maison",
   "private.explanation": "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",
   "private.none": "Aucun serveur nommé pour l’instant.",
@@ -3866,6 +3886,7 @@ var pages = {
   "/admin-recovery": "admin_recovery",
   "/enroll": "enroll_from_host",
   "/check": "check",
+  "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink"
 };
@@ -5069,6 +5090,123 @@ var AuditSink = class extends Component {
   }
 };
 customElements.define("vilicus-audit-sink", AuditSink);
+
+// src/member-list.ts
+var MemberList = class extends Component {
+  static properties = {
+    members: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.25rem;
+      }
+      li p {
+        margin: 0.25rem 0 0;
+      }
+      .apart {
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  /** Counts the readings: an answer that another one overtook is not shown. */
+  readings = 0;
+  constructor() {
+    super();
+    this.members = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(() => void this.readAgain());
+    void this.readThem();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  readThem = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    this.readings += 1;
+    const { readings } = this;
+    this.isTrying = true;
+    const outcome = await read(routes.members, isMemberList);
+    this.isTrying = false;
+    if (readings !== this.readings) {
+      return;
+    }
+    switch (outcome.kind) {
+      case "answered":
+        this.members = outcome.answer.members;
+        this.error = null;
+        break;
+      case "refused":
+        this.error = errorTextKey(outcome.error);
+        break;
+      case "unsigned":
+        this.error = unsignedTextKey(outcome);
+        break;
+      case "no_answer":
+        this.error = "error.retryable";
+    }
+  };
+  /** Reads them by itself. Where no answer comes, what is on the screen stays. */
+  async readAgain() {
+    const outcome = await readAgain(this.gone.signal, routes.members, isMemberList);
+    if (outcome.kind === "answered") {
+      this.readings += 1;
+      this.members = outcome.answer.members;
+      this.error = null;
+    }
+  }
+  render() {
+    return b2`
+      <h1 tabindex="-1">${text("members.title")}</h1>
+      <p>${text("members.explanation")}</p>
+      ${this.members === null ? A : this.listed(this.members)}
+      <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+      ${this.error === null ? A : b2`<button type="button" ?disabled=${this.isTrying} @click=${this.readThem}>${text("action.again")}</button>`}
+    `;
+  }
+  listed(members) {
+    if (members.length === 0) {
+      return b2`<p>${text("members.none")}</p>`;
+    }
+    return b2`<ul>
+      ${members.map(
+      (one) => b2`<li>
+          <vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
+          <p>${text(one.is_unlocked ? "members.unlocked" : "members.locked")}</p>
+          <p class=${one.is_suspended ? "apart" : ""}>${text(one.is_suspended ? "members.suspended" : "members.active")}</p>
+        </li>`
+    )}
+    </ul>`;
+  }
+};
+customElements.define("vilicus-member-list", MemberList);
 
 // src/check.ts
 function checkErrorKey(failure) {
@@ -6713,7 +6851,7 @@ function ownersOf({ administrator, member }) {
   }
   return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== void 0);
 }
-var ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" };
+var ADMIN_PAGES = { members: "members.title", private_destinations: "private.title", audit_sink: "sink.title" };
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
@@ -7087,7 +7225,8 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink");
+    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink";
+    const page = this.renderRoot.querySelector(pages2);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -7213,6 +7352,11 @@ var Shell = class extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "members":
+        return b2`
+          <vilicus-member-list></vilicus-member-list>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "private_destinations":
         return b2`
           <vilicus-private-destinations></vilicus-private-destinations>
@@ -7252,6 +7396,7 @@ var Shell = class extends Component {
   linksOfAdmin() {
     return b2`
       <ul>
+        <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
       </ul>

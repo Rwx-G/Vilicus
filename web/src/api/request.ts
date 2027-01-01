@@ -16,6 +16,7 @@ import type {
   MemberAccount,
   NewMember,
   NewPasskey,
+  MemberList,
   NamedDestinations,
   ClockStatus,
   PushServer,
@@ -558,6 +559,15 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
     typeof one["range"] === "string" &&
     typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+
+export function isMemberList(value: unknown): value is MemberList {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["name"] === "string" &&
+    typeof one["is_unlocked"] === "boolean" &&
+    typeof one["is_suspended"] === "boolean";
+  return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
 }
 
 export function isSinkStatus(value: unknown): value is SinkStatus {

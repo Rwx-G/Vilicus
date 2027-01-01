@@ -707,7 +707,15 @@ test(`Story 9.3: a member locks and unlocks their data, in ${browser?.name}`, as
   assert.deepEqual(faults, []);
 });
 
-/** The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with. */
+test(`Story 11.8: the administrator sees how the account of each member stands, in ${browser?.name}`, async () => {
+  await listMembers();
+  assert.deepEqual(faults, []);
+});
+
+/**
+ * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with, and the
+ * passkey of the administrator.
+ */
 const ella = {};
 
 /** Story 9.3: the member that {@link enrollFirstMember} left, whose data is unlocked and who is signed out. */
@@ -805,6 +813,51 @@ async function unlockAndLock() {
     assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
   }
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
+}
+
+/** Story 11.8: the member that {@link unlockAndLock} left, who is signed in and locked. */
+async function listMembers() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
+  // AC4: the page is not there for a member, and the Core refuses what it would show.
+  await page.goto(`${ORIGIN}/members`);
+  await page.getByRole("heading", { level: 1, name: textIn(spoken, "page.not_found"), exact: true }).waitFor();
+  await page.goto(`${ORIGIN}/`);
+  await page.getByLabel(textIn(spoken, "enroll.passphrase.field"), { exact: true }).fill(ella.passphrase);
+  await pressed("unlock.give").click();
+  await pressed("window.lock").waitFor();
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+
+  // AC1: what is unlocked stays so without a session, and the administrator reads that.
+  await held.holds(ella.administration);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+  const reads = [];
+  page.on("request", (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (pathname === routes.members.path) {
+      reads.push(search);
+    }
+  });
+  await page.getByRole("link", { name: text("members.title"), exact: true }).click();
+  await title("members.title").waitFor();
+  assert.ok(await title("members.title").evaluate((shown) => shown.matches(":focus")), "a reader starts at the title");
+  const row = page.getByRole("listitem");
+  const stands = (key) => row.getByText(text(key), { exact: true });
+  await row.getByText("Ella", { exact: true }).waitFor();
+  await stands("members.unlocked").waitFor();
+  await stands("members.active").waitFor();
+  assert.equal(await row.count(), 1);
+  assert.equal(reads[0], "", "the administrator opened the page");
+  await shoot("members");
+
+  // Root suspends them, and the page says so by itself.
+  assert.equal(await host({ suspend_only_member: { passphrase: ella.passphrase } }), "done");
+  await stands("members.suspended").waitFor(BY_ITSELF);
+  await stands("members.locked").waitFor();
+  assert.ok(reads.slice(1).length > 0 && reads.slice(1).every((search) => search === "?by-itself"), String(reads));
+  await shoot("members-suspended");
 }
 
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
@@ -1008,6 +1061,8 @@ async function enrollFirstMember() {
   await says("passkey.of_administration");
   await button("action.administer").click();
   await title("session.signed_in").waitFor();
+
+  [ella.administration] = await held.passkeys();
 
   // Whoever confirms with the other one is told which it was, and confirms again.
   await held.holds(ofMember);

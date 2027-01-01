@@ -515,6 +515,13 @@ export const en = {
   "action.confirm": "Confirm with a passkey",
   "action.show_again": "Show again",
   "action.next": "Show the next action",
+  "members.title": "Members of the household",
+  "members.explanation": "You see who is in the household and how each account stands. The administration has no key to their data.",
+  "members.none": "There is no member yet.",
+  "members.unlocked": "Data unlocked",
+  "members.locked": "Data locked",
+  "members.active": "Account active",
+  "members.suspended": "Account suspended: nobody can sign in with it",
   "private.title": "Servers on the household network",
   "private.explanation":
     "Vilicus reaches nothing on your own network, except the servers you name here. You need this if your notifications go to a server at home.",

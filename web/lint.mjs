@@ -78,9 +78,9 @@ export const ALLOWED = {
     "vilicus-setup-destination", "vilicus-setup-name", "vilicus-setup-secret", "vilicus-unlock", "vilicus-unlocked",
   ],
   attributes: [
-    ".asked", ".chosen", ".foreign", ".isAdmin", ".isAgain", ".isEnrolling", ".isLockedHere", ".isUnlocked", ".member", ".named",
+    ".asked", ".chosen", ".foreign", ".isAdmin", ".isAgain", ".isEnrolling", ".isLockedHere", ".isOvertaken", ".isUnlocked", ".member", ".named",
     ".offered", ".place", ".proposed", ".whenUnlocked", ".windowEnd", "?checked", "?disabled", "?hidden", "@change", "@chosen", "@click",
-    "@confirmed", "@exhausted", "@input", "@kept", "@locked", "@made", "@named", "@opened", "@over", "@renaming", "@submit",
+    "@confirmed", "@exhausted", "@input", "@kept", "@locked", "@made", "@named", "@opened", "@over", "@overtaken", "@renaming", "@submit",
     "@unproven", "alt", "aria-describedby",
     "aria-invalid", "autocapitalize", "autocomplete", "class", "dir", "for", "height", "href", "id", "media", "name",
     "required", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title", "translate", "type", "width",

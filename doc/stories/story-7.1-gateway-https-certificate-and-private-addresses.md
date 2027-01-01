@@ -56,7 +56,7 @@ So that members reach the Core over HTTPS without the Gateway ever deciding anyt
 **Given** the private interface list of AC3 and AC4
 **When** an address in 100.64.0.0/10 is considered
 **Then** it is never private by default, since that range is shared address space for carrier-grade NAT (RFC 6598) and other customers of the same provider may reach it
-**And** when the operator has named one overlay interface (Story 11.2 AC5), an address of that interface in 100.64.0.0/10 is private for FR-6 and FR-4, the Gateway's socket for it is bound to that interface (`BindToDevice=`), and a peer on that address is accepted only on that socket; the overlay's IPv6 unique local addresses are already private under AC3.
+**And** when the operator has named one overlay interface (Story 11.2 AC5), an address of that interface in 100.64.0.0/10 is private for FR-6, and for FR-4 once the instance has its name (the setup page of before is not on the overlay: D201, point 8, decided by the owner on 2026-12-31), the Gateway's socket for it is bound to that interface (`BindToDevice=`), and a peer on that address is accepted only on that socket; the overlay's IPv6 unique local addresses are already private under AC3.
 
 **AC8 (Story 5.4) (AD-16, D167)**
 **Given** `vilicus-gateway.socket` and its service

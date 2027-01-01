@@ -717,6 +717,8 @@ fn a_reply_to_another_request_is_none() {
                 seconds_left: None,
             },
         }),
+        GatewayReply::PairingOpened(vilicus_proto::client::PendingDevice { device: member() }),
+        GatewayReply::Pairing(vilicus_proto::client::PairingState::Over),
         GatewayReply::StreamOpened(OpenedStream {
             stream: StreamId::from_bytes([0; STREAM_ID_LEN]),
             first: Changed {
@@ -1142,6 +1144,60 @@ fn the_tries_of_a_token_are_limited() {
     let challenge = "/api/v1/enrollment/host/challenge";
     let begun = GatewayRequest::BeginHostEnrollment(secret());
     tries_are_limited((OPEN_HOST_ENROLLMENT, next), (challenge, begun));
+}
+
+const OPEN_PAIRING: &str = "/api/v1/pairing/open";
+
+/// Story 9.7: a pairing code is no session. What is none of its form costs no try, and neither does it reach the Core: it
+/// may be a passphrase. Past so many tries the address is refused, for the tokens too, and its page still learns what
+/// became of its browser.
+#[test]
+fn the_tries_of_a_pairing_code_are_limited() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let core = core(fake.socket.clone());
+    let send = |client, path: &str, body: &str| {
+        let (entrance, body) = (at(Kind::Https, client), Sent::whole(body));
+        from_page(entrance, &core, &Method::POST, path, "", body)
+    };
+    let with = |code: &str| {
+        json!({ "call_id": "5a5a5a5a-5a5a-485a-9c5a-5a5a5a5a5a5a", "body": {
+            "code": code, "device_key": "BAQE", "device_proof": "AAAA",
+        }})
+        .to_string()
+    };
+    for _ in 0..100 {
+        let refused = send(1, OPEN_PAIRING, &with("seven owls count quiet rivers"));
+        let (status, told) = read(&refused);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(told["code"], "pairing.code_mistyped");
+    }
+    assert!(fake.asked().is_empty(), "the Core was asked");
+    let code = with("012-3456");
+    let opened = send(1, OPEN_PAIRING, &code);
+    assert_eq!(opened.status(), StatusCode::OK);
+    assert!(!opened.headers().contains_key(SET_COOKIE));
+    let mut taken = 1;
+    while send(1, OPEN_PAIRING, &code).status() == StatusCode::OK {
+        taken += 1;
+        assert!(taken < 100, "there is no limit");
+    }
+    for (path, body) in [(OPEN_PAIRING, &code), (OPEN_RECOVERY, &setup_code())] {
+        let refused = send(1, path, body);
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(fake.asked().len(), taken);
+    assert_eq!(send(2, OPEN_PAIRING, &code).status(), StatusCode::OK);
+
+    let device = read(&opened).1["device"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    let path = format!("/api/v1/pairing/{device}");
+    let entrance = at(Kind::Https, 1);
+    let asked = from_page(entrance, &core, &Method::GET, &path, "", Sent::none());
+    assert_eq!(read(&asked), (StatusCode::OK, json!({ "kind": "waiting" })));
+    let is_asked = |asked: &GatewayRequest| matches!(asked, GatewayRequest::Pairing(_));
+    assert!(fake.asked().last().is_some_and(is_asked));
 }
 
 /// A token is brought at `open`, which answers `next`, and what comes of it is asked for at `challenge`.

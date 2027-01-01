@@ -625,6 +625,8 @@ fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
         "member.unlock_from_host",
         "member.extend_unlock_from_host",
         "member.authorize_addition",
+        "member.open_pairing",
+        "member.add_device_from_host",
     ];
     for action in at_host {
         log.plant(action, Some(ella()));

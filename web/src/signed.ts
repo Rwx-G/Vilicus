@@ -2,7 +2,7 @@
  * What the device of a member signs (AD-21, D184): the bytes that vilicus-proto makes of the same parts. Both are
  * tested with its vectors.
  */
-import { type Id, signing } from "./api/client-api.generated.ts";
+import { type Id, pairing, signing } from "./api/client-api.generated.ts";
 
 const encoder = new TextEncoder();
 
@@ -51,6 +51,11 @@ export function requestBytes(
 /** That whoever sends the public key `key` holds its private half, in the pairing `context`. */
 export function possessionBytes(context: Uint8Array, key: Uint8Array): Uint8Array<ArrayBuffer> {
   return joined(encoder.encode(signing.possessionDomain), sized(context), key);
+}
+
+/** What the number of the public key `key` is the HMAC of, under the digits of the pairing code. */
+export function numberBytes(key: Uint8Array): Uint8Array<ArrayBuffer> {
+  return joined(encoder.encode(pairing.numberDomain), key);
 }
 
 /** That the device `device` opens a session, for this nonce of the Core. */

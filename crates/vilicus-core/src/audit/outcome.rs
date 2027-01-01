@@ -69,6 +69,12 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::PassphraseTooSoon
         | AdminRefused::UnlockInFlight
         | AdminRefused::UnlockBusy
+        | AdminRefused::NoPairing
+        | AdminRefused::NoBrowser
+        | AdminRefused::OtherPairingNumber
+        | AdminRefused::PairingNumbersUsed
+        | AdminRefused::DeviceUnchecked
+        | AdminRefused::NothingToCheck
         | AdminRefused::LockedMeanwhile
         | AdminRefused::WindowRefused
         | AdminRefused::KeysRefused

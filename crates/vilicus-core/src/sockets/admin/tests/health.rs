@@ -466,6 +466,7 @@ fn no_name_is_left_in_what_a_script_gets() {
         name: name(),
         is_unlocked: true,
         is_suspended: false,
+        has_unchecked_browser: false,
     });
     kept.unreached.push(Unreached {
         is_instance_admin: false,

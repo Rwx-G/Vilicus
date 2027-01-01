@@ -273,10 +273,14 @@ pub(crate) enum Authentication {
     /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
     /// added. They are no member yet.
     EnrollmentOpened,
+    /// A browser brought the pairing code that was made for them at the host. It is paired with nobody yet.
+    PairingOpened,
     /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
     AuthorizedAddition,
     /// A device was paired with them.
     DeviceAdded,
+    /// A browser was paired with them from the host, or their passphrase for it was refused there (Story 9.7).
+    DeviceAddedAtHost,
     /// A device of theirs was removed.
     DeviceRemoved,
 }
@@ -303,8 +307,10 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::PairingOpened,
         Self::AuthorizedAddition,
         Self::DeviceAdded,
+        Self::DeviceAddedAtHost,
         Self::DeviceRemoved,
     ];
 
@@ -329,19 +335,23 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::PairingOpened => "member.open_pairing",
             Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
+            Self::DeviceAddedAtHost => "member.add_device_from_host",
             Self::DeviceRemoved => "member.remove_device",
         })
     }
 
     /// Whose doing its member is told that it is. A passphrase typed at the host as theirs may have been typed by anybody
-    /// there, and what the Core locked is nobody's doing.
+    /// there, and so may what comes of one: a pairing code is given for it. What the Core locked is nobody's doing.
     const fn told_as(self) -> AuditedFor {
         match self {
-            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => {
-                AuditedFor::AtHost
-            }
+            Self::UnlockAtHost
+            | Self::ExtendedAtHost
+            | Self::AuthorizedAddition
+            | Self::PairingOpened
+            | Self::DeviceAddedAtHost => AuditedFor::AtHost,
             Self::WindowEnded => AuditedFor::Itself,
             Self::Unlock
             | Self::Extended
@@ -397,7 +407,9 @@ impl Authentication {
             | Self::AdminRecovery
             | Self::PasskeyCheck
             | Self::Request
-            | Self::DeviceAdded => Standing::Ordinary,
+            | Self::PairingOpened
+            | Self::DeviceAdded
+            | Self::DeviceAddedAtHost => Standing::Ordinary,
         }
     }
 }

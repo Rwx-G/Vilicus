@@ -122,6 +122,7 @@ kinds!(
     SessionProof,
     PairingOpened,
     DeviceAdded,
+    DeviceAddedFromHost,
     DeviceRemoved,
     Enrolled,
     EnrolledFromHost,
@@ -210,6 +211,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::SessionProof => Kind::SessionProof,
             Authentication::PairingOpened => Kind::PairingOpened,
             Authentication::DeviceAdded => Kind::DeviceAdded,
+            Authentication::DeviceAddedAtHost => Kind::DeviceAddedFromHost,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
@@ -703,6 +705,10 @@ impl Core {
             Kind::DeviceAdded => {
                 self.authenticate(Authentication::DeviceAdded, "member.add_device")
             }
+            Kind::DeviceAddedFromHost => {
+                let how = Authentication::DeviceAddedAtHost;
+                self.authenticate(how, "member.add_device_from_host")
+            }
             Kind::DeviceRemoved => {
                 self.authenticate(Authentication::DeviceRemoved, "member.remove_device")
             }
@@ -816,8 +822,15 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::PasskeyCheck
         | Kind::RequestRefusal
         | Kind::SessionProof
+        | Kind::PairingOpened
         | Kind::DeviceAdded
+        | Kind::DeviceAddedFromHost
         | Kind::DeviceRemoved
+        // Whose browser it is, also when it is refused.
+        | Kind::BeginPairing
+        | Kind::PairedSignOut
+        | Kind::PairedSignedIn
+        | Kind::RemovePaired
         | Kind::Enrolled
         | Kind::EnrolledFromHost
         | Kind::Confirmed
@@ -835,6 +848,10 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::FirstMemberSignedIn
         | Kind::EnrollmentOpened
         | Kind::CancelAddition
+        // No pairing is under way here. Of one that is, its member reads.
+        | Kind::ConfirmPairing
+        | Kind::EndPairing
+        | Kind::DeviceToCheck
         // It may have been about the data of anybody.
         | Kind::EventReplay
         | Kind::ChainCheck
@@ -883,6 +900,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::SessionProof
             | Kind::PairingOpened
             | Kind::DeviceAdded
+            | Kind::DeviceAddedFromHost
             | Kind::DeviceRemoved
             | Kind::Enrolled
             | Kind::EnrolledFromHost

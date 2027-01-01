@@ -276,7 +276,7 @@ impl Access {
                 member: Some(member),
                 ..failed
             };
-            self.failed_among(of, Authentication::DeviceAdded, failed)
+            self.failed_among(of, Authentication::DeviceAddedAtHost, failed)
         })?;
         let code = draw_code(os_number)?;
         let now = self.now();
@@ -399,7 +399,7 @@ impl Access {
         let Confirmed { member, claim } = confirmed;
         let added = Event::Authentication {
             member: Some(member),
-            how: Authentication::DeviceAdded,
+            how: Authentication::DeviceAddedAtHost,
             outcome: AuditOutcome::Done,
         };
         let added = self.0.trail.made(added);
@@ -443,6 +443,13 @@ impl Access {
         drop(known);
         record_owed(&self.0.trail, core_db, &kept).await;
         Ok(counts)
+    }
+
+    /// Whose the pairing is that is under way.
+    pub(crate) fn pairing_under_way(&self) -> Option<Id> {
+        let now = self.now();
+        let mut state = self.state();
+        state.pairing.current(now).map(|pending| pending.member)
     }
 
     /// Ends the pairing that is under way.
@@ -519,10 +526,11 @@ impl Access {
         Ok(is_checked)
     }
 
-    /// Takes that device of `member` away: they cannot sign in on it. False when there is none.
+    /// Takes that device of `member` away: they cannot sign in on it. False when there is none. The entry is that of the
+    /// command alone: one of the member would say that they did it.
     pub(crate) async fn remove_paired(&self, member: Id) -> Result<bool, ApiError> {
         match self.unchecked_device(member).await? {
-            Some(device) => self.remove_device(device.id).await,
+            Some(device) => Ok(self.take_device(device.id).await?.is_some()),
             None => Ok(false),
         }
     }

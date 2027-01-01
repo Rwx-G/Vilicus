@@ -80,9 +80,19 @@ impl Access {
 
     /// Removes the device `id`, and ends its sessions and the logins that are under way. False when there is none.
     pub async fn remove_device(&self, id: Id) -> Result<bool, ApiError> {
+        let Some(member) = self.take_device(id).await? else {
+            return Ok(false);
+        };
+        let (how, done) = (Authentication::DeviceRemoved, AuditOutcome::Done);
+        self.0.trail.authenticated(Some(member), how, done).await;
+        Ok(true)
+    }
+
+    /// The same without an entry, which is for the caller to make. Gives whose it was; `None` when there is none.
+    pub(super) async fn take_device(&self, id: Id) -> Result<Option<Id>, ApiError> {
         let mut known = self.known().await?;
         let Some(place) = known.devices.iter().position(|device| device.id == id) else {
-            return Ok(false);
+            return Ok(None);
         };
         let removed = self
             .core_db()?
@@ -92,10 +102,7 @@ impl Access {
         let device = known.devices.remove(place);
         drop(known);
         self.end_sessions_on(id);
-        let (member, how) = (Some(device.member), Authentication::DeviceRemoved);
-        let done = AuditOutcome::Done;
-        self.0.trail.authenticated(member, how, done).await;
-        Ok(true)
+        Ok(Some(device.member))
     }
 
     /// Ends the sessions of the device `id`, and the logins that are under way.

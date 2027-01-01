@@ -201,10 +201,10 @@ fn a_member_pairs_a_further_browser() {
     };
     let done = AuditOutcome::Done;
     for (action, member) in [
-        ("device.pair", None),
+        ("device.pair", Some(member)),
         ("member.open_pairing", Some(member)),
-        ("device.confirm_pairing", None),
-        ("member.add_device", Some(member)),
+        ("device.confirm_pairing", Some(member)),
+        ("member.add_device_from_host", Some(member)),
     ] {
         assert_eq!(of(action), [(member, done.clone())], "{action}");
     }
@@ -256,7 +256,7 @@ fn only_their_own_passphrase_gives_a_code() {
     assert_eq!(refused, Err(AdminRefused::NoSecret));
     assert!(home.core().access.state().pairing.is_none_for_tests());
     // What was wrong is an entry of the member it was typed for.
-    let is_one = |action: &str| action == "member.add_device";
+    let is_one = |action: &str| action == "member.add_device_from_host";
     let count = home.wizard.entries_like(noe(), is_one, 1).len();
     assert_eq!(count, 1);
 
@@ -421,6 +421,101 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     assert_eq!(home.is_seen(), none);
     assert!(home.devices().iter().any(|row| row.id == own.id));
     home.code();
+}
+
+/// Story 11.10: whose browser it is reads in the audit log what root did for it, done or refused, and nobody else does. That
+/// it was taken away is not said to be their doing.
+#[test]
+fn what_root_does_to_pair_is_read_by_whose_browser_it_is() {
+    let _alone = alone();
+    let home = Home::locked("pair-entries");
+    let member = home.ella.member;
+    let stranger = new_id();
+    // Whether the member reads the last entry of `action`. Nobody else ever does.
+    let is_read = |action: &str| {
+        let entries = home.core().writer.entries();
+        let last = entries.iter().rfind(|one| one.action.as_str() == action);
+        let last = last.expect("recorded");
+        assert!(!last.concerns(stranger), "{action}");
+        last.concerns(member)
+    };
+    let refused = |asked, action: &str| {
+        assert!(home.root(asked, None).is_err(), "{action}");
+        is_read(action)
+    };
+    let number = PairingNumber::of(&[0; 32]);
+    let of_theirs = |is_refused: bool| {
+        for (asked, action) in [
+            (
+                AdminRequest::PairedSignOut { member },
+                "device.sign_paired_out",
+            ),
+            (
+                AdminRequest::PairedSignedIn { member },
+                "device.paired_signed_in",
+            ),
+            (
+                AdminRequest::RemovePaired { member },
+                "device.remove_paired",
+            ),
+        ] {
+            let answered = home.root(asked, None);
+            assert_eq!(answered.is_err(), is_refused, "{action}");
+            assert!(is_read(action), "{action}");
+        }
+    };
+    // None is under way, and none waits: nothing says whose it would be, but for a command that names them.
+    let typed = AdminRequest::ConfirmPairing { number };
+    assert!(!refused(typed.clone(), "device.confirm_pairing"));
+    assert!(home.root(AdminRequest::EndPairing, None).is_ok());
+    assert!(!is_read("device.end_pairing"));
+    assert_eq!(home.to_check(), None);
+    assert!(!is_read("device.to_check"));
+    of_theirs(true);
+
+    assert!(home.code_for(member, WRONG).is_err());
+    assert!(is_read("device.pair") && is_read("member.add_device_from_host"));
+    home.core()
+        .access
+        .pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+    home.code();
+    assert!(is_read("device.pair"));
+    assert!(refused(typed, "device.confirm_pairing"), "no browser yet");
+    assert!(home.root(AdminRequest::EndPairing, None).is_ok());
+    assert!(is_read("device.end_pairing"));
+
+    let (_, number) = home.claimed();
+    home.types(number).expect("paired");
+    for action in [
+        "member.open_pairing",
+        "device.confirm_pairing",
+        "member.add_device_from_host",
+    ] {
+        assert!(is_read(action), "{action}");
+    }
+    assert_eq!(home.to_check(), Some(member));
+    assert!(is_read("device.to_check"));
+    of_theirs(false);
+    let entries = home.core().writer.entries();
+    assert!(
+        !entries
+            .iter()
+            .any(|one| one.action.as_str() == "member.remove_device")
+    );
+}
+
+/// Section 17: a browser is taken away while the audit writer is, and its entry waits.
+#[test]
+fn a_browser_is_taken_away_without_the_audit_writer() {
+    let _alone = alone();
+    let home = Home::locked("pair-no-writer");
+    let member = home.ella.member;
+    let (stranger, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.core().writer.set(Mode::Leaves);
+    let removed = home.root(AdminRequest::RemovePaired { member }, None);
+    assert_eq!(removed, Ok(AdminReply::PairedRemoved));
+    assert!(!home.devices().iter().any(|row| row.id == stranger.id));
 }
 
 /// What became of a pairing is told for a day, to the page that waits for it. An id is no way to ask whose a device is.
@@ -765,7 +860,7 @@ fn a_device_is_stored_with_its_entries() {
     }
     let is_command = |entry: &AuditEntry| entry.id == of_command;
     let is_device = |entry: &AuditEntry| {
-        entry.action.as_str() == "member.add_device" && !before.contains(&entry.id)
+        entry.action.as_str() == "member.add_device_from_host" && !before.contains(&entry.id)
     };
     let owed = owed();
     assert_eq!(owed.iter().filter(|entry| is_command(entry)).count(), 1);
@@ -864,7 +959,7 @@ fn guesses_for_a_code_are_told_as_those_of_an_unlock() {
     let looked_at = || {
         let entries = home.core().writer.entries();
         let is_one = |entry: &&AuditEntry| {
-            entry.action.as_str() == "member.add_device" && entry.outcome == wrong
+            entry.action.as_str() == "member.add_device_from_host" && entry.outcome == wrong
         };
         entries.iter().filter(is_one).count()
     };

@@ -277,6 +277,8 @@ pub(crate) enum Authentication {
     AuthorizedAddition,
     /// A device was paired with them.
     DeviceAdded,
+    /// A browser was paired with them from the host, or their passphrase for it was refused there (Story 9.7).
+    DeviceAddedAtHost,
     /// A device of theirs was removed.
     DeviceRemoved,
 }
@@ -306,6 +308,7 @@ impl Authentication {
         Self::PairingOpened,
         Self::AuthorizedAddition,
         Self::DeviceAdded,
+        Self::DeviceAddedAtHost,
         Self::DeviceRemoved,
     ];
 
@@ -333,15 +336,20 @@ impl Authentication {
             Self::PairingOpened => "member.open_pairing",
             Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
+            Self::DeviceAddedAtHost => "member.add_device_from_host",
             Self::DeviceRemoved => "member.remove_device",
         })
     }
 
-    /// Whether it is a passphrase typed at the host as that of the member. It may have been anybody there, so nobody is
-    /// told that they did it.
+    /// Whether it is a passphrase typed at the host as that of the member, or comes of one: a pairing code is given for it
+    /// there. It may have been anybody, so nobody is told that they did it.
     const fn is_typed_at_host(self) -> bool {
         match self {
-            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => true,
+            Self::UnlockAtHost
+            | Self::ExtendedAtHost
+            | Self::AuthorizedAddition
+            | Self::PairingOpened
+            | Self::DeviceAddedAtHost => true,
             Self::Unlock
             | Self::Extended
             | Self::Lock
@@ -398,7 +406,8 @@ impl Authentication {
             | Self::PasskeyCheck
             | Self::Request
             | Self::PairingOpened
-            | Self::DeviceAdded => Standing::Ordinary,
+            | Self::DeviceAdded
+            | Self::DeviceAddedAtHost => Standing::Ordinary,
         }
     }
 }

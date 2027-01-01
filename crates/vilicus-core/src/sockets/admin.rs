@@ -662,7 +662,13 @@ impl AdminService {
             Err(refused) => outcome::of_command(refused),
         };
         let audited = match &answered {
-            Ok((AdminReply::MemberFound(found), _)) => done.about(Some(found.id)),
+            Ok((
+                AdminReply::MemberFound(found)
+                | AdminReply::DeviceToCheck {
+                    member: Some(found),
+                },
+                _,
+            )) => done.about(Some(found.id)),
             Ok(_) => done,
             Err(_) => audited,
         };
@@ -691,7 +697,7 @@ impl AdminService {
     }
 
     /// Whom `request` is about, whatever comes of it, and who added them if it is the check of somebody who was added. Of a
-    /// search that is known once it found them. A command about a member that is not here has an entry that nobody is shown.
+    /// search that is known once it found them, and so it is of the question whose browser waits for its check. A command about a member that is not here has an entry that nobody is shown.
     ///
     /// An addition is about the adult whose passphrase is typed for it, as nobody else is a member yet.
     async fn subjects(&self, request: &AdminRequest) -> (Option<Id>, Option<Id>) {
@@ -700,6 +706,13 @@ impl AdminService {
             AdminRequest::Unlock { member, .. } => Some(*member),
             AdminRequest::AddAdult { by, .. } => Some(*by),
             AdminRequest::CancelAddition => access.adder_under_way(),
+            AdminRequest::BeginPairing { member }
+            | AdminRequest::PairedSignOut { member }
+            | AdminRequest::PairedSignedIn { member }
+            | AdminRequest::RemovePaired { member } => Some(*member),
+            AdminRequest::ConfirmPairing { .. } | AdminRequest::EndPairing => {
+                access.pairing_under_way()
+            }
             AdminRequest::AddedMemberSignOut { member }
             | AdminRequest::AddedMemberSignedIn { member } => {
                 return (Some(*member), access.adder_of(*member).await);
@@ -1297,7 +1310,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::PairedSignedIn { .. } => {
             ("device.paired_signed_in", Tier::HumanOnly, Ordinary)
         }
-        AdminRequest::RemovePaired { .. } => ("device.remove_paired", Tier::HumanOnly, Ordinary),
+        // The removal of a device is of the set of section 17.
+        AdminRequest::RemovePaired { .. } => ("device.remove_paired", Tier::HumanOnly, Emergency),
         AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
         AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),

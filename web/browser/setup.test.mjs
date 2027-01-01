@@ -1518,9 +1518,11 @@ async function enrollFirstMember() {
 
 /**
  * Runs in the page before anything of it: `inKept` acts on what the browser keeps, and `theyWentOn` makes the session, which
- * is of `owner` then, and the key of a member those of another tab.
+ * is of `owner` then, and the key of a member those of another tab. That tab takes its turn for it with `inTheirTurn`, as
+ * each does: a request that the page makes by itself writes the session back that it read before.
  */
 function withAnotherTab() {
+  globalThis.inTheirTurn = (act) => navigator.locks.request("vilicus-session", act);
   globalThis.inKept = async (act) => {
     const done = (asked) => new Promise((resolve) => asked.addEventListener("success", () => resolve(asked.result)));
     const database = await done(indexedDB.open("vilicus"));
@@ -1543,14 +1545,14 @@ function anotherTabGoesOn(owner) {
     CredentialsContainer.prototype.create = create;
     const made = await create.call(this, options);
     globalThis.label = options.publicKey.user.name;
-    await globalThis.theyWentOn(owner);
+    await globalThis.inTheirTurn(() => globalThis.theyWentOn(owner));
     return made;
   };
 }
 
 /**
- * Runs in the page: the same, once the next answer of `path` is there and before the page has it. `turnAfter` is over when
- * the page did what it does with that answer.
+ * Runs in the page: the same, once the next answer of `path` is there and before the page has it, which is in the turn of
+ * the page. `turnAfter` is over when the page did what it does with that answer.
  */
 function anotherTabGoesOnFirst(path) {
   const { fetch } = globalThis;
@@ -1561,6 +1563,10 @@ function anotherTabGoesOnFirst(path) {
       globalThis.fetch = fetch;
       await globalThis.theyWentOn();
       LockManager.prototype.request = function next(...given) {
+        // Not the turn of the tab that holds the stream, which lasts.
+        if (given[0] !== "vilicus-session") {
+          return request.apply(this, given);
+        }
         LockManager.prototype.request = request;
         const turn = request.apply(this, given);
         globalThis.turnAfter = turn.then(() => null);
@@ -1597,11 +1603,12 @@ const memberKey = () =>
 function mineAgain() {
   const { label } = globalThis;
   delete globalThis.label;
-  return globalThis.inKept(async (store, done) => {
+  const putBack = async (store, done) => {
     const [{ owner }, device] = [await done(store.get("session")), await done(store.get("device_member"))];
     await done(store.put(globalThis.mine, "session"));
     return { owner, isTheirs: device?.id === "theirs", ...(label && { label }) };
-  });
+  };
+  return globalThis.inTheirTurn(() => globalThis.inKept(putBack));
 }
 
 /** Runs in the page: the next key is not kept, as by a browser that runs short of space. */

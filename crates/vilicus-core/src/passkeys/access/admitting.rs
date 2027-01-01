@@ -17,6 +17,9 @@
 //! nothing of that, and its public key is held against the tag that the enrollment made of it before the key is wrapped
 //! ([`admit_member`]).
 //!
+//! Nobody is admitted while the kill switch holds: whoever stops everything may mean the one who waits. The delay goes on
+//! meanwhile, and a refusal stays possible. Whoever is due then is admitted at the next unlock after it is lifted.
+//!
 //! The two files share no transaction. The wrap is written first, and `core.db` forgets the addition after it. Until it did,
 //! the new member is given nothing: their own unlock looks for that too ([`Access::admit_as_wrapped`]). So whoever is
 //! refused never had the key, whatever `wrappers.db` has of them, and no rotation is needed.
@@ -154,7 +157,8 @@ fn addition_of(
 pub(super) enum Admission {
     /// `core.db` has it now, or had it before.
     Stored,
-    /// They are not due, or not any more: somebody was suspended since the key was wrapped. They are given nothing.
+    /// They are not due, or not any more: somebody was suspended since the key was wrapped, or everything is stopped. They
+    /// are given nothing.
     Waits,
     /// An adult refused them before it was stored.
     Refused,
@@ -167,12 +171,13 @@ fn store_admission(
     member: Id,
     at: UtcMillis,
     owed: &OwedEntry,
+    is_stopped: bool,
 ) -> vilicus_storage::Result<Admission> {
     let Some(row) = addition_of(tables, member)? else {
         return Ok(Admission::Stored);
     };
     match standing(tables, &row)? {
-        Some(Standing::Due) => {}
+        Some(Standing::Due) if !is_stopped => {}
         Some(Standing::Refused) => return Ok(Admission::Refused),
         _ => return Ok(Admission::Waits),
     }
@@ -192,10 +197,20 @@ fn store_admission(
 pub(super) enum CannotRefuse {
     /// It could not be stored.
     Unavailable,
-    /// Nobody of that id waits: they were admitted, or refused before.
+    /// Nobody of that id waits: they were refused before, or taken over.
     NotPending,
-    /// Whoever asks is no adult of the household.
+    /// They were admitted, and have what the household shares.
+    Admitted,
+    /// Whoever asks is no adult of the household, or the session they asked in is over.
     NotTheirs,
+}
+
+/// Where an adult said that they refuse somebody.
+pub(super) enum RefusedFrom {
+    /// On the page, with a passkey, in this session.
+    Page(SessionHandle),
+    /// At the host, where nobody knows who typed the passphrase, with the entry of it.
+    Host(OwedEntry),
 }
 
 /// The refusal of somebody who was added, as it is confirmed: a veto, or the cancellation of who added them.
@@ -231,12 +246,17 @@ impl Wire for RefuseIt {
 
 impl StepUpAction for RefuseIt {
     const NAME: ActionName = ActionName::from_static("member.refuse_addition");
-    type Context = Lent;
+    /// With the session it is confirmed in.
+    type Context = (Lent, SessionHandle);
 
-    fn run(self, by: Id, lent: Lent) -> Done<'static> {
+    fn run(self, by: Id, (lent, session): Self::Context) -> Done<'static> {
         Box::pin(async move {
-            let refused = lent.access()?.refuse(by, self.member, None).await;
-            refused.map_err(|_| NotDone)
+            let from = RefusedFrom::Page(session);
+            let refused = lent.access()?.refuse(by, self.member, from).await;
+            refused.map_err(|why| match why {
+                CannotRefuse::Admitted => Undone::Admitted,
+                _ => NotDone,
+            })
         })
     }
 }
@@ -270,11 +290,12 @@ impl Wire for TakeItOver {
 
 impl StepUpAction for TakeItOver {
     const NAME: ActionName = ActionName::from_static("member.take_over_addition");
-    type Context = Lent;
+    /// With the session it is confirmed in.
+    type Context = (Lent, SessionHandle);
 
-    fn run(self, by: Id, lent: Lent) -> Done<'static> {
+    fn run(self, by: Id, (lent, session): Self::Context) -> Done<'static> {
         Box::pin(async move {
-            let taken = lent.access()?.take_over(by, self.member).await;
+            let taken = lent.access()?.take_over(by, session, self.member).await;
             taken.map_err(|_| NotDone)
         })
     }
@@ -284,7 +305,7 @@ impl From<CannotRefuse> for CannotAdd {
     fn from(why: CannotRefuse) -> Self {
         match why {
             CannotRefuse::Unavailable => Self::Unavailable,
-            CannotRefuse::NotPending => Self::NotWaiting,
+            CannotRefuse::NotPending | CannotRefuse::Admitted => Self::NotWaiting,
             CannotRefuse::NotTheirs => Self::NotAMember,
         }
     }
@@ -334,7 +355,7 @@ impl Access {
         }
         let how = Authentication::AuthorizedRefusal;
         let household_key = Arc::new(self.authorized(by, passphrase, how).await?);
-        self.refuse(by, member, Some(owed)).await?;
+        self.refuse(by, member, RefusedFrom::Host(owed)).await?;
         let _alone = self.0.step.lock().await;
         Ok(self.remove_refused(member, &household_key).await)
     }
@@ -440,6 +461,7 @@ impl Access {
         by: &Admitted,
         asked: AdditionToSettle,
     ) -> Result<StepUpPrompt, ApiError> {
+        self.may_begin_to_change_account(by).await?;
         let one = self.theirs_to_settle(by, asked).await?;
         if one.state != AdditionState::Orphaned {
             return Err(ApiError::AdditionOver);
@@ -448,17 +470,26 @@ impl Access {
             member: one.member,
             name: one.name,
         };
-        self.begin_step_up(by, action, self.lent()).await
+        self.begin_step_up(by, action, (self.lent(), by.handle))
+            .await
     }
 
     /// Has the adult `by` answer for the addition of `member`, in the place of one who is no active adult any more. The
-    /// delay begins again, so that whoever is told of it has all of it to refuse.
-    pub(super) async fn take_over(&self, by: Id, member: Id) -> Result<(), CannotRefuse> {
+    /// delay begins again, so that whoever is told of it has all of it to refuse. What they say lasts longer than `session`,
+    /// so it takes one that may change their account.
+    pub(super) async fn take_over(
+        &self,
+        by: Id,
+        session: SessionHandle,
+        member: Id,
+    ) -> Result<(), CannotRefuse> {
         let _alone = self.0.step.lock().await;
         let core_db = self.core_db().map_err(|_| CannotRefuse::Unavailable)?;
         let at = self.0.clocks.read().wall;
+        let access = self.clone();
         let taken = core_db.with_delays(move |tables, delays| {
-            if !queue::active_adults(tables)?.contains(&by) {
+            let may_change = access.may_change_account(tables, by, session)?.is_ok();
+            if !may_change || !queue::active_adults(tables)?.contains(&by) {
                 return Ok(Err(CannotRefuse::NotTheirs));
             }
             let Some(row) = addition_of(tables, member)? else {
@@ -489,16 +520,16 @@ impl Access {
             name: one.name,
             is_own: one.is_own,
         };
-        self.begin_step_up(by, action, self.lent()).await
+        self.begin_step_up(by, action, (self.lent(), by.handle))
+            .await
     }
 
-    /// Refuses `member`, by the word of the adult `by`, with the entry `owed` if the caller has one (the module
-    /// documentation).
+    /// Refuses `member`, by the word of the adult `by` (the module documentation).
     pub(super) async fn refuse(
         &self,
         by: Id,
         member: Id,
-        owed: Option<OwedEntry>,
+        from: RefusedFrom,
     ) -> Result<(), CannotRefuse> {
         let _alone = self.0.step.lock().await;
         let core_db = self.core_db().map_err(|_| CannotRefuse::Unavailable)?;
@@ -510,10 +541,17 @@ impl Access {
         let locked = Arc::new(Mutex::new(None));
         let lock = Arc::clone(&locked);
         let refused = core_db.passkeys(move |tables| {
-            if !queue::active_adults(tables)?.contains(&by) {
+            let may_change = match &from {
+                RefusedFrom::Page(session) => access.may_change(tables, by, *session)?,
+                RefusedFrom::Host(_) => true,
+            };
+            if !may_change || !queue::active_adults(tables)?.contains(&by) {
                 return Ok(Err(CannotRefuse::NotTheirs));
             }
             let row = addition_of(tables, member)?;
+            if row.is_none() && tables.members()?.iter().any(|one| one.id == member) {
+                return Ok(Err(CannotRefuse::Admitted));
+            }
             let row = row.filter(|row| row.enrolled.is_some() && row.refused.is_none());
             let Some(row) = row else {
                 return Ok(Err(CannotRefuse::NotPending));
@@ -524,9 +562,10 @@ impl Access {
                 member,
                 by,
                 is_own: row.added_by == by,
+                from_host: matches!(from, RefusedFrom::Host(_)),
             };
             queue::raise(tables, &told.into(), 1, at)?;
-            if let Some(owed) = &owed {
+            if let RefusedFrom::Host(owed) = &from {
                 keep_entry(tables, owed)?;
             }
             // Last, as for a suspension, when nothing but the commit can fail: whatever they have under way finds its end
@@ -610,6 +649,11 @@ impl Access {
         }
     }
 
+    /// Whether everything is stopped, or nobody knows yet whether it is.
+    fn is_stopped(&self) -> bool {
+        self.tokens().run().is_none()
+    }
+
     /// Gives `member` the key of the household if they are due, and stores that they have it.
     async fn admit_one(
         &self,
@@ -624,7 +668,11 @@ impl Access {
         // A Core that ended between the two files left the wrap alone.
         if !self.is_wrapped(member, household_key).await {
             let (own, at) = (Arc::clone(household_key), self.0.clocks.read().wall);
+            let access = self.clone();
             let is_due = move |tables: &CoreTables<'_>| {
+                if access.is_stopped() {
+                    return Ok(false);
+                }
                 let Some(row) = addition_of(tables, member)? else {
                     return Ok(false);
                 };
@@ -688,7 +736,10 @@ impl Access {
         });
         let owed = owed.map_err(|_| CoreDbError::Busy)?;
         let (kept, at) = (owed.clone(), self.0.clocks.read().wall);
-        let stored = core_db.passkeys(move |tables| store_admission(tables, member, at, &kept));
+        let access = self.clone();
+        let stored = core_db.passkeys(move |tables| {
+            store_admission(tables, member, at, &kept, access.is_stopped())
+        });
         let admission = stored.await?;
         if admission == Admission::Stored {
             record_owed(&self.0.trail, core_db, &owed).await;

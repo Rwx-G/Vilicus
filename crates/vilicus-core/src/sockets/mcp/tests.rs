@@ -8,16 +8,14 @@ use std::time::Duration;
 
 use vilicus_proto::frame;
 use vilicus_proto::plugin_state::StateValue;
-use vilicus_types::{
-    DataType, EffectiveTaint, ErrorCode, Id, MessageKey, Principal, RetryClass, Taint,
-};
+use vilicus_types::{DataType, EffectiveTaint, ErrorCode, Id, MessageKey, Principal, RetryClass};
 
 use super::*;
 use crate::instances::{AiProcess, AiRole, Provider};
 use crate::sockets::Limits;
 use crate::sockets::tests::{Client, Core, GROUP, LIMITS, MCP, Said, make_peer};
-use crate::tokens::Grant;
 use crate::tokens::tests::grant;
+use crate::tokens::{Grant, HasRead};
 
 /// The process every test but one plays.
 fn process() -> AiProcess {
@@ -83,7 +81,7 @@ impl Tools for Counted {
 
     fn read(&self, name: &str, arguments: &Arguments) -> Result<Self::Read, Fault> {
         if ![
-            "echo", "large", "who", "slow", "refused", "call_id", "health", "given",
+            "echo", "large", "who", "slow", "refused", "call_id", "health", "text", "given",
         ]
         .contains(&name)
         {
@@ -119,11 +117,27 @@ impl Tools for Counted {
                     data_types: vec![DataType::Health],
                     taint: EffectiveTaint::Trusted,
                 };
-                caller.session().is_given(Taint::Trusted, &health);
+                caller.session().is_given(&HasRead {
+                    consumed: health,
+                    ..HasRead::NOTHING
+                });
+                Ok(Object::new())
+            }
+            "text" => {
+                let of_their_own = HasRead {
+                    consumed: Consumed {
+                        data_types: vec![DataType::Health],
+                        taint: EffectiveTaint::Trusted,
+                    },
+                    written_by: vec![caller.scope().member()],
+                    texts_by: vec![caller.scope().member()],
+                    ..HasRead::NOTHING
+                };
+                caller.session().is_given(&of_their_own);
                 Ok(Object::new())
             }
             "given" => {
-                let given = format!("{:?}", caller.session().consumed());
+                let given = format!("{:?}", caller.session().has_read());
                 Ok([("given".to_owned(), given.into())].into_iter().collect())
             }
             "refused" => Err(ClientError {

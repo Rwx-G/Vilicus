@@ -680,6 +680,287 @@ fn an_unlock_that_was_asked_for_before_a_lock_opens_nothing() {
     assert_eq!(home.entries(ella(), entries.len()), entries);
 }
 
+/// Whoever gets other keys has nothing opened, whoever asks and whenever: the copies would go, or be put in the place of a
+/// file that is open.
+#[test]
+fn nothing_opens_of_a_member_who_gets_other_keys() {
+    let home = Home::new("rekeying");
+    home.unlock(&home.dek, 60 * MINUTE);
+    let locked_before = home.household.asked(noe());
+    assert!(
+        home.household
+            .begin_to_rekey(noe(), locked_before)
+            .is_none()
+    );
+    let asked = home.household.asked(ella());
+    assert!(home.lock(ella()));
+    assert!(home.household.begin_to_rekey(ella(), asked).is_none());
+
+    home.unlock(&home.dek, 60 * MINUTE);
+    assert!(home.household.begin_to_rekey(ella(), asked).is_none());
+    let asked = home.household.asked(ella());
+    let begun = home.household.begin_to_rekey(ella(), asked);
+    let (closing, mut rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(home.core.wait(done));
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    let beside = home.begin(&home.dek, MINUTE).err();
+    assert_eq!(beside, Some(StaysLocked::LockedMeanwhile));
+    home.core.wait(rekeying.are_copied()).expect("there still");
+    // Somebody else is not kept waiting.
+    let of_noe = Arc::new(MemberDek::generate(noe(), 1).expect("a key"));
+    home.unlock(&of_noe, MINUTE);
+
+    home.core.wait(rekeying.settle(true, next.version()));
+    home.unlock(&next, MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// Who asked for an unlock while the keys changed may have the key that is given up by then. The copies that wait for their
+/// place are not those of that key, and are all that opens the files with the next one.
+#[test]
+fn an_unlock_from_during_a_change_opens_nothing_after_it() {
+    let home = Home::new("rekeying-during");
+    home.unlock(&home.dek, 60 * MINUTE);
+    let asked = home.household.asked(ella());
+    let begun = home.household.begin_to_rekey(ella(), asked);
+    let (closing, mut rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(home.core.wait(done));
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    let during = home.household.asked(ella());
+    // The exchange comes to nothing.
+    home.household.leave_copies_for_tests();
+    home.core.wait(rekeying.settle(true, next.version()));
+    let late = home.begin_since(&home.dek, MINUTE, during).err();
+    assert_eq!(late, Some(StaysLocked::LockedMeanwhile));
+    assert!(home.core.data.join(format!("{}.rekeyed", ella())).exists());
+    home.unlock(&next, MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// Story 9.5: whoever has no key of the household has files of their own, whose copies take their place as well.
+#[test]
+fn copies_take_their_place_without_the_key_of_the_household() {
+    let home = Home::new("rekeying-alone");
+    home.unlock_alone(&home.dek, 60 * MINUTE);
+    let begun = home
+        .household
+        .begin_to_rekey(ella(), home.household.asked(ella()));
+    let (closing, mut rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(home.core.wait(done));
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    // The Core ended before the exchange.
+    drop(rekeying);
+    home.unlock_alone(&next, MINUTE);
+    assert!(!home.core.data.join(format!("{}.rekeyed", ella())).exists());
+    assert_eq!(home.rooms.are_open(ella()), [false, true]);
+}
+
+/// Begins to change the keys of the member of `home`, whose files are closed by then.
+pub(crate) fn rekeying(home: &Home) -> (Rekeying, Arc<MemberDek>) {
+    let asked = home.household.asked(ella());
+    let begun = home.household.begin_to_rekey(ella(), asked);
+    let (closing, rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    home.core.wait(done);
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    (rekeying, next)
+}
+
+/// Has the files of the member of `home` take the keys of `next`, and opens them with these.
+pub(crate) fn ends(home: &Home, mut rekeying: Rekeying, next: &Arc<MemberDek>) {
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(next));
+    home.core.wait(copied).expect("copied");
+    home.core.wait(rekeying.settle(true, next.version()));
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
+    home.unlock(next, MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// Another end for a window looks for a module that was left out, and would make a file that is not there under the key
+/// that is given up. One that waited for its turn as the keys began to change makes none.
+#[test]
+fn another_end_from_before_a_change_makes_no_file() {
+    let home = Home::new("rekeying-another-end");
+    home.unlock(&home.dek, MINUTE);
+    home.lock(ella());
+    let own = Partition::Member(ella());
+    // With the other part of it gone as well, nobody ever had it.
+    let _away = without_tasks(&home, own);
+    home.unlock(&home.dek, MINUTE);
+    let tasks = ModuleFile::new(&home.core.data, ModuleName::from_static("tasks"), own);
+    let beside = std::fs::read_dir(&home.core.data).expect("read");
+    for one in beside.map(|one| one.expect("read").path()) {
+        let name = one.file_name().and_then(std::ffi::OsStr::to_str);
+        if name.is_some_and(|name| name.starts_with(&tasks.file_name())) {
+            std::fs::remove_file(&one).expect("removed");
+        }
+    }
+    let making = Arc::clone(&home.household.0.making);
+    let held = home.core.wait(Arc::clone(&making).lock_owned());
+    let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
+    let asked = household.asked(ella());
+    let waits = home.core.runtime.spawn(async move {
+        household
+            .unlock(dek, Some(Arc::new(key)), length(MINUTE), asked)
+            .await
+    });
+    let deadline = std::time::Instant::now() + LONG;
+    // The household has one, and so have this test, what it holds, and who waits.
+    while Arc::strong_count(&making) < 4 {
+        assert!(std::time::Instant::now() < deadline, "it never waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (rekeying, next) = rekeying(&home);
+    drop(held);
+    let refused = home.core.wait(waits).expect("joined").err();
+    assert_eq!(refused, Some(StaysLocked::LockedMeanwhile));
+    assert!(!tasks.path().exists());
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
+    ends(&home, rekeying, &next);
+}
+
+/// The files of an open partition are never exchanged: another end for a window leaves the copies alone.
+#[test]
+fn another_end_exchanges_no_file() {
+    let home = Home::new("rekeying-open");
+    home.unlock(&home.dek, MINUTE);
+    home.lock(ella());
+    let bring = without_tasks(&home, Partition::Member(ella()));
+    home.unlock(&home.dek, MINUTE);
+    RekeyedCopies::of(&home.core.data, ella())
+        .begin()
+        .expect("begun");
+    let place = home.core.data.join(format!("{}.rekeyed", ella()));
+    home.unlock(&home.dek, MINUTE);
+    assert!(place.exists());
+    bring();
+    home.lock(ella());
+    home.unlock(&home.dek, MINUTE);
+    assert!(!place.exists());
+}
+
+/// What an unlock found before the keys change opens nothing with the former ones, neither meanwhile nor after it.
+#[test]
+fn openings_from_before_a_change_open_nothing() {
+    for is_after in [false, true] {
+        let home = Home::new(&format!("rekeying-openings-{is_after}"));
+        home.unlock(&home.dek, MINUTE);
+        home.lock(ella());
+        let bring = without_tasks(&home, Partition::Member(ella()));
+        home.unlock(&home.dek, MINUTE);
+        bring();
+        let found = home.begin(&home.dek, MINUTE).expect("extended");
+        let found = found.expect("found");
+        let (rekeying, next) = rekeying(&home);
+        if is_after {
+            ends(&home, rekeying, &next);
+            let writers = || home.rooms.execution.writers(Partition::Member(ella()));
+            let before = writers().expect("open");
+            home.core.wait(home.household.open(found));
+            assert!(Arc::ptr_eq(&before, &writers().expect("open")));
+            assert!(home.household.left(ella()).is_some());
+        } else {
+            home.core.wait(home.household.open(found));
+            assert_eq!(home.rooms.are_open(ella()), [false, false]);
+            ends(&home, rekeying, &next);
+        }
+    }
+}
+
+/// A module that was found has the files of the member close, which a call holds up. Whoever locks them then is told of no
+/// file that stays open, and the change of the keys finds it all the same.
+#[test]
+fn files_that_another_opening_closes_keep_the_keys() {
+    let home = Home::new("rekeying-closes");
+    home.unlock(&home.dek, 60 * MINUTE);
+    home.lock(ella());
+    let own = Partition::Member(ella());
+    let other = ModuleFile::new(&home.core.data, ModuleName::from_static("notes"), own);
+    let away = other.epoch_path().with_extension("away");
+    std::fs::rename(other.epoch_path(), &away).expect("moved");
+    home.unlock(&home.dek, 60 * MINUTE);
+    std::fs::rename(&away, other.epoch_path()).expect("moved back");
+    let writers = home.rooms.execution.writers(own).expect("open");
+    let handlers = home.rooms.execution.handlers();
+    let title = "running as a module is found";
+    let (started, open) = gate(title);
+    let running = home
+        .rooms
+        .runtime
+        .spawn(async move { call(&writers, handlers, "tasks", "block", title).await });
+    started.recv_timeout(LONG).expect("the handler runs");
+    let found = home.begin(&home.dek, 60 * MINUTE).expect("extended");
+    let (household, found) = (home.household.clone(), found.expect("found"));
+    let opens = home
+        .rooms
+        .runtime
+        .spawn(async move { household.open(found).await });
+    let deadline = std::time::Instant::now() + LONG;
+    while home.rooms.execution.writers(own).is_some() {
+        assert!(std::time::Instant::now() < deadline, "it never closes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut changing, next) = rekeying(&home);
+    let copied = changing.copy(Arc::clone(&home.dek), next);
+    assert!(home.core.wait(copied).is_err());
+    home.core.wait(changing.settle(false, home.dek.version()));
+    open.send(()).expect("the handler waits");
+    home.rooms.runtime.block_on(opens).expect("joined");
+    let ran = home.rooms.runtime.block_on(running);
+    // It ran for longer than it may, perhaps, and then it wrote nothing.
+    drop(ran.expect("joined"));
+    let states = home.rooms.execution.states();
+    while states
+        .hold_locked(own, [ModuleName::from_static("tasks")])
+        .is_err()
+    {
+        assert!(std::time::Instant::now() < deadline, "the file stays open");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    home.unlock(&home.dek, MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// An unlock that waited for another one looks once more as its turn comes.
+#[test]
+fn an_unlock_that_waited_leaves_the_copies_alone() {
+    let home = Home::new("rekeying-waited");
+    home.unlock(&home.dek, MINUTE);
+    assert!(home.lock(ella()));
+    let copies = RekeyedCopies::of(&home.core.data, ella());
+    copies.begin().expect("begun");
+    let place = home.core.data.join(format!("{}.rekeyed", ella()));
+    let making = Arc::clone(&home.household.0.making);
+    let held = home.core.wait(Arc::clone(&making).lock_owned());
+    let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
+    let asked = household.asked(ella());
+    let waits = home.core.runtime.spawn(async move {
+        household
+            .unlock(dek, Some(Arc::new(key)), length(MINUTE), asked)
+            .await
+    });
+    let deadline = std::time::Instant::now() + LONG;
+    // The household has one, and so have this test, what it holds, and who waits.
+    while Arc::strong_count(&making) < 4 {
+        assert!(std::time::Instant::now() < deadline, "it never waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    home.household.windows().rekeying.insert(ella());
+    drop(held);
+    let refused = home.core.wait(waits).expect("joined").err();
+    assert_eq!(refused, Some(StaysLocked::LockedMeanwhile));
+    assert!(place.exists());
+}
+
 /// The partition of the household closes after the last member, whose write may run still.
 #[test]
 fn the_household_closes_after_the_last_write() {

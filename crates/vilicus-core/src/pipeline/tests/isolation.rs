@@ -11,7 +11,7 @@ use vilicus_storage::OutboxState;
 use vilicus_types::EVENT_DELIVERY_ATTEMPTS;
 
 use super::*;
-use crate::audit::tests::{Mode, audited};
+use crate::audit::tests::audited;
 use crate::bootstrap::Bootstrap;
 use crate::execution::tests::SEES;
 use crate::record::FOUND_RECORDS;
@@ -24,7 +24,7 @@ use crate::tokens::may_have_tools;
 const MARKER: &str = "Mirabelles for the surprise";
 
 /// A grant for every tool there is.
-fn every_tool(home: &Home) -> Grant {
+pub(super) fn every_tool(home: &Home) -> Grant {
     let registry = home.pipeline.registry().expect("it runs");
     Grant {
         actions: tools(&registry).map(|(_, _, action)| action).collect(),
@@ -39,7 +39,7 @@ fn ids(answer: &Object, name: &str) -> Vec<String> {
     ids.map(|id| id.expect("an id").to_owned()).collect()
 }
 
-fn in_partition(partition: &str, more: &str) -> String {
+pub(super) fn in_partition(partition: &str, more: &str) -> String {
     format!(r#"{{ "partition": "{partition}"{more} }}"#)
 }
 
@@ -49,14 +49,19 @@ fn not_found<T>() -> Result<T, String> {
 
 impl Home {
     /// Both adults are unlocked.
-    fn of_both(label: &str) -> Self {
+    pub(super) fn of_both(label: &str) -> Self {
         let home = Self::new(label);
         home.unlock_noe();
         home
     }
 
     /// What `member` is answered in a session of their own.
-    fn in_session(&self, member: Id, name: &str, given: String) -> Result<Object, String> {
+    pub(super) fn in_session(
+        &self,
+        member: Id,
+        name: &str,
+        given: String,
+    ) -> Result<Object, String> {
         static CALLS: AtomicU32 = AtomicU32::new(0);
         let mut random = [0xc4; 10];
         let number = CALLS.fetch_add(1, Ordering::Relaxed);
@@ -69,7 +74,7 @@ impl Home {
     }
 
     /// The id of a note of `title` that `member` adds.
-    fn note_by(&self, member: Id, partition: &str, title: &str) -> String {
+    pub(super) fn note_by(&self, member: Id, partition: &str, title: &str) -> String {
         let given = in_partition(partition, &format!(r#", "title": "{title}""#));
         let added = self.in_session(member, "notes.add", given).expect("added");
         ids(&added, "records").remove(0)
@@ -116,7 +121,7 @@ fn calls_of(tool: &Tool, theirs: &[String]) -> Vec<String> {
 }
 
 /// Every instance that may have a tool and acts for Ella. A role that is added has to be given its place here.
-fn askers() -> Vec<Instance> {
+pub(super) fn askers() -> Vec<Instance> {
     let roles = std::iter::successors(Some(AiRole::Reader), |role| match role {
         AiRole::Reader => Some(AiRole::Planner),
         AiRole::Planner => Some(AiRole::Drafter),
@@ -254,7 +259,7 @@ fn a_tool_that_reads_gives_what_is_in_the_scope_of_its_member() {
     let first = home.note_by(ella(), "own", "Pommes");
     let second = home.note_by(ella(), "own", "Poires");
     // The clock of these tests stands still, so that only their ids say which of them counts as the newer.
-    let mut in_order = [(&first, "Pommes"), (&second, "Poires")];
+    let mut in_order = [(&first, r#""Pommes""#), (&second, r#""Poires""#)];
     in_order.sort_by(|one, other| other.0.cmp(one.0));
     let shared = home.note_by(noe(), "household", "Prunes");
     let by = home.asker(planner(), every_tool(&home));
@@ -264,7 +269,7 @@ fn a_tool_that_reads_gives_what_is_in_the_scope_of_its_member() {
     };
     let note = |id: &str, title: &str, revision: &str| {
         format!(
-            r#"{{"fields":{{"title":"{title}"}},"id":"{id}","kind":"notes.notes","revision":{revision}}}"#
+            r#"{{"fields":{{"title":{title}}},"id":"{id}","kind":"notes.notes","revision":{revision}}}"#
         )
     };
     let own = list("own", "");
@@ -279,7 +284,9 @@ fn a_tool_that_reads_gives_what_is_in_the_scope_of_its_member() {
     assert_eq!(ids(&before, "read"), [older.as_str()]);
     assert_eq!(ids(&list("household", ""), "read"), [shared.as_str()]);
     // Through the typed API of another module: their own, then that of the household, and no revision.
-    for (of, title) in [(&first, "Pommes"), (&shared, "Prunes")] {
+    // The text of the other adult is quoted (Story 10.5).
+    let quoted = r#"{"quoted":"Prunes","taint":"member"}"#;
+    for (of, title) in [(&first, r#""Pommes""#), (&shared, quoted)] {
         let given = in_partition("own", &format!(r#", "of": "{of}""#));
         let seen = home.call(&by, "tasks.see_note", given, None).expect("seen");
         let expected = format!("[{}]", note(of, title, "null"));
@@ -376,11 +383,11 @@ fn what_a_tool_gives_is_in_the_taint_of_its_task() {
         ids(&listed.expect("listed"), "read").len()
     };
     assert_eq!(list(&by, "household"), 0);
-    assert_eq!(by.session.consumed(), (Taint::Trusted, Consumed::NOTHING));
+    assert_eq!(by.session.has_read(), HasRead::NOTHING);
     assert_eq!(list(&by, "own"), 1);
-    let (taint, consumed) = by.session.consumed();
-    assert_eq!(taint, Taint::Trusted);
-    assert_eq!(consumed.data_types, [DataType::Meals]);
+    let read = by.session.has_read();
+    assert_eq!(read.taint, Taint::Trusted);
+    assert_eq!(read.consumed.data_types, [DataType::Meals]);
 
     home.note_by(noe(), "household", "Prunes");
     assert_eq!(list(&by, "household"), 1);
@@ -389,16 +396,16 @@ fn what_a_tool_gives_is_in_the_taint_of_its_task() {
     let written = home.call(&by, "notes.add", given, call_id(10));
     assert_eq!(written, Err("approval.needed".to_owned()));
 
+    let other = |grant: Grant, number| Grant {
+        task: id(TASK + number),
+        ..grant
+    };
     // Of the plugin, which is a stranger's whoever it acts for.
-    let of_plugin = home.asker(plugin(), everything());
+    let of_plugin = home.asker(plugin(), other(everything(), 1));
     let given = in_partition("own", r#", "title": "of a plugin""#);
     home.call(&of_plugin, "notes.add", given, call_id(11))
         .expect("added");
-    let other = |grant: Grant| Grant {
-        task: id(TASK + 1),
-        ..grant
-    };
-    let by = home.asker(planner(), other(every_tool(&home)));
+    let by = home.asker(planner(), other(every_tool(&home), 2));
     assert_eq!(list(&by, "own"), 2);
     assert_eq!(by.session.taint(), Taint::External);
 }
@@ -415,7 +422,7 @@ fn nothing_is_given_of_a_read_without_its_entry() {
     let by = home.asker(planner(), every_tool(&home));
     let listed = home.call(&by, "notes.list", in_partition("own", ""), None);
     assert_eq!(listed, Err("call.done_not_recorded".to_owned()));
-    assert_eq!(by.session.consumed(), (Taint::Trusted, Consumed::NOTHING));
+    assert_eq!(by.session.has_read(), HasRead::NOTHING);
 }
 
 /// Ella is enrolled and not admitted to the household, which Noé keeps open.

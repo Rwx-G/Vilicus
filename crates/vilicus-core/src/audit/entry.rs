@@ -243,7 +243,7 @@ pub(crate) enum Authentication {
     /// They locked what they had unlocked.
     Lock,
     /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
-    /// open, or the Core was started again.
+    /// open, the kill switch was triggered, or the Core was started again.
     WindowEnded,
     /// They showed who they are, with their recovery secret.
     Recovery,
@@ -273,6 +273,9 @@ pub(crate) enum Authentication {
     /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
     /// added. They are no member yet.
     EnrollmentOpened,
+    /// They tried to have another passphrase, and were refused; or they have it, and the Core ended before it could say
+    /// what became of what they confirmed. Otherwise it is an [`Event::Confirmed`].
+    PassphraseChanged,
     /// A browser brought the pairing code that was made for them at the host. It is paired with nobody yet.
     PairingOpened,
     /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
@@ -311,6 +314,7 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::PassphraseChanged,
         Self::PairingOpened,
         Self::AuthorizedAddition,
         Self::AuthorizedRefusal,
@@ -341,6 +345,7 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::PassphraseChanged => "member.change_passphrase",
             Self::PairingOpened => "member.open_pairing",
             Self::AuthorizedAddition => "member.authorize_addition",
             Self::AuthorizedRefusal => "member.authorize_refusal",
@@ -378,6 +383,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::PassphraseChanged
             | Self::DeviceAdded
             | Self::DeviceRemoved => AuditedFor::Own,
         }
@@ -411,6 +417,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::PassphraseChanged
             | Self::AuthorizedAddition
             | Self::AuthorizedRefusal
             | Self::Admitted
@@ -458,6 +465,13 @@ pub(crate) enum Event<'a> {
         /// Whether it was theirs. If not, they did nothing, and somebody may have guessed: the entry says whose it was to
         /// be, and is not theirs.
         is_theirs: bool,
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
+    /// Something `member` did in their session, without a confirmation.
+    InSession {
+        member: Id,
         audited: &'a Audited,
         standing: Standing,
         outcome: AuditOutcome,
@@ -521,6 +535,9 @@ impl Event<'_> {
         let (standing, outcome) = match self {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
+                standing, outcome, ..
+            }
+            | Self::InSession {
                 standing, outcome, ..
             }
             | Self::CommandAbout {
@@ -594,7 +611,13 @@ impl Event<'_> {
                 .unwrap_or_default(),
                 ..plain(id, at, audited, outcome, hashes)?
             },
-            Self::Confirmed {
+            Self::InSession {
+                member,
+                audited,
+                outcome,
+                ..
+            }
+            | Self::Confirmed {
                 member,
                 audited,
                 outcome,

@@ -233,8 +233,20 @@ macro_rules! second {
     };
 }
 
+mod alert;
 #[cfg(any(test, feature = "testing"))]
 pub mod sample;
+
+pub use alert::{
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutAdmittedAdult, AboutClocks,
+    AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
+    AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
+    AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
+    AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
+    AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject, AlertToAdministrator,
+    AlertToAdults, SeenAlert, SeenAlerts, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
+    ShownPartition, UnseenAlerts,
+};
 
 client_type! {
     /// What anybody who reaches the Gateway may know of the instance.
@@ -572,6 +584,132 @@ client_type! {
         /// How many seconds are left to end it, for a member whom another one adds: it is stored within them or not at
         /// all. Absent when the times of the session alone count.
         enrollment_seconds_left: Option<u16>,
+        /// What every page says to them until they did something about it.
+        notices: Vec<AccountNotice>,
+    }
+}
+
+client_type! {
+    /// Something about their own account that a member has to know. It keeps them from nothing.
+    AccountNotice [
+        /// They have one passkey: without it, or once it is refused, they have to be enrolled again or to use their
+        /// recovery secret.
+        OnePasskey => "one_passkey",
+        /// Nothing told to them out of the browser has arrived for a day.
+        NoDestination => "no_destination",
+    ]
+}
+
+client_type! {
+    /// What somebody sees of their own account, beside who they are.
+    Profile {
+        /// Their passkeys, in the order they were registered.
+        passkeys: Vec<OwnPasskey>,
+        /// How many browsers and devices are paired with them.
+        devices: u16,
+        /// Where they are alerted when no page is open. Absent when it is nowhere.
+        destination: Option<OwnDestination>,
+    }
+}
+
+client_type! {
+    /// A passkey, to the member it is of.
+    OwnPasskey {
+        /// Its credential id.
+        credential: ByteString,
+        /// When it was registered.
+        registered_at: UtcMillis,
+        /// When it last opened a session. Absent when it never did.
+        signed_in_at: Option<UtcMillis>,
+        /// Whether whoever keeps it may copy it to other devices.
+        is_synced: bool,
+    }
+}
+
+client_type! {
+    /// Where somebody is alerted, to themselves. The topic and the token are told to nobody again.
+    OwnDestination {
+        /// The host name of the server.
+        host: String,
+        /// Its port.
+        port: u16,
+        /// The language of what is sent there.
+        language: Language,
+        /// Since when it is this one: when what a test showed there was typed.
+        confirmed_at: UtcMillis,
+        /// Whether the last notification did not arrive.
+        is_failing: bool,
+    }
+}
+
+client_type! {
+    /// What a browser gives an authenticator, to make another passkey for whoever is logged in.
+    AnotherPasskey {
+        /// Comes back with the passkey.
+        registration: ByteString,
+        /// What the passkey is made for.
+        challenge: ByteString,
+        /// The relying party: the name of the instance.
+        rp_id: String,
+        /// What the passkey keeps, to say whose it is: the same as the others of its member.
+        user_handle: ByteString,
+        /// The algorithms its key may have, the preferred one first.
+        algorithms: Vec<PasskeyAlgorithm>,
+        /// The passkeys there are. An authenticator that has one of them makes no other.
+        held: Vec<ByteString>,
+        /// How long the browser may ask the person, in seconds.
+        timeout_seconds: u16,
+    }
+}
+
+client_type! {
+    /// Another passkey, as an authenticator made it. It is good for nothing before its member confirmed it.
+    PasskeyToAdd {
+        /// The id of the registration.
+        registration: ByteString,
+        /// `clientDataJSON`.
+        client_data: ByteString,
+        /// `attestationObject`.
+        attestation_object: ByteString,
+    }
+}
+
+client_type! {
+    /// A passkey that its member wants to remove.
+    PasskeyToRemove {
+        /// Its credential id.
+        credential: ByteString,
+    }
+}
+
+client_type! {
+    /// Another passphrase in the place of the one there is. Both are in this request alone, and nothing stores them.
+    PassphraseChange {
+        /// The one there is.
+        current: String,
+        /// The next one.
+        chosen: String,
+        /// Whether somebody else may know the one there is. The key of the member is another then too, and so is their
+        /// recovery secret.
+        with_keys: bool,
+    }
+}
+
+client_type! {
+    /// What comes next for a passphrase that was taken. Nothing changed yet.
+    PassphraseNext [
+        /// The next recovery secret, which is written down first.
+        RecoverySecret(ShownSecret) => "recovery_secret",
+        /// The member confirms the change.
+        Confirmed(StepUpPrompt) => "confirmed",
+    ]
+}
+
+client_type! {
+    /// The language a member wants to read.
+    ChosenLanguage {
+        /// It.
+        language: Language,
     }
 }
 
@@ -1049,6 +1187,8 @@ client_type! {
         Nobody => "nobody",
         /// The instance admin did it, for the whole household.
         Administrator => "administrator",
+        /// Somebody else who has an account did it, to everybody. Who it was is not said.
+        SomebodyElse => "somebody_else",
     ]
 }
 
@@ -1176,6 +1316,44 @@ client_type! {
         suspension: u64,
         /// The last time the clocks came in doubt, which came with it.
         last_doubt: u64,
+    }
+}
+
+client_type! {
+    /// What the kill switch stops.
+    KillSwitchScope [
+        /// Every assistant, every plugin, and what every member unlocked.
+        Everything => "everything",
+    ]
+}
+
+client_type! {
+    /// The kill switch, while it holds.
+    KillSwitchInForce {
+        /// Names the last time it was triggered, for the one who lifts it.
+        switch: Id,
+        /// When that was. Absent when it is not stored.
+        since: Option<UtcMillis>,
+        /// Whether it is stored. If not, it holds until the server restarts, and no longer.
+        is_kept: bool,
+        /// Whether the member may lift it: an adult whose account is not being recovered.
+        may_lift: bool,
+    }
+}
+
+client_type! {
+    /// Whether the kill switch holds.
+    KillSwitchStatus {
+        /// The one that holds.
+        in_force: Option<KillSwitchInForce>,
+    }
+}
+
+client_type! {
+    /// The kill switch that an adult lifts, as they were shown it.
+    KillSwitchToLift {
+        /// Names the last time it was triggered.
+        switch: Id,
     }
 }
 

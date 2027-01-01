@@ -1,7 +1,7 @@
 //! Story 7.1: the temporary certificate as the Gateway gets it (AC4, AC6), over the socket of its unit
 //! alone (AC5).
 
-use vilicus_proto::client::{ApiError, InstanceState, LockScope, Method, ROUTES};
+use vilicus_proto::client::{ApiError, InstanceState, KillSwitchScope, LockScope, Method, ROUTES};
 use vilicus_proto::message::{Message, Response};
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
@@ -510,12 +510,22 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::BeginEnrollment(sample::new_member()),
         SessionRequest::OpenEnrollment(sample::made_passkey()),
         SessionRequest::SetPassphrase(sample::new_passphrase()),
+        SessionRequest::Profile,
+        SessionRequest::SetLanguage(sample::chosen_language()),
+        SessionRequest::BeginPasskey,
+        SessionRequest::AddPasskey(sample::passkey_to_add()),
+        SessionRequest::RemovePasskey(sample::passkey_to_remove()),
+        SessionRequest::ChangePassphrase(sample::passphrase_change()),
+        SessionRequest::ConfirmNewRecoverySecret(sample::retyped_groups()),
         SessionRequest::BeginRecoverySecret,
         SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
         SessionRequest::TestMemberDestination(sample::push_destination()),
         SessionRequest::FinishEnrollment(sample::typed_reference()),
         SessionRequest::Unlock(sample::unlock_request()),
         SessionRequest::Lock(LockScope::OwnData),
+        SessionRequest::KillSwitch,
+        SessionRequest::TriggerKillSwitch(KillSwitchScope::Everything),
+        SessionRequest::Resume(sample::kill_switch_to_lift()),
         SessionRequest::PrivateDestinations,
         SessionRequest::Members,
         SessionRequest::NameDestination(DestinationToName {
@@ -560,6 +570,8 @@ fn an_administrator_who_came_back_reads_nothing_of_the_household() {
             Ok(GatewayReply::LoggedOut(_)) => of_the_session.push("logout"),
             // Of whoever has no data it locks nothing.
             Ok(GatewayReply::Locked(_)) => of_the_session.push("lock"),
+            // Nor does it show anything, and it takes access away alone.
+            Ok(GatewayReply::KillSwitchTriggered(_)) => of_the_session.push("kill switch"),
             // It is looked at, and is no proof.
             Err(_) if matches!(request, SessionRequest::Prove(_)) => of_the_session.push("prove"),
             answer => assert_eq!(answer, not_there, "{request:?}"),
@@ -567,7 +579,16 @@ fn an_administrator_who_came_back_reads_nothing_of_the_household() {
     }
     assert_eq!(
         of_the_session,
-        ["state", "id", "changes", "proof", "prove", "lock", "logout"]
+        [
+            "state",
+            "id",
+            "changes",
+            "proof",
+            "prove",
+            "lock",
+            "kill switch",
+            "logout"
+        ]
     );
 }
 

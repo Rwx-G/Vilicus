@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS } from "../src/instance.ts";
@@ -42,6 +42,8 @@ const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
 const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
+/** The requests that have no answer yet. */
+const underWay = new Set();
 
 before(async () => {
   launched = await launchForPasskeys(browser);
@@ -56,6 +58,10 @@ before(async () => {
       faults.push(...[message.text()].filter(isFault));
     }
   });
+  page.on("request", (request) => underWay.add(request));
+  for (const over of ["requestfinished", "requestfailed"]) {
+    page.on(over, (request) => underWay.delete(request));
+  }
   page.on("response", async (response) => {
     if (new URL(response.url()).pathname.startsWith("/api/")) {
       answers.push(await response.text().catch(() => ""));
@@ -63,6 +69,15 @@ before(async () => {
   });
   held = await authenticators(browser.engine, page);
   await held.plug();
+});
+/** What the page showed as a test failed. */
+afterEach(async (ended) => {
+  if (!ended.passed) {
+    const asked = [...underWay].map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
+    const shown = await page.locator("main").innerText({ timeout: 5_000 }).catch(String);
+    console.error(`${ended.name}: at ${page.url()}, with ${asked.join(", ") || "no request"} under way, the page shows:\n${shown}`);
+    await shoot("failed").catch(() => {});
+  }
 });
 after(async () => {
   await launched.close();
@@ -141,11 +156,12 @@ async function arrivedAt(topic, count) {
   return pushed.at(-1).text.match(/\((\w{8})\)$/)[1];
 }
 
-/** The reference of the last test that came to `topic`. An alert that comes meanwhile has none. */
+/** The reference of the last test that came to `topic`. An alert about security that comes meanwhile has another text. */
 async function referenceAt(topic) {
-  const tests = (await host({ pushed: {} })).filter((one) => /\(\w{8}\)$/.test(one.text));
-  assert.equal(tests.at(-1).topic, topic);
-  return tests.at(-1).text.match(/\((\w{8})\)$/)[1];
+  const isTest = (one) => one.topic === topic && /attention\. \(\w{8}\)$/.test(one.text);
+  const last = (await host({ pushed: {} })).findLast(isTest);
+  assert.ok(last !== undefined, `nothing came to ${topic}`);
+  return last.text.match(/\((\w{8})\)$/)[1];
 }
 
 /** What the page of another browser shows first. */
@@ -893,6 +909,9 @@ async function pairFurtherBrowser(where) {
   assert.equal(await keyOfMember(), undefined);
   await shootThere("over");
 
+  // Another member stopped at where they are alerted in this tab before, with a topic that their phone has.
+  const kept = { "vilicus-topic-member": "topic-of-somebody-else", "vilicus-test-sent-member": "" };
+  await where.evaluate((kept) => Object.assign(sessionStorage, kept), kept);
   await giveUntil(number, await begin());
   const counts = await host({ pair_number: { number: await number.textContent() } });
   assert.equal(counts.devices, 2);
@@ -900,6 +919,8 @@ async function pairFurtherBrowser(where) {
   await pressed("action.sign_in").waitFor();
   assert.equal(new URL(where.url()).pathname, "/");
   assert.match(await keyOfMember(), /^\w{8}-/);
+  const left = await where.evaluate((names) => names.map((name) => sessionStorage.getItem(name)), Object.keys(kept));
+  assert.deepEqual(left, [null, null], "the topic of somebody else would be offered");
   await shootThere("paired");
   // Nobody signs in here before root goes on at the server, and then with no need to load the page again.
   await pressed("action.sign_in").click();
@@ -1026,6 +1047,11 @@ test(`Story 11.10: a member reads what the audit log says of them, in ${browser?
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.9: a member changes their passkeys, passphrase, language and destination, in ${browser?.name}`, async () => {
+  await changeAccount();
+  assert.deepEqual(faults, []);
+});
+
 test(`Story 11.8: the administrator sees how the account of each member stands, in ${browser?.name}`, async () => {
   await listMembers();
   assert.deepEqual(faults, []);
@@ -1134,6 +1160,269 @@ async function unlockAndLock() {
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
 }
 
+/** Story 9.9: the member has one passkey, and {@link readTheAuditLog} left the administrator signed in. */
+async function changeAccount() {
+  const other = language;
+  let spoken = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(spoken, key, ...given);
+  const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
+  const shown = (key, level = 1) => page.getByRole("heading", { level, name: said(key), exact: true });
+  const told = (key) => page.getByRole("status").getByText(said(key), { exact: true }).waitFor();
+  const radio = (key) => page.getByRole("radio", { name: said(key), exact: true });
+  const typed = (key, value) => page.getByLabel(said(key), { exact: true }).fill(value);
+  const back = async () => {
+    await pressed("profile.back").click();
+    await shown("profile.title").waitFor();
+  };
+  const confirms = async (passkey) => {
+    await shown("confirm.waiting").waitFor();
+    if (passkey !== undefined) {
+      await held.holds(passkey);
+    }
+    await pressed("action.confirm").click();
+    await shown("confirm.done").waitFor();
+  };
+  const unlock = async (passphrase) => {
+    await page.goto(`${ORIGIN}/`);
+    await shown("member.locked").waitFor();
+    await typed("enroll.passphrase.field", passphrase);
+    await pressed("unlock.give").click();
+    await shown("session.signed_in").waitFor();
+  };
+  const goToProfile = async () => {
+    await page.goto(`${ORIGIN}/profile`);
+    await shown("profile.title").waitFor();
+  };
+  const passkeys = page.locator("ul.passkeys > li");
+
+  const [administrates] = await held.passkeys();
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(ella.belongs);
+  await button("action.sign_in").click();
+  await shown("session.signed_in").waitFor();
+  await pressed("window.lock").click();
+
+  // AC7: somebody with one passkey is told why another one is good, and is led to where they add it.
+  await shown("member.locked").waitFor();
+  await shown("notice.one_passkey", 2).waitFor();
+  await shoot("one-passkey");
+  await pressed("notice.one_passkey.go").click();
+  await shown("profile.title").waitFor();
+  await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
+  assert.equal(await passkeys.count(), 1);
+  assert.equal(await pressed("profile.passkey.remove").count(), 0, "the last one stays");
+  await shoot("profile");
+
+  // Whoever is not admitted to the household is told when they can change their passphrase, and what to do meanwhile.
+  const read = page.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
+  await goToProfile();
+  const answer = await (await read).json();
+  assert.equal(answer.account.value.has_household, true);
+  answer.account.value.has_household = false;
+  await page.route(`**${routes.session.path}`, (route) => route.fulfill({ json: answer }));
+  await goToProfile();
+  await page.getByText(said("profile.passphrase.not_admitted"), { exact: true }).waitFor();
+  await page.getByText(said("profile.passphrase.not_admitted.meanwhile"), { exact: true }).waitFor();
+  assert.equal(await page.getByText(said("profile.passphrase.locked"), { exact: true }).count(), 0);
+  await shoot("profile-not-admitted");
+  await page.unroute(`**${routes.session.path}`);
+  await goToProfile();
+  await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
+
+  // AC1: the device that has one makes no other. Another one does, and the first confirms it.
+  await pressed("profile.add").click();
+  await told("profile.add.held");
+  const [first] = await held.passkeys();
+  await held.plug();
+  await pressed("profile.add").click();
+  await shown("confirm.waiting").waitFor();
+  const [second] = await held.passkeys();
+  assert.notEqual(second.credentialId, first.credentialId);
+  await shoot("add-passkey");
+  await confirms(first);
+  await back();
+  await passkeys.first().waitFor();
+  assert.equal(await passkeys.count(), 2);
+  await shoot("two-passkeys");
+  await page.goto(`${ORIGIN}/`);
+  await shown("member.locked").waitFor();
+  assert.equal(await shown("notice.one_passkey", 2).count(), 0);
+
+  // The first goes, confirmed with the one that is kept.
+  await goToProfile();
+  await pressed("profile.passkey.remove").first().click();
+  await shown("confirm.waiting").waitFor();
+  await shoot("remove-passkey");
+  await confirms(second);
+  await back();
+  await passkeys.first().waitFor();
+  assert.equal(await passkeys.count(), 1);
+
+  // AC6: the page is in the other language at once, and nothing is confirmed. One that Vilicus did not take is not chosen.
+  const [spokenNow, asked] = spoken === "fr" ? ["french", "english"] : ["english", "french"];
+  await page.route(`**${routes.setLanguage.path}`, (route) => route.abort());
+  await radio(`enroll.language.${asked}`).click();
+  await page.locator(".said .wrong").waitFor();
+  assert.equal(await radio(`enroll.language.${spokenNow}`).isChecked(), true);
+  assert.equal(await page.locator("html").getAttribute("lang"), spoken);
+  await page.unroute(`**${routes.setLanguage.path}`);
+  await radio(other === "fr" ? "enroll.language.french" : "enroll.language.english").check();
+  spoken = other;
+  await shown("profile.title").waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), spoken);
+  await shoot("profile-other-language");
+
+  // AC2: another passphrase, in the place of the one there is.
+  await unlock(ella.passphrase);
+  await goToProfile();
+  const fill = async (current, chosen, known) => {
+    await pressed("passphrase.title").click();
+    await shown("passphrase.title").waitFor();
+    await radio(known).check();
+    await typed("passphrase.current", current);
+    await typed("passphrase.chosen", chosen);
+    await typed("enroll.passphrase.again", chosen);
+  };
+  const change = async (...given) => {
+    await fill(...given);
+    await shoot("passphrase");
+    await pressed("enroll.passphrase.give").click();
+  };
+  const [next, last] = [0, 1].map(() => randomBytes(24).toString("hex").match(/.{8}/g).join(" "));
+  await change(ella.passphrase, ella.passphrase, "passphrase.known.no");
+  await told("error.passphrase.unchanged");
+  await back();
+  // Vilicus is away for a moment as the page looks again: what is typed stays.
+  await fill(ella.passphrase, next, "passphrase.known.no");
+  const isLooking = (url) => [routes.instance.path, routes.session.path].includes(url.pathname);
+  await page.route(isLooking, (route) => route.abort());
+  const looked = page.waitForEvent("requestfailed", (request) => isLooking(new URL(request.url())));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await looked;
+  // What the page makes of it is there with the next frame.
+  await page.evaluate(() => new Promise((seen) => requestAnimationFrame(() => setTimeout(seen))));
+  await shown("passphrase.title").waitFor();
+  assert.equal(await page.getByLabel(said("passphrase.chosen"), { exact: true }).inputValue(), next);
+  await page.unroute(isLooking);
+  // Nor does a passkey that is due take it away before they give it: then it is asked for.
+  const due = { code: "session.unproven", message_key: "error.session.unproven", retry_class: "not_retryable" };
+  const isDue = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(due) });
+  await page.route(`**${routes.session.path}`, isDue);
+  await page.route(`**${routes.changePassphrase.path}`, isDue);
+  const told403 = page.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await (await told403).finished();
+  await page.evaluate(() => new Promise((seen) => requestAnimationFrame(() => setTimeout(seen))));
+  assert.equal(await page.getByLabel(said("passphrase.chosen"), { exact: true }).inputValue(), next);
+  await pressed("enroll.passphrase.give").click();
+  await shown("session.unproven").waitFor();
+  await page.unroute(`**${routes.session.path}`);
+  await page.unroute(`**${routes.changePassphrase.path}`);
+  await goToProfile();
+  await fill(ella.passphrase, next, "passphrase.known.no");
+  // A lock is no such moment: the change is over, and the page says it.
+  await pressed("window.lock").click();
+  await told("passphrase.over");
+  await shown("profile.title").waitFor();
+  await unlock(ella.passphrase);
+  await goToProfile();
+  await change(ella.passphrase, next, "passphrase.known.no");
+  await confirms();
+  await page.getByText(said("passphrase.done"), { exact: true }).waitFor();
+  await back();
+  await pressed("window.lock").click();
+  await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
+  await unlock(next);
+
+  // Somebody may know it: a new paper, and the data is locked until the new passphrase is given.
+  const writesPaper = async () => {
+    await change(next, last, "passphrase.known.yes");
+    await shown("passphrase.paper").waitFor();
+    await shoot("new-paper");
+    await pressed("enroll.secret.show").click();
+    const secret = await page.locator(".secret").textContent();
+    assert.match(secret, /^R/);
+    await pressed("setup.secret.written").click();
+    const { groups } = JSON.parse(answers.findLast((answer) => answer.includes(secret))).value;
+    for (const right of [false, true]) {
+      for (const [each, group] of groups.entries()) {
+        await page.getByRole("textbox").nth(each).fill(right ? secret.split("-")[group - 1] : "00000");
+      }
+      await pressed("setup.secret.confirm").click();
+      await (right ? shown("confirm.waiting").waitFor() : told("error.setup.secret_not_copied"));
+    }
+    await page.getByText(said("passphrase.confirm.keys"), { exact: true }).waitFor();
+    return secret;
+  };
+  // What becomes of the two papers is said for each end, and the former text, which was of a change to come, is gone.
+  const failed = { code: "step_up.failed", message_key: "error.step_up.failed", retry_class: "not_retryable" };
+  const ends = [
+    ["not_done", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify(failed) })],
+    ["in_doubt", (route) => route.abort()],
+  ];
+  for (const [end, answer] of ends) {
+    await goToProfile();
+    await writesPaper();
+    await page.route(`**${routes.stepUp.path}`, answer);
+    await pressed("action.confirm").click();
+    await shown(`confirm.${end}`).waitFor();
+    await page.getByText(said(`passphrase.${end}.keys`), { exact: true }).waitFor();
+    assert.equal(await page.getByText(said("passphrase.confirm.keys"), { exact: true }).count(), 0);
+    await shoot(`keys-${end}`);
+    await page.unroute(`**${routes.stepUp.path}`);
+  }
+  await goToProfile();
+  const secret = await writesPaper();
+  await shoot("confirm-keys");
+  await confirms();
+  await page.getByText(said("passphrase.done.keys"), { exact: true }).waitFor();
+  await unlock(last);
+
+  // AC5: where they are alerted, after a confirmation and a test that arrived.
+  await goToProfile();
+  await pressed("alerts.change").click();
+  await shown("alerts.change").waitFor();
+  await radio("alerts.server.app").check();
+  const topic = await page.locator("code").textContent();
+  await pressed("alerts.send").click();
+  await shown("confirm.waiting").waitFor();
+  await pressed("action.confirm").click();
+  const reference = page.getByRole("textbox", { name: said("alerts.reference"), exact: true });
+  await reference.waitFor();
+  await reference.fill(await referenceAt(topic));
+  await shoot("destination-of-member");
+  await pressed("alerts.check").click();
+  await shown("profile.title").waitFor();
+  await page.getByText("ntfy.sh", { exact: true }).waitFor();
+
+  const log = String(await host({ audited: {} }));
+  for (const action of [
+    "member.add_passkey", "member.remove_passkey", "member.change_passphrase", "member.change_destination", "member.destination",
+  ]) {
+    assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
+  }
+  for (const each of [next, last, secret]) {
+    assert.ok(!log.includes(each));
+  }
+  assert.ok(!answers.join().includes(last));
+
+  // What comes after finds them in the language they had, with what they have now, and the administrator signed in.
+  spoken = language === "fr" ? "en" : "fr";
+  await page.getByRole("radio", { name: text(spoken === "fr" ? "enroll.language.french" : "enroll.language.english"), exact: true }).check();
+  await shown("profile.title").waitFor();
+  ella.passphrase = last;
+  [ella.belongs] = await held.passkeys();
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  // Signed out, the page speaks as the browser does.
+  await title("session.signed_out").waitFor();
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+}
+
 /** Story 11.10: the member that {@link unlockAndLock} left, whose data is locked, unlocks it and reads. */
 async function readTheAuditLog() {
   const spoken = language === "fr" ? "en" : "fr";
@@ -1141,7 +1430,7 @@ async function readTheAuditLog() {
   const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
   const shown = (key) => page.getByRole("heading", { level: 1, name: said(key), exact: true });
   const entries = page.getByRole("listitem");
-  const { member } = JSON.parse(answers.findLast((answer) => answer.includes('"member":"')));
+  const { member } = JSON.parse(answers.findLast((answer) => answer.includes('"proof_minutes":')));
   let planted = 0;
   const plant = async (asked, by) => {
     planted += 1;
@@ -1275,7 +1564,7 @@ async function readTheAuditLog() {
 }
 
 /**
- * Story 11.8: {@link readTheAuditLog} left the administrator signed in, and the data of the member unlocked. It ends with
+ * Story 11.8: {@link changeAccount} left the administrator signed in, and the data of the member unlocked. It ends with
  * the member suspended, so it is the last.
  */
 async function listMembers() {
@@ -1342,6 +1631,17 @@ async function listMembers() {
   await stands("Ella", "members.unlocked").waitFor();
   assert.equal(await rows.count(), 1);
   reads.length = 0;
+
+  // AC3, with Story 10.9: the administrator stops everything from here, and the list says by itself who was locked with it.
+  const notice = page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true });
+  await button("stop.open").click();
+  await button("stop.now").click();
+  await notice.waitFor(BY_ITSELF);
+  await stands("Ella", "members.locked").waitFor(BY_ITSELF);
+  await page.getByText(text("stopped.not_yours.admin"), { exact: true }).waitFor();
+  assert.equal(await button("stopped.resume").count(), 0, "an adult resumes");
+  await button("stop.open").waitFor({ state: "detached" });
+  await shoot("members-stopped");
 
   // Root suspends them, and the page says so by itself.
   assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
@@ -1502,7 +1802,6 @@ async function enrollFirstMember() {
   assert.equal(answers.filter((answer) => answer.includes(secret)).length, 1);
 
   // AC3: the server of the administrator is offered, and nothing is stored before the reference is typed.
-  const before = (await host({ pushed: {} })).length;
   await page.getByRole("radio", { name: said("alerts.server.offered"), exact: true }).check();
   const topic = await page.locator("code").textContent();
   assert.ok(!(await host({ pushed: {} })).some((sent) => JSON.stringify(sent).includes(topic)), "it is a topic of their own");
@@ -1515,7 +1814,7 @@ async function enrollFirstMember() {
   await pressed("alerts.check").click();
   await told("error.push.reference");
   assert.ok(!String(await host({ audited: {} })).includes("member.enroll Done"));
-  await reference.fill(await arrivedAt(topic, before + 1));
+  await reference.fill(await referenceAt(topic));
   await pressed("alerts.check").click();
   await shown("session.signed_in").waitFor();
   await told("member.unlocked");
@@ -1569,9 +1868,11 @@ async function enrollFirstMember() {
 
 /**
  * Runs in the page before anything of it: `inKept` acts on what the browser keeps, and `theyWentOn` makes the session, which
- * is of `owner` then, and the key of a member those of another tab.
+ * is of `owner` then, and the key of a member those of another tab. That tab takes its turn for it with `inTheirTurn`, as
+ * each does: a request that the page makes by itself writes the session back that it read before.
  */
 function withAnotherTab() {
+  globalThis.inTheirTurn = (act) => navigator.locks.request("vilicus-session", act);
   globalThis.inKept = async (act) => {
     const done = (asked) => new Promise((resolve) => asked.addEventListener("success", () => resolve(asked.result)));
     const database = await done(indexedDB.open("vilicus"));
@@ -1594,14 +1895,14 @@ function anotherTabGoesOn(owner) {
     CredentialsContainer.prototype.create = create;
     const made = await create.call(this, options);
     globalThis.label = options.publicKey.user.name;
-    await globalThis.theyWentOn(owner);
+    await globalThis.inTheirTurn(() => globalThis.theyWentOn(owner));
     return made;
   };
 }
 
 /**
- * Runs in the page: the same, once the next answer of `path` is there and before the page has it. `turnAfter` is over when
- * the page did what it does with that answer.
+ * Runs in the page: the same, once the next answer of `path` is there and before the page has it, which is in the turn of
+ * the page. `turnAfter` is over when the page did what it does with that answer.
  */
 function anotherTabGoesOnFirst(path) {
   const { fetch } = globalThis;
@@ -1612,6 +1913,10 @@ function anotherTabGoesOnFirst(path) {
       globalThis.fetch = fetch;
       await globalThis.theyWentOn();
       LockManager.prototype.request = function next(...given) {
+        // Not the turn of the tab that holds the stream, which lasts.
+        if (given[0] !== "vilicus-session") {
+          return request.apply(this, given);
+        }
         LockManager.prototype.request = request;
         const turn = request.apply(this, given);
         globalThis.turnAfter = turn.then(() => null);
@@ -1648,11 +1953,12 @@ const memberKey = () =>
 function mineAgain() {
   const { label } = globalThis;
   delete globalThis.label;
-  return globalThis.inKept(async (store, done) => {
+  const putBack = async (store, done) => {
     const [{ owner }, device] = [await done(store.get("session")), await done(store.get("device_member"))];
     await done(store.put(globalThis.mine, "session"));
     return { owner, isTheirs: device?.id === "theirs", ...(label && { label }) };
-  });
+  };
+  return globalThis.inTheirTurn(() => globalThis.inKept(putBack));
 }
 
 /** Runs in the page: the next key is not kept, as by a browser that runs short of space. */

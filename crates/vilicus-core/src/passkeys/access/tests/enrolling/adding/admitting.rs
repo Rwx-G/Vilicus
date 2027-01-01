@@ -1,7 +1,10 @@
 //! Story 9.6: an adult who was added is admitted after the delay, by the unlock of an adult, or refused before.
 
 use vilicus_crypto::HouseholdKey;
-use vilicus_proto::client::{AdditionDelay, AdditionState, AdditionToSettle, PendingAddition};
+use vilicus_proto::client::{
+    AdditionDelay, AdditionState, AdditionToSettle, KillSwitchToLift, PassphraseChange,
+    PassphraseNext, PendingAddition,
+};
 use vilicus_proto::health::AdditionStage;
 use vilicus_storage::WRAPPERS_FILE_NAME;
 use vilicus_types::{ADULT_VETO_CAP, ADULT_VETO_DELAY};
@@ -10,11 +13,14 @@ use super::*;
 use crate::alert::MemberKeyCheck;
 use crate::instances::Instance;
 use crate::member_keys::admit_member;
-use crate::passkeys::access::admitting::{Admission, CannotRefuse, Standing, standing};
+use crate::passkeys::access::admitting::{
+    Admission, CannotRefuse, RefusedFrom, Standing, standing,
+};
+use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::passkeys::access::unlocking::NotUnlocked;
 use crate::sockets::{Connection, Peer};
-use crate::tokens::NotIssued;
 use crate::tokens::tests::grant;
+use crate::tokens::{NotIssued, Process};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -114,8 +120,13 @@ impl Waiting {
             .told(&AdultsAlert::AdultAdmitted { member, by }.into())
     }
 
-    fn told_refused(&self, member: Id, by: Id, is_own: bool) -> usize {
-        let refused = AdultsAlert::AdultRefused { member, by, is_own };
+    fn told_refused(&self, member: Id, by: Id, is_own: bool, from_host: bool) -> usize {
+        let refused = AdultsAlert::AdultRefused {
+            member,
+            by,
+            is_own,
+            from_host,
+        };
         self.home.told(&refused.into())
     }
 
@@ -183,6 +194,26 @@ impl Waiting {
         let access = &self.core().access;
         self.core()
             .wait(access.refuse_at_host(by, member, secret_text(passphrase), owed))
+    }
+
+    fn handle(&self, session: &SessionSecret) -> SessionHandle {
+        self.core().admitted(session).expect("let in").handle
+    }
+
+    fn stops_everything(&self) {
+        let by = TriggeredBy::Member(self.home.ella.member);
+        let triggered = self.core().access.trigger_kill_switch(by);
+        assert_eq!(self.core().wait(triggered), Triggered::Recorded);
+    }
+
+    /// Ella lifts the kill switch in `session`.
+    fn resumes(&self, session: &SessionSecret) {
+        let (core, access) = (self.core(), &self.core().access);
+        let switch = access.tokens().stopped().expect("it holds");
+        let by = core.admitted(session).expect("let in");
+        let prompt = core.wait(access.begin_to_resume(&by, KillSwitchToLift { switch }));
+        let confirmed = confirm(&prompt.expect("asked"), &self.home.ella.soft);
+        core.step_up(session, &confirmed).expect("resumed");
     }
 
     /// Nobody gets in as `who`, and nothing of them opens.
@@ -415,7 +446,7 @@ fn nothing_of_who_was_refused_goes_on() {
         let instance = Arc::new(instance.expect("a plugin"));
         let peer = Peer::Unit(instance.unit().clone());
         let connection = Arc::new(Connection::new(peer));
-        let (held, _to_give) = tokens.hold(&instance, &connection);
+        let (held, _to_give) = tokens.hold(&instance, &connection, &Process::default());
         held.issue(grant(noah)).map(drop)
     };
     assert_eq!(issued(&waiting), Ok(()));
@@ -495,7 +526,10 @@ fn who_added_them_takes_them_back() {
     waiting.refuse(ella, &ella.session, noah.member);
     assert_eq!(waiting.standing(), Some(Standing::Refused));
     waiting.is_shut_out(noah);
-    assert_eq!(waiting.told_refused(noah.member, ella.member, true), 1);
+    assert_eq!(
+        waiting.told_refused(noah.member, ella.member, true, false),
+        1
+    );
     assert!(waiting.pending(&ella.session).is_empty());
     let again = waiting.begin_refusal(&ella.session, noah.member);
     assert_eq!(again.map(drop), Err(ApiError::AdditionOver));
@@ -529,21 +563,25 @@ fn any_adult_refuses_and_nobody_else() {
     assert_eq!(refused, Err(ApiError::NotFound));
     let access = &waiting.core().access;
     for by in [zoe.member, home.wizard.made.row().member, new_id()] {
-        let refused = waiting.core().wait(access.refuse(by, zoe.member, None));
+        let from = RefusedFrom::Page(waiting.handle(&zoe.session));
+        let refused = waiting.core().wait(access.refuse(by, zoe.member, from));
         assert_eq!(refused, Err(CannotRefuse::NotTheirs));
     }
     // One who is admitted is refused no more.
-    let refused = waiting
-        .core()
-        .wait(access.refuse(home.ella.member, noah.member, None));
-    assert_eq!(refused, Err(CannotRefuse::NotPending));
+    let from = RefusedFrom::Page(waiting.handle(&ella));
+    let refused = access.refuse(home.ella.member, noah.member, from);
+    let refused = waiting.core().wait(refused);
+    assert_eq!(refused, Err(CannotRefuse::Admitted));
     let refused = waiting.begin_refusal(&ella, noah.member).map(drop);
     assert_eq!(refused, Err(ApiError::AdditionAdmitted));
 
     let session = waiting.core().login_on(&noah.device, &noah.soft);
     assert!(!waiting.pending(&session)[0].is_own);
     waiting.refuse(noah, &session, zoe.member);
-    assert_eq!(waiting.told_refused(zoe.member, noah.member, false), 1);
+    assert_eq!(
+        waiting.told_refused(zoe.member, noah.member, false, false),
+        1
+    );
     waiting.is_shut_out(&zoe);
 }
 
@@ -579,10 +617,16 @@ fn an_addition_whose_adult_is_gone_waits_for_another() {
     waiting.settles();
     assert_eq!(waiting.standing(), Some(Standing::Orphaned));
     assert_eq!(waiting.told_to_root(), [AdditionStage::Orphaned]);
+    let handle = waiting.handle(&session);
     for by in [ella, zoe.member] {
-        let taken = core.wait(core.access.take_over(by, zoe.member));
+        let taken = core.wait(core.access.take_over(by, handle, zoe.member));
         assert_eq!(taken, Err(CannotRefuse::NotTheirs));
     }
+    // Nor does anybody in a session that is over by then.
+    core.access.end_sessions_of(noah.member);
+    let taken = core.wait(core.access.take_over(noah.member, handle, zoe.member));
+    assert_eq!(taken, Err(CannotRefuse::NotTheirs));
+    let session = core.login_on(&noah.device, &noah.soft);
     let prompt = begins(&session).expect("asked");
     let confirmed = confirm(&prompt, &noah.soft);
     core.step_up(&session, &confirmed).expect("taken over");
@@ -636,7 +680,10 @@ fn who_is_suspended_is_not_admitted_and_can_still_be_refused() {
     assert!(shown.may_refuse && !shown.is_checked);
 
     waiting.refuse(ella, &session, noah.member);
-    assert_eq!(waiting.told_refused(noah.member, ella.member, true), 1);
+    assert_eq!(
+        waiting.told_refused(noah.member, ella.member, true, false),
+        1
+    );
     waiting.ella_unlocks();
     waiting
         .home
@@ -681,6 +728,115 @@ fn who_was_refused_is_not_unlocked_at_the_host() {
     assert!(!waiting.home.wizard.rooms.are_open(noah.member)[1]);
 }
 
+/// A refusal that was asked for is none once the session of the adult is over, nor once the one it is about was admitted:
+/// then the adult is told that they have what the household shares.
+#[test]
+fn a_refusal_that_comes_too_late_changes_nothing() {
+    let _alone = alone();
+    let waiting = Waiting::new("refusing-late");
+    let (core, ella, noah) = (waiting.core(), &waiting.home.ella, &waiting.noah);
+    waiting.check();
+    let session = core.login_on(&ella.device, &ella.soft);
+    let from = RefusedFrom::Page(waiting.handle(&session));
+    core.access.end_sessions_of(ella.member);
+    let refused = core.wait(core.access.refuse(ella.member, noah.member, from));
+    assert_eq!(refused, Err(CannotRefuse::NotTheirs));
+    assert!(matches!(waiting.standing(), Some(Standing::Delay { .. })));
+
+    waiting.pass(ADULT_VETO_DELAY);
+    let session = core.login_on(&ella.device, &ella.soft);
+    let prompt = waiting.begin_refusal(&session, noah.member).expect("asked");
+    waiting.home.unlock(&session, PASSPHRASE).expect("unlocked");
+    waiting.admits();
+    let late = core.step_up(&session, &confirm(&prompt, &ella.soft));
+    assert_eq!(late.map(drop), Err(ApiError::AdditionAdmitted));
+    assert!(waiting.is_admitted());
+}
+
+/// D212: nobody is admitted while everything is stopped, be their key wrapped already or not. The delay goes on, and whoever
+/// is due is admitted at the first unlock after an adult lifted it.
+#[test]
+fn nobody_is_admitted_while_everything_is_stopped() {
+    let _alone = alone();
+    for is_wrapped in [false, true] {
+        let waiting = Waiting::new("admitting-stopped");
+        waiting.check();
+        waiting.pass(ADULT_VETO_DELAY - MINUTE);
+        waiting.stops_everything();
+        waiting.pass(2 * MINUTE);
+        if is_wrapped {
+            waiting.wraps_alone();
+            let session = waiting.unlocked(&waiting.noah, THEIRS);
+            assert!(!has_household(
+                &waiting.core().session(&session).expect("lasts")
+            ));
+        }
+        let session = waiting.ella_unlocks();
+        waiting.settles();
+        assert_eq!(waiting.standing(), Some(Standing::Due));
+        assert_eq!(waiting.is_admitted(), is_wrapped);
+        assert_eq!(waiting.told_admitted(), 0);
+
+        waiting.resumes(&session);
+        waiting.settles();
+        assert_eq!(waiting.standing(), Some(Standing::Due));
+        waiting.ella_unlocks();
+        waiting.admits();
+    }
+}
+
+/// And a refusal stays possible meanwhile, as do the keys going with the next unlock.
+#[test]
+fn who_waits_is_refused_while_everything_is_stopped() {
+    let _alone = alone();
+    let waiting = Waiting::new("refusing-stopped");
+    let (ella, noah) = (&waiting.home.ella, &waiting.noah);
+    waiting.stops_everything();
+    let session = waiting.ella_unlocks();
+    waiting.refuse(ella, &session, noah.member);
+    waiting.is_shut_out(noah);
+    waiting.ella_unlocks();
+    waiting
+        .home
+        .turns_until(|| waiting.home.additions().is_empty());
+    waiting.home.has_nothing_of(noah.member, false);
+}
+
+/// An adult whose keys change before their unlock came to those who wait admits nobody with it: their next one does, with
+/// the key they have then.
+#[test]
+fn a_change_of_keys_leaves_the_admission_to_the_next_unlock() {
+    const NEXT: &str = "walnut harbor eleven feather";
+    let _alone = alone();
+    let waiting = Waiting::new("admitting-rekeyed");
+    let (core, ella) = (waiting.core(), &waiting.home.ella);
+    waiting.check();
+    waiting.pass(ADULT_VETO_DELAY);
+    let held = core.wait(core.access.0.step.lock());
+    let session = waiting.ella_unlocks();
+    waiting
+        .home
+        .turns_until(|| waiting.home.wizard.rooms.are_open(ella.member) == [true, true]);
+    let by = core.admitted(&session).expect("let in");
+    let asked = PassphraseChange {
+        current: PASSPHRASE.to_owned(),
+        chosen: NEXT.to_owned(),
+        with_keys: true,
+    };
+    let asked = core.wait(core.access.begin_to_change_passphrase(&by, asked));
+    let PassphraseNext::RecoverySecret(shown) = asked.expect("asked") else {
+        panic!("the keys change");
+    };
+    let typed = copied(&shown);
+    let prompt = core.wait(core.access.keep_new_recovery_secret(&by, &typed));
+    let confirmed = confirm(&prompt.expect("kept"), &ella.soft);
+    core.step_up(&session, &confirmed).expect("changed");
+    drop(held);
+    waiting.waits(Some(Standing::Due));
+    waiting.unlocked(ella, NEXT);
+    waiting.admits();
+}
+
 /// At the host the passphrase of an adult refuses them, whose keys go at once. Without it nothing changes.
 #[test]
 fn a_passphrase_at_the_host_takes_their_keys_at_once() {
@@ -703,7 +859,7 @@ fn a_passphrase_at_the_host_takes_their_keys_at_once() {
     assert_eq!(waiting.refuse_at_host(ella, noah, PASSPHRASE), Ok(true));
     waiting.is_shut_out(&waiting.noah);
     waiting.home.has_nothing_of(noah, false);
-    assert_eq!(waiting.told_refused(noah, ella, true), 1);
+    assert_eq!(waiting.told_refused(noah, ella, true, true), 1);
     let again = waiting.refuse_at_host(ella, noah, PASSPHRASE);
     assert_eq!(again, Err(CannotAdd::NotWaiting));
 }

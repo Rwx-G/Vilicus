@@ -34,7 +34,7 @@ use vilicus_crypto::{CryptoError, SetupCertificate};
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{Fingerprint, SetupPage};
 use vilicus_proto::client::{
-    ApiError, CertificateFinding, InstanceState, LogoutScope, StepUpResult,
+    ApiError, CertificateFinding, InstanceState, KillSwitchScope, LogoutScope, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CertificateReport, GatewayReply, GatewayRequest, ListenerAddress, ListenerState, Naming,
@@ -48,13 +48,14 @@ use vilicus_types::{
 };
 
 use crate::alert::queue::QueuedAlert;
-use crate::alert::{Alerts, Over, of_certificate};
+use crate::alert::{Alerts, Over, of_certificate, shown};
 use crate::audit::Trail;
 use crate::audit::view::Reader;
 use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Admitted;
+use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::sockets::{Connection, Service};
 use crate::{audit_sink, member_list, private_destinations, suspension};
 
@@ -519,7 +520,8 @@ impl GatewayService {
             | SessionRequest::ProofChallenge
             | SessionRequest::Prove(_)
             | SessionRequest::Logout(_)
-            | SessionRequest::Lock(_) => true,
+            | SessionRequest::Lock(_)
+            | SessionRequest::TriggerKillSwitch(_) => true,
             SessionRequest::StepUp(_)
             | SessionRequest::BeginBackupSecret
             | SessionRequest::ReplaceRecoveryCode
@@ -536,6 +538,13 @@ impl GatewayService {
             | SessionRequest::TestMemberDestination(_)
             | SessionRequest::FinishEnrollment(_)
             | SessionRequest::Unlock(_)
+            | SessionRequest::Profile
+            | SessionRequest::SetLanguage(_)
+            | SessionRequest::BeginPasskey
+            | SessionRequest::AddPasskey(_)
+            | SessionRequest::RemovePasskey(_)
+            | SessionRequest::ChangePassphrase(_)
+            | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::PendingAdditions
             | SessionRequest::RefuseAddition(_)
@@ -549,6 +558,11 @@ impl GatewayService {
             | SessionRequest::AuditLog(_)
             | SessionRequest::Clock
             | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::Alerts
+            | SessionRequest::UnseenAlerts
+            | SessionRequest::MarkAlertsSeen(_)
+            | SessionRequest::KillSwitch
+            | SessionRequest::Resume(_)
             | SessionRequest::ExternalContent(_) => false,
         };
         if !is_of_the_session {
@@ -667,10 +681,44 @@ impl GatewayService {
                 .await
                 .map(GatewayReply::Clock)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::KillSwitch => access
+                .kill_switch(&by)
+                .await
+                .map(GatewayReply::KillSwitch)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::TriggerKillSwitch(scope) => {
+                let KillSwitchScope::Everything = scope;
+                let trigger = async move {
+                    let by = TriggeredBy::Member(by.member());
+                    match access.trigger_kill_switch(by).await {
+                        Triggered::Recorded | Triggered::Unrecorded => Ok(()),
+                        Triggered::NotKept => Err(ApiError::KillSwitchNotKept),
+                    }
+                };
+                self.to_its_end(trigger).await?;
+                Ok(GatewayReply::KillSwitchTriggered(scope))
+            }
+            SessionRequest::Resume(asked) => access
+                .begin_to_resume(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::AcknowledgeClock(asked) => suspension::begin(&access, &by, asked)
                 .await
                 .map(GatewayReply::ToConfirm)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Alerts => shown::list(&access, &by)
+                .await
+                .map(GatewayReply::Alerts)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::UnseenAlerts => shown::unseen(&access, &by)
+                .await
+                .map(GatewayReply::UnseenAlerts)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::MarkAlertsSeen(seen) => self
+                .to_its_end(async move { shown::mark_seen(&access, &by, seen).await })
+                .await
+                .map(GatewayReply::Alerts),
             SessionRequest::TestDestination(given) => self
                 .to_its_end(async move { access.test_destination(&by, given).await })
                 .await
@@ -722,6 +770,38 @@ impl GatewayService {
                 .to_its_end(async move { access.unlock(&by, asked).await })
                 .await
                 .map(GatewayReply::Unlocked),
+            SessionRequest::Profile => access
+                .profile(&by)
+                .await
+                .map(GatewayReply::Profile)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::SetLanguage(chosen) => self
+                .to_its_end(async move { access.set_language(&by, chosen.language).await })
+                .await
+                .map(GatewayReply::Session),
+            SessionRequest::BeginPasskey => access
+                .begin_passkey(&by)
+                .await
+                .map(GatewayReply::PasskeyBegun)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::AddPasskey(made) => access
+                .begin_to_add_passkey(&by, &made)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::RemovePasskey(asked) => access
+                .begin_to_remove_passkey(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ChangePassphrase(asked) => self
+                .to_its_end(async move { access.begin_to_change_passphrase(&by, asked).await })
+                .await
+                .map(GatewayReply::PassphraseTaken),
+            SessionRequest::ConfirmNewRecoverySecret(typed) => self
+                .to_its_end(async move { access.keep_new_recovery_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::ToConfirm),
             SessionRequest::Lock(scope) => {
                 self.to_its_end(async move {
                     access.lock(&by, &scope);

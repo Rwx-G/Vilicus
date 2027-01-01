@@ -119,6 +119,8 @@ kinds!(
     Admitted,
     Members,
     SuspendMember,
+    KillSwitch,
+    KillSwitchFromHost,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
@@ -131,6 +133,7 @@ kinds!(
     Enrolled,
     EnrolledFromHost,
     EnrollmentOpened,
+    PassphraseChanged,
     Confirmed,
     Intrusion,
     NotificationHeld,
@@ -187,6 +190,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
             Some(AdminRequest::Members) => Kind::Members,
             Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
+            Some(AdminRequest::KillSwitch) => Kind::KillSwitchFromHost,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -222,10 +226,12 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
+            Authentication::PassphraseChanged => Kind::PassphraseChanged,
             Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
             Authentication::AuthorizedRefusal => Kind::AuthorizedRefusal,
             Authentication::Admitted => Kind::Admitted,
         },
+        Recorded::InSession { .. } => Kind::KillSwitch,
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
@@ -610,11 +616,33 @@ impl Core {
                 self.wait(asked).expect_err("no member");
                 "member.suspend"
             }
+            Kind::KillSwitch => {
+                let action = ActionName::from_static("kill_switch.trigger");
+                let scope = vilicus_proto::client::KillSwitchScope::Everything;
+                let audited = Audited::new(action, Tier::HumanOnly, &scope).expect("hashed");
+                let recorded = trail.record(Recorded::InSession {
+                    member: ella(),
+                    audited: &audited,
+                    standing: Standing::Emergency,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "kill_switch.trigger"
+            }
+            Kind::KillSwitchFromHost => {
+                let asked = self.admin.answer(AdminRequest::KillSwitch);
+                self.wait(asked).expect("triggered");
+                "kill_switch.trigger"
+            }
             Kind::EnrollmentOpened => {
                 let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
                 self.wait(trail.authenticated(None, how, done));
                 "member.open_enrollment"
             }
+            Kind::PassphraseChanged => self.authenticate(
+                Authentication::PassphraseChanged,
+                "member.change_passphrase",
+            ),
             Kind::EnrolledFromHost => {
                 self.authenticate(Authentication::EnrolledFromHost, "member.enroll_from_host")
             }
@@ -823,7 +851,10 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::InstanceCreation
         | Kind::Setup
         | Kind::AdminRecovery
-        | Kind::Intrusion => EVERYBODY,
+        | Kind::Intrusion
+        // By a member: everybody reads that it was, and the member alone that it was them.
+        | Kind::KillSwitch
+        | Kind::KillSwitchFromHost => EVERYBODY,
         Kind::UnlockAtHost
         // Refused here. Of a done one reads whoever's passphrase it was, too.
         | Kind::SuspendMember
@@ -864,6 +895,7 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::RemovePaired
         | Kind::Enrolled
         | Kind::EnrolledFromHost
+        | Kind::PassphraseChanged
         | Kind::Confirmed
         // In a partition of theirs.
         | Kind::Reaction
@@ -937,6 +969,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Enrolled
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
+            | Kind::PassphraseChanged
+            | Kind::KillSwitch
             | Kind::AuthorizedAddition
             | Kind::AuthorizedRefusal
             | Kind::Admitted
@@ -981,6 +1015,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AddedMemberSignedIn
             | Kind::Members
             | Kind::SuspendMember
+            | Kind::KillSwitchFromHost
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck
@@ -1137,11 +1172,27 @@ fn rows(instance: &Instance, writers: &PartitionWriters) -> usize {
     read.expect("read").len()
 }
 
+/// Opens the partition, and returns once the opening read what the files owe. That read comes at any time after
+/// the opening, and takes the entries with it that are acknowledged by then. The file has one to send, which is gone
+/// when it was the last that was read.
+fn open_and_read(instance: &Instance) -> Arc<PartitionWriters> {
+    let (writers, _) = instance.open();
+    instance.writer.set(Mode::Refuses(AuditError::Conflict));
+    let act = instance.act(&writers, "add", "owed");
+    instance.runtime.block_on(act).expect_err("not audited");
+    drop(writers);
+    instance.close(LONG);
+    instance.writer.set(Mode::Records);
+    let (writers, _) = instance.open();
+    until(|| rows(instance, &writers) == 0);
+    writers
+}
+
 /// A file that stays open does not keep the entries the log has: they go, many at once.
 #[test]
 fn acknowledged_entries_leave_a_file_that_stays_open() {
     let instance = Instance::new("entries-removed");
-    let (writers, _) = instance.open();
+    let writers = open_and_read(&instance);
     let act = |number: usize| {
         let act = instance.act(&writers, "add", &format!("title {number}"));
         instance.runtime.block_on(act).expect("done");
@@ -1152,11 +1203,57 @@ fn acknowledged_entries_leave_a_file_that_stays_open() {
     assert_eq!(rows(&instance, &writers), 0);
 }
 
+/// Whenever the entries of a file go, and however often one of them is acknowledged: none goes that the log does not
+/// have.
+#[test]
+fn an_entry_is_in_the_file_until_it_is_in_the_log() {
+    let instance = Instance::new("entries-kept");
+    let (writers, _) = instance.open();
+    let writer = writers.writer(&name("tasks")).expect("an open file");
+    let mut committed = Vec::new();
+    for number in 0..2 * RECORDED_AT_ONCE {
+        let is_refused = number % 8 == 3;
+        instance.writer.set(if is_refused {
+            Mode::Refuses(AuditError::Conflict)
+        } else {
+            Mode::Records
+        });
+        let sent = instance.writer.sent();
+        let act = instance.act(&writers, "add", &format!("title {number}"));
+        let (result, is_recorded) = match instance.runtime.block_on(act) {
+            Ok((result, _)) => (result, true),
+            Err(ActionError::Unaudited {
+                outcome: Ok(result),
+                ..
+            }) => (result, false),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(is_recorded, !is_refused);
+        if is_refused {
+            // By the action, and from the file, where it is refused as well.
+            instance.writer.wait_sent(sent + 2);
+        }
+        let CallResult::Committed(done) = result else {
+            panic!("a new call")
+        };
+        committed.push(done.entry.entry().id);
+        // The file first: what leaves it after that is in the log already.
+        let read = writer.run(|file| file.handle.pending_audit_intents(0, 1000));
+        let read = instance.runtime.block_on(read).expect("ran").value;
+        let in_file: Vec<_> = read.expect("read").iter().map(|row| row.id).collect();
+        let entries = instance.writer.entries();
+        let in_log: Vec<_> = entries.iter().map(|entry| entry.id).collect();
+        for id in &committed {
+            assert!(in_file.contains(id) || in_log.contains(id), "{number}");
+        }
+    }
+}
+
 /// Those that are left go as the file closes.
 #[test]
 fn acknowledged_entries_leave_a_file_that_closes() {
     let instance = Instance::new("entries-closed");
-    let (writers, _) = instance.open();
+    let writers = open_and_read(&instance);
     let act = instance.act(&writers, "add", "the last");
     instance.runtime.block_on(act).expect("done");
     assert_eq!(rows(&instance, &writers), 1);

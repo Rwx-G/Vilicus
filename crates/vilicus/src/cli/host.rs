@@ -73,6 +73,8 @@ pub(crate) enum Failure {
     /// The check of the audit log ended, or could not be made, for the first reason, and the Core does not
     /// have that either, for the second one.
     NotKept(Option<Box<Failure>>, Box<Failure>),
+    /// Nobody said that everything is stopped, as root had asked for.
+    StopInDoubt(Box<Failure>),
     /// There is nothing to do.
     Nothing(&'static str),
     /// No instance was made.
@@ -158,6 +160,12 @@ impl fmt::Display for Failure {
             }
             Self::NotKept(Some(why), unkept) => write!(formatter, "{why}\n{NOT_KEPT} {unkept}"),
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
+            Self::StopInDoubt(why) => write!(
+                formatter,
+                "THE CORE DID NOT SAY THAT EVERYTHING IS STOPPED. It is, if the Core had the request: that comes first, and \
+                 what takes long is to store it. Run the command again, which does no harm. If no answer comes again, \
+                 `sudo systemctl stop vilicus.target` stops all of Vilicus, the members included.\n\nThe reason: {why}"
+            ),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
             Self::Restore(error) => write!(

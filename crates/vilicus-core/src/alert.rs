@@ -26,12 +26,15 @@ use crate::availability::Fault;
 use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
 
+pub(crate) mod account;
 pub mod acknowledge;
 mod codec;
 mod over;
 pub(crate) mod queue;
+pub(crate) mod shown;
 mod waiting;
 
+pub use account::AccountChange;
 pub use codec::Alert;
 pub use over::Over;
 pub use waiting::Alerts;
@@ -272,7 +275,7 @@ pub enum AdultsAlert {
     AdultAdmitted {
         /// The new member.
         member: Id,
-        /// Who added them.
+        /// Who answered for them.
         by: Id,
     },
     /// An adult answers for the addition of one whom a suspended adult added.
@@ -288,8 +291,10 @@ pub enum AdultsAlert {
         member: Id,
         /// By whom.
         by: Id,
-        /// Whether it was who added them.
+        /// Whether it was who answered for them.
         is_own: bool,
+        /// Whether it was a command at the host: then only the passphrase of `by` was typed, by nobody knows whom.
+        from_host: bool,
     },
     /// A member is suspended (D208, FR-107), and is told of it as the others are: whoever has the passphrase of one of
     /// them can have done it.
@@ -303,6 +308,22 @@ pub enum AdultsAlert {
         /// How many devices they were paired with, none of which is any more.
         devices: u32,
         /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
+    /// The kill switch was triggered (Story 10.9), which did not hold before.
+    KillSwitchTriggered {
+        /// Whose session it was. `None` for that of the instance admin, and for root.
+        member: Option<Id>,
+        /// Whether root did it at the host.
+        from_host: bool,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
+    /// An adult lifted it, with a passkey.
+    KillSwitchLifted {
+        /// Who.
+        by: Id,
+        /// When.
         at: UtcMillis,
     },
     /// The instance admin took one back.
@@ -381,6 +402,19 @@ pub enum AdultsAlert {
     /// Root made the recovery code of the administrator, and the passkey they have was not checked (D196).
     AdministratorUnchecked {
         /// When the code was stored.
+        at: UtcMillis,
+    },
+    /// Somebody changed their way in, or where they are alerted (FR-56; Story 9.9).
+    AccountChanged {
+        /// What.
+        change: AccountChange,
+        /// The member; `None` for the administrator, who is no member by that account.
+        member: Option<Id>,
+        /// How many passkeys they have now.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+        /// When. Each time is a cause of its own.
         at: UtcMillis,
     },
 }
@@ -504,7 +538,7 @@ impl fmt::Display for AdultsAlert {
             ),
             Self::AdultAdmitted { member, by } => write!(
                 formatter,
-                "member {member}, whom member {by} added, is admitted to the household: nobody refused them in time, and \
+                "member {member}, for whom member {by} answered, is admitted to the household: nobody refused them in time, and \
                  they have its data from their next unlock on"
             ),
             Self::AdditionTakenOver { member, by } => write!(
@@ -512,17 +546,29 @@ impl fmt::Display for AdultsAlert {
                 "member {by} took over the addition of member {member}, for whom no adult answered since a suspension. They are \
                  admitted to the household after another day, unless an adult refuses them before"
             ),
-            Self::AdultRefused { member, by, is_own } => write!(
-                formatter,
-                "member {by} {} member {member}, who cannot sign in any more and had none of the data of the \
-                 household. What they stored is lost: their keys are deleted as soon as an adult unlocks. Whoever is \
-                 still to be a member is added again at the host",
-                if *is_own {
-                    "took back the addition of"
+            Self::AdultRefused {
+                member,
+                by,
+                is_own,
+                from_host,
+            } => {
+                let what = if *is_own {
+                    "the addition was taken back"
                 } else {
-                    "refused"
-                }
-            ),
+                    "they were refused"
+                };
+                let how = if *from_host {
+                    "by a command at the host with the passphrase of"
+                } else {
+                    "by"
+                };
+                write!(
+                    formatter,
+                    "member {member} is not admitted to the household: {what} {how} member {by}. They cannot sign in any \
+                     more and had none of the data of the household. What they stored is lost: their keys are deleted as \
+                     soon as an adult unlocks. Whoever is still to be a member is added again at the host"
+                )
+            }
             Self::MemberSuspended {
                 member,
                 by,
@@ -545,6 +591,29 @@ impl fmt::Display for AdultsAlert {
                      They keep {passkeys} passkey(s), which open nothing until another adult lifts it"
                 )
             }
+            Self::KillSwitchTriggered {
+                member,
+                from_host,
+                at,
+            } => {
+                formatter.write_str("the kill switch was triggered by ")?;
+                match member {
+                    Some(member) => write!(formatter, "member {member}")?,
+                    None if *from_host => formatter.write_str("root on the host")?,
+                    None => formatter.write_str("the instance admin")?,
+                }
+                write!(
+                    formatter,
+                    " at {at}: every assistant and every plugin is stopped, and what each of you unlocked is locked. \
+                     You can sign in and unlock as before. They stay stopped until an adult resumes in Vilicus, with a \
+                     passkey. Ask why it was done before you do"
+                )
+            }
+            Self::KillSwitchLifted { by, at } => write!(
+                formatter,
+                "member {by} ended what the kill switch stopped, at {at}, with a passkey: assistants and plugins may be \
+                 started again. If it was not them, trigger the kill switch again and have their account looked at"
+            ),
             Self::PrivateDestinationRemoved {
                 host,
                 port,
@@ -594,6 +663,13 @@ impl fmt::Display for AdultsAlert {
                  the code there is, which ends what they had"
             ),
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::AccountChanged {
+                change,
+                member,
+                passkeys,
+                devices,
+                at,
+            } => account_changed(formatter, *member, *change, (*passkeys, *devices), *at),
             Self::ExposureChanging {
                 is_public,
                 has_overlay,
@@ -889,6 +965,18 @@ pub enum InstanceAdminAlert {
         /// When the code was stored.
         at: UtcMillis,
     },
+    /// The same as [`AdultsAlert::AccountChanged`] for the account of the instance admin, once there are adults: what is
+    /// for them is not for the instance admin then.
+    AccountChanged {
+        /// What.
+        change: AccountChange,
+        /// How many passkeys they have now.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+        /// When.
+        at: UtcMillis,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -973,6 +1061,25 @@ impl InstanceAdminAlert {
             target_module: target.map(|target| ModuleName::from_static(target.name)),
         }
     }
+}
+
+/// What both audiences are told of a change of the account of `member`, or of the administrator.
+fn account_changed(
+    formatter: &mut fmt::Formatter<'_>,
+    member: Option<Id>,
+    change: AccountChange,
+    (passkeys, devices): (u32, u32),
+    at: UtcMillis,
+) -> fmt::Result {
+    match member {
+        Some(member) => write!(formatter, "member {member}")?,
+        None => formatter.write_str("the administrator of the instance")?,
+    }
+    write!(
+        formatter,
+        " {change}, at {at}, and has {passkeys} passkey(s) and {devices} paired device(s) now: if it was not them, \
+         somebody else is signed in as them"
+    )
 }
 
 impl fmt::Display for InstanceAdminAlert {
@@ -1239,6 +1346,12 @@ impl fmt::Display for InstanceAdminAlert {
                 )
             }
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::AccountChanged {
+                change,
+                passkeys,
+                devices,
+                at,
+            } => account_changed(formatter, None, *change, (*passkeys, *devices), *at),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }

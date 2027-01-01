@@ -57,7 +57,7 @@ So that a plugin's tokens and settings are protected at rest and a member-owned 
 
 **Limits.** The length of a name and of a value, the number of values, their size together and the requests in a minute, all in `vilicus-types`. What is refused has an entry in the audit log, `plugin.state`, under the limit that Story 10.2 set for an instance.
 
-**Removal.** `Instances::remove` stops the plugin and deletes its directory, that of this owner alone, whether or not the owner is unlocked, and no request that waited makes it anew. Nothing in the product calls it yet, since no plugin can be removed yet.
+**Removal.** `Instances::remove` stops the plugin and deletes its directory, that of this owner alone, whether or not the owner is unlocked, and no request that waited makes it anew. Nothing in the product calls it yet, since no plugin can be removed yet. The story that first calls it also drops the calls of the plugin that still wait for their turn: `Tokens::goes_on` does not know that one instance was stopped, so such a call is done after the removal (Story 10.9).
 
 ## Deviations
 

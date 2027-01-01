@@ -21,10 +21,11 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember,
-    NewPasskey, PairingState, PasskeyAlgorithm, PendingAdditions, PendingDevice, RecoveryStep,
-    SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
+    Account, AlertList, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext,
+    DeviceNonce, InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList,
+    NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm,
+    PendingAdditions, PendingDevice, Profile, RecoveryStep, SessionId, SessionState, SetupEnd,
+    SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult, UnseenAlerts,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -384,6 +385,7 @@ pub(crate) fn state() -> SessionState {
         setup: None,
         enrollment: None,
         enrollment_seconds_left: None,
+        notices: Vec::new(),
     }
 }
 
@@ -511,7 +513,14 @@ impl FakeCore {
                     nonce: ByteString(vec![2; 32]),
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
-                    SessionRequest::State => GatewayReply::Session(self::state()),
+                    SessionRequest::State | SessionRequest::SetLanguage(_) => {
+                        GatewayReply::Session(self::state())
+                    }
+                    SessionRequest::Profile => GatewayReply::Profile(Profile {
+                        passkeys: Vec::new(),
+                        devices: 1,
+                        destination: None,
+                    }),
                     SessionRequest::BeginMemberPasskey => {
                         GatewayReply::EnrollmentBegun(new_passkey())
                     }
@@ -565,6 +574,29 @@ impl FakeCore {
                         now: UtcMillis::UNIX_EPOCH,
                         suspended: None,
                     }),
+                    SessionRequest::Alerts | SessionRequest::MarkAlertsSeen(_) => {
+                        GatewayReply::Alerts(AlertList {
+                            alerts: Vec::new(),
+                            left_out: UnseenAlerts {
+                                all: 0,
+                                security: 0,
+                            },
+                            left_out_seen: 0,
+                            is_waiting: false,
+                            passkeys: 0,
+                            devices: 0,
+                        })
+                    }
+                    SessionRequest::UnseenAlerts => GatewayReply::UnseenAlerts(UnseenAlerts {
+                        all: 0,
+                        security: 0,
+                    }),
+                    SessionRequest::KillSwitch => {
+                        GatewayReply::KillSwitch(KillSwitchStatus { in_force: None })
+                    }
+                    SessionRequest::TriggerKillSwitch(scope) => {
+                        GatewayReply::KillSwitchTriggered(scope.clone())
+                    }
                     SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
                     SessionRequest::Changes => GatewayReply::StreamOpened(OpenedStream {
                         stream: StreamId::from_bytes([1; STREAM_ID_LEN]),
@@ -574,6 +606,11 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::BeginPasskey
+                    | SessionRequest::AddPasskey(_)
+                    | SessionRequest::RemovePasskey(_)
+                    | SessionRequest::ChangePassphrase(_)
+                    | SessionRequest::ConfirmNewRecoverySecret(_)
                     | SessionRequest::AuditLog(Some(_))
                     | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::BeginEnrollment(_)
@@ -583,7 +620,8 @@ impl FakeCore {
                     | SessionRequest::RemoveAuditSink(_)
                     | SessionRequest::RefuseAddition(_)
                     | SessionRequest::TakeOverAddition(_)
-                    | SessionRequest::AcknowledgeClock(_) => {
+                    | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::Resume(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }
                 },

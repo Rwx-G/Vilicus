@@ -173,6 +173,10 @@ client_errors! {
         PassphraseCharacter: "passphrase.character", NotRetryable;
         /// The passphrase would be guessed.
         PassphraseGuessable: "passphrase.too_guessable", NotRetryable;
+        /// It is the passphrase there is already. Nothing changed.
+        PassphraseUnchanged: "passphrase.unchanged", NotRetryable;
+        /// The data of the member has to be unlocked for this, and stays so until it is confirmed.
+        OwnDataLocked: "unlock.needed", NotRetryable;
         /// The passphrase did not open the data. The next try has to wait a moment, longer each time.
         PassphraseRefused: "unlock.passphrase", NotRetryable;
         /// It was the last wrong one that a passkey is good for: the member shows with a passkey that it is them.
@@ -209,6 +213,13 @@ client_errors! {
         /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:
         /// it is refused for good, and its member registers it again.
         PasskeyChanged: "passkey.changed", NotRetryable;
+        /// It is the only passkey there is. Another one is added first.
+        PasskeyLast: "passkey.last", NotRetryable;
+        /// The removal of a passkey was confirmed with that very passkey: another one confirms it, which stays and so has to
+        /// work. Nothing changed.
+        PasskeyConfirmsItself: "passkey.confirms_itself", NotRetryable;
+        /// Root is about to check the passkey there is, so none is added or removed before that is over.
+        AccountBeingChecked: "account.being_checked", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
         /// Root has yet to see who signs in there, and that check did not come so far.
@@ -219,6 +230,10 @@ client_errors! {
         CheckOfMember: "check.of_member", NotRetryable;
         /// The passkey is that of the administrator, and its counter did not go up: there may be a copy of it.
         CheckPasskeyCopied: "check.passkey_copied", NotRetryable;
+        /// Nobody admitted the member to the household yet, so their keys cannot be written. Nothing changed.
+        NotAdmitted: "passphrase.not_admitted", NotRetryable;
+        /// The disk has no room for the files of the member under another key. Nothing changed.
+        NoRoomForKeys: "passphrase.no_room", NotRetryable;
         /// The registration is over, or was ended before.
         RegistrationExpired: "registration.expired", NotRetryable;
         /// The passkey cannot be registered. Which check refused it is in the audit log.
@@ -294,6 +309,13 @@ client_errors! {
         ClockMovedAgain: "clock.moved_again", NotRetryable;
         /// It is for another adult to acknowledge: the account of this one is being recovered.
         ClockNotTheirs: "clock.not_theirs", NotRetryable;
+        /// Everything is stopped, and that could not be stored: it lasts until the server restarts. Triggering again tries
+        /// to store it again.
+        KillSwitchNotKept: "kill_switch.not_kept", Retryable;
+        /// The kill switch was lifted, or triggered again, since it was shown.
+        KillSwitchChanged: "kill_switch.changed", NotRetryable;
+        /// It is for another adult to lift: this member is none, or their account is being recovered.
+        KillSwitchNotTheirs: "kill_switch.not_theirs", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

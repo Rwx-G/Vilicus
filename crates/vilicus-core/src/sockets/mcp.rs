@@ -21,7 +21,7 @@ use vilicus_types::{CallId, ClientError, ClientFacingError};
 use crate::instances::Instance;
 use crate::plugin_state::{OwnedPlugin, StateRefused};
 use crate::record::Consumed;
-use crate::tokens::{Admission, Ask, Caller, Held, Tokens};
+use crate::tokens::{Admission, Ask, Caller, Held, Process, Tokens};
 
 use super::connection::{Connection, NotServed, Protocol};
 use super::frames::Frames;
@@ -82,6 +82,7 @@ pub(super) struct Mcp<T> {
     pub(super) instance: Arc<Instance>,
     pub(super) tools: Arc<T>,
     pub(super) tokens: Tokens,
+    pub(super) process: Process,
 }
 
 impl<T: Tools> Mcp<T> {
@@ -184,7 +185,7 @@ impl<T: Tools> Protocol for Mcp<T> {
         connection: Arc<Connection>,
         stop: Stop,
     ) -> Result<(), Refusal> {
-        let (held, mut to_give) = self.tokens.hold(&self.instance, &connection);
+        let (held, mut to_give) = self.tokens.hold(&self.instance, &connection, &self.process);
         self.tools.connected(held);
         while let Some(message) = next(frames, &mut to_give).await? {
             // An AI process that always has a frame ready leaves the thread to the others between two.

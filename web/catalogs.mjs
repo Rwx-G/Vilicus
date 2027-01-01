@@ -29,7 +29,7 @@ const SLIPS = [
 const SAME = [
   "name", "page.title", "content.link.words", "setup.address", "setup.command.certificate", "setup.command.finish",
   "setup.command.gateway", "setup.command.key", "setup.command.restart", "setup.command.status", "setup.command.token",
-  "alerts.topic.words", "clock.command", "enroll.language.english", "enroll.language.french", "enroll.papers.admin.title",
+  "alerts.topic.words", "clock.command", "stop.command", "enroll.language.english", "enroll.language.french", "enroll.papers.admin.title",
   "enroll_host.command", "pair.command", "pair.number.words",
   "passkey.name.administration", "passkey.name.member", "recovery.command", "setup.number.words", "setup.secret.words", "text.foreign",
 ];
@@ -113,10 +113,38 @@ export function faults(given, errors) {
   return found;
 }
 
-/** The keys of `catalog` that no module of `sources` names. An error is named by the API, and looked up. */
-export function unused(catalog, sources) {
+/** The unions of the API that say what an alert is about, with the word for each in the key of its texts. */
+const ALERTS = { AlertToAdults: "adults", AlertToAdministrator: "administrator" };
+
+/** The keys of the texts of each kind of alert that vilicus-proto prints: what happened, and what to do. */
+export function alertsOf(generated) {
+  return Object.entries(ALERTS).flatMap(([name, audience]) => {
+    const [, union] = new RegExp(`^export type ${name} =((?:\\n(?!\\n).*)+?);$`, "m").exec(generated) ?? [];
+    const kinds = [...(union ?? "").matchAll(/^ {2}\| \{ readonly kind: "([^"]+)"/gm)].map(([, kind]) => kind);
+    if (kinds.length === 0) {
+      throw new Error(`the generated types have no ${name}`);
+    }
+    return kinds.flatMap((kind) => [`alert.${audience}.${kind}`, `alert.${audience}.${kind}.do`]);
+  });
+}
+
+/** What the texts of the alerts lack or have too much: each kind is held to have both, in each of `given`. */
+export function alertFaults(given, keys) {
+  return Object.entries(given).flatMap(([language, catalog]) => [
+    ...keys.filter((key) => !Object.hasOwn(catalog, key)).map((key) => `${language}: "${key}" has no text; it is a kind of alert`),
+    ...Object.keys(catalog)
+      .filter((key) => /^alert\.(adults|administrator)\./.test(key) && !keys.includes(key))
+      .map((key) => `${language}: "${key}" is the text of no kind of alert`),
+  ]);
+}
+
+/**
+ * The keys of `catalog` that no module of `sources` names. An error is named by the API, and looked up, and so are the
+ * texts `named` of the alerts.
+ */
+export function unused(catalog, sources, named = []) {
   return Object.keys(catalog)
-    .filter((key) => !key.startsWith("error.") && !sources.some((source) => source.includes(`"${key}"`)))
+    .filter((key) => !key.startsWith("error.") && !named.includes(key) && !sources.some((source) => source.includes(`"${key}"`)))
     .map((key) => `"${key}" is a text that nothing shows`);
 }
 
@@ -131,7 +159,11 @@ export function errorsOf(generated) {
 
 const WEB = fileURLToPath(new URL(".", import.meta.url));
 
-export const errorsOfApi = () => errorsOf(readFileSync(join(WEB, "src/api/client-api.generated.ts"), "utf8"));
+const api = () => readFileSync(join(WEB, "src/api/client-api.generated.ts"), "utf8");
+
+export const errorsOfApi = () => errorsOf(api());
+
+export const alertsOfApi = () => alertsOf(api());
 
 /** What is wrong with the catalogs of the client. */
 export function faultsOfClient() {
@@ -140,7 +172,8 @@ export function faultsOfClient() {
     .filter((path) => path.endsWith(".ts") && !path.startsWith("text/"))
     .map((path) => join(WEB, "src", path));
   const sources = [...users, join(WEB, "build.mjs")].map((path) => readFileSync(path, "utf8"));
-  return [...faults(catalogs, errorsOfApi()), ...unused(en, sources)];
+  const alerts = alertsOfApi();
+  return [...faults(catalogs, errorsOfApi()), ...alertFaults(catalogs, alerts), ...unused(en, sources, alerts)];
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

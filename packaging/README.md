@@ -299,7 +299,7 @@ Every adult gets a notification when somebody was added. It says that there is s
 added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
 The new member has their own data at once. They get what the household shares once three things are so: step 4 was done, 24 hours passed since they enrolled, and an adult of the household unlocked after
 that. If their own data is unlocked at that moment, they lock it and unlock it again. When the notifications of an adult do not arrive
-as the 24 hours are over, it goes on until they do, for 7 days at most. So it does after an adult was suspended who could have refused
+as the 24 hours are over, it goes on until they do, for 7 days at most. So it does while an adult is suspended, who cannot refuse
 them: 7 days, unless that suspension ends before.
 
 **Until then any adult can refuse them**, and the one who added them can take it back: on the page "Adults who were added", with a
@@ -356,6 +356,27 @@ cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus st
 | The keys of the member are not what the Core wrote | The passphrase of another adult may do. If somebody has to be kept out now, stop `vilicus.target` |
 | The audit log takes nothing | Nobody is suspended without a record. Bring `vilicus-audit` back first, or stop `vilicus.target` |
 | An alert says that a member was suspended, and none of you did it | Somebody is root on this host and knows the passphrase of an adult; the audit log has which one. Stop `vilicus.target` and find out who |
+
+### Stopping every assistant and plugin
+
+If an assistant or a plugin does what it should not, anybody who is signed in stops all of them on the first page of Vilicus, with
+"Stop all assistants". Where no page is at hand, or the page does not answer, root does the same:
+
+```
+sudo vilicus killswitch
+```
+
+It asks nothing and works at once. No assistant and no plugin may do anything from then on, their processes are stopped, and what
+every member unlocked is locked. Members can sign in, unlock and pair a browser as before. Every adult is told.
+
+- **An adult has them act again**, in Vilicus, with their passkey. Neither root nor the administrator can: whoever stops them by
+  mistake asks an adult. What they were doing is not taken up again.
+- **It holds over a restart**, unless the command says that it could not be stored: then it holds until Vilicus is started again.
+  Settle what keeps the Core from its data directory, a full disk for instance, and run the command once more before any restart.
+- **When no adult can sign in any more**, the assistants stay stopped until one has a passkey again.
+- **What they already sent or changed stays as it is.** A change that was being made at that moment may still be made.
+- When the command gets no answer, run it again, which does no harm. If no answer comes again, stop `vilicus.target`: that stops
+  everything, the members included.
 
 ### Another admin recovery code
 

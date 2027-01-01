@@ -35,12 +35,35 @@ pub(super) const REQUESTS_OF_ONE_SESSION: usize = 8;
 /// Id of a request.
 pub(crate) type RequestId = [u8; STEP_UP_ID_LEN];
 
-/// Why an action a member confirmed was not done. It changed nothing.
+/// What became of an action a member confirmed, when it is not known to be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotDone;
+pub enum Undone {
+    /// It changed nothing.
+    NotDone,
+    /// Nobody can say now whether it changed anything.
+    NotKnown,
+    /// It changed nothing, since another passkey is to confirm it ([`StepUpAction::is_confirmed_by`]).
+    OtherPasskey,
+    /// It changed nothing: whoever was to be refused was admitted to the household meanwhile.
+    Admitted,
+}
+
+pub use Undone::NotDone;
+
+impl Undone {
+    /// What the member is told.
+    pub(super) const fn told(self) -> ApiError {
+        match self {
+            Self::NotDone => ApiError::StepUpFailed,
+            Self::NotKnown => ApiError::StepUpInDoubt,
+            Self::OtherPasskey => ApiError::PasskeyConfirmsItself,
+            Self::Admitted => ApiError::AdditionAdmitted,
+        }
+    }
+}
 
 /// What running an action gives.
-pub type Done<'a> = Pin<Box<dyn Future<Output = Result<(), NotDone>> + Send + 'a>>;
+pub type Done<'a> = Pin<Box<dyn Future<Output = Result<(), Undone>> + Send + 'a>>;
 
 /// An action that a member confirms with a step-up. Its canonical encoding is what they confirm, so all that
 /// decides what it does is in it, and [`run`](Self::run) has nothing else from whoever asked.
@@ -61,12 +84,17 @@ pub trait StepUpAction: Wire + Send + 'static {
         None
     }
 
+    /// Whether the passkey `credential` of the member may confirm it.
+    fn is_confirmed_by(&self, _credential: &[u8]) -> bool {
+        true
+    }
+
     /// Does it, for `member`.
     fn run(self, member: Id, context: Self::Context) -> Done<'static>;
 }
 
-/// Runs the action of the canonical parameters it is given.
-type Run = Box<dyn FnOnce(&[u8], Id) -> Done<'static> + Send>;
+/// Runs the action of the canonical parameters it is given, for a member who confirmed it with a credential.
+type Run = Box<dyn FnOnce(&[u8], Id, &[u8]) -> Done<'static> + Send>;
 
 /// What is done with the canonical parameters of an action, once it is confirmed.
 struct Runner {
@@ -79,8 +107,9 @@ struct Runner {
 fn runner<A: StepUpAction>(context: A::Context) -> Runner {
     Runner {
         run: Box::new(
-            move |parameters, member| match wire::decode::<A>(parameters) {
-                Ok(action) => action.run(member, context),
+            move |parameters, member, credential| match wire::decode::<A>(parameters) {
+                Ok(action) if action.is_confirmed_by(credential) => action.run(member, context),
+                Ok(_) => Box::pin(std::future::ready(Err(Undone::OtherPasskey))),
                 // What was encoded by the same type and is not read back is no action to guess at.
                 Err(_) => Box::pin(std::future::ready(Err(NotDone))),
             },
@@ -136,9 +165,10 @@ pub(super) struct Taken {
 }
 
 impl Taken {
-    /// Does what the stored bytes say, for the member they name, whose passkey `_confirmed` is.
-    pub(super) fn run(self, _confirmed: Stored<Confirming>) -> Done<'static> {
-        (self.runner.run)(&self.request.parameters, self.request.member)
+    /// Does what the stored bytes say, for the member they name, whose passkey `confirmed` is.
+    pub(super) fn run(self, confirmed: &Stored<Confirming>) -> Done<'static> {
+        let credential = &confirmed.passkey().credential_id;
+        (self.runner.run)(&self.request.parameters, self.request.member, credential)
     }
 
     /// What its audit entry says of it.

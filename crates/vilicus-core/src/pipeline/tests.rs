@@ -2,12 +2,14 @@
 //! passes them. `sockets::mcp` and `sockets::plugin` have the protocols, and the release gates the doubles.
 
 mod isolation;
+mod taint;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use tokio::time::timeout;
 use vilicus_crypto::MemberDek;
 use vilicus_proto::audit::{AuditEntry, AuditOutcome};
 use vilicus_proto::capability_token::CapabilityToken;
@@ -15,14 +17,15 @@ use vilicus_types::{DataType, UNLOCK_WINDOW_DEFAULT};
 
 use super::*;
 use crate::audit::Unrecorded;
+use crate::audit::tests::Mode;
 use crate::execution::PartitionWriters;
 use crate::execution::tests::{call as call_in, gate, handlers, titles};
 use crate::household::tests::Home as House;
 use crate::instances::{AiProcess, AiRole, Instance, Provider};
 use crate::record::tests_call::{ella, noe};
 use crate::sockets::{Connection, Peer};
-use crate::tokens::tests::id;
-use crate::tokens::{Ask, Grant, Session};
+use crate::tokens::tests::{id, tainted};
+use crate::tokens::{Ask, Grant, Process, Session};
 
 /// A JSON text, as it is written here.
 macro_rules! json {
@@ -58,6 +61,9 @@ const TASK: u8 = 3;
 
 /// Far above what any step of these tests takes.
 const LONG: Duration = Duration::from_secs(60);
+
+/// What a call that waits for something is given to show that it waits. A slow host only makes it wait longer.
+const SHORT: Duration = Duration::from_millis(50);
 
 /// A grant for all that the modules can do.
 fn everything() -> Grant {
@@ -115,9 +121,18 @@ impl Home {
     }
 
     fn asker(&self, instance: Instance, grant: Grant) -> Asker {
+        self.asker_of(&Process::default(), instance, grant)
+    }
+
+    fn asker_of(&self, process: &Process, instance: Instance, grant: Grant) -> Asker {
         let instance = Arc::new(instance);
         let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
-        let (held, mut to_give) = self.house.core.access.tokens().hold(&instance, &connection);
+        let (held, mut to_give) =
+            self.house
+                .core
+                .access
+                .tokens()
+                .hold(&instance, &connection, process);
         let session = held.begin(grant).expect("begun");
         let id = held.issue_for(&session).expect("issued");
         Asker {
@@ -356,7 +371,7 @@ fn the_tools_of_a_token_are_listed_with_what_they_take() {
 #[test]
 fn the_steps_are_taken_in_their_order() {
     let home = Home::new("order");
-    let is_given = |by: &Asker| by.session.is_given(Taint::External, &Consumed::NOTHING);
+    let is_given = |by: &Asker| by.session.is_given(&tainted());
     let call = |by: &Asker, call_id| {
         is_given(by);
         home.call(by, "tasks.add", titled("milk"), call_id)
@@ -429,16 +444,6 @@ fn the_rules_are_those_of_the_tier() {
     }
 }
 
-/// AC1: what a task read of a stranger elevates what it writes, for as long as the task lasts, and not what it reads.
-#[test]
-fn a_tainted_task_reads_and_does_not_write() {
-    for tier in [Tier::Read, Tier::ReversibleWrite, Tier::Irreversible] {
-        assert_eq!(check_taint(tier, Taint::Trusted), Ok(()));
-        let tainted = check_taint(tier, Taint::External);
-        assert_eq!(tainted.is_ok(), tier == Tier::Read, "{tier:?}");
-    }
-}
-
 /// AC4: whether or not the first answer was heard.
 #[test]
 fn a_call_asked_again_is_answered_with_its_first_outcome() {
@@ -489,7 +494,7 @@ fn a_call_that_was_done_is_answered_to_a_task_tainted_since() {
     let home = Home::new("tainted-since");
     let by = home.asker(plugin(), everything());
     let first = home.call(&by, "tasks.add", titled("once"), call_id(10));
-    by.session.is_given(Taint::External, &Consumed::NOTHING);
+    by.session.is_given(&tainted());
     let again = home.call(&by, "tasks.add", titled("once"), call_id(10));
     assert_eq!(first.expect("done"), again.expect("done"));
     let other = home.call(&by, "tasks.add", titled("twice"), call_id(10));
@@ -573,15 +578,39 @@ fn nothing_is_done_in_the_household_for_a_member_who_is_not_admitted() {
 /// The same for a call that waited for its turn as its member locked.
 #[test]
 fn a_call_that_waited_is_not_done_once_its_member_locked() {
-    is_not_done_after("locked-as-it-waited", |home| {
+    is_not_done_after("locked-as-it-waited", "module_unavailable", |home| {
         assert!(home.house.lock(ella()));
     });
+}
+
+/// Story 10.9: nor is that of a task that the kill switch ended, or the suspension of its member, if the member has
+/// unlocked again by then. The file of the household was open all the time.
+#[test]
+fn a_call_that_waited_is_not_done_once_its_task_is_over() {
+    type End = fn(&crate::tokens::Tokens);
+    let ends: [(&str, End); 2] = [
+        ("stopped-as-it-waited", |tokens| {
+            tokens.stop_all(id(77));
+        }),
+        ("suspended-as-it-waited", |tokens| {
+            tokens.suspend(ella());
+            tokens.resume(ella());
+        }),
+    ];
+    for (label, end) in ends {
+        is_not_done_after(label, "call.task_over", |home| {
+            end(home.house.core.access.tokens());
+            assert!(home.house.lock(ella()));
+            home.house.unlock(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
+        });
+    }
 }
 
 /// Story 9.5: nor if they are unlocked again by then, without the key of the household.
 #[test]
 fn a_call_that_waited_is_not_done_once_its_member_lacks_the_household() {
-    is_not_done_after("without-the-household-as-it-waited", |home| {
+    let label = "without-the-household-as-it-waited";
+    is_not_done_after(label, "module_unavailable", |home| {
         assert!(home.house.lock(ella()));
         home.house
             .unlock_alone(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
@@ -620,8 +649,8 @@ fn who_is_not_admitted_does_not_wait_for_the_household() {
     blocking.expect("joined").expect("ran");
 }
 
-/// A call in the household that waits for its turn while `change` is made is refused.
-fn is_not_done_after(label: &str, change: impl FnOnce(&Home)) {
+/// A call in the household that waits for its turn while `change` is made is refused with `code`.
+fn is_not_done_after(label: &str, code: &str, change: impl FnOnce(&Home)) {
     const TITLE: &str = "holds the household's file";
     let home = Home::new(label);
     home.unlock_noe();
@@ -653,10 +682,7 @@ fn is_not_done_after(label: &str, change: impl FnOnce(&Home)) {
     change(&home);
     open.send(()).expect("the handler waits");
     let refused = home.house.rooms.runtime.block_on(called);
-    assert_eq!(
-        refused.expect_err("locked").code.as_str(),
-        "module_unavailable"
-    );
+    assert_eq!(refused.expect_err("over").code.as_str(), code);
     let blocking = home.house.rooms.runtime.block_on(blocking);
     blocking.expect("joined").expect("ran");
     assert_eq!(home.titles(Partition::Household, "tasks"), [TITLE]);
@@ -725,7 +751,7 @@ fn a_call_in_a_closed_partition_is_refused() {
 /// AC11: neither says to send the call again as if it had done nothing, and a refusal is told as what it is.
 #[test]
 fn a_call_that_may_be_done_is_not_said_to_have_failed() {
-    let answer = |acted| answer(Tier::ReversibleWrite, acted).expect_err("no outcome");
+    let answer = |acted| answer(Tier::ReversibleWrite, ella(), acted).expect_err("no outcome");
     let unaudited = |outcome| ActionError::Unaudited {
         outcome,
         error: Unrecorded::Away,
@@ -765,15 +791,11 @@ fn each_refusal_has_its_code_and_its_message() {
 fn what_a_task_read_is_in_its_next_call() {
     let home = Home::closed("read");
     let by = home.with(|_| {});
-    let read = Consumed {
-        data_types: vec![DataType::Meals],
-        ..Consumed::NOTHING
-    };
-    by.session.is_given(Taint::Trusted, &read);
-    by.session.is_given(Taint::Trusted, &read);
-    let (taint, consumed) = by.session.consumed();
-    assert_eq!(taint, Taint::Trusted);
-    assert_eq!(consumed.data_types, [DataType::Meals]);
+    let mut read = HasRead::NOTHING;
+    read.consumed.data_types = vec![DataType::Meals];
+    by.session.is_given(&read);
+    by.session.is_given(&read);
+    assert_eq!(by.session.has_read(), read);
 }
 
 /// AC10: whoever would answer a tool another way is found here. The doubles of the tests are the only others.
@@ -811,4 +833,35 @@ fn visit(directory: &Path, look: &impl Fn(&Path, &str)) {
             look(&path, &std::fs::read_to_string(&path).expect("read"));
         }
     }
+}
+
+/// Story 10.9, AC2: nothing that has a token triggers the kill switch or lifts it, whatever it read and whatever its token
+/// says: there is no such tool, and a token names actions of tools alone.
+#[test]
+fn no_assistant_and_no_plugin_reaches_the_kill_switch() {
+    let home = Home::new("kill-switch");
+    let tokens = home.house.core.access.tokens();
+    let names = ["kill_switch.trigger", "kill_switch.resume", "killswitch"];
+    for instance in [planner(), plugin()] {
+        let mut grant = everything();
+        let actions = names.iter().filter_map(|name| ActionName::parse(name).ok());
+        grant.actions.extend(actions);
+        let by = home.asker(instance, grant);
+        by.session.is_given(&tainted());
+        let connection = &by.connection;
+        let admitted = tokens.admit(&by.instance, connection, Some(&by.token), Ask::List);
+        let admitted = home.house.rooms.runtime.block_on(admitted);
+        let listed = home.pipeline.list(&admitted.expect("admitted").caller);
+        assert!(!listed.is_empty());
+        assert!(listed.iter().all(|tool| !tool.name.contains("kill")));
+        for name in names {
+            for given in ["{}", r#"{"scope":"everything"}"#, r#""everything""#] {
+                let given = Arguments::from_cbor(&Cbor::Bytes(given.as_bytes().to_vec()));
+                let Ok(given) = given else { continue };
+                let read = home.pipeline.read(name, &given);
+                assert_eq!(read.expect_err(name), Fault::InvalidParams, "{name}");
+            }
+        }
+    }
+    assert_eq!(tokens.stopped(), None);
 }

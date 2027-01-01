@@ -80,6 +80,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
+        | SessionRequest::Members
         | SessionRequest::NameDestination(_)
         | SessionRequest::RemoveDestination(_)
         | SessionRequest::AuditSink
@@ -130,6 +131,7 @@ impl Of {
             | SessionRequest::Lock(_)
             | SessionRequest::ExternalContent(_)
             | SessionRequest::PrivateDestinations
+            | SessionRequest::Members
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink

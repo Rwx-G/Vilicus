@@ -125,6 +125,8 @@ pub(super) struct Streams {
     open: Vec<Stream>,
     /// The number of the last question.
     asked: u64,
+    /// The instance admin who read the member list, the last one.
+    list_reader: Option<Id>,
     wake: watch::Sender<()>,
 }
 
@@ -168,6 +170,20 @@ impl Streams {
             }
             may_read
         });
+    }
+
+    /// `admin` reads the member list: they are told of each change of it from now on.
+    pub(super) const fn member_list_is_read_by(&mut self, admin: Id) {
+        self.list_reader = Some(admin);
+    }
+
+    /// The member list changed. The record that changed has the id of the instance admin who read it, and not that of a
+    /// member. As long as nobody read it, nobody is told.
+    pub(super) fn member_list_changed(&mut self, now: Duration) {
+        if let Some(admin) = self.list_reader {
+            let own: Readers = Arc::new(move |reader| reader == admin);
+            self.announce(admin, &own, now);
+        }
     }
 
     /// Something that every page shows changed: each reads everything again.

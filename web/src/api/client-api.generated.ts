@@ -776,6 +776,25 @@ export interface DestinationToRemove {
   readonly port: Uint16;
 }
 
+/**
+ * A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
+ * (D5, D214).
+ */
+export interface ListedMember {
+  /** The name they chose, which somebody else typed. */
+  readonly name: string;
+  /** Whether their data is unlocked now. */
+  readonly is_unlocked: boolean;
+  /** Whether they are suspended. */
+  readonly is_suspended: boolean;
+}
+
+/** The members of the household. */
+export interface MemberList {
+  /** They are in the order they became members. */
+  readonly members: ReadonlyArray<ListedMember>;
+}
+
 /** The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there. */
 export interface SinkInForce {
   /** Its DNS name. */
@@ -1043,6 +1062,8 @@ export const routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The members, for the instance admin. */
+  members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -1307,6 +1328,8 @@ export interface Answers {
   readonly namePrivateDestination: StepUpPrompt;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: StepUpPrompt;
+  /** The members, for the instance admin. */
+  readonly members: MemberList;
   /** The remote audit sink, for the instance admin. */
   readonly auditSink: SinkStatus;
   /**

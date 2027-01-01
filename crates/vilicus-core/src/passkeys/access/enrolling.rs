@@ -989,6 +989,7 @@ impl Access {
         {
             self.open_in_the_background(member, openings);
         }
+        self.member_list_changed();
         self.state_in(by.handle, member).await
     }
 

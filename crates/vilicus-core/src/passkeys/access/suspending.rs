@@ -199,6 +199,9 @@ impl Access {
             Ok(())
         });
         drop(known);
+        if suspended.is_ok() || closing.is_some() {
+            self.member_list_changed();
+        }
         if let Some(closing) = closing {
             let how = Authentication::WindowEnded;
             self.household().finish_locking(closing, how).await;

@@ -505,6 +505,7 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::Unlock(sample::unlock_request()),
         SessionRequest::Lock(LockScope::OwnData),
         SessionRequest::PrivateDestinations,
+        SessionRequest::Members,
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),
             port,

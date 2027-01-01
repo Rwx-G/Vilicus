@@ -839,6 +839,27 @@ client_type! {
 }
 
 client_type! {
+    /// A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
+    /// (D5, D214).
+    ListedMember {
+        /// The name they chose, which somebody else typed.
+        name: String,
+        /// Whether their data is unlocked now.
+        is_unlocked: bool,
+        /// Whether they are suspended.
+        is_suspended: bool,
+    }
+}
+
+client_type! {
+    /// The members of the household.
+    MemberList {
+        /// They are in the order they became members.
+        members: Vec<ListedMember>,
+    }
+}
+
+client_type! {
     /// A remote audit sink that is to be set, in the place of the one there is.
     SinkToSet {
         /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.

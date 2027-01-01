@@ -22,7 +22,7 @@
 //! # What a page learns
 //!
 //! Each change of a window is announced to the pages of its member, as a change of the record that has their own id: no
-//! other member learns of it.
+//! other member learns of it. The instance admin learns that their list of the members changed, if they read it (D214).
 //!
 //! A wrapper that was written at another cost than today's is not rewritten here: this version has one cost, and
 //! [`Unlocked::rewrap`](crate::unlock::Unlocked::rewrap) is for the one that changes it.
@@ -314,5 +314,6 @@ impl Access {
     fn window_changed(&self, member: Id) {
         let own: Readers = Arc::new(move |reader| reader == member);
         self.announce(member, &own);
+        self.member_list_changed();
     }
 }

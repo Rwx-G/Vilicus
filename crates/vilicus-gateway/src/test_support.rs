@@ -22,7 +22,7 @@ use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     Account, ApiError, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewMember, NewPasskey,
+    InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NewMember, NewPasskey,
     PasskeyAlgorithm, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
     SinkStatus, StepUpResult,
 };
@@ -532,6 +532,9 @@ impl FakeCore {
                             destinations: Vec::new(),
                         })
                     }
+                    SessionRequest::Members => GatewayReply::Members(MemberList {
+                        members: Vec::new(),
+                    }),
                     SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
                     SessionRequest::Clock => GatewayReply::Clock(ClockStatus {
                         now: UtcMillis::UNIX_EPOCH,

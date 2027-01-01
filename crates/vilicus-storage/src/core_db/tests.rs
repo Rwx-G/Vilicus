@@ -1508,6 +1508,7 @@ fn device(number: u8) -> DeviceRow {
         member: subject(number),
         public_key: [number; 65],
         registered_at: at(i64::from(number)),
+        signed_in_at: None,
     }
 }
 
@@ -1790,9 +1791,17 @@ fn the_devices_are_kept_until_they_are_removed() {
     let mut store = open_core(&dir, &KEY, seal()).expect("opened");
     within(&mut store, |tables| {
         assert_eq!(tables.devices()?, both);
+        tables.device_signed_in(both[1].id, at(20))?;
+        let used = DeviceRow {
+            signed_in_at: Some(at(20)),
+            ..both[1].clone()
+        };
+        assert_eq!(tables.devices()?, [both[0].clone(), used.clone()]);
         assert!(tables.remove_device(both[0].id)?);
         assert!(!tables.remove_device(both[0].id)?);
-        assert_eq!(tables.devices()?, both[1..]);
+        // A login that was under way as it was removed brings nothing back.
+        tables.device_signed_in(both[0].id, at(21))?;
+        assert_eq!(tables.devices()?, [used]);
         Ok(())
     });
 }

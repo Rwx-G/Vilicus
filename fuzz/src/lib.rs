@@ -59,8 +59,9 @@ use vilicus_proto::gateway::{
 };
 use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
+    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
+    SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -1350,6 +1351,8 @@ closed_types!(
     EgressHealth,
     EntryState,
     FileHealth,
+    DeadLetters,
+    DeadLetterHealth,
     InstanceHealth,
     KeptHealth,
     SinkHealth,

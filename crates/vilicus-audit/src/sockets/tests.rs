@@ -11,7 +11,7 @@ use tokio::runtime::Runtime;
 use vilicus_peer::ControlGroup;
 use vilicus_proto::audit::{
     AuditAdminMessage, AuditAdminReply, AuditCheckStep, AuditEntry, AuditFinding, AuditMessage,
-    AuditPosition, AuditReply,
+    AuditPosition, AuditReading, AuditReply,
 };
 use vilicus_proto::message::Hello;
 use vilicus_types::RetryClass;
@@ -278,6 +278,36 @@ fn root_waits_for_one_step_of_the_core() {
     }
     assert_eq!(answered, 1);
     drop(next);
+}
+
+/// Story 11.10: while as many readings wait as the Core can have, one thread is left for the entries.
+#[test]
+fn entries_are_recorded_while_readings_wait() {
+    let running = for_core("core-reads");
+    let writer = &running.writer;
+    let turn = running.runtime.block_on(writer.root_turn.acquire());
+    let mut asking: Vec<Client> = (1..CONNECTIONS).map(|_| Client::core(&running)).collect();
+    let reading = AuditReading {
+        member: id(200),
+        before: None,
+        most: 1,
+    };
+    for core in &mut asking {
+        core.send(&AuditRequest::read(id(9), reading));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let mut core = Client::core(&running);
+    assert!(matches!(core.append(entry(1)), Some(Ok(_))));
+    drop(turn);
+    for core in &mut asking {
+        let Some(AuditMessage::Response(response)) = core.receive() else {
+            panic!("no answer");
+        };
+        let Ok(AuditReply::Read(page)) = response.result else {
+            panic!("no page");
+        };
+        assert_eq!((page.entries, page.reached), (vec![entry(1)], 0));
+    }
 }
 
 /// AC1: a process the kernel does not list in the Core's cgroup reads not even a refusal.

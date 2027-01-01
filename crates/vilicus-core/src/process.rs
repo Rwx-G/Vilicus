@@ -92,6 +92,7 @@ use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Over};
+use crate::audit::view::{Reader, Times as ReadTimes};
 use crate::audit::watch::{ChainWatch, Times};
 use crate::audit::{APPEND_SOCKET, Trail};
 use crate::audit_sink::sender::{Pace, Sender, ThroughProxy};
@@ -226,8 +227,7 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
         initialise,
         |sockets, execution, names| {
             let cgroups = Arc::new(units_helper());
-            let (trail, alerts) = (execution.trail(), execution.alerts());
-            listen_gateway(sockets, cgroups, names, trail, alerts);
+            listen_gateway(sockets, cgroups, names, execution, APPEND_SOCKET.into());
         },
         |_, _, _| {},
     )
@@ -259,18 +259,26 @@ fn access_of(execution: &Execution) -> Access {
 
 /// Makes the Gateway's socket, in the directory `packaging/systemd/vilicus-gateway-directory.service` has systemd
 /// make before the Core starts. Without it the Core serves its CLI all the same, says so and alerts the instance
-/// admin.
+/// admin. What members read of the audit log is asked of the writer that listens on `audit`.
 fn listen_gateway(
     sockets: &Sockets,
     cgroups: Arc<dyn UnitCgroups>,
     names: &NameSetup,
-    trail: &Trail,
-    alerts: &Arc<Alerts>,
+    execution: &Execution,
+    audit: PathBuf,
 ) {
+    let (trail, alerts) = (execution.trail().clone(), execution.alerts());
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
-    let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail.clone(), clocks);
-    let listened = sockets.listen_peer(unit, cgroups, Arc::new(service));
+    let not_started = |error| SocketError::Io {
+        path: audit.clone(),
+        error,
+    };
+    let reader = Reader::new(audit.clone(), ReadTimes::CORE).map_err(not_started);
+    let listened = reader.and_then(|reader| {
+        let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail, clocks, reader);
+        sockets.listen_peer(unit, cgroups, Arc::new(service))
+    });
     names.setup.has_socket(listened.is_ok());
     tell_listening(listened, alerts);
 }
@@ -409,6 +417,7 @@ fn run_with_gateway<F: Future<Output = ()>>(
 ) -> Result<(), StartError> {
     let (given, taken) = mpsc::channel();
     let mut work = Some(work);
+    let writer = audit.clone();
     serve(
         handlers,
         paths,
@@ -429,8 +438,7 @@ fn run_with_gateway<F: Future<Output = ()>>(
                 names.bootstrap.skip();
             }
             names.setup.certificate_installed();
-            let (trail, alerts) = (execution.trail(), execution.alerts());
-            listen_gateway(sockets, cgroups, names, trail, alerts);
+            listen_gateway(sockets, cgroups, names, execution, writer);
         },
         move |_, _, _| {
             if let (Some(work), Ok((host, bootstrap))) = (work.take(), taken.try_recv()) {

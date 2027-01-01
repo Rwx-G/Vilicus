@@ -5,8 +5,9 @@
 # virtual authenticators and before a Core of the testbed (Story 7.6), and the whole setup of an instance (Story 8.4).
 #
 # Usage: bash web/browser/run.sh [--only pages|setup] <path of vilicus> <path of vilicus-testbed>
-#        [<directory for screenshots and for what the authenticators signed>], both built for Debian 13
-#        (from any directory, Docker required). With --only, the setup of an instance alone, or all but that.
+#        [<directory for screenshots and for what the authenticators signed> [<one file of tests> [<one browser>]]],
+#        both built for Debian 13 (from any directory, Docker required). With --only, the setup of an instance alone, or
+#        all but that.
 set -euo pipefail
 
 only=""
@@ -19,6 +20,8 @@ fi
 vilicus="${1:?the path of vilicus}"
 testbed="${2:?the path of vilicus-testbed}"
 shots="${3:-}"
+chosen="${4:-}"
+one="${5:-}"
 NAME=vilicus.test
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +31,10 @@ doc="$(windows_path "${here}/../../doc")"
 rust="$(sed -n 's/^FROM \(rust:[^ ]*\) AS fetch$/\1/p' "${here}/Dockerfile")"
 node="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "${here}/../check.sh")"
 test -n "${rust}" && test -n "${node}"
+
+names="$(sed -n 's/^  { name: "\([a-z-]*\)", engine: .*/\1/p' "${here}/browsers.mjs")"
+test -n "${names}"
+[ -z "${one}" ] || grep -qxF -- "${one}" <<<"${names}" || { echo "web/browser/browsers.mjs has no ${one}" >&2; exit 1; }
 
 docker build --quiet --tag vilicus-web-browsers "$(windows_path "${here}")" >/dev/null
 # Keeps Git Bash on Windows from rewriting the container paths.
@@ -54,6 +61,8 @@ docker run --rm "${sandbox[@]}" -v "${web}:/repo/web:ro" -v "${work}:/work" -w /
 tests_of() {
     local file="$1" testbed="$2" status=0
     shift 2
+    [ -z "${chosen}" ] || [ "${chosen}" = "${file}" ] || return 0
+    ran=1
     gateway="$(docker create "${sandbox[@]}" "$@" --ulimit "memlock=${memlock}:${memlock}" --network none --add-host "${NAME}:127.0.0.1" -v "${tls}:/run/tls" \
         -v "${web}/browser/gateway.py:/gateway.py:ro" "${rust}" python3 /gateway.py /vilicus "${NAME}" /run/tls \
         ${testbed:+/vilicus-testbed} ${stage})"
@@ -89,18 +98,19 @@ tests_of() {
 
 # What gateway.py makes of the instance of the testbed, and the one browser of a file that has one.
 stage=""
-browser=""
+browser="${one}"
 failed=0
+ran=""
 if [ "${only}" != setup ]; then
     tests_of client.test.mjs "" || failed=1
     # The Core finds the unit of its client in this directory.
     tests_of passkeys.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
 fi
-[ "${only}" != pages ] || exit "${failed}"
 # An instance is set up once (Story 8.4).
 stage=setup
-for browser in $(sed -n 's/^  { name: "\([a-z-]*\)", engine: .*/\1/p' "${here}/browsers.mjs"); do
+for browser in ${one:-${names}}; do
+    [ "${only}" != pages ] || break
     tests_of setup.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
 done
-[ -n "${browser}" ] || failed=1
+[ -n "${ran}" ] || { echo "no file of tests is called ${chosen}" >&2; failed=1; }
 exit "${failed}"

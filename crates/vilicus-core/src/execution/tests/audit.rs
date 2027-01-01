@@ -24,7 +24,7 @@ use crate::deadlines::StartDeadline;
 use crate::keys::tests::secret_text;
 use crate::log::tests::leaked;
 use crate::record::RecordProvenance;
-use crate::record::tests_call::{ai_task, task};
+use crate::record::tests_call::{ai_task, noe, task};
 use crate::recovery::RecoveryRefused;
 use crate::sockets::admin::AdminService;
 use crate::sockets::{Connection, Peer, PeerUnit};
@@ -693,6 +693,97 @@ impl Core {
     }
 }
 
+/// Whether the member whom [`Core::cause`] has do things may read the entry of `kind`, and whether any other may (Story
+/// 11.10, D209). A new request of the CLI has a kind of its own, and does not compile here until it is said who reads of
+/// it: one about a member has them in its entry, and is of them alone.
+fn read_by(kind: Kind) -> (bool, bool) {
+    const EVERYBODY: (bool, bool) = (true, true);
+    const THEIR_OWN: (bool, bool) = (true, false);
+    const NOBODY: (bool, bool) = (false, false);
+    match kind {
+        Kind::Status
+        | Kind::Health
+        | Kind::Listen
+        | Kind::ListenEnded
+        | Kind::BootstrapToken
+        | Kind::BootstrapRestart
+        | Kind::FinishBegin
+        | Kind::FinishNumber
+        | Kind::FinishPassOver
+        | Kind::FinishRefused
+        | Kind::FinishSignedIn
+        | Kind::FinishWithoutSignIn
+        | Kind::FinishCopied
+        | Kind::Recover
+        | Kind::ClockState
+        | Kind::ClockAcknowledge
+        | Kind::AuditCheck
+        | Kind::AuditLossState
+        | Kind::AuditLossAcknowledge
+        | Kind::SinkRecords
+        | Kind::SinkDiffers
+        | Kind::SinkHolds
+        | Kind::SinkAcknowledge
+        | Kind::InstanceCreation
+        | Kind::Setup
+        | Kind::AdminRecovery
+        | Kind::Intrusion => EVERYBODY,
+        Kind::UnlockAtHost
+        // Refused here. Of a done one reads whoever's passphrase it was, too.
+        | Kind::SuspendMember
+        // Refused here. Of a done check reads who added them, too.
+        | Kind::AddedMemberSignOut
+        | Kind::AddedMemberSignedIn
+        // Of whose passphrase was typed.
+        | Kind::AddAdult
+        | Kind::AuthorizedAddition
+        | Kind::Action
+        | Kind::Refusal
+        | Kind::Unlock
+        | Kind::UnlockFromHost
+        | Kind::Extended
+        | Kind::ExtendedFromHost
+        | Kind::WindowEnded
+        | Kind::Lock
+        | Kind::Recovery
+        | Kind::Login
+        | Kind::Logout
+        | Kind::StepUpRefusal
+        | Kind::PasskeyAdded
+        | Kind::PasskeyCheck
+        | Kind::RequestRefusal
+        | Kind::SessionProof
+        | Kind::DeviceAdded
+        | Kind::DeviceRemoved
+        | Kind::Enrolled
+        | Kind::EnrolledFromHost
+        | Kind::Confirmed
+        // In a partition of theirs.
+        | Kind::Reaction
+        | Kind::NotificationHeld => THEIR_OWN,
+        // Every member, listed for root at the host.
+        Kind::Members
+        | Kind::MayAddAdult
+        // The command is about somebody who is not there, or not yet.
+        | Kind::FindMember
+        | Kind::MayEnrollFirst
+        | Kind::EnrollFirst
+        | Kind::FirstMemberSignOut
+        | Kind::FirstMemberSignedIn
+        | Kind::EnrollmentOpened
+        | Kind::CancelAddition
+        // It may have been about the data of anybody.
+        | Kind::EventReplay
+        | Kind::ChainCheck
+        | Kind::EgressRefusal
+        | Kind::TokenRefusal
+        // Of the host, and not said to the members yet.
+        | Kind::SwapAcknowledged
+        // Its action is one of the tests, which is of nobody that is known.
+        | Kind::SetupStep => NOBODY,
+    }
+}
+
 /// AC2, AC3: each kind of thing the Core records has one entry, with its principal.
 #[test]
 fn each_kind_of_event_has_one_entry() {
@@ -778,6 +869,9 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Intrusion => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");
+        let (own, other) = (ella(), noe());
+        let readers = (entries[0].concerns(own), entries[0].concerns(other));
+        assert_eq!(readers, read_by(*kind), "{kind:?}");
         let accepted = (*kind == Kind::SwapAcknowledged).then_some(ACCEPTED);
         assert_eq!(entries[0].accepted_swap, accepted, "{kind:?}");
         assert_ne!(entries[0].parameters, ParametersHash::NONE, "{kind:?}");

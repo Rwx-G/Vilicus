@@ -22,6 +22,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
+| `src/audit-log.ts` | What the audit log says of a member, page by page, with the words for each action. An action that is added to the Core gets its words here, which a test of `vilicus-core` asks for |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
 | `src/component.ts` | What each component is made from: it follows the language of the page |
 | `src/language.ts` | The languages there are, and the one the page is in |
@@ -60,7 +61,7 @@ bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed>
 bash web/browser/external.sh <path of vilicus> <path of vilicus-testbed>
 ```
 
-Both are built for Debian 13. What the browsers sign in the tests of passkeys is left in `browsers.json`, beside the screenshots. The Core and its oracle replay a copy of it, `crates/vilicus-proto/tests/data/webauthn/browsers.json`, which is written again when a browser changes what it sends.
+Both are built for Debian 13. `run.sh` takes a directory for the screenshots, and then one file of tests and one browser, to run a part of them: `passkeys.test.mjs chrome-current`. What the browsers sign in the tests of passkeys is left in `browsers.json`, beside the screenshots, by a run of all of them. The Core and its oracle replay a copy of it, `crates/vilicus-proto/tests/data/webauthn/browsers.json`, which is written again when a browser changes what it sends.
 
 ## Texts
 

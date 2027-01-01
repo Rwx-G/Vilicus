@@ -21,6 +21,7 @@ import {
   isStepUpResult,
   read,
   readAtName,
+  isAuditView,
 } from "../src/api/request.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
@@ -651,6 +652,38 @@ test("Story 9.3: what is left is said in minutes that have begun, and again as s
   }
   assert.equal(leftUntil(0, 0), null);
   assert.equal(leftUntil(0, 1), null);
+});
+
+test("Story 11.10: a view of the audit log is one with all that the page shows of it", () => {
+  const entry = { at: "2026-12-31T10:00:00.000Z", principal: "Cli", whose: { kind: "nobody" }, name: "bootstrap.token", tier: "H", outcome: { kind: "done" } };
+  const view = { entries: [entry], head_hash: "AAAA", sink: { kind: "absent" } };
+  const withEntry = (changes) => ({ ...view, entries: [{ ...entry, ...changes }] });
+  const at = "2026-12-31T10:00:00.000Z";
+  for (const whole of [
+    view,
+    { ...view, entries: [], before: "017f22e2-79b0-7cc3-98c4-dc0c0c07398f", sink: { kind: "takes_nothing", value: at } },
+    withEntry({ outcome: { kind: "refused", value: "policy.denied" }, parameters_hash: "AAAA" }),
+    withEntry({ server: { host: "push.home.arpa", port: 8443, range: "10.0.0.0/24" } }),
+  ]) {
+    assert.ok(isAuditView(whole), JSON.stringify(whole));
+  }
+  for (const other of [
+    null,
+    { ...view, entries: undefined },
+    { ...view, head_hash: undefined },
+    { ...view, before: 7 },
+    { ...view, sink: { kind: "newer" } },
+    { ...view, sink: { kind: "takes" } },
+    withEntry({ at: undefined }),
+    withEntry({ whose: "own" }),
+    withEntry({ whose: { kind: "newer" } }),
+    withEntry({ outcome: { kind: "refused" } }),
+    withEntry({ outcome: { kind: "toString" } }),
+    withEntry({ parameters_hash: 7 }),
+    withEntry({ server: { host: "push.home.arpa" } }),
+  ]) {
+    assert.ok(!isAuditView(other), JSON.stringify(other));
+  }
 });
 
 test("a path that no page has is that of none", () => {

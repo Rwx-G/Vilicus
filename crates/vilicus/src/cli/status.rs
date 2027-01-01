@@ -1097,6 +1097,9 @@ fn additions(host: &mut dyn Host, additions: &[AdditionHealth], report: &mut Rep
             AdditionStage::Unreached => format!(
                 "the delay goes on, until {until} at most, since the alerts do not reach one of the adults"
             ),
+            AdditionStage::AdultSuspended => format!(
+                "the delay goes on, until {until} at most, since an adult was suspended who could have refused them"
+            ),
             AdditionStage::Suspended => "not admitted while they are suspended. Whoever is not to come back is refused on the \
                                           page of the additions or with `vilicus member veto`"
                 .to_owned(),

@@ -271,8 +271,10 @@ client_errors! {
         DestinationsFull: "private_destination.too_many", NotRetryable;
         /// There is no such private destination.
         DestinationUnknown: "private_destination.unknown", NotRetryable;
-        /// Nobody of that id waits any more: they were admitted, or refused.
+        /// What was asked about somebody who was added is settled already: they were refused, or an adult answers for them.
         AdditionOver: "member_addition.over", NotRetryable;
+        /// They were admitted meanwhile, and have what the household shares.
+        AdditionAdmitted: "member_addition.admitted", NotRetryable;
         /// The address of a remote audit sink is not one the server takes.
         SinkUrlRefused: "audit_sink.url", NotRetryable;
         /// There is no such remote audit sink.

@@ -706,7 +706,14 @@ impl Access {
             });
             let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
             // Whoever suspends somebody holds `known` too, so this is never the older word.
-            self.0.tokens.suspended_are(read.suspended.iter().copied());
+            // Nobody acts for somebody who was refused either, while their keys are still to go.
+            let refused = read.additions.iter().filter(|row| row.refused.is_some());
+            let barred = read
+                .suspended
+                .iter()
+                .copied()
+                .chain(refused.map(|row| row.member));
+            self.0.tokens.suspended_are(barred);
             if read.members.is_empty() && !read.is_unsettled {
                 read.has_other_household = self.has_other_household().await.unwrap_or(false);
                 if read.has_other_household {

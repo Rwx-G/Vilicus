@@ -973,6 +973,7 @@ impl Access {
         });
         known.additions = checked.await.map_err(|_| CannotAdd::Unavailable)??;
         self.state().signed_out.forget(Unchecked::Member(member));
+        self.additions_changed();
         Ok(())
     }
 }

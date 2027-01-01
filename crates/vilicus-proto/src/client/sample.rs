@@ -350,6 +350,7 @@ pub fn pending_additions() -> PendingAdditions {
     let states = [
         AdditionState::Delay(delay()),
         AdditionState::Unreached(delay()),
+        AdditionState::AdultSuspended(delay()),
         AdditionState::Suspended,
         AdditionState::Orphaned,
         AdditionState::Unchecked,

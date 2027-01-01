@@ -333,16 +333,15 @@ fn counter_findings(
     Ok(found.collect())
 }
 
-/// The adults who were added and are not admitted at `now`, by the names of `members`. One who did not enroll yet is seen
+/// The adults who were added and are not admitted, by the names of `members`. One who did not enroll yet is seen
 /// to by the command that added them.
 fn additions(
     tables: &CoreTables<'_>,
     members: &[MemberRow],
-    now: UtcMillis,
 ) -> vilicus_storage::Result<Vec<AdditionHealth>> {
     let mut told = Vec::new();
     for row in tables.additions()? {
-        let Some(standing) = standing(tables, &row, now)? else {
+        let Some(standing) = standing(tables, &row)? else {
             continue;
         };
         let (stage, ends_at) = match standing {
@@ -350,6 +349,9 @@ fn additions(
             admitting::Standing::Orphaned => (AdditionStage::Orphaned, None),
             admitting::Standing::Delay { ends_at } => (AdditionStage::Delay, Some(ends_at)),
             admitting::Standing::Unreached { ends_at } => (AdditionStage::Unreached, Some(ends_at)),
+            admitting::Standing::AdultSuspended { ends_at } => {
+                (AdditionStage::AdultSuspended, Some(ends_at))
+            }
             admitting::Standing::Unchecked => (AdditionStage::Unchecked, None),
             admitting::Standing::Due => (AdditionStage::Due, None),
             admitting::Standing::Refused => (AdditionStage::KeysLeft, None),
@@ -422,7 +424,7 @@ pub(crate) fn kept(
         not_as_sent: tables.audit_difference()?.map(told),
         audit_sink,
         unreached: unreached.collect(),
-        additions: additions(tables, &members, now)?,
+        additions: additions(tables, &members)?,
         members: members
             .iter()
             .map(|row| MemberHealth {

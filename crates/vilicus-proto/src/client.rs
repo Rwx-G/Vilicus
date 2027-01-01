@@ -917,6 +917,8 @@ client_type! {
         Delay(AdditionDelay) => "delay",
         /// The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest.
         Unreached(AdditionDelay) => "unreached",
+        /// The delay goes on since an adult was suspended after it began: until they are not any more, and then at the latest.
+        AdultSuspended(AdditionDelay) => "adult_suspended",
         /// They are suspended. The delay begins anew once that is lifted.
         Suspended => "suspended",
         /// No adult answers for them since a suspension. They wait until one takes the addition over.

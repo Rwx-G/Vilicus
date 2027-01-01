@@ -138,6 +138,7 @@ export type ErrorCode =
   | "private_destination.too_many"
   | "private_destination.unknown"
   | "member_addition.over"
+  | "member_addition.admitted"
   | "audit_sink.url"
   | "audit_sink.unknown"
   | "audit_log.unread"
@@ -239,6 +240,7 @@ export type ErrorMessageKey =
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
   | "error.member_addition.over"
+  | "error.member_addition.admitted"
   | "error.audit_sink.url"
   | "error.audit_sink.unknown"
   | "error.audit_log.unread"
@@ -863,6 +865,8 @@ export type AdditionState =
   | { readonly kind: "delay"; readonly value: AdditionDelay }
   /** The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest. */
   | { readonly kind: "unreached"; readonly value: AdditionDelay }
+  /** The delay goes on since an adult was suspended after it began: until they are not any more, and then at the latest. */
+  | { readonly kind: "adult_suspended"; readonly value: AdditionDelay }
   /** They are suspended. The delay begins anew once that is lifted. */
   | { readonly kind: "suspended" }
   /** No adult answers for them since a suspension. They wait until one takes the addition over. */

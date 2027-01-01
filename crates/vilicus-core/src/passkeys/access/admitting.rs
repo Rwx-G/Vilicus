@@ -4,8 +4,10 @@
 //! # The delay
 //!
 //! It begins as the account of the new member is stored ([`super::enrolling`]), in the same transaction: a day, as a durable
-//! deadline that both clocks have to agree on. While one of the adults has not been reached for too long, it goes on, until
-//! each of them is or [`ADULT_VETO_CAP`](vilicus_types::ADULT_VETO_CAP) is over. Nobody is admitted whom root did not check.
+//! deadline that both clocks have to agree on. Once it is over it goes on while one of the adults is not reached, however
+//! short a time: the message that failed may have been the one of this addition. It goes on, too, while an adult is suspended
+//! who was not as it began, since they cannot refuse. Both hold it until [`ADULT_VETO_CAP`](vilicus_types::ADULT_VETO_CAP)
+//! is over at the latest. Nobody is admitted whom root did not check.
 //! [`standing`] is the one place that says how far somebody is.
 //!
 //! # The key
@@ -33,7 +35,7 @@ use vilicus_proto::client::{
 };
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
-use vilicus_storage::{DeadlineRow, Refused};
+use vilicus_storage::{DeadlineRow, Moment, Refused};
 use vilicus_types::DeadlineKind;
 
 use super::adding::{CannotAdd, NotWritten};
@@ -57,6 +59,8 @@ pub(crate) enum Standing {
     Delay { ends_at: UtcMillis },
     /// It goes on for an adult who is not reached, until then at the latest.
     Unreached { ends_at: UtcMillis },
+    /// It goes on for an adult who was suspended since it began, until then at the latest.
+    AdultSuspended { ends_at: UtcMillis },
     /// It is over, and root did not say that they are the person who was named.
     Unchecked,
     /// They are admitted at the next unlock of an adult.
@@ -75,11 +79,10 @@ fn deadline_of(
     found.ok_or(vilicus_storage::Error::CoreDbMixed)
 }
 
-/// How far the addition `row` is at `now`; `None` before they enrolled.
+/// How far the addition `row` is; `None` before they enrolled.
 pub(crate) fn standing(
     tables: &CoreTables<'_>,
     row: &AdditionRow,
-    now: UtcMillis,
 ) -> vilicus_storage::Result<Option<Standing>> {
     if row.enrolled.is_none() {
         return Ok(None);
@@ -90,18 +93,24 @@ pub(crate) fn standing(
     if tables.is_suspended(row.member)? {
         return Ok(Some(Standing::Suspended));
     }
-    if row.waits_since.is_none() || !queue::active_adults(tables)?.contains(&row.added_by) {
+    let has_adult = queue::active_adults(tables)?.contains(&row.added_by);
+    let Some(since) = row.waits_since.filter(|_| has_adult) else {
         return Ok(Some(Standing::Orphaned));
-    }
+    };
     let delay = deadline_of(tables, row.member, DeadlineKind::AdultVeto)?;
     if !delay.is_over {
         let ends_at = delay.deadline.wall_deadline;
         return Ok(Some(Standing::Delay { ends_at }));
     }
     let cap = deadline_of(tables, row.member, DeadlineKind::AdultVetoCap)?;
-    if !cap.is_over && is_one_unreached(tables, now)? {
+    if !cap.is_over {
         let ends_at = cap.deadline.wall_deadline;
-        return Ok(Some(Standing::Unreached { ends_at }));
+        if is_one_suspended_after(tables, since)? {
+            return Ok(Some(Standing::AdultSuspended { ends_at }));
+        }
+        if is_one_unreached(tables)? {
+            return Ok(Some(Standing::Unreached { ends_at }));
+        }
     }
     Ok(Some(if row.is_checked {
         Standing::Due
@@ -110,15 +119,30 @@ pub(crate) fn standing(
     }))
 }
 
-/// Whether one of the adults who may refuse somebody has not been reached for too long (FR-56).
-fn is_one_unreached(tables: &CoreTables<'_>, now: UtcMillis) -> vilicus_storage::Result<bool> {
+/// Whether one of the adults who may refuse somebody is not reached now. For how long does not count, unlike for the wait of
+/// a recovery: whose destination fails for the first time with the message of the addition never heard of it.
+fn is_one_unreached(tables: &CoreTables<'_>) -> vilicus_storage::Result<bool> {
     let adults = queue::active_adults(tables)?;
     let is_theirs =
         |recipient| matches!(recipient, AlertRecipient::Member(member) if adults.contains(&member));
-    let reached = push::reached(tables, now)?;
+    // The time is for how long they are not, which is not asked here.
+    let reached = push::reached(tables, tables.clock()?.wall_seen)?;
     Ok(reached
         .iter()
-        .any(|one| one.is_too_long && is_theirs(one.recipient)))
+        .any(|one| one.state != push::DestinationState::Working && is_theirs(one.recipient)))
+}
+
+/// Whether an adult of the household is suspended who was not at `since`: they could have refused, and cannot any more.
+fn is_one_suspended_after(tables: &CoreTables<'_>, since: Moment) -> vilicus_storage::Result<bool> {
+    let (adults, additions) = (queue::adults(tables)?, tables.additions()?);
+    let is_admitted =
+        |member: &Id| adults.contains(member) && !additions.iter().any(|row| row.member == *member);
+    // The uptime, which nobody sets back, is saved now and then: of two moments with the same one, the wall clock tells.
+    let is_after = |at: Moment| (at.uptime, at.wall) > (since.uptime, since.wall);
+    let suspended = tables.suspended_since()?;
+    Ok(suspended
+        .iter()
+        .any(|(member, at)| is_admitted(member) && is_after(*at)))
 }
 
 fn addition_of(
@@ -151,7 +175,7 @@ fn store_admission(
     let Some(row) = addition_of(tables, member)? else {
         return Ok(Admission::Stored);
     };
-    match standing(tables, &row, at)? {
+    match standing(tables, &row)? {
         Some(Standing::Due) => {}
         Some(Standing::Refused) => return Ok(Admission::Refused),
         _ => return Ok(Admission::Waits),
@@ -324,7 +348,7 @@ impl Access {
         &self,
         by: &Admitted,
     ) -> Result<PendingAdditions, ApiError> {
-        let (reader, now) = (by.member, self.0.clocks.read().wall);
+        let reader = by.member;
         let core_db = self.core_db()?;
         let read = core_db.passkeys(move |tables| {
             let members = tables.members()?;
@@ -341,15 +365,22 @@ impl Access {
                 if !may_refuse && row.member != reader {
                     continue;
                 }
-                let state = match standing(tables, &row, now)? {
+                let state = match standing(tables, &row)? {
                     None | Some(Standing::Refused) => continue,
                     Some(Standing::Suspended) => AdditionState::Suspended,
                     Some(Standing::Orphaned) => AdditionState::Orphaned,
                     Some(Standing::Delay { ends_at }) => {
                         AdditionState::Delay(AdditionDelay { ends_at })
                     }
+                    // Whoever waits hears no reason: it says of an adult that they do not know of them yet.
+                    Some(
+                        Standing::Unreached { ends_at } | Standing::AdultSuspended { ends_at },
+                    ) if !may_refuse => AdditionState::Delay(AdditionDelay { ends_at }),
                     Some(Standing::Unreached { ends_at }) => {
                         AdditionState::Unreached(AdditionDelay { ends_at })
+                    }
+                    Some(Standing::AdultSuspended { ends_at }) => {
+                        AdditionState::AdultSuspended(AdditionDelay { ends_at })
                     }
                     Some(Standing::Unchecked) => AdditionState::Unchecked,
                     Some(Standing::Due) => AdditionState::Due,
@@ -382,8 +413,20 @@ impl Access {
     ) -> Result<PendingAddition, ApiError> {
         let pending = self.pending_additions(by).await?.additions;
         let one = pending.into_iter().find(|one| one.member == asked.member);
-        let one = one.ok_or(ApiError::AdditionOver)?;
-        one.may_refuse.then_some(one).ok_or(ApiError::NotFound)
+        if let Some(one) = one {
+            return one.may_refuse.then_some(one).ok_or(ApiError::NotFound);
+        }
+        let member = asked.member;
+        let admitted = self.core_db()?.passkeys(move |tables| {
+            let is_member = tables.members()?.iter().any(|row| row.id == member);
+            Ok(is_member && addition_of(tables, member)?.is_none())
+        });
+        // An adult has to know which of the two it was: one who was admitted has what the household shares.
+        Err(match admitted.await {
+            Ok(true) => ApiError::AdditionAdmitted,
+            Ok(false) => ApiError::AdditionOver,
+            Err(_) => ApiError::StorageUnavailable,
+        })
     }
 
     /// Asks the member `by` to confirm that they take over the addition they were shown.
@@ -416,7 +459,7 @@ impl Access {
             let Some(row) = addition_of(tables, member)? else {
                 return Ok(Err(CannotRefuse::NotPending));
             };
-            if standing(tables, &row, at)? != Some(Standing::Orphaned) {
+            if standing(tables, &row)? != Some(Standing::Orphaned) {
                 return Ok(Err(CannotRefuse::NotPending));
             }
             delays.answer_for_addition(tables, member, by)?;
@@ -458,6 +501,9 @@ impl Access {
         let mut known = self.0.known.lock().await;
         *known = None;
         let at = self.0.clocks.read().wall;
+        let access = self.clone();
+        let locked = Arc::new(Mutex::new(None));
+        let lock = Arc::clone(&locked);
         let refused = core_db.passkeys(move |tables| {
             if !queue::active_adults(tables)?.contains(&by) {
                 return Ok(Err(CannotRefuse::NotTheirs));
@@ -478,22 +524,30 @@ impl Access {
             if let Some(owed) = &owed {
                 keep_entry(tables, owed)?;
             }
+            // Last, as for a suspension, when nothing but the commit can fail: whatever they have under way finds its end
+            // before `known` is free again.
+            access.end_sessions_of(member);
+            *lock.lock().unwrap_or_else(PoisonError::into_inner) =
+                access.household().begin_to_lock(member);
             Ok(Ok(()))
         });
         let refused = refused.await.map_err(|_| CannotRefuse::Unavailable);
-        drop(known);
-        refused??;
-        self.end_sessions_of(member);
-        if let Some(closing) = self.household().begin_to_lock(member) {
+        // Whatever became of the commit: who was locked has the end of their window stored.
+        let closing = locked.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(closing) = closing {
             self.end_window(closing, Authentication::WindowEnded);
         }
+        refused??;
+        // The end of the sessions revoked the tokens there were. This one is for the time until their keys are gone.
+        self.tokens().suspend(member);
+        drop(known);
         self.additions_changed();
         Ok(())
     }
 
     /// Every page looks again: each adult's shows who waits, that of the new member what they have, and that of the
     /// instance admin the list of the members.
-    fn additions_changed(&self) {
+    pub(super) fn additions_changed(&self) {
         self.state().streams.everything_changed();
     }
 
@@ -520,14 +574,13 @@ impl Access {
         household_key: Arc<HouseholdKey>,
     ) {
         let _alone = self.0.step.lock().await;
-        let now = self.0.clocks.read().wall;
         let Ok(core_db) = self.core_db() else {
             return;
         };
-        let read = core_db.passkeys(move |tables| {
+        let read = core_db.passkeys(|tables| {
             let mut enrolled = Vec::new();
             for row in tables.additions()? {
-                if let Some(standing) = standing(tables, &row, now)? {
+                if let Some(standing) = standing(tables, &row)? {
                     enrolled.push((row.member, standing));
                 }
             }
@@ -570,7 +623,7 @@ impl Access {
                 let Some(row) = addition_of(tables, member)? else {
                     return Ok(false);
                 };
-                let is_due = self::standing(tables, &row, at)? == Some(Standing::Due);
+                let is_due = self::standing(tables, &row)? == Some(Standing::Due);
                 Ok(is_due && queue::active_adults(tables)?.contains(&by))
             };
             let admitted = self.write_wrappers_if(is_due, move |wrappers, copy| {

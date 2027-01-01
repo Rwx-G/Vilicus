@@ -841,7 +841,12 @@ fn a_refusal_takes_every_way_in_from_one_member() {
         let own = [false, true].map(|is_second| destination_of(1, is_second));
         assert_eq!(tables.push_destinations()?, own);
         assert_eq!(tables.members()?.len(), 2);
+        // What a request stored that was under way goes with them.
+        assert!(!tables.insert_passkey(&of(2, passkey(2)))?);
+        tables.set_push_destination(&destination_of(2, false))?;
         tables.remove_refused_member(subject(2))?;
+        assert_eq!(tables.passkeys()?, [of(1, passkey(1))]);
+        assert_eq!(tables.push_destinations()?, own);
         assert_eq!(tables.suspended_members()?, []);
         assert_eq!(tables.members()?, [member(1)]);
         assert_eq!(tables.additions()?, []);
@@ -1390,6 +1395,8 @@ fn a_suspended_member_loses_their_devices_and_nothing_else() {
         assert!(!tables.suspend_member(subject(7), at(5))?, "no member");
         assert!(tables.suspend_member(subject(1), at(5))?);
         assert!(!tables.suspend_member(subject(1), at(6))?, "already");
+        let now = tables.moment(at(5))?;
+        assert_eq!(tables.suspended_since()?, [(subject(1), now)]);
         let unchecked = tables.administrator()?.and_then(|row| row.unchecked_member);
         assert_eq!(unchecked, Some(subject(2)), "of another member");
         assert!(!tables.is_suspended(subject(2))?);

@@ -216,8 +216,11 @@ impl Access {
             self.tokens().suspend(asked.member);
             Ok(())
         });
+        let has_additions = !known.additions.is_empty();
         drop(known);
-        if suspended.is_ok() || closing.is_some() {
+        if suspended.is_ok() && has_additions {
+            self.additions_changed();
+        } else if suspended.is_ok() || closing.is_some() {
             self.member_list_changed();
         }
         if let Some(closing) = closing {

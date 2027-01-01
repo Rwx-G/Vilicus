@@ -1,16 +1,20 @@
 //! Story 9.6: an adult who was added is admitted after the delay, by the unlock of an adult, or refused before.
 
 use vilicus_crypto::HouseholdKey;
-use vilicus_proto::client::{AdditionState, AdditionToSettle, PendingAddition};
+use vilicus_proto::client::{AdditionDelay, AdditionState, AdditionToSettle, PendingAddition};
 use vilicus_proto::health::AdditionStage;
 use vilicus_storage::WRAPPERS_FILE_NAME;
 use vilicus_types::{ADULT_VETO_CAP, ADULT_VETO_DELAY};
 
 use super::*;
 use crate::alert::MemberKeyCheck;
+use crate::instances::Instance;
 use crate::member_keys::admit_member;
 use crate::passkeys::access::admitting::{Admission, CannotRefuse, Standing, standing};
 use crate::passkeys::access::unlocking::NotUnlocked;
+use crate::sockets::{Connection, Peer};
+use crate::tokens::NotIssued;
+use crate::tokens::tests::grant;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -60,10 +64,9 @@ impl Waiting {
     }
 
     fn standing(&self) -> Option<Standing> {
-        let now = self.core().clocks.read().wall;
-        self.home.wizard.read(move |tables| {
+        self.home.wizard.read(|tables| {
             let additions = tables.additions()?;
-            let row = additions.first().map(|row| standing(tables, row, now));
+            let row = additions.first().map(|row| standing(tables, row));
             Ok(row.transpose()?.flatten())
         })
     }
@@ -310,6 +313,154 @@ fn an_adult_who_is_not_reached_has_more_time() {
     }
 }
 
+/// FR-56: the message of the addition may be the first one that fails, shortly after the delay began. An unlock at its end
+/// admits nobody, though that adult is not without a destination for a day yet. Whoever waits hears no reason.
+#[test]
+fn an_adult_whose_message_of_the_addition_failed_has_more_time() {
+    let _alone = alone();
+    let waiting = Waiting::new("admitting-first-failure");
+    waiting.check();
+    waiting.pass(MINUTE);
+    let (ella, at) = (waiting.home.ella.member, waiting.core().clocks.read().wall);
+    let fails = move |tables: &CoreTables<'_>, is_failing: bool| {
+        let since = is_failing.then_some(tables.moment(at)?);
+        let rows = tables.push_destinations()?.into_iter();
+        let mut rows = rows.filter(|row| row.recipient == AlertRecipient::Member(ella));
+        rows.try_for_each(|mut row| {
+            row.failing_since = since;
+            tables.set_push_destination(&row)
+        })
+    };
+    waiting.home.wizard.read(move |tables| fails(tables, true));
+    waiting.pass(ADULT_VETO_DELAY - MINUTE);
+    let session = waiting.ella_unlocks();
+    let held_back = waiting.standing();
+    let Some(Standing::Unreached { ends_at }) = held_back else {
+        panic!("{held_back:?}");
+    };
+    waiting.waits(held_back);
+    let delay = AdditionDelay { ends_at };
+    let told = waiting.pending(&session);
+    assert_eq!(told[0].state, AdditionState::Unreached(delay.clone()));
+    let own = waiting
+        .core()
+        .login_on(&waiting.noah.device, &waiting.noah.soft);
+    let told = waiting.pending(&own);
+    assert_eq!(told[0].state, AdditionState::Delay(delay));
+
+    waiting.home.wizard.read(move |tables| fails(tables, false));
+    waiting.ella_unlocks();
+    waiting.admits();
+}
+
+/// D212: an adult who is suspended during the delay could have refused, and cannot any more. The delay lasts as long as it
+/// may then. One who was suspended before it began holds nobody up.
+#[test]
+fn a_suspension_of_an_adult_who_could_refuse_makes_the_delay_longer() {
+    let _alone = alone();
+    for is_before in [false, true] {
+        let (waiting, _) = Waiting::admitted("admitting-objector");
+        let (home, noah) = (&waiting.home, waiting.noah.member);
+        let ella = home.ella.member;
+        if is_before {
+            home.suspend(noah, ella, PASSPHRASE).expect("suspended");
+            waiting.pass(MINUTE);
+        }
+        let zoe = waiting.adds_zoe();
+        home.checks(zoe.member).expect("checked");
+        waiting.pass(MINUTE);
+        if !is_before {
+            home.suspend(noah, ella, PASSPHRASE).expect("suspended");
+        }
+        waiting.pass(ADULT_VETO_DELAY);
+        if is_before {
+            assert_eq!(waiting.standing(), Some(Standing::Due));
+            continue;
+        }
+        let session = waiting.ella_unlocks();
+        waiting.settles();
+        let held_back = waiting.standing();
+        assert!(matches!(held_back, Some(Standing::AdultSuspended { .. })));
+        assert_eq!(waiting.told_to_root(), [AdditionStage::AdultSuspended]);
+        let told = waiting.pending(&session);
+        assert!(matches!(told[0].state, AdditionState::AdultSuspended(_)));
+        waiting.pass(ADULT_VETO_CAP - ADULT_VETO_DELAY);
+        assert_eq!(waiting.standing(), Some(Standing::Due));
+        waiting.ella_unlocks();
+        home.turns_until(|| home.additions().is_empty());
+        let access = home.access_of(zoe.member);
+        assert!(matches!(access, Some(HouseholdAccess::Active { .. })));
+    }
+}
+
+/// Whatever a refused member had under way is over before anybody can read what is known again, no plugin acts for them, in
+/// this Core or the next one, and nothing that was stored late stays behind with them.
+#[test]
+fn nothing_of_who_was_refused_goes_on() {
+    let _alone = alone();
+    let mut waiting = Waiting::new("refusing-under-way");
+    let (ella, noah) = (waiting.home.ella.member, waiting.noah.member);
+    let issued = |waiting: &Waiting| {
+        let tokens = waiting.core().access.tokens();
+        let instance = Instance::plugin("double", crate::tokens::tests::id(90));
+        let instance = Arc::new(instance.expect("a plugin"));
+        let peer = Peer::Unit(instance.unit().clone());
+        let connection = Arc::new(Connection::new(peer));
+        let (held, _to_give) = tokens.hold(&instance, &connection);
+        held.issue(grant(noah)).map(drop)
+    };
+    assert_eq!(issued(&waiting), Ok(()));
+    let passkeys = waiting.home.wizard.read(|tables| tables.passkeys());
+    let own = passkeys.into_iter().find(|row| row.member == noah);
+    let own = own.expect("they have one");
+    let (access, endings) = {
+        let access = waiting.core().access.clone();
+        let endings = access.state().endings;
+        (access, endings)
+    };
+    // Reads as somebody does who waits for what is known, until it says that they were refused.
+    let looks = waiting.core().runtime.spawn(async move {
+        loop {
+            let known = access.0.known.lock().await;
+            let core_db = access.core_db().expect("open");
+            let additions = core_db.passkeys(|tables| tables.additions()).await;
+            let is_refused = |row: &AdditionRow| row.member == noah && row.refused.is_some();
+            if additions.expect("read").iter().any(is_refused) {
+                return access.state().endings;
+            }
+            drop(known);
+            tokio::task::yield_now().await;
+        }
+    });
+    waiting.refuse(&waiting.home.ella, &waiting.home.ella.session, noah);
+    assert!(waiting.core().wait(looks).expect("looked") > endings);
+    assert_eq!(issued(&waiting), Err(NotIssued::Suspended));
+
+    let wizard = &waiting.home.wizard;
+    for partition in [
+        Partition::Member(ella),
+        Partition::Member(noah),
+        Partition::Household,
+    ] {
+        let closing = wizard.rooms.execution.close_partition(partition, LONG);
+        waiting.core().wait(closing.finished());
+    }
+    waiting.home.wizard.crash();
+    let ella = &waiting.home.ella;
+    waiting.core().login_on(&ella.device, &ella.soft);
+    assert_eq!(issued(&waiting), Err(NotIssued::Suspended));
+    let stored = waiting
+        .home
+        .wizard
+        .read(move |tables| tables.insert_passkey(&own));
+    assert!(stored);
+    waiting.ella_unlocks();
+    let home = &waiting.home;
+    home.turns_until(|| home.additions().is_empty());
+    let left = home.wizard.read(|tables| tables.passkeys());
+    assert!(left.iter().all(|row| row.member != noah));
+}
+
 /// AC3: who added them takes them back in the browser. They are out at once, and their keys go at the next unlock of an
 /// adult; nothing of them is left then.
 #[test]
@@ -373,7 +524,7 @@ fn any_adult_refuses_and_nobody_else() {
         .wait(access.refuse(home.ella.member, noah.member, None));
     assert_eq!(refused, Err(CannotRefuse::NotPending));
     let refused = waiting.begin_refusal(&ella, noah.member).map(drop);
-    assert_eq!(refused, Err(ApiError::AdditionOver));
+    assert_eq!(refused, Err(ApiError::AdditionAdmitted));
 
     let session = waiting.core().login_on(&noah.device, &noah.soft);
     assert!(!waiting.pending(&session)[0].is_own);
@@ -398,7 +549,11 @@ fn an_addition_whose_adult_is_gone_waits_for_another() {
     };
     // There is nothing to take over of one who is there.
     let session = core.login_on(&noah.device, &noah.soft);
-    assert_eq!(begins(&session).map(drop), Err(ApiError::AdditionOver));
+    assert_eq!(
+        begins(&session).map(drop),
+        Err(ApiError::AdditionOver),
+        "it has its adult"
+    );
     assert_eq!(begins(&zoe.session).map(drop), Err(ApiError::NotFound));
 
     // A day that passed before the suspension counts for nothing after it.

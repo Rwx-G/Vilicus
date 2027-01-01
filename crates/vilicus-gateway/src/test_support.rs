@@ -21,11 +21,11 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList, NamedDestinations,
-    NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice,
-    RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking,
-    StepUpResult,
+    Account, AlertList, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext,
+    DeviceNonce, InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList,
+    NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm,
+    PendingDevice, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
+    SinkStatus, SinkTaking, StepUpResult, UnseenAlerts,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -560,6 +560,23 @@ impl FakeCore {
                     SessionRequest::Clock => GatewayReply::Clock(ClockStatus {
                         now: UtcMillis::UNIX_EPOCH,
                         suspended: None,
+                    }),
+                    SessionRequest::Alerts | SessionRequest::MarkAlertsSeen(_) => {
+                        GatewayReply::Alerts(AlertList {
+                            alerts: Vec::new(),
+                            left_out: UnseenAlerts {
+                                all: 0,
+                                security: 0,
+                            },
+                            left_out_seen: 0,
+                            is_waiting: false,
+                            passkeys: 0,
+                            devices: 0,
+                        })
+                    }
+                    SessionRequest::UnseenAlerts => GatewayReply::UnseenAlerts(UnseenAlerts {
+                        all: 0,
+                        security: 0,
                     }),
                     SessionRequest::KillSwitch => {
                         GatewayReply::KillSwitch(KillSwitchStatus { in_force: None })

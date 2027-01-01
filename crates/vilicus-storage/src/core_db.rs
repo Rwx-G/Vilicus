@@ -177,6 +177,18 @@ const SCHEMA: &str = "
         changed_at INTEGER NOT NULL,
         PRIMARY KEY (alert, recipient)
     ) STRICT, WITHOUT ROWID;
+    CREATE TABLE alerts_seen (
+        alert INTEGER NOT NULL,
+        recipient BLOB NOT NULL CHECK (length(recipient) IN (0, 16)),
+        times INTEGER NOT NULL CHECK (times >= 1),
+        PRIMARY KEY (alert, recipient)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE alerts_withheld (
+        alert INTEGER NOT NULL,
+        recipient BLOB NOT NULL CHECK (length(recipient) = 16),
+        times INTEGER NOT NULL CHECK (times >= 1),
+        PRIMARY KEY (alert, recipient)
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE wrapper_counter (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         confirmed INTEGER CHECK (confirmed >= 0),
@@ -1232,6 +1244,11 @@ impl CoreStore {
         &self.settings
     }
 
+    /// A number that is another once a row was written.
+    pub fn changes(&self) -> u64 {
+        self.connection.total_changes()
+    }
+
     /// Runs `work` in one `BEGIN IMMEDIATE` transaction, committed when it returns `Ok` and rolled
     /// back otherwise, so that nothing it wrote stays. The rows that must agree are checked first, so
     /// that `work` decides nothing from a mixed file, and none is given a MAC.
@@ -1913,7 +1930,7 @@ impl CoreTables<'_> {
     }
 
     /// Has the administrator come back at `at` with `passkey` and `device`, which are theirs and take the place of every
-    /// passkey and device they had. Whatever else is stored of them stays, and a destination that they had is to be
+    /// passkey and device they had. No alert counts as seen by them any more. Whatever else is stored of them stays, and a destination that they had is to be
     /// confirmed again. False, and nothing changes, when `passkey` or `device` is there already.
     pub fn recover_administrator(
         &self,
@@ -1943,6 +1960,11 @@ impl CoreTables<'_> {
         )?;
         self.insert_passkey(passkey)?;
         self.insert_device(device)?;
+        // Somebody else may have had the account and have marked what tells of it.
+        self.change(
+            "DELETE FROM alerts_seen WHERE recipient = ?1",
+            [recipient_bytes(AlertRecipient::InstanceAdmin)],
+        )?;
         self.change_one(
             "UPDATE administrator SET recovered_at = ?2, \
              destination_again_at = CASE WHEN destination_at IS NULL THEN NULL ELSE ?2 END WHERE member = ?1",
@@ -2715,14 +2737,30 @@ impl CoreTables<'_> {
         Ok(self.with_deliveries(alerts)?.pop())
     }
 
-    /// The alert that was raised last the longest ago among those every recipient has, one about security only when
-    /// there is no other.
+    /// The alert that was raised last the longest ago among those every recipient has. One about security is only given
+    /// when there is no other, and once its recipients marked it as seen since it was last raised: each of them who can
+    /// come in, and one of them at least, so that a suspension does not let it go unseen. Who has no account any more, or
+    /// is not admitted to the household yet, counts for nothing here, nor does one from whom the alert is withheld: they
+    /// cannot mark what they are not shown.
     pub fn oldest_delivered_alert(&self) -> Result<Option<AlertId>> {
+        const RECIPIENT: &str = "SELECT 1 FROM alert_deliveries AS sent WHERE sent.alert = alerts.id \
+             AND (length(sent.recipient) = 0 OR sent.recipient IN (SELECT id FROM members)) \
+             AND sent.recipient NOT IN (SELECT member FROM additions) \
+             AND NOT EXISTS (SELECT 1 FROM alerts_withheld AS hidden WHERE hidden.alert = sent.alert \
+                 AND hidden.recipient = sent.recipient AND hidden.times >= alerts.times)";
+        const SAW_IT: &str = "EXISTS (SELECT 1 FROM alerts_seen AS seen \
+             WHERE seen.alert = sent.alert AND seen.recipient = sent.recipient AND seen.times >= alerts.times)";
         self.oldest_alert(
-            "SELECT id, times FROM alerts \
-             WHERE id IN (SELECT alert FROM alert_deliveries) \
-             AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
-             ORDER BY is_security, last_raised_at, id LIMIT 1",
+            &format!(
+                "SELECT id, times FROM alerts \
+                 WHERE id IN (SELECT alert FROM alert_deliveries) \
+                 AND id NOT IN (SELECT alert FROM alert_deliveries WHERE state <> ?1) \
+                 AND (is_security = 0 OR NOT EXISTS ({RECIPIENT}) OR ( \
+                     EXISTS ({RECIPIENT} AND {SAW_IT}) \
+                     AND NOT EXISTS ({RECIPIENT} AND NOT {SAW_IT} \
+                         AND sent.recipient NOT IN (SELECT member FROM suspended_members)))) \
+                 ORDER BY is_security, last_raised_at, id LIMIT 1"
+            ),
             [AlertDeliveryState::Delivered.as_str()],
         )
         .map(|oldest| oldest.map(|(id, _)| id))
@@ -2819,9 +2857,77 @@ impl CoreTables<'_> {
         .map(drop)
     }
 
-    /// Removes an alert and its deliveries.
+    /// The alerts `recipient` marked as seen, each with how many times it had been raised then.
+    pub fn alerts_seen(&self, recipient: AlertRecipient) -> Result<Vec<(AlertId, u32)>> {
+        self.rows(
+            "SELECT alert, times FROM alerts_seen WHERE recipient = ?1 ORDER BY alert",
+            [recipient_bytes(recipient)],
+            |row| Ok((AlertId(row.get(0)?), row.get(1)?)),
+        )
+    }
+
+    /// Stores that `recipient` saw the alert `id` when it had been raised `times` times, or more if that is stored.
+    pub fn set_alert_seen(&self, id: AlertId, recipient: AlertRecipient, times: u32) -> Result<()> {
+        self.change(
+            "INSERT INTO alerts_seen (alert, recipient, times) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (alert, recipient) DO UPDATE SET times = max(times, excluded.times)",
+            rusqlite::params![id.0, recipient_bytes(recipient), times],
+        )
+        .map(drop)
+    }
+
+    /// The alerts that `recipient` is not shown, each with how many times it had been raised then.
+    pub fn alerts_withheld(&self, recipient: AlertRecipient) -> Result<Vec<(AlertId, u32)>> {
+        self.rows(
+            "SELECT alert, times FROM alerts_withheld WHERE recipient = ?1 ORDER BY alert",
+            [recipient_bytes(recipient)],
+            |row| Ok((AlertId(row.get(0)?), row.get(1)?)),
+        )
+    }
+
+    /// Stores that `member` is not shown the alert `id` as it is, raised `times` times.
+    pub fn withhold_alert(&self, id: AlertId, member: Id, times: u32) -> Result<()> {
+        self.change(
+            "INSERT INTO alerts_withheld (alert, recipient, times) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (alert, recipient) DO UPDATE SET times = max(times, excluded.times)",
+            rusqlite::params![id.0, member.to_bytes(), times],
+        )
+        .map(drop)
+    }
+
+    /// Numbers of which one is another once an alert was added, raised again, over, addressed or marked as seen, or once
+    /// others are told of some: somebody has their first passkey, is suspended or no more, or is added or admitted.
+    pub fn alerts_mark(&self) -> Result<[i64; 8]> {
+        Ok(self.0.query_row(
+            "SELECT (SELECT coalesce(max(id), 0) FROM alerts), \
+             (SELECT coalesce(sum(times), 0) FROM alerts), \
+             (SELECT count(over_at) FROM alerts), \
+             (SELECT coalesce(sum(times), 0) FROM alerts_seen), \
+             (SELECT count(DISTINCT member) FROM passkeys), \
+             (SELECT count(*) FROM alert_deliveries), \
+             (SELECT count(*) FROM suspended_members), \
+             (SELECT count(*) FROM additions)",
+            [],
+            |row| {
+                Ok([
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ])
+            },
+        )?)
+    }
+
+    /// Removes an alert, its deliveries and who saw it.
     pub fn remove_alert(&self, id: AlertId) -> Result<()> {
         self.remove_deliveries(id)?;
+        self.change("DELETE FROM alerts_seen WHERE alert = ?1", [id.0])?;
+        self.change("DELETE FROM alerts_withheld WHERE alert = ?1", [id.0])?;
         self.change("DELETE FROM alert_pushes WHERE alert = ?1", [id.0])?;
         self.change("DELETE FROM alerts WHERE id = ?1", [id.0])
             .map(drop)

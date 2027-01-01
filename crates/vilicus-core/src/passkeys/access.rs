@@ -84,7 +84,7 @@ use crate::bootstrap::administrator::{FINISH_COMMAND, new_id};
 use crate::bootstrap::redemption::Redemption;
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
-use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry, record_owed};
+use crate::core_db::{AlertMarks, CoreDb, CoreDbError, Opening, keep_entry, record_owed};
 use crate::execution::{BlockingPool, DeriveError};
 use crate::household::{Closing, Household, Openings};
 use crate::log;
@@ -359,6 +359,8 @@ struct State {
     streams: Streams,
     /// The [news](CoreDb::clock_news) of the clock that the streams were told of.
     clock_news: u64,
+    /// The [news](CoreDb::alert_news) of the alerts that the streams were told of.
+    alert_marks: AlertMarks,
     registering: VecDeque<Begun>,
     finishing: Finishing,
     redemption: Redemption,
@@ -632,6 +634,7 @@ impl Access {
                 tickets: Tickets::default(),
                 streams: Streams::default(),
                 clock_news: 0,
+                alert_marks: AlertMarks::default(),
                 registering: VecDeque::new(),
                 finishing: Finishing::default(),
                 redemption: Redemption::default(),

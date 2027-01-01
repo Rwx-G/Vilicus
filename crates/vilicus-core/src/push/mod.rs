@@ -134,10 +134,7 @@ fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
         .map(AlertRecipient::Member)
         .collect();
     queue::forget_gone(tables, &adults)?;
-    let mut household = adults.clone();
-    if queue::active_adults(tables)?.is_empty() {
-        household.push(AlertRecipient::InstanceAdmin);
-    }
+    let household = queue::household(tables)?;
     for one in queue::all(tables)? {
         let recipients: &[AlertRecipient] = match one.alert.audience() {
             AlertAudience::InstanceAdmin => &[AlertRecipient::InstanceAdmin],

@@ -37,7 +37,7 @@ fn tasks() -> ModuleName {
     ModuleName::from_static("tasks")
 }
 
-fn faulted(module: &'static str) -> Alert {
+pub(super) fn faulted(module: &'static str) -> Alert {
     InstanceAdminAlert::ModuleFaulted {
         module: ModuleName::from_static(module),
         partition: Partition::Household,
@@ -46,7 +46,7 @@ fn faulted(module: &'static str) -> Alert {
     .into()
 }
 
-fn refused(member: Id) -> Alert {
+pub(super) fn refused(member: Id) -> Alert {
     AdultsAlert::MemberKeyRefused {
         member,
         check: MemberKeyCheck::Commitment,
@@ -55,7 +55,7 @@ fn refused(member: Id) -> Alert {
 }
 
 /// One alert of each kind at least, and every shape its parameters take.
-fn samples() -> Vec<Alert> {
+pub(super) fn samples() -> Vec<Alert> {
     let (module, partition) = (tasks(), Partition::Household);
     let (topic, consumer) = (
         DeclaredName::topic(REACT),
@@ -482,29 +482,29 @@ fn the_text_of_an_alert_names_its_file() {
     );
 }
 
-fn new_store(label: &str) -> (std::path::PathBuf, CoreStore) {
+pub(super) fn new_store(label: &str) -> (std::path::PathBuf, CoreStore) {
     let directory = scratch_dir(label);
     let zone = TimeZoneName::parse("UTC").expect("a name");
     let store = create_core(&directory, &KEY, seal(), &zone, None, noon()).expect("created");
     (directory, store)
 }
 
-fn within<T>(
+pub(super) fn within<T>(
     store: &mut CoreStore,
     work: impl FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<T>,
 ) -> T {
     store.transaction(work).expect("committed")
 }
 
-fn raise(store: &mut CoreStore, alert: &Alert) {
+pub(super) fn raise(store: &mut CoreStore, alert: &Alert) {
     within(store, |tables| queue::raise(tables, alert, 1, noon()));
 }
 
-fn all(store: &mut CoreStore) -> Vec<QueuedAlert> {
+pub(super) fn all(store: &mut CoreStore) -> Vec<QueuedAlert> {
     within(store, queue::all)
 }
 
-fn deliver(store: &mut CoreStore, id: AlertId, recipient: AlertRecipient) {
+pub(super) fn deliver(store: &mut CoreStore, id: AlertId, recipient: AlertRecipient) {
     within(store, |tables| {
         queue::address(tables, id, &[recipient], noon())?.expect("addressed");
         queue::begin(tables, id, recipient, noon())?.expect("begun");
@@ -513,7 +513,7 @@ fn deliver(store: &mut CoreStore, id: AlertId, recipient: AlertRecipient) {
     .expect("delivered");
 }
 
-const ADMIN: AlertRecipient = AlertRecipient::InstanceAdmin;
+pub(super) const ADMIN: AlertRecipient = AlertRecipient::InstanceAdmin;
 
 /// AC5: once per cause, until somebody began to receive it.
 #[test]
@@ -788,14 +788,14 @@ fn an_interrupted_delivery_is_never_repeated_silently() {
 }
 
 /// The member number `number` of a full household.
-fn member(number: u64) -> Id {
+pub(super) fn member(number: u64) -> Id {
     let mut random = [0; 10];
     random[2..].copy_from_slice(&number.to_be_bytes());
     Id::new_v7(noon(), random).expect("an id")
 }
 
 /// An alert to the instance admin about its own file.
-fn not_served(number: u64) -> Alert {
+pub(super) fn not_served(number: u64) -> Alert {
     InstanceAdminAlert::FileNotServed {
         module: tasks(),
         partition: Partition::Member(member(number)),
@@ -803,7 +803,7 @@ fn not_served(number: u64) -> Alert {
     .into()
 }
 
-fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
+pub(super) fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
     let (_, mut store) = new_store(label);
     within(&mut store, |tables| {
         (0..ALERT_QUEUE_MAX).try_for_each(|number| queue::raise(tables, &alert(number), 1, noon()))
@@ -811,7 +811,7 @@ fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
     store
 }
 
-fn find(queued: &[QueuedAlert], alert: &Alert) -> Option<u32> {
+pub(super) fn find(queued: &[QueuedAlert], alert: &Alert) -> Option<u32> {
     queued
         .iter()
         .find(|queued| queued.alert == *alert)
@@ -834,7 +834,8 @@ fn a_full_queue_makes_room_from_what_was_delivered() {
     );
 }
 
-/// What was sent about security may not have been seen, so the others that were sent go first, however old it is.
+/// What was sent about security may not have been seen, so the others that were sent go first, however old it is. It goes
+/// after them here, since ella has no account.
 #[test]
 fn a_full_queue_makes_room_from_what_is_not_about_security_first() {
     let mut store = filled("alerts-delivered-security", |number| match number {

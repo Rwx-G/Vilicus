@@ -35,6 +35,7 @@
 //!
 //! It brings back no token, no task and no instance. Each begins anew.
 
+use tokio::time::timeout;
 use vilicus_proto::client::{
     KillSwitchInForce, KillSwitchScope, KillSwitchStatus, KillSwitchToLift,
 };
@@ -49,6 +50,10 @@ use crate::suspension::Part;
 
 /// Its name in the audit log.
 pub(crate) const TRIGGER: &str = "kill_switch.trigger";
+
+/// How long `core.db` has to say how the kill switch is kept, before whoever asks is told what memory knows.
+/// `[ASSUMPTION]`
+const READING: Duration = Duration::from_secs(5);
 
 /// Who triggered it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +88,8 @@ impl TriggeredBy {
 pub(crate) enum Triggered {
     /// It holds until an adult lifts it, and its entry is in the audit log or on its way there.
     Recorded,
-    /// The same, and nobody knows whether the audit log will have its entry.
+    /// The same, and nobody knows whether the audit log will have its entry, or it has none: the account triggered it too
+    /// often.
     Unrecorded,
     /// It could not be stored: it holds until the Core ends.
     NotKept,
@@ -95,8 +101,14 @@ impl Access {
         self.stop_everything();
         let action = const { ActionName::from_static(TRIGGER) };
         let scope = KillSwitchScope::Everything;
+        // Nobody is asked for a passkey, so a session alone could fill the log, and the spool of an audit writer that is away.
+        let has_entry = match by {
+            TriggeredBy::Member(member) => self.has_entry(Counted::KillSwitch(member)),
+            TriggeredBy::Host => true,
+        };
         // It fails on what is too large alone.
-        let Ok(audited) = Audited::new(action, Tier::HumanOnly, &scope) else {
+        let audited = Audited::new(action, Tier::HumanOnly, &scope);
+        let Some(audited) = audited.ok().filter(|_| has_entry) else {
             return match self.keep_stopped(by, None).await {
                 Ok(()) => Triggered::Unrecorded,
                 Err(_) => Triggered::NotKept,
@@ -217,27 +229,42 @@ impl Access {
         appended.map(drop)
     }
 
-    /// Whether the kill switch holds, for the member `by`.
+    /// Whether the kill switch holds, for the member `by`. Where `core.db` does not say, and memory knows that it does, that
+    /// is told, as one that is not stored and that nobody lifts now.
     pub(crate) async fn kill_switch(&self, by: &Admitted) -> Result<KillSwitchStatus, ApiError> {
-        let member = by.member;
+        let read = timeout(READING, self.kill_switch_kept(by.member)).await;
+        let read = read.unwrap_or(Err(ApiError::StorageUnavailable));
+        let in_force = match (read, self.tokens().stopped()) {
+            (Ok(in_force), _) => in_force,
+            (Err(_), Some(switch)) => Some(KillSwitchInForce {
+                switch,
+                since: None,
+                is_kept: false,
+                may_lift: false,
+            }),
+            (Err(refused), None) => return Err(refused),
+        };
+        Ok(KillSwitchStatus { in_force })
+    }
+
+    /// How the kill switch holds, for the member `member`, if it does.
+    async fn kill_switch_kept(&self, member: Id) -> Result<Option<KillSwitchInForce>, ApiError> {
         // Until this was read, memory may not know of a time before this Core.
         drop(self.known().await?);
         let Some(switch) = self.tokens().stopped() else {
-            return Ok(KillSwitchStatus { in_force: None });
+            return Ok(None);
         };
         let read = self
             .core_db()?
             .passkeys(move |tables| Ok((tables.kill_switch()?, Part::of(tables, member)?)));
         let (row, part) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let row = row.filter(|row| row.id == switch);
-        Ok(KillSwitchStatus {
-            in_force: Some(KillSwitchInForce {
-                switch,
-                since: row.map(|row| row.triggered_at),
-                is_kept: row.is_some(),
-                may_lift: part.may_acknowledge,
-            }),
-        })
+        Ok(Some(KillSwitchInForce {
+            switch,
+            since: row.map(|row| row.triggered_at),
+            is_kept: row.is_some(),
+            may_lift: part.may_acknowledge,
+        }))
     }
 
     /// Asks the member `by` to confirm that the kill switch they were shown is lifted.
@@ -246,7 +273,7 @@ impl Access {
         by: &Admitted,
         asked: KillSwitchToLift,
     ) -> Result<StepUpPrompt, ApiError> {
-        let shown = self.kill_switch(by).await?.in_force;
+        let shown = self.kill_switch_kept(by.member).await?;
         let shown = shown.filter(|shown| shown.switch == asked.switch);
         let shown = shown.ok_or(ApiError::KillSwitchChanged)?;
         if !shown.may_lift {
@@ -264,11 +291,9 @@ impl Access {
         let known = self.known().await.map_err(|_| NotDone)?;
         let core_db = self.0.core_db.get().ok_or(NotDone)?;
         let access = self.clone();
-        let lifted = core_db.transaction(move |tables, at| {
-            if access.tokens().stopped() != Some(switch)
-                || !Part::of(tables, member)?.may_acknowledge
-            {
-                return Ok(false);
+        let lifted = core_db.refusable(move |tables, at| {
+            if !Part::of(tables, member)?.may_acknowledge {
+                return Err(CoreDbError::NotTheirs);
             }
             tables.lift_kill_switch()?;
             queue::raise(
@@ -277,22 +302,25 @@ impl Access {
                 1,
                 at,
             )?;
-            // Last, and in the job: one that stores another trigger comes before all of this, or finds it lifted.
-            Ok(access.tokens().lift(switch))
+            // Last, and in the job: one that stores another trigger comes before all of this, or finds it lifted. Where it was
+            // triggered again by now, nothing of this is stored, and no adult is told that it was lifted.
+            if access.tokens().lift(switch) {
+                Ok(())
+            } else {
+                Err(CoreDbError::KillSwitchChanged)
+            }
         });
         let lifted = lifted.await;
         drop(known);
         match lifted {
-            Ok(true) => {
+            Ok(()) => {
                 self.state().streams.everything_changed();
                 Ok(())
             }
-            Ok(false) => Err(NotDone),
+            Err(CoreDbError::NotTheirs | CoreDbError::KillSwitchChanged) => Err(NotDone),
             Err(_) => {
                 // It may have been lifted in memory, and nobody knows what the file has: everything stays stopped.
-                if self.tokens().stopped().is_none() {
-                    self.tokens().stop_all(switch);
-                }
+                self.tokens().stop_all_again(switch);
                 Err(NotDone)
             }
         }

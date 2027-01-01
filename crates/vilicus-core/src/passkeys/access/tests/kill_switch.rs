@@ -320,6 +320,50 @@ fn everything_stops_while_the_audit_log_takes_nothing() {
     assert!(core.switch_kept().is_some());
 }
 
+/// A session asks for no passkey to trigger it: it always stops everything, and fills neither the audit log nor the
+/// spool of one that is away. Root has an entry each time.
+#[test]
+fn who_triggers_it_too_often_has_no_entry_each_time() {
+    let core = Core::new("switch-often");
+    core.register(ella(), 1);
+    let at_once = usize::try_from(ENTRIES_AT_ONCE).expect("few");
+    for time in 0..at_once + 3 {
+        let before = core.access.tokens().stopped();
+        let told = core.triggers(by_member(ella()));
+        let has_entry = time < at_once;
+        assert_eq!(told == Triggered::Recorded, has_entry, "{time}");
+        assert_ne!(told, Triggered::NotKept);
+        let held = core.access.tokens().stopped();
+        assert!(held.is_some() && held != before);
+        assert_eq!(core.switch_kept().map(|row| row.id), held);
+    }
+    assert_eq!(core.triggers(TriggeredBy::Host), Triggered::Recorded);
+    assert_eq!(core.entries_of_switch(TRIGGER).len(), at_once + 1);
+}
+
+/// What memory knows is shown while `core.db` says nothing, and then nobody lifts it.
+#[test]
+fn it_is_shown_while_core_db_does_not_answer() {
+    let core = Core::new("switch-shown-without-file");
+    let of_ella = core.register(ella(), 1);
+    let session = core.login(&of_ella);
+    assert_eq!(core.triggers(by_member(ella())), Triggered::Recorded);
+    let by = core.admitted(&session).expect("let in");
+    let release = core.hold_the_writer();
+    let shown = core.wait(core.access.kill_switch(&by)).expect("told");
+    let switch = core.access.tokens().stopped().expect("it holds");
+    let of_memory = KillSwitchInForce {
+        switch,
+        since: None,
+        is_kept: false,
+        may_lift: false,
+    };
+    assert_eq!(shown.in_force, Some(of_memory));
+    drop(release);
+    let shown = core.wait(core.access.kill_switch(&by)).expect("told");
+    assert!(shown.in_force.is_some_and(|shown| shown.is_kept && shown.may_lift));
+}
+
 /// Without `core.db` everything stops too, and whoever asked hears that it lasts no longer than this Core.
 #[test]
 fn everything_stops_without_core_db() {
@@ -374,6 +418,16 @@ fn a_trigger_beside_a_resume_is_never_lost() {
     let core = Core::new("switch-beside");
     let of_ella = core.register(ella(), 1);
     core.triggers(by_member(ella()));
+    let lifted = || {
+        let queued = core.core_db.get().expect("open").alerts();
+        let queued = core.wait(queued).expect("read").into_iter();
+        let of_it = queued.filter(|one| {
+            let lifted = |alert: &AdultsAlert| matches!(alert, AdultsAlert::KillSwitchLifted { .. });
+            matches!(&one.alert, Alert::EveryAdult(alert) if lifted(alert))
+        });
+        of_it.map(|one| one.times).sum::<u32>()
+    };
+    let mut resumes = 0;
     for round in 0..20 {
         let switch = core.switch_shown(&of_ella).expect("it holds").switch;
         let asked = core.asks_to_resume(&of_ella, switch).expect("asked");
@@ -386,8 +440,9 @@ fn a_trigger_beside_a_resume_is_never_lost() {
         std::thread::sleep(Duration::from_micros(round * 250));
         let triggered = core.triggers(by_member(ella()));
         assert_ne!(triggered, Triggered::NotKept);
-        // Whether it was lifted before is for the order to say.
-        let _ = core.wait(resumed).expect("ran");
+        // Whether it was lifted before is for the order to say, and the adults are told of nothing else.
+        resumes += u32::from(core.wait(resumed).expect("ran").is_ok());
+        assert_eq!(lifted(), resumes, "{round}");
         let (kept, held) = (core.switch_kept(), core.access.tokens().stopped());
         assert!(held.is_some() && held != Some(switch), "{round}");
         assert_eq!(kept.map(|row| row.id), held, "{round}");

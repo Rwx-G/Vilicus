@@ -477,6 +477,12 @@ impl Table {
         self.revoke(|issued| issued.session.scope().member() == member)
     }
 
+    fn stop_all(&mut self, id: Id) -> usize {
+        self.stopped = Some(id);
+        self.run.begin();
+        self.revoke(|_| true)
+    }
+
     /// Whether the task `session` may have a token.
     fn goes_on(&self, session: &Session) -> Result<(), NotIssued> {
         let member = session.scope().member();
@@ -735,14 +741,21 @@ impl Tokens {
     ///
     /// It stores nothing: whoever calls it has `core.db` keep it, for the next Core.
     pub(crate) fn stop_all(&self, id: Id) -> usize {
-        let revoked = {
-            let mut table = self.table();
-            table.stopped = Some(id);
-            table.run.begin();
-            table.revoke(|_| true)
-        };
+        let revoked = self.table().stop_all(id);
         self.0.stops.send_replace(());
         revoked
+    }
+
+    /// The same, unless everything is stopped already: that is of a later time.
+    pub(crate) fn stop_all_again(&self, id: Id) {
+        {
+            let mut table = self.table();
+            if table.stopped.is_some() {
+                return;
+            }
+            table.stop_all(id);
+        }
+        self.0.stops.send_replace(());
     }
 
     /// Takes over from `core.db`, before [`suspended_are`](Self::suspended_are) is told for the first time, that the kill

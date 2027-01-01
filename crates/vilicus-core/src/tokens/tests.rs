@@ -732,3 +732,15 @@ fn a_token_issued_as_everything_stops_does_not_outlive_it() {
         assert!(host.tokens.lift(id(20)));
     }
 }
+
+/// A resume that failed has everything stopped again, and never in the place of a later time.
+#[test]
+fn what_is_stopped_again_takes_the_place_of_no_later_time() {
+    let host = Host::new();
+    let tokens = &host.tokens;
+    tokens.stop_all_again(id(1));
+    assert_eq!(tokens.stopped(), Some(id(1)));
+    tokens.stop_all(id(2));
+    tokens.stop_all_again(id(1));
+    assert_eq!(tokens.stopped(), Some(id(2)));
+}

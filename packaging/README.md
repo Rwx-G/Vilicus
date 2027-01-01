@@ -266,7 +266,7 @@ way. An enrollment that was begun in a browser ends as the token is made, and le
 | The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
 | The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
 | The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
-| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: it asks whether to check, and goes straight to step 4. `vilicus status` says until then that nobody checked |
+| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: it asks whether to check, and goes straight to step 4. `vilicus status` says until then that nobody checked. Nobody signs in as that member meanwhile, and the page they were enrolled in is signed out after 15 minutes |
 | They cannot sign in at step 4 with the passkey they made | First make sure that it is the same browser, no private window, and the passkey that begins with "Member" ("Membre" in French). A private window that was closed has lost the key for good, and cannot be told from what follows. If they still cannot, somebody else may be the member: a false page used the token. Trust neither the browser it was typed in nor this Gateway. Stop `vilicus.target`, find out how it came there, and set up a new instance ("A new instance" above). This one has no data yet |
 | An alert says that there is a first member from the host, and you did not run the command | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance |
 
@@ -390,13 +390,15 @@ sudo vilicus device pair
    of that browser. If it is refused although you typed what the page shows, type `stop` and run the command again: the last four digits
    of the code may have been mistyped in the browser, which is the only one to know them. If a code that was typed right is refused so,
    somebody sent another key: do not use that browser.
-6. Wait until the page goes on by itself, then press Enter. Nobody signs in there yet.
+6. Wait until the page goes on by itself, then press Enter. Nobody signs in there yet: Vilicus refuses it until step 7.
 7. The command starts the Gateway again. The member closes every tab of Vilicus in the new browser, opens the address in a new one,
    reloads it and signs in with their passkey. **They type no passphrase into that browser before the command has ended well.** Look at
    their page, and type `yes` when it says that they are signed in. After two times `no` the command takes the browser away again.
 
-The last step finds a false page: it can have paired a browser of somebody else and shown the same, and then Vilicus does not know the
-one in front of the member. A command that was cut off before it begins there when it is run again, and pairs no other browser before.
+The last step finds a false page that paired another browser and showed the same: Vilicus does not know the one in front of the member
+then. It does not find one that keeps a copy of the key of this browser. Such a copy opens nothing without the passkey. A command that was
+cut off before this step begins there when it is run again. Until then nobody signs in in the new browser, no other one is paired, and
+`vilicus status` says that one waits.
 
 The terminal says how many passkeys and paired devices the member has now, and so does an alert to every adult.
 

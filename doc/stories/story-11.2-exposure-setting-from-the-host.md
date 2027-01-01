@@ -2,7 +2,7 @@
 title: 'Exposure setting from the host'
 epic: 11
 story: 2
-status: draft
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-6, FR-3, D101, FR-56, D137, DC-78]

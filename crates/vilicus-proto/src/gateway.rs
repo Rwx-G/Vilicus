@@ -715,7 +715,7 @@ impl Wire for ListenerAddress {
 }
 
 /// An address as its octets: 4, or 16.
-struct Octets(IpAddr);
+pub(crate) struct Octets(pub(crate) IpAddr);
 
 impl Wire for Octets {
     fn to_cbor(&self) -> Cbor {

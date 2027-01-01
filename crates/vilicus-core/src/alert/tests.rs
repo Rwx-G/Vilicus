@@ -90,6 +90,20 @@ fn samples() -> Vec<Alert> {
         }
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
+        AdultsAlert::ExposureChanged {
+            is_as_asked: true,
+            is_public: false,
+            has_overlay: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureChanging {
+            is_public: true,
+            has_overlay: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureUnknown { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
         AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
         InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),

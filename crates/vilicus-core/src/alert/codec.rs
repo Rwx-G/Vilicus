@@ -244,6 +244,9 @@ stored! {
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        ExposureChanged = "exposure_changed" { is_as_asked, is_public, has_overlay, at },
+        ExposureChanging = "exposure_changing" { is_public, has_overlay, at },
+        ExposureUnknown = "exposure_unknown" { at },
     }
 }
 

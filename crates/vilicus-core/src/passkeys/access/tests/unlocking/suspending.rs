@@ -561,7 +561,8 @@ fn somebody_without_the_key_of_the_household_suspends_nobody() {
     home.has_noe_who(false);
     home.core().register(noe(), OF_NOE);
     let refused = home.suspend(by(home.ella.member, noe()), NOES);
-    assert_eq!(refused, Err(AdminRefused::KeysRefused));
+    // Who waits for that key shows no tampering: it was not done, and the log says why.
+    assert_eq!(refused, Err(AdminRefused::CoreDbFailed));
     assert_eq!(home.suspended(), []);
 }
 

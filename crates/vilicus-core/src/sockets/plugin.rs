@@ -1,8 +1,8 @@
 //! What a plugin is served on its socket: the tools its capability token lets it call (AD-11, AD-12, D210), and its own
 //! state (D95, D216), beside the handshake and `Ping` of every CBOR socket.
 //!
-//! What the process was given by any of its tasks goes with all that it stores, since nobody knows what of it that is.
-//! What it reads back counts as read by each task that it calls a tool for from then on.
+//! What the process was given by any of its tasks goes with all that it stores, and counts as read by each task that it
+//! calls a tool for from then on, since nobody knows what of it the process goes on with.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -20,21 +20,21 @@ use crate::instances::Instance;
 use crate::pipeline::InvalidCall;
 use crate::plugin_state::StateRefused;
 use crate::record::Consumed;
-use crate::tokens::{Ask, Tokens};
+use crate::tokens::{Ask, Reach, Tokens};
 
-/// What the process of a plugin was given since it started.
+/// What the process of a plugin was given since it started, by its tools and from its state.
 pub(super) struct Memory {
-    /// By its tools and from its state.
     all: Consumed,
-    /// From its state alone.
-    stored: Consumed,
+    /// Whether it called a tool with a token for the own partition of a member. What it was given there is theirs, and
+    /// the key of a plugin of the household opens its store while they are locked.
+    is_personal: bool,
 }
 
 impl Default for Memory {
     fn default() -> Self {
         Self {
             all: Consumed::NOTHING,
-            stored: Consumed::NOTHING,
+            is_personal: false,
         }
     }
 }
@@ -104,12 +104,16 @@ impl<T: Tools> PluginCalls<T> {
             .await
             .map_err(|why| why.to_client_error())?;
         let session = admission.caller.session();
-        let stored = self.memory().stored.clone();
-        let taint = match stored.taint {
+        let given = {
+            let mut memory = self.memory();
+            memory.is_personal |= session.scope().partitions().contains(&Reach::Own);
+            memory.all.clone()
+        };
+        let taint = match given.taint {
             EffectiveTaint::External => Taint::External,
             EffectiveTaint::Trusted | EffectiveTaint::Member => Taint::Trusted,
         };
-        session.is_given(taint, &stored);
+        session.is_given(taint, &given);
         let call = self.tools.call(&admission.caller, asked, call_id);
         let given = admission.hold(call).await;
         // Before the plugin has any of it, also when the call failed on the way.
@@ -120,17 +124,22 @@ impl<T: Tools> PluginCalls<T> {
     }
 
     async fn state(&self, asked: StateRequest) -> Result<StateReply, ClientError> {
-        let consumed = self.memory().all.clone();
+        let (consumed, is_personal) = {
+            let memory = self.memory();
+            (memory.all.clone(), memory.is_personal)
+        };
+        let stores = matches!(asked, StateRequest::Put { .. });
         let done = match self.instance.owned_plugin() {
+            Some(plugin) if stores && is_personal && plugin.owner.is_none() => {
+                Err(StateRefused::Personal)
+            }
             Some(plugin) => self.tools.state(plugin, asked, consumed).await,
             // No AI process is served here.
             None => Err(StateRefused::Unavailable),
         };
         match done {
             Ok((reply, given)) => {
-                let mut memory = self.memory();
-                memory.all.join(&given);
-                memory.stored.join(&given);
+                self.memory().all.join(&given);
                 Ok(reply)
             }
             Err(why) => Err(self.tokens.state_refused(&self.instance, why).await),

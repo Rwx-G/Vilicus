@@ -18,6 +18,7 @@ use vilicus_types::{
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
 use crate::instances::Instance;
+use crate::plugin_state::StateRefused;
 use crate::record::{Call, RecordChange, call_member};
 use crate::sockets::PeerUnit;
 use crate::tokens::{Ask, Caller, Scope, TokenRefused};
@@ -400,7 +401,7 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
-    /// A request of an instance was refused for its capability token. What it asked for is not here: whoever has no
+    /// A request of an instance was refused before it was a call, or what it asked of its state failed. What it asked for is not here: whoever has no
     /// token could write in the log with it.
     TokenRefused {
         refused: &'a RefusedCall,
@@ -534,6 +535,13 @@ impl Event<'_> {
             },
             Self::TokenRefused { refused, audited } => {
                 let RefusedCall { by, token, why, .. } = refused;
+                let outcome = match why {
+                    // Nobody knows whether it was done.
+                    TokenRefused::State(StateRefused::Unavailable) => {
+                        outcome::failed(why.audited())
+                    }
+                    _ => outcome::refused(why.audited()),
+                };
                 let process = by.process();
                 // The scope of a token that is somebody else's says nothing of who asks.
                 let own = token
@@ -552,7 +560,7 @@ impl Event<'_> {
                     task: own.map(Scope::task),
                     capability_token: token.as_ref().map(Caller::token),
                     taint: Taint::External,
-                    ..plain(id, at, audited, outcome::refused(why.audited()), hashes)?
+                    ..plain(id, at, audited, outcome, hashes)?
                 }
             }
             Self::EgressRefused {

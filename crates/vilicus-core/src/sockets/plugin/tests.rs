@@ -21,7 +21,7 @@ use crate::sockets::tests::{
     Client, Core, GROUP, LIMITS, LONG, MCP, Said, list, make_peer, peer, until,
 };
 use crate::tokens::tests::{grant, id};
-use crate::tokens::{Grant, Held, NotIssued};
+use crate::tokens::{Grant, Held, NotIssued, Reach};
 
 fn plugin() -> Instance {
     Instance::plugin("double", crate::tokens::tests::id(90)).expect("a plugin")
@@ -307,14 +307,23 @@ fn a_plugin_is_served_its_own_state() {
     assert_eq!(tools.calls(), 0);
 }
 
-/// Story 10.13: a value goes with all that the process was given until then, and what it reads back counts for each task
-/// it goes on with, another one of another member included.
+/// A task for `member` in the partition of the household.
+fn shared(task: u8, member: u8) -> Grant {
+    Grant {
+        task: id(task),
+        partitions: vec![Reach::Household],
+        ..grant(id(member))
+    }
+}
+
+/// Story 10.13: a value goes with all that the process was given until then, and its next tasks read that as well, stored
+/// or not, over another connection and for another member too.
 #[test]
-fn what_a_plugin_stores_launders_nothing() {
+fn what_a_plugin_is_given_stays_with_its_process() {
     let core = Core::with_this_process(LIMITS);
     let tools: Arc<Counted> = Arc::default();
     serve(&core, plugin(), &tools);
-    let (mut client, token) = connect(&core, &tools);
+    let (mut client, token) = connect_for(&core, &tools, shared(76, 1));
     let stored = |client: &mut Client| {
         assert_eq!(state(client, put("a")), Ok(StateReply::Stored));
         tools.stored.lock().expect("held").pop().expect("stored")
@@ -331,6 +340,13 @@ fn what_a_plugin_stores_launders_nothing() {
     assert_eq!(with.data_types, [DataType::Health]);
     assert_eq!(with.taint, EffectiveTaint::Trusted);
 
+    // It stored nothing of that which it is given back.
+    drop(client);
+    let (mut client, token) = connect_for(&core, &tools, shared(77, 2));
+    let given = call(&mut client, Some(&token), "given");
+    assert!(given.contains("Health"), "{given}");
+    assert!(!given.contains("MailRaw"), "{given}");
+
     state(&mut client, get()).expect("found");
     let with = stored(&mut client);
     assert_eq!(with.data_types, [DataType::Health, DataType::MailRaw]);
@@ -340,23 +356,55 @@ fn what_a_plugin_stores_launders_nothing() {
         given.contains("MailRaw") && given.contains("(External"),
         "{given}"
     );
+}
 
-    // The process is the same one over another connection, and a new task of it read what it stored.
+/// What a member has for themselves is not stored under the key of the household, which opens it while they are locked. A
+/// plugin of theirs stores it.
+#[test]
+fn a_household_plugin_stores_nothing_once_it_acted_in_the_partition_of_a_member() {
+    let core = Core::with_this_process(LIMITS);
+    let tools: Arc<Counted> = Arc::default();
+    serve(&core, plugin(), &tools);
+    let (mut client, _) = connect(&core, &tools);
+    assert_eq!(state(&mut client, put("a")), Ok(StateReply::Stored));
     drop(client);
-    let another = Grant {
-        task: id(77),
-        ..grant(id(2))
-    };
-    let (mut client, token) = connect_for(&core, &tools, another);
-    let given = call(&mut client, Some(&token), "given");
-    assert!(
-        given.contains("MailRaw") && given.contains("(External"),
-        "{given}"
-    );
-    assert!(
-        !given.contains("Health"),
-        "that was never in the store: {given}"
-    );
+    let (mut client, token) = connect(&core, &tools);
+    call(&mut client, Some(&token), "echo");
+    let personal = Err("state.personal".to_owned());
+    assert_eq!(state(&mut client, put("a")), personal);
+    let entry = &core.writer.wait_for(1)[0];
+    let code = ErrorCode::from_static("state.personal");
+    assert_eq!(entry.outcome, AuditOutcome::Refused(code));
+    // It may read and delete, and goes on so in its next task.
+    state(&mut client, get()).expect("found");
+    drop(client);
+    let (mut client, _) = connect_for(&core, &tools, shared(77, 2));
+    assert_eq!(state(&mut client, put("a")), personal);
+}
+
+#[test]
+fn a_plugin_of_a_member_stores_what_it_did_for_them() {
+    let core = Core::with_this_process(LIMITS);
+    let tools = Arc::default();
+    let of_member = Instance::plugin_of("double", id(91), id(1)).expect("a plugin");
+    serve(&core, of_member, &tools);
+    let (mut client, token) = connect(&core, &tools);
+    call(&mut client, Some(&token), "echo");
+    assert_eq!(state(&mut client, put("a")), Ok(StateReply::Stored));
+}
+
+/// Nobody knows whether it was done: the entry does not say that it was refused.
+#[test]
+fn a_state_that_is_unavailable_is_recorded_as_a_failure() {
+    let core = Core::with_this_process(LIMITS);
+    let tools = Arc::default();
+    serve(&core, plugin(), &tools);
+    let (mut client, _) = connect(&core, &tools);
+    let unavailable = Err("state.unavailable".to_owned());
+    assert_eq!(state(&mut client, put("broken")), unavailable);
+    let code = ErrorCode::from_static("state.unavailable");
+    let entry = &core.writer.wait_for(1)[0];
+    assert_eq!(entry.outcome, AuditOutcome::Failed(code));
 }
 
 /// A plugin of a member gets no token to act for another one.

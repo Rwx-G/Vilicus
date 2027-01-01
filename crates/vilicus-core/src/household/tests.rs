@@ -13,6 +13,7 @@ use crate::execution::threads::tests::Joined;
 use crate::passkeys::access::tests::Core;
 use crate::record::tests::noon;
 use crate::record::tests_call::{ella, noe};
+use crate::testing::key_of;
 
 /// The execution model of a Core with two modules.
 pub(crate) struct Rooms {
@@ -66,16 +67,6 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 fn length(time: Duration) -> UnlockWindowLength {
     UnlockWindowLength::new(time).expect("in bounds")
-}
-
-/// The household key, as an unlock has it from what is stored.
-fn key_of(founded: &FoundedHousehold, key_pairs: &MemberKeyPairs, dek: &MemberDek) -> HouseholdKey {
-    let opened = key_pairs.member_key();
-    let opened = opened.open_household_key(&founded.wrapped, &founded.permanent_mac);
-    let confirmed = opened
-        .expect("opened")
-        .confirm_commitment(dek, &founded.commitment);
-    confirmed.expect("confirmed")
 }
 
 /// A household of two, whose keys are at hand.

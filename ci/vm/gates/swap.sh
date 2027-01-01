@@ -9,12 +9,14 @@ kept=/var/lib/vilicus-host/swap-acknowledged
 file="/var/gate swap.img"
 acknowledge="-- /usr/bin/vilicus host acknowledge-swap"
 crypt=vilicus-gate-swap
+plain=vilicus-gate-plain
+in_force=/run/vilicus/swap-accepted/now
 states=$(mktemp)
 closed=/home/gate-swap
 cleanup() {
   sudo swapoff -a
   if mountpoint --quiet /sys/power/state; then sudo umount /sys/power/state; fi
-  sudo dmsetup remove $crypt 2>/dev/null || true
+  for mapped in $crypt $plain $plain-other; do sudo dmsetup remove $mapped 2>/dev/null || true; done
   if test -n "${loop:-}"; then sudo losetup --detach "$loop"; fi
   sudo modprobe --remove zram 2>/dev/null || true
   sudo rm -rf "$file" "$states" "$closed" $kept
@@ -39,6 +41,7 @@ is_refused() {
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 starts "a host without swap"
 sudo test ! -e $kept || failed "an acknowledgement that nobody gave"
+sudo test ! -e $in_force || failed "the Core is told of one"
 # shellcheck disable=SC2086
 at_a_terminal "there is nothing to acknowledge" 1 expect "nothing was changed" $acknowledge
 
@@ -51,10 +54,10 @@ status_at_a_terminal "vilicus status, with swap that came while the Core runs" 5
 echo "$shown" | grep -qF "Vilicus does not start again while this host has swap that is not encrypted: $file" \
   || failed "it does not say what comes"
 is_refused "a swap file"
-wait_for "the journal says why" said $check "^vilicus swap: Vilicus is not started: this host has swap that is not encrypted: $file"
+wait_for "the journal says why" said $check "^vilicus swap: Vilicus does not start while this host has swap that is not encrypted: $file"
 wait_for "and what root can do" said $check 'sudo vilicus host acknowledge-swap'
 # This kernel holds the units back, by its own word and in the sandbox of the check.
-if said $check 'memory controller is off'; then failed "the limit of the units is not seen"; fi
+if said $check 'does not hold the memory of Vilicus back'; then failed "the limit of the units is not seen"; fi
 wait_for "and that this host can hibernate" said $check 'When this host hibernates'
 status_at_a_terminal "vilicus status, without the Core" 5
 echo "$shown" | grep -qF "Not encrypted: $file" || failed "it does not name the file"
@@ -100,6 +103,8 @@ is "the Core runs" "$(systemctl is-active $core)" active
 is "it is for root alone" "$(sudo stat -c '%U %G %a' $kept)" "root root 400"
 sudo systemctl stop vilicus.target
 starts "the next start too"
+# What the setup page tells of (AC4), as the user of the Core sees it.
+sudo -u vilicus-core test -e $in_force || failed "the Core is not told"
 is_pending "Root acknowledged that Vilicus starts with: $file (hibernation)" || failed "vilicus status does not show it"
 running=$(main_pid $core)
 sudo install -d -m 0700 -o nobody "$closed"
@@ -125,6 +130,7 @@ sudo systemctl stop vilicus.target
 starts "with less than was acknowledged"
 sudo rm $kept
 is_refused "without the acknowledgement"
+sudo test ! -e $in_force || failed "the Core is told of what is over"
 
 # --- AC2: what is encrypted, or stays in memory, needs none
 sudo swapoff "$file"
@@ -151,6 +157,30 @@ is_refused "one area of two that is not encrypted, through the file behind it"
 root_runs() { sudo /usr/bin/vilicus "${@:3}" || test "$?" = "$2" || failed "$1"; echo "ok: $1"; }
 sudo swapoff "$loop"
 starts "once it is off"
+
+# --- A device has another number after a restart, and another device may have the one it had
+maps() { echo "0 $(sudo blockdev --getsz "$loop") linear $loop 0" | sudo dmsetup create "$1" --uuid "GATE-$1"; }
+number_of() { basename "$(readlink -f "/dev/mapper/$1")"; }
+maps $plain
+first=$(number_of $plain)
+sudo mkswap /dev/mapper/$plain >/dev/null
+sudo swapon /dev/mapper/$plain
+# shellcheck disable=SC2086
+at_a_terminal "a mapped device is acknowledged" 0 expect "Have Vilicus start" send 'yes\n' expect "in the audit log" $acknowledge
+sudo swapoff /dev/mapper/$plain
+sudo dmsetup remove $plain
+maps $plain-other
+is "another device has its number" "$(number_of $plain-other)" "$first"
+maps $plain
+sudo swapon /dev/mapper/$plain
+sudo systemctl stop vilicus.target
+starts "the same device under another number"
+sudo swapoff /dev/mapper/$plain
+sudo swapon /dev/mapper/$plain-other
+is_refused "another device under the number it had"
+sudo swapoff /dev/mapper/$plain-other
+for mapped in $plain $plain-other; do sudo dmsetup remove $mapped; done
+sudo rm $kept
 
 # --- An installation says it, where nobody else would
 sudo swapon "$loop"

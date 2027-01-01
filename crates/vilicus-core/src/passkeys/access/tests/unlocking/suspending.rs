@@ -22,6 +22,8 @@ use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
 use crate::tokens::{Ask, NotIssued, Process};
 
+mod listing;
+
 const OF_NOE: u8 = 7;
 
 impl Home {
@@ -232,7 +234,7 @@ fn the_plugins_of_a_suspended_member_end() {
     let household = core.access.household().clone();
     let (host, states) = (
         Host::for_members_of(household.clone()),
-        PluginStates::new(household),
+        PluginStates::new(household, core.access.tokens().clone()),
     );
     let id = crate::tokens::tests::id;
     let own = Instance::plugin_of("of-ella", id(91), member).expect("a name");

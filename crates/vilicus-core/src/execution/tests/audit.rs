@@ -8,6 +8,7 @@ use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, Parameter
 use vilicus_proto::client::sample;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::exposure::{Exposure, ListenEnd};
+use vilicus_proto::pairing::PairingNumber;
 use vilicus_proto::swap::AcceptedSwap;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
@@ -97,6 +98,13 @@ kinds!(
     UnlockAtHost,
     MayEnrollFirst,
     EnrollFirst,
+    BeginPairing,
+    ConfirmPairing,
+    EndPairing,
+    DeviceToCheck,
+    PairedSignOut,
+    PairedSignedIn,
+    RemovePaired,
     FirstMemberSignOut,
     FirstMemberSignedIn,
     MayAddAdult,
@@ -107,12 +115,16 @@ kinds!(
     AuthorizedAddition,
     Members,
     SuspendMember,
+    KillSwitch,
+    KillSwitchFromHost,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
     RequestRefusal,
     SessionProof,
+    PairingOpened,
     DeviceAdded,
+    DeviceAddedFromHost,
     DeviceRemoved,
     Enrolled,
     EnrolledFromHost,
@@ -155,6 +167,13 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::Unlock { .. }) => Kind::UnlockAtHost,
             Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
+            Some(AdminRequest::BeginPairing { .. }) => Kind::BeginPairing,
+            Some(AdminRequest::ConfirmPairing { .. }) => Kind::ConfirmPairing,
+            Some(AdminRequest::EndPairing) => Kind::EndPairing,
+            Some(AdminRequest::DeviceToCheck) => Kind::DeviceToCheck,
+            Some(AdminRequest::PairedSignOut { .. }) => Kind::PairedSignOut,
+            Some(AdminRequest::PairedSignedIn { .. }) => Kind::PairedSignedIn,
+            Some(AdminRequest::RemovePaired { .. }) => Kind::RemovePaired,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
             Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
             Some(AdminRequest::MayAddAdult) => Kind::MayAddAdult,
@@ -164,6 +183,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
             Some(AdminRequest::Members) => Kind::Members,
             Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
+            Some(AdminRequest::KillSwitch) => Kind::KillSwitchFromHost,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -192,13 +212,16 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::PasskeyCheck => Kind::PasskeyCheck,
             Authentication::Request => Kind::RequestRefusal,
             Authentication::SessionProof => Kind::SessionProof,
+            Authentication::PairingOpened => Kind::PairingOpened,
             Authentication::DeviceAdded => Kind::DeviceAdded,
+            Authentication::DeviceAddedAtHost => Kind::DeviceAddedFromHost,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
             Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
         },
+        Recorded::InSession { .. } => Kind::KillSwitch,
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
@@ -457,6 +480,49 @@ impl Core {
                 self.wait(asked).expect_err("no administrator");
                 "member.enroll_first"
             }
+            Kind::BeginPairing => {
+                let asked = AdminRequest::BeginPairing { member: ella() };
+                let asked = self.admin.answer_to(asked, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "device.pair"
+            }
+            Kind::ConfirmPairing => {
+                let number = PairingNumber::of(&[0; 32]);
+                let asked = self.admin.answer(AdminRequest::ConfirmPairing { number });
+                self.wait(asked).expect_err("no pairing");
+                "device.confirm_pairing"
+            }
+            Kind::EndPairing => {
+                let asked = self.admin.answer(AdminRequest::EndPairing);
+                self.wait(asked).expect("ended");
+                "device.end_pairing"
+            }
+            Kind::DeviceToCheck => {
+                let asked = self.admin.answer(AdminRequest::DeviceToCheck);
+                self.wait(asked).expect("none");
+                "device.to_check"
+            }
+            Kind::PairedSignOut => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::PairedSignOut { member: ella() });
+                self.wait(asked).expect_err("none");
+                "device.sign_paired_out"
+            }
+            Kind::PairedSignedIn => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::PairedSignedIn { member: ella() });
+                self.wait(asked).expect_err("none");
+                "device.paired_signed_in"
+            }
+            Kind::RemovePaired => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::RemovePaired { member: ella() });
+                self.wait(asked).expect_err("none");
+                "device.remove_paired"
+            }
             Kind::FirstMemberSignOut => {
                 let asked = self.admin.answer(AdminRequest::FirstMemberSignOut);
                 self.wait(asked).expect_err("no member");
@@ -520,6 +586,24 @@ impl Core {
                     .answer_to(asked, Some(secret_text("no passphrase")));
                 self.wait(asked).expect_err("no member");
                 "member.suspend"
+            }
+            Kind::KillSwitch => {
+                let action = ActionName::from_static("kill_switch.trigger");
+                let scope = vilicus_proto::client::KillSwitchScope::Everything;
+                let audited = Audited::new(action, Tier::HumanOnly, &scope).expect("hashed");
+                let recorded = trail.record(Recorded::InSession {
+                    member: ella(),
+                    audited: &audited,
+                    standing: Standing::Emergency,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "kill_switch.trigger"
+            }
+            Kind::KillSwitchFromHost => {
+                let asked = self.admin.answer(AdminRequest::KillSwitch);
+                self.wait(asked).expect("triggered");
+                "kill_switch.trigger"
             }
             Kind::EnrollmentOpened => {
                 let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
@@ -637,8 +721,15 @@ impl Core {
             Kind::SessionProof => {
                 self.authenticate(Authentication::SessionProof, "member.prove_session")
             }
+            Kind::PairingOpened => {
+                self.authenticate(Authentication::PairingOpened, "member.open_pairing")
+            }
             Kind::DeviceAdded => {
                 self.authenticate(Authentication::DeviceAdded, "member.add_device")
+            }
+            Kind::DeviceAddedFromHost => {
+                let how = Authentication::DeviceAddedAtHost;
+                self.authenticate(how, "member.add_device_from_host")
             }
             Kind::DeviceRemoved => {
                 self.authenticate(Authentication::DeviceRemoved, "member.remove_device")
@@ -727,7 +818,10 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::InstanceCreation
         | Kind::Setup
         | Kind::AdminRecovery
-        | Kind::Intrusion => EVERYBODY,
+        | Kind::Intrusion
+        // By a member: everybody reads that it was, and the member alone that it was them.
+        | Kind::KillSwitch
+        | Kind::KillSwitchFromHost => EVERYBODY,
         Kind::UnlockAtHost
         // Refused here. Of a done one reads whoever's passphrase it was, too.
         | Kind::SuspendMember
@@ -753,8 +847,15 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::PasskeyCheck
         | Kind::RequestRefusal
         | Kind::SessionProof
+        | Kind::PairingOpened
         | Kind::DeviceAdded
+        | Kind::DeviceAddedFromHost
         | Kind::DeviceRemoved
+        // Whose browser it is, also when it is refused.
+        | Kind::BeginPairing
+        | Kind::PairedSignOut
+        | Kind::PairedSignedIn
+        | Kind::RemovePaired
         | Kind::Enrolled
         | Kind::EnrolledFromHost
         | Kind::Confirmed
@@ -772,6 +873,10 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::FirstMemberSignedIn
         | Kind::EnrollmentOpened
         | Kind::CancelAddition
+        // No pairing is under way here. Of one that is, its member reads.
+        | Kind::ConfirmPairing
+        | Kind::EndPairing
+        | Kind::DeviceToCheck
         // It may have been about the data of anybody.
         | Kind::EventReplay
         | Kind::ChainCheck
@@ -818,11 +923,14 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::SetupStep
             | Kind::RequestRefusal
             | Kind::SessionProof
+            | Kind::PairingOpened
             | Kind::DeviceAdded
+            | Kind::DeviceAddedFromHost
             | Kind::DeviceRemoved
             | Kind::Enrolled
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
+            | Kind::KillSwitch
             | Kind::AuthorizedAddition
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
@@ -847,6 +955,13 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::UnlockAtHost
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
+            | Kind::BeginPairing
+            | Kind::ConfirmPairing
+            | Kind::EndPairing
+            | Kind::DeviceToCheck
+            | Kind::PairedSignOut
+            | Kind::PairedSignedIn
+            | Kind::RemovePaired
             | Kind::FirstMemberSignOut
             | Kind::FirstMemberSignedIn
             | Kind::MayAddAdult
@@ -856,6 +971,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AddedMemberSignedIn
             | Kind::Members
             | Kind::SuspendMember
+            | Kind::KillSwitchFromHost
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

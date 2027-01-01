@@ -8,13 +8,14 @@ use crate::changes::OpenedStream;
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
-    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
-    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
-    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
-    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
-    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
-    to_json,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair,
+    ExternalLinks, InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope,
+    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck,
+    PendingDevice, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    UnlockRequest, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -712,6 +713,24 @@ client_routes! {
         answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
     }
 
+    /// Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+    /// same code and key again are answered as before. Any other code is refused in the same words.
+    openPairing {
+        method: Post,
+        path: "pairing/open",
+        changes: DeviceToPair => GatewayRequest::OpenPairing,
+        sample: crate::client::sample::device_to_pair(),
+        answer: PairingOpened(PendingDevice),
+    }
+
+    /// Whether the number of that browser was typed at the host, by the id it was given.
+    pairing {
+        method: Get,
+        path: "pairing",
+        reads_by_id: GatewayRequest::Pairing,
+        answer: Pairing(PairingState),
+    }
+
     /// Begins a login. The server keeps nothing of it.
     loginChallenge {
         method: Post,
@@ -1015,6 +1034,15 @@ client_routes! {
         answer: ToConfirm(StepUpPrompt),
     }
 
+    /// The members, for the instance admin.
+    members {
+        method: Get,
+        path: "members",
+        scope: in_session,
+        reads: SessionRequest::Members,
+        answer: Members(MemberList),
+    }
+
     /// The remote audit sink, for the instance admin.
     auditSink {
         method: Get,
@@ -1079,6 +1107,35 @@ client_routes! {
         scope: in_session,
         changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
         sample: crate::client::sample::clock_to_acknowledge(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Whether the kill switch holds.
+    killSwitch {
+        method: Get,
+        path: "kill-switch",
+        scope: in_session,
+        reads: SessionRequest::KillSwitch,
+        answer: KillSwitch(KillSwitchStatus),
+    }
+
+    /// Triggers the kill switch, at once and without a confirmation by the server.
+    triggerKillSwitch {
+        method: Post,
+        path: "kill-switch/trigger",
+        scope: in_session,
+        changes: KillSwitchScope => SessionRequest::TriggerKillSwitch,
+        sample: KillSwitchScope::Everything,
+        answer: KillSwitchTriggered(KillSwitchScope),
+    }
+
+    /// Asks to resume after the kill switch. Nothing is changed before the adult confirmed it.
+    resume {
+        method: Post,
+        path: "kill-switch/resume",
+        scope: in_session,
+        changes: KillSwitchToLift => SessionRequest::Resume,
+        sample: crate::client::sample::kill_switch_to_lift(),
         answer: ToConfirm(StepUpPrompt),
     }
 
@@ -1385,8 +1442,11 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 6] = [
+        // Whoever pairs a browser has no device there yet: the code is all they show.
+        const OF_ANYBODY: [&str; 8] = [
             "instance",
+            "openPairing",
+            "pairing",
             "loginChallenge",
             "deviceNonce",
             "login",

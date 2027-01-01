@@ -454,13 +454,13 @@ The browser used to complete an enrollment becomes a paired device of that membe
 
 #### FR-16: Pairing further browsers [V0.1]
 
-A member can pair another browser with a short-lived code issued from an already-paired device or by `vilicus device pair`.
+A member can pair another browser with a short-lived code issued by `vilicus device pair` (Story 9.7) or, later, from an already-paired device (Story 9.15, D206).
 
 **Consequences (testable):**
 - The code is single use, expires after 2 minutes, and allows 3 attempts; it is 11 digits, a 3-digit handle and an 8-digit secret, and a used, expired, locked or unknown code is answered like a wrong one (DC-74).
-- The code is bound to the new browser's key exchange by a password-authenticated key exchange, so a party that observes or relays network traffic cannot use it. A compromised Gateway, which serves the page's code, can still capture it (section 8.2).
+- A code of `vilicus device pair` pairs nothing by itself: the new browser shows a number made from its key, which is typed at the host, and a key with another number is not stored. A code of a paired device is bound to the new browser's key exchange by a password-authenticated key exchange, so a party that observes or relays network traffic cannot use it. A compromised Gateway, which serves the page's code, can still show the number of its own key, or capture the code (section 8.2).
 - A newly paired browser cannot issue pairing codes for 24 hours.
-- A code issued by `vilicus device pair` notifies the member on every paired device and on the out-of-browser notification channel.
+- A browser paired with `vilicus device pair` is told to the member and to every other adult on the out-of-browser notification channel, and in the client once it lists alerts.
 - A member can list and remove their devices; removal revokes the device's sessions immediately.
 
 #### FR-17: Web session hardening [V0.1]
@@ -804,7 +804,7 @@ The web client provides the member and instance admin screens of V0.1. Every V0.
 | Recover (FR-14) | member | root CLI `vilicus member recover`, then member web | recovery secret, acknowledgement token or the cap |
 | Cancel a pending recovery (FR-14) | the member concerned | member web | authenticated session |
 | Cancel a pending addition as the only adult (FR-8, D88) | the authorizing adult, when no other adult exists | member web | step-up bound to the cancellation |
-| Pair a browser (FR-16) | member | member web with a code from a paired device, or root CLI `vilicus device pair` | code; own passphrase at the CLI |
+| Pair a browser (FR-16) | member | root CLI `vilicus device pair`; later the member web with a code from a paired device | own passphrase and the number of the new browser at the CLI; code |
 | List and remove devices (FR-16) | member | member web | authenticated session |
 | Add or remove a passkey, change the passphrase (FR-10) | member | member web | step-up |
 | Enrol a TOTP factor (FR-10) | none in V0.1 | not reachable, except under the E2 login fallback (DC-72), which adds its surface | n/a |
@@ -1114,7 +1114,7 @@ The product as specified needs these changes to the design documents. Each becom
 | DC-71 | E32 passes at p99 under 100 ms for one action through the full pipeline (policy, write, audit) on the reference host, under a simulated load of two active adults plus the testbed; on failure the execution model is revised before the Core process is built | section 7, FR-109 | E32; architecture spine AD-9 (recorded as D116) | V0.1 |
 | DC-72 | If the AD-36 construction does not hold, V0.1 exits with a single member and FR-8 ships in V0.1.x; a browser that fails the login half of E2 leaves the supported list, and if every supported browser fails, TOTP temporarily becomes the primary second factor | FR-8, FR-10, FR-50 | D33, D74, D107; DC-40, DC-62 (recorded as D117) | V0.1 |
 | DC-73 | The out-of-browser channel defaults to a self-hosted UnifiedPush server reached through a named private destination; a public server is allowed when the household chooses it and sees only delivery timing metadata; E13 is measured on both | FR-56 | D47, D105; DC-14, DC-60; open question 8 (recorded as D118) | V0.1 |
-| DC-74 | A pairing code is a 3-digit handle and an 8-digit secret that is the OPAQUE password; every login start gets an OPAQUE answer, so a used, expired, locked or unknown code is answered like a wrong one, and starts are rate limited per source (E22) | FR-16 | D35, D38; DC-2, DC-5 (recorded as D122) | V0.1 |
+| DC-74 | A pairing code is a 3-digit handle and an 8-digit secret. For a code of `vilicus device pair`, the number of the key is typed at the host (D206); for one of a paired device, the secret is the OPAQUE password, and every login start gets an OPAQUE answer, so a used, expired, locked or unknown code is answered like a wrong one, and starts are rate limited per source (E22) | FR-16 | D35, D38; DC-2, DC-5 (recorded as D122) | V0.1 |
 | DC-75 | Deletion that must be real, the journal retention purge included, is `secure_delete` ON followed by a TRUNCATE checkpoint; wrapped record keys are never journaled (E17) | FR-29 | D2, D113; DC-68 (recorded as D132) | V0.1 |
 | DC-76 | Per-host budgets in the egress proxy count tunnels, not requests, with a reserve for the Core and the backup caller, because the proxy cannot see requests inside a tunnel (E14) | FR-105 | D105; DC-29, DC-60 (recorded as D133) | after V0.1 |
 | DC-77 | External HTML is written anew from an allowlist (D182) before the sandboxed content origin on port 8443; the externally visible ports are exactly 443 and 8443; the content origin sets no cookie and its production CSP has no `report-uri` (E26) | FR-17, FR-52, FR-65 | D26; AD-19 (recorded as D139) | V0.1 |

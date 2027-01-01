@@ -362,6 +362,8 @@ pub enum CoreDbError {
     DoubtedAgain,
     /// Their account is being recovered, or is of no adult, or what they were shown of their own delays has changed.
     NotTheirs,
+    /// The kill switch was triggered again, or lifted, since the time that was to be lifted.
+    KillSwitchChanged,
     /// No loss of the audit log waits to be acknowledged.
     NothingLost,
     /// The audit log lost entries again since the loss that was to be acknowledged was shown, and the Core does not
@@ -392,6 +394,7 @@ impl fmt::Display for CoreDbError {
             Self::DoubtedAgain => {
                 "the clocks came in doubt again, or the Core was restarted, since they were shown"
             }
+            Self::KillSwitchChanged => "the kill switch was triggered again, or lifted",
             Self::NotTheirs => "it is not theirs to acknowledge as it was shown",
             Self::NothingLost => "no loss of the audit log waits to be acknowledged",
             Self::LostAgain => "the audit log lost entries again since its loss was shown",
@@ -1976,9 +1979,17 @@ impl CoreDb {
         + Send
         + 'static,
     ) -> Result<T, CoreDbError> {
+        self.refusable(|tables, now| Ok(work(tables, now)?)).await
+    }
+
+    /// The same for work that may refuse, and then leaves nothing of what it wrote.
+    pub(crate) async fn refusable<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>, UtcMillis) -> Result<T, CoreDbError> + Send + 'static,
+    ) -> Result<T, CoreDbError> {
         self.run(|keeper| {
             let now = keeper.clocks.read().wall;
-            Ok(keeper.store.transaction(|tables| work(tables, now))?)
+            keeper.store.transaction(|tables| work(tables, now))
         })
         .await
     }

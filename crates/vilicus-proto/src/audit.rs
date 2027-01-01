@@ -253,7 +253,7 @@ pub struct AuditEntry {
 /// What was done to the instance as a whole, and how somebody tried to come in who did not show who they are. An entry
 /// of these that names no member is of everybody. Of any other, nobody is told that it is there: a new action is not
 /// shown until it is known whom it is about.
-pub const OF_THE_INSTANCE: [&str; 28] = [
+pub const OF_THE_INSTANCE: [&str; 29] = [
     "administrator.check_passkey",
     "administrator.check_refused",
     "administrator.code",
@@ -280,6 +280,7 @@ pub const OF_THE_INSTANCE: [&str; 28] = [
     "instance.listen",
     "instance.name",
     "instance.status",
+    "kill_switch.trigger",
     "member.login",
     "socket.connect",
 ];
@@ -292,6 +293,10 @@ pub const OF_THE_HOUSEHOLD: [&str; 4] = [
     "instance.remove_audit_sink",
     "instance.set_audit_sink",
 ];
+
+/// What one member does to all of them: that it happened is for everybody to read, and not by whom. Every adult is alerted
+/// of that.
+pub const DONE_TO_EVERYBODY: [&str; 2] = ["kill_switch.resume", "kill_switch.trigger"];
 
 /// The commands of root whose entry names, first of its identifiers, a member who reads it beside the one that it has: of
 /// a suspension the suspended one, and of the check of somebody who was added the adult who added them.
@@ -312,7 +317,7 @@ impl AuditEntry {
     }
 
     /// Whether `member` may read this entry in their view of the log (Story 11.10): it has them as its member, it is one
-    /// of [`OF_THE_HOUSEHOLD`], or it has no member and is one of [`OF_THE_INSTANCE`], of root at the host or of somebody
+    /// of [`OF_THE_HOUSEHOLD`] or [`DONE_TO_EVERYBODY`], or it has no member and is one of [`OF_THE_INSTANCE`], of root at the host or of somebody
     /// who showed no account. One of [`READ_BY_THE_FIRST_NAMED`] is of two members.
     ///
     /// Every other entry without a member is given to nobody. A rule, an event or an AI process that was refused may have
@@ -326,7 +331,9 @@ impl AuditEntry {
             return true;
         }
         match self.member {
-            Some(theirs) => theirs == member || is_of(&OF_THE_HOUSEHOLD),
+            Some(theirs) => {
+                theirs == member || is_of(&OF_THE_HOUSEHOLD) || is_of(&DONE_TO_EVERYBODY)
+            }
             None => {
                 matches!(self.principal, Principal::Cli | Principal::Member)
                     && is_of(&OF_THE_INSTANCE)
@@ -1346,12 +1353,13 @@ mod tests {
                     is_told,
                     "{principal}, {action}"
                 );
-                assert!(
-                    !of(*principal, action, Some(other)),
+                assert_eq!(
+                    of(*principal, action, Some(other)),
+                    DONE_TO_EVERYBODY.contains(&action),
                     "{principal}, {action}"
                 );
             }
-            for action in OF_THE_HOUSEHOLD {
+            for action in OF_THE_HOUSEHOLD.into_iter().chain(DONE_TO_EVERYBODY) {
                 assert!(of(*principal, action, Some(other)), "{principal}, {action}");
             }
         }

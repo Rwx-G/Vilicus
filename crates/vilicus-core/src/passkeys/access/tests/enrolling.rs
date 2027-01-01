@@ -39,7 +39,7 @@ pub(super) struct Wizard {
     pub(super) made: Made,
     pub(super) rooms: Rooms,
     /// The admin recovery code.
-    code: String,
+    pub(super) code: String,
 }
 
 /// Who is enrolled, with what their browser made.
@@ -117,7 +117,7 @@ impl Wizard {
     }
 
     /// What `vilicus status` gets of the Core.
-    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+    pub(super) fn status(&self, is_at_terminal: bool) -> InstanceHealth {
         let service = self.admin_service();
         let asked = service.answer(AdminRequest::Health { is_at_terminal });
         match self.core().wait(asked) {

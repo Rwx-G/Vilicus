@@ -16,12 +16,12 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R273 (with gaps) | Revision 2 |
-| [`threat-model.md`](threat-model.md) | Threats T1 to T272 (with gaps) against adversaries A1 to A20 | Revision 2 |
+| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R277 (with gaps) | Revision 2 |
+| [`threat-model.md`](threat-model.md) | Threats T1 to T276 (with gaps) against adversaries A1 to A20 | Revision 2 |
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D217 (with gaps) | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D218 (with gaps) | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -68,7 +68,7 @@ Terms are used with one meaning across all documents.
 | **Spoken confirmation** | A spoken "yes", transcribed locally only and recognized by the Core, never by an AI process, after a read-back from a fixed template filled only with the request's structured fields; it approves an elevated tier 1 request that carries no I13 exception class, and nothing else: never a cart, an own-account delivery or a restorable physical action, never a rule, a scheduled task, a playbook, an H action or tier 2 (see D68, D100) |
 | **Signed confirmation** | Tier 2 approval from a paired native app that displays the canonical hash and signs it with a hardware-bound key |
 | **Step-up** | A fresh passkey assertion required for human-only actions, bound to the hash of exactly one pending action and never replayable for another (see D71) |
-| **Pairing code** | A short-lived code that pairs a further browser: a handle that names the pending pairing and a secret that is the OPAQUE password, so a party that observes or relays the pairing cannot use it (see D35, D122) |
+| **Pairing code** | A short-lived code that pairs a further browser: a handle that names the pending pairing and a secret. One of `vilicus device pair` pairs a browser only once the number of its key was typed at the host (see D206); one of a paired browser is to be the password of OPAQUE, so a party that observes or relays the pairing cannot use it (Story 9.15, D122) |
 | **Paired device** | A client with a registered public key: a native app, a browser holding a non-extractable device key (see D35), or a household display; new ones wait 24 hours before tier 2 |
 | **DEK / KEK** | Data-encryption key / key-encryption key. A member DEK is wrapped by several KEKs |
 | **Household key (HK)** | Versioned key of the household partition |

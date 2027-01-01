@@ -154,7 +154,7 @@ impl Limits {
     /// The Core's.
     pub const CORE: Self = Self {
         connections: 4,
-        requests: 11,
+        requests: 13,
         cgroup: Duration::from_secs(5),
         cgroup_again: Duration::from_secs(1),
         hello: Duration::from_secs(5),

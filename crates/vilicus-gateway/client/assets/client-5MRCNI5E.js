@@ -633,6 +633,13 @@ var routes = {
    * but this enrollment until it is finished. Nothing is stored yet.
    */
   enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
+  /**
+   * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+   * same code and key again are answered as before. Any other code is refused in the same words.
+   */
+  openPairing: { method: "POST", path: "/api/v1/pairing/open", takesId: false, changesState: true, inSession: false },
+  /** Whether the number of that browser was typed at the host, by the id it was given. */
+  pairing: { method: "GET", path: "/api/v1/pairing", takesId: true, changesState: false, inSession: false },
   /** Begins a login. The server keeps nothing of it. */
   loginChallenge: { method: "POST", path: "/api/v1/login/challenge", takesId: false, changesState: false, inSession: false },
   /** Gives a paired device, by its id, what it signs to log its member in. */
@@ -728,6 +735,8 @@ var routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The members, for the instance admin. */
+  members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -745,6 +754,12 @@ var routes = {
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
+  /** Whether the kill switch holds. */
+  killSwitch: { method: "GET", path: "/api/v1/kill-switch", takesId: false, changesState: false, inSession: true },
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  triggerKillSwitch: { method: "POST", path: "/api/v1/kill-switch/trigger", takesId: false, changesState: true, inSession: true },
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  resume: { method: "POST", path: "/api/v1/kill-switch/resume", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -760,6 +775,13 @@ var signing = {
 };
 var byItself = "by-itself";
 var oneTimeTokenLength = 28;
+var pairing = {
+  codeLength: 11,
+  sentLength: 7,
+  codeMinutes: 2,
+  numberLength: 12,
+  numberDomain: "vilicus/v1/pair-number"
+};
 var enrollmentMinutes = { idle: 15, whole: 60 };
 
 // src/api/values.ts
@@ -827,6 +849,9 @@ function requestBytes(session, counter, method, path, bodyHash) {
 }
 function possessionBytes(context, key) {
   return joined(encoder.encode(signing.possessionDomain), sized(context), key);
+}
+function numberBytes(key) {
+  return joined(encoder.encode(pairing.numberDomain), key);
 }
 function openingBytes(device, nonce) {
   const id = Uint8Array.fromHex(device.replaceAll("-", ""));
@@ -896,7 +921,33 @@ var kept = {
   session: () => inStore("readonly", (store) => store.get("session")),
   keepDevice: (owner, device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
   forgetDevice: (owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
-  keepSession: (session) => inStore("readwrite", (store) => store.put(session, "session"))
+  keepSession: (session) => inStore("readwrite", (store) => store.put(session, "session")),
+  /** The session with its next counter, which nobody else is given: {@link atOnce} waits for no turn. */
+  countUp: async () => {
+    const next = (session) => ({ ...session, counter: session.counter + 1n });
+    const before = await inStore("readwrite", (store) => {
+      const reading = store.get("session");
+      reading.addEventListener("success", () => {
+        const session = reading.result;
+        if (session !== void 0) {
+          store.put(next(session), "session");
+        }
+      });
+      return reading;
+    });
+    return before === void 0 ? void 0 : next(before);
+  },
+  /** Gives the session its id `id`, unless it has it already: its counter began again when it was given. */
+  renewSession: (id) => inStore("readwrite", (store) => {
+    const reading = store.get("session");
+    reading.addEventListener("success", () => {
+      const session = reading.result;
+      if (session.id !== id) {
+        store.put({ id, counter: 0n, owner: session.owner }, "session");
+      }
+    });
+    return reading;
+  })
 };
 var digestOf = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 async function signatureOf(key, bytes) {
@@ -921,7 +972,7 @@ async function alone(act) {
 }
 async function sign(method, path, body) {
   try {
-    const session = await kept.session();
+    const session = await kept.countUp();
     if (session === void 0) {
       const devices = [await kept.device("member"), await kept.device("administrator")];
       return { kind: "unsigned", why: devices.some((device2) => device2 !== void 0) ? "no_session" : "not_paired" };
@@ -930,8 +981,7 @@ async function sign(method, path, body) {
     if (device === void 0) {
       return { kind: "unsigned", why: "not_paired" };
     }
-    const counter = session.counter + 1n;
-    await kept.keepSession({ ...session, counter });
+    const { counter } = session;
     const bodyHash = await digestOf(new TextEncoder().encode(body));
     const bytes = requestBytes(bytesFromBase64Url(session.id), counter, method, path, bodyHash);
     return {
@@ -945,15 +995,20 @@ async function sign(method, path, body) {
     return unkept(error);
   }
 }
-function inTurn(act) {
-  const openAs = async (id, owner) => {
+var turn = {
+  sign,
+  renew: async (id) => {
+    await kept.renewSession(id);
+  },
+  open: async (id, owner) => {
     await kept.keepSession({ id, counter: 0n, owner });
-  };
-  const renew = async (id) => {
-    const { owner } = await kept.session();
-    await openAs(id, owner);
-  };
-  return alone(() => act({ sign, renew, open: openAs }));
+  }
+};
+function inTurn(act) {
+  return alone(() => act(turn));
+}
+function atOnce(act) {
+  return act(turn);
 }
 async function ownDevices() {
   try {
@@ -1087,12 +1142,12 @@ async function openStream({ method, path }, signal) {
   let isLate = false;
   try {
     const sent = await inTurn(
-      (turn) => inTime(OPEN_MS, (late) => {
+      (turn2) => inTime(OPEN_MS, (late) => {
         late.addEventListener("abort", () => {
           isLate = true;
         });
         const both = AbortSignal.any([signal, late]);
-        return sendInTurn(turn, method, `${path}?${byItself}`, null, () => both);
+        return sendInTurn(turn2, method, `${path}?${byItself}`, null, () => both);
       })
     );
     if (sent.kind === "unsigned") {
@@ -1113,22 +1168,42 @@ async function change(route, body, isAnswer, callId = newCallId()) {
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
+var AT_ONCE_MS = 15e3;
+var AT_ONCE_TIMES = 3;
+async function changeAtOnce({ method, path }, body, isAnswer) {
+  const late = AbortSignal.timeout(AT_ONCE_MS);
+  try {
+    for (let time = 1; time <= AT_ONCE_TIMES; time += 1) {
+      const call = { call_id: newCallId(), body };
+      const sent = await atOnce((turn2) => sendInTurn(turn2, method, path, JSON.stringify(call), () => late));
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind !== "refused" || outcome.error.code !== "request.replayed") {
+        return outcome;
+      }
+    }
+  } catch {
+  }
+  return { kind: "no_answer" };
+}
 async function changeSession({ method, path }, body, isAnswer, owner, keep) {
   const call = { call_id: newCallId(), body };
   const limit = () => within(never, ANSWER_MS);
   try {
-    return await inTurn(async (turn) => {
+    return await inTurn(async (turn2) => {
       const unkept2 = await keep();
       if (unkept2 !== null) {
         return unkept2;
       }
-      const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
+      const sent = await sendInTurn(turn2, method, path, JSON.stringify(call), limit);
       if (sent.kind === "unsigned") {
         return sent;
       }
       const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
       if (outcome.kind === "answered") {
-        await turn.open(outcome.answer.session, owner);
+        await turn2.open(outcome.answer.session, owner);
       }
       return outcome;
     });
@@ -1136,12 +1211,12 @@ async function changeSession({ method, path }, body, isAnswer, owner, keep) {
     return { kind: "no_answer" };
   }
 }
-async function sendInTurn(turn, method, path, json, limit) {
+async function sendInTurn(turn2, method, path, json, limit) {
   const send = (signature) => sendOnce(method, path, json, signature, limit());
   let mayRepeat = json === null;
   let mayRenew = path !== routes.sessionId.path;
   for (; ; ) {
-    const signed = await turn.sign(method, path, json ?? "");
+    const signed = await turn2.sign(method, path, json ?? "");
     if (signed.kind === "unsigned") {
       return signed;
     }
@@ -1152,20 +1227,20 @@ async function sendInTurn(turn, method, path, json, limit) {
     } else if (code === "session.renewed" && mayRenew) {
       mayRenew = false;
       const { sessionId } = routes;
-      const told = await sendInTurn(turn, sessionId.method, sessionId.path, null, limit);
+      const told = await sendInTurn(turn2, sessionId.method, sessionId.path, null, limit);
       if (told.kind === "unsigned" || !told.response.ok) {
         return told;
       }
-      await turn.renew(sessionIdIn(await told.response.json()));
+      await turn2.renew(sessionIdIn(await told.response.json()));
     } else {
       return { kind: "sent", response };
     }
   }
 }
-async function useNewId(turn) {
+async function useNewId(turn2) {
   const { method, path } = routes.session;
   try {
-    await inTime(NEW_ID_MS, (late) => sendInTurn(turn, method, path, null, () => late));
+    await inTime(NEW_ID_MS, (late) => sendInTurn(turn2, method, path, null, () => late));
   } catch {
   }
 }
@@ -1193,10 +1268,10 @@ function sendOnce(method, path, json, signature, signal) {
 async function ask({ method, inSession }, path, json, isAnswer, signal) {
   const limit = () => within(signal, ANSWER_MS);
   try {
-    const sent = inSession ? await inTurn(async (turn) => {
-      const answered = await sendInTurn(turn, method, path, json, limit);
+    const sent = inSession ? await inTurn(async (turn2) => {
+      const answered = await sendInTurn(turn2, method, path, json, limit);
       if (answered.kind === "sent" && bringsPasskey(path)) {
-        await useNewId(turn);
+        await useNewId(turn2);
       }
       return answered;
     }) : { kind: "sent", response: await sendOnce(method, path, json, [], limit()) };
@@ -1298,6 +1373,17 @@ function isNewPasskey(value) {
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
   );
 }
+function isPendingDevice(value) {
+  return hasFields(value) && typeof value["device"] === "string";
+}
+var PAIRING_KINDS = {
+  waiting: null,
+  paired: null,
+  over: null
+};
+function isPairingState(value) {
+  return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(PAIRING_KINDS, value["kind"]) && (value["kind"] !== "paired" || hasFields(value["value"]) && typeof value["value"]["user_handle"] === "string");
+}
 function isSetupMark(value) {
   return hasFields(value) && typeof value["mark"] === "string";
 }
@@ -1319,11 +1405,15 @@ function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
+function isMemberList(value) {
+  const isOne = (one) => hasFields(one) && typeof one["name"] === "string" && typeof one["is_unlocked"] === "boolean" && typeof one["is_suspended"] === "boolean" && typeof one["is_waiting"] === "boolean";
+  return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
+}
 function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
 }
-var AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null };
+var AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null, somebody_else: null };
 var OUTCOMES = { done: null, refused: null, failed: null, unknown: null };
 var TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null };
 var isOfKind = (kinds, withText, value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(kinds, value["kind"]) && (!withText.includes(value["kind"]) || typeof value["value"] === "string");
@@ -1343,6 +1433,13 @@ function isLogoutScope(value) {
 }
 function isLockScope(value) {
   return hasFields(value) && value["kind"] === "own_data";
+}
+function isKillSwitchScope(value) {
+  return hasFields(value) && value["kind"] === "everything";
+}
+function isKillSwitchStatus(value) {
+  const isOne = (held) => hasFields(held) && typeof held["switch"] === "string" && ["undefined", "string"].includes(typeof held["since"]) && typeof held["is_kept"] === "boolean" && typeof held["may_lift"] === "boolean";
+  return hasFields(value) && (value["in_force"] === void 0 || isOne(value["in_force"]));
 }
 function isStepUpResult(value) {
   return hasFields(value) && value["kind"] === "done";
@@ -1564,7 +1661,7 @@ function decodeCbor(bytes) {
     next = from + count;
     return bytes.slice(from, next);
   };
-  const numberOf = (short) => {
+  const numberOf2 = (short) => {
     if (short < 24) {
       return BigInt(short);
     }
@@ -1587,7 +1684,7 @@ function decodeCbor(bytes) {
     if (kind === 7) {
       return simpleOf(first);
     }
-    const whole = numberOf(first & 31);
+    const whole = numberOf2(first & 31);
     switch (kind) {
       case 0:
         return whole;
@@ -2066,6 +2163,35 @@ var en = {
   "enroll_host.passkey.unsettled": "Somebody already began to join in this browser, and Vilicus has not said here that it ended well. If that was not you and they are a member now, stop here and use another browser or your own device: your passkey would take the place of what signs them in here.",
   "enroll_host.time_over": "The time should be over. If this was not finished in another tab, whoever adds you starts again on the server.",
   "enroll_host.make": "Create my passkey",
+  "pair.title": "Pair this browser",
+  "pair.explanation": "This page is for a member of the household who wants to use Vilicus in this browser too. Somebody has to be at the server for it. If that is not you, close this page.",
+  "pair.never_here": "Never type your passphrase on this page. You type it at the server only. This page asks for the code that the server then shows.",
+  "pair.keeps": "Use the browser you want to keep, and no private window: a private window forgets its key as you close it.",
+  "pair.paired_already": "This browser is paired with a member already. Whoever that is can no longer sign in here if you pair it with somebody else. Two members who share a computer each use a browser profile of their own.",
+  "pair.passkey": "Your passkey first",
+  "pair.passkey.needed": "A paired browser lets nobody in without a passkey. Make sure that you can use yours here:",
+  "pair.passkey.synchronised": "If your passkeys follow you through an account or a password manager, sign in to it on this device first. If that is not possible here, use the phone that has your passkey.",
+  "pair.passkey.phone": "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
+  "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
+  "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+  "pair.steps": "Then at the server",
+  "pair.command": "sudo vilicus device pair",
+  "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
+  "pair.step.code": "The server then shows a pairing code for {minutes:number} minutes. Type that code here.",
+  "pair.code": "Pairing code",
+  "pair.code.hint": "Only the server gives this code. Vilicus sends none in a message, and nobody calls you with one.",
+  "pair.code.mistyped": "This is not a pairing code. Compare it with the one the server shows.",
+  "pair.code.refused": "Vilicus does not accept this code: it is over, was used, or a digit is wrong. After a few wrong ones the right one is over too. “sudo vilicus device pair” gives a new one.",
+  "pair.too_many_tries": "Too many tries came from the address of this device. Wait half a minute, then try again, with a new code if this one is over.",
+  "pair.in_doubt": "Vilicus did not answer. Try once more with the same code.",
+  "pair.give": "Go on",
+  "pair.trying": "Making the key of this browser.",
+  "pair.number": "Type this number at the server",
+  "pair.number.words": "{number:text}",
+  "pair.number.refused": "If the server refuses this number, type “stop” there and begin again with a new code: the last four digits may have been mistyped here. If it refuses the number of a code you typed right, or did not ask for one, do not go on. Somebody may be between this browser and Vilicus.",
+  "pair.number.waiting": "Keep this page open. It goes on by itself once the number is typed. Then look at the server: it has one step left.",
+  "pair.over": "This browser was not paired: the time was over, the command was stopped, or the number was not the right one. Start again at the server.",
+  "pair.not_kept": "Vilicus paired this browser, but the browser did not keep its key, so it is good for nothing. At the server, go on and type “no” when it asks whether you are signed in: that takes this browser back. Allow this site to store data, then start again.",
   "enroll.time_left": {
     by: "minutes",
     cases: {
@@ -2133,7 +2259,7 @@ var en = {
   "session.unproven.explanation": "Vilicus asks for your passkey again from time to time, so that nobody else goes on in your place.",
   "session.lost": "You have to sign in again",
   "device.not_paired": "Vilicus does not know this browser",
-  "device.not_paired.explanation": "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. This version of Vilicus cannot do that yet.",
+  "device.not_paired.explanation": "Vilicus opens only in a browser that is paired with it. If you have paired one, use it in its usual window, not a private one. If its data was cleared, it has to be paired again. That is done at the server, with the command “sudo vilicus device pair” and the passphrase of the member. Nothing else gives a pairing code.",
   "device.no_storage": "This browser keeps nothing for Vilicus",
   "device.no_storage.explanation": "Vilicus needs to keep a key in this browser. Allow this site to store data in the settings of the browser, then reload the page.",
   "device.busy": "Vilicus is waiting for another tab",
@@ -2161,6 +2287,14 @@ var en = {
   "action.confirm": "Confirm with a passkey",
   "action.show_again": "Show again",
   "action.next": "Show the next action",
+  "members.title": "Members of the household",
+  "members.explanation": "You see who is in the household and how each account stands. The administration has no key to their data.",
+  "members.none": "There is no member yet.",
+  "members.unlocked": "Data unlocked",
+  "members.locked": "Data locked",
+  "members.active": "Account active",
+  "members.waiting": "Added, and not admitted to the household yet",
+  "members.suspended": "Account suspended: nobody can sign in with it",
   "private.title": "Servers on the household network",
   "private.explanation": "Vilicus reaches nothing on your own network, except the servers you name here. You need this if your notifications go to a server at home.",
   "private.none": "You have named none yet.",
@@ -2179,6 +2313,34 @@ var en = {
   "private.confirm.remove": "Vilicus will no longer reach this server. The notifications that go there no longer arrive, except for those who have a second destination.",
   "private.confirm.replaces": "This server is in your list already. The new range takes the place of the one it has now, for everybody whose notifications go there:",
   "private.confirm.told": "Every adult of the household is told. As long as there is none, only you are, and the first ones learn of it when they join. The audit log keeps it.",
+  "stop.open": "Stop all assistants",
+  "stop.question": "Stop all assistants and plugins?",
+  "stop.what": "They stop at once, for the whole household. What anybody unlocked is locked, and has to be unlocked again. Every adult is told that it was you.",
+  "stop.back": "An adult can have them act again, with their passkey. What they were doing is not taken up again. What they already sent or changed stays as it is.",
+  "stop.now": "Stop them now",
+  "stop.keep": "Do not stop them",
+  "stop.title": "All assistants and plugins are stopped",
+  "stop.done": "Nothing acts for the household by itself any more, until an adult allows it again. What was unlocked is locked.",
+  "stop.asking": "Vilicus is being asked to stop them. It is not done before this page says so.",
+  "stop.in_doubt": "Vilicus did not say that it is done. The assistants may still be running: try again. That does no harm, even if they are stopped by now.",
+  "stop.at_server": "If that does not help, this command stops them at the server:",
+  "stop.command": "sudo vilicus killswitch",
+  "stopped.explanation": "Nothing acts for the household by itself, until an adult allows it again.",
+  "stopped.since": "They were stopped on {when:instant}.",
+  "stopped.people": "You can go on using Vilicus yourself.",
+  "stopped.not_kept": "The server does not say that it stored it. If it did not, nobody was told, and the assistants may act again once Vilicus is started again. Try once more, it does no harm:",
+  "stopped.again": "Stop them once more",
+  "stopped.before": "Before you allow it again, find out why they were stopped.",
+  "stopped.who": "The alert says who did it.",
+  "stopped.resume": "Let them act again",
+  "stopped.not_yours": "An adult of the household can have them act again, on their own device.",
+  "stopped.not_yours.admin": "You cannot have them act again, neither here nor at the server. An adult of the household does it on their own device.",
+  "stopped.confirm": "If you confirm, the assistants and the plugins of the whole household may act again.",
+  "stopped.confirm.anew": "What they were doing will not be taken up again. Each begins anew when it is next needed.",
+  "stopped.confirm.told": "Every adult will be told that it was you. The audit log keeps it.",
+  "stopped.resumed": "The assistants and the plugins may act again. Every adult is told that it was you.",
+  "stopped.still": "All assistants and plugins are still stopped.",
+  "stopped.in_doubt": "Go back: this page then says whether they are stopped.",
   "clock.title": "The clock of the server has to be checked",
   "clock.cause.clock_jump": "The clock of the server jumped. It may have been set, by itself or by hand.",
   "clock.cause.clock_jump.ahead": "The clock of the server jumped ahead. The server may have slept in between, or its clock may have been set, by itself or by hand.",
@@ -2242,6 +2404,7 @@ var en = {
   "audit.by.at_host": "Somebody at the server, with a passphrase typed as yours",
   "audit.by.itself": "Vilicus itself",
   "audit.by.administrator": "The administrator, at the time",
+  "audit.by.somebody_else": "Somebody else with an account",
   "audit.tier.0": "It only reads.",
   "audit.tier.1": "It can be undone.",
   "audit.tier.2": "It cannot be undone, or it reaches somebody outside.",
@@ -2302,7 +2465,16 @@ var en = {
   "audit.did.member.first_signed_in": "Ask whether the first member has signed in",
   "audit.did.member.open_enrollment": "Begin to add a member",
   "audit.did.member.add_device": "Add a browser or a device",
+  "audit.did.member.open_pairing": "Bring a pairing code in a browser",
+  "audit.did.member.add_device_from_host": "Pair a browser from the server",
   "audit.did.member.remove_device": "Remove a browser or a device",
+  "audit.did.device.pair": "Ask at the server for a code to pair a browser",
+  "audit.did.device.confirm_pairing": "Pair the browser that brought the code",
+  "audit.did.device.end_pairing": "End the pairing of a browser",
+  "audit.did.device.to_check": "Look for a paired browser that is not checked yet",
+  "audit.did.device.sign_paired_out": "Sign out the browser that was paired",
+  "audit.did.device.paired_signed_in": "Check that the member has signed in on the paired browser",
+  "audit.did.device.remove_paired": "Remove the browser that was paired",
   "audit.did.bootstrap.open": "Open the setup with the setup code",
   "audit.did.bootstrap.name": "Choose a name for the instance",
   "audit.did.bootstrap.token": "Make a setup code",
@@ -2335,6 +2507,8 @@ var en = {
   "audit.did.host.acknowledge_swap": "Accept swap that is not encrypted",
   "audit.did.clock.acknowledge_jump": "Confirm the time of the server",
   "audit.did.clock.acknowledge": "Confirm the time from the server",
+  "audit.did.kill_switch.trigger": "Stop all assistants and plugins",
+  "audit.did.kill_switch.resume": "Let the assistants and plugins act again",
   "audit.did.clock.state": "Ask how the clock is doing",
   "audit.did.audit.verify": "Check the audit log",
   "audit.did.audit.loss": "Ask whether the audit log lost entries",
@@ -2437,6 +2611,7 @@ var en = {
   "error.login.refused": "Vilicus does not accept this passkey. Try another one, or ask the person who administers Vilicus.",
   "error.passkey.changed": "This passkey has changed since it was registered, so Vilicus no longer accepts it. Sign in with another one and register this one again. If you have no other, ask the person who administers Vilicus.",
   "error.login.expired": "This took too long, or this attempt was already used. Sign in again.",
+  "error.login.unchecked": "Nobody signs in here before the check at the server. Go on there, and sign in when it says so. If the command there was ended, the operator has to run the same one again.",
   "error.check.of_member": "This is the passkey of a member of the household, not the administrator’s. If both are yours, try again with the administrator’s. If you have only this one, do not go on.",
   "error.check.passkey_copied": "This is the administrator’s passkey, but its counter went back: there may be a copy of it, so it is not accepted. If you have the admin recovery code, bring the administrator back at the server with it. If not, set up a new instance.",
   "error.check.not_awaited": "Your passkey is right, but the server is waiting for no number. Run the command there, and use your passkey here once it asks for the number.",
@@ -2449,6 +2624,8 @@ var en = {
   "error.request.replayed": "This browser and Vilicus no longer agree on where your session was. This happens when the data of the browser comes from a backup. Sign in again.",
   "error.session.renewed": "Your session has changed since. Nothing was done. Try again.",
   "error.member.name": "Vilicus cannot show this name. Take one of 1 to 40 characters, and no code.",
+  "error.pairing.code_mistyped": "This is not a pairing code. Compare it with the one the server shows.",
+  "error.pairing.code_refused": "Vilicus does not accept this pairing code. The server gives a new one.",
   "error.device.not_paired": "Vilicus does not know this browser. It has to be paired again.",
   "error.device.other_member": "This browser is paired with another member of the household. Sign in on your own device, or in a browser profile of your own.",
   "error.device.refused": "Vilicus did not recognise the key of this browser. It has to be paired again.",
@@ -2482,6 +2659,9 @@ var en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.kill_switch.not_kept": "Everything is stopped, but the server could not store it: it lasts until Vilicus is started again, and nobody was told. Try once more.",
+  "error.kill_switch.changed": "This changed in the meantime. Look at it once more.",
+  "error.kill_switch.not_theirs": "Only an adult can have the assistants act again. Ask one of them.",
   "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
   "error.clock.moved_again": "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",
   "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
@@ -2849,6 +3029,35 @@ var fr = {
   "enroll_host.passkey.unsettled": "Quelqu’un a déjà commencé à rejoindre le foyer dans ce navigateur, et Vilicus n’a pas dit ici que c’était allé au bout. Si ce n’était pas toi et que cette personne est maintenant membre, arrête-toi là et prends un autre navigateur ou ton propre appareil : ta clé d’accès prendrait la place de ce qui la connecte ici.",
   "enroll_host.time_over": "Le temps devrait être écoulé. Si rien n’a été terminé dans un autre onglet, la personne qui t’ajoute recommence sur le serveur.",
   "enroll_host.make": "Créer ma clé d’accès",
+  "pair.title": "Associer ce navigateur",
+  "pair.explanation": "Cette page sert à un membre du foyer qui veut utiliser Vilicus dans ce navigateur aussi. Il faut quelqu’un devant le serveur. Si ce n’est pas toi, ferme-la.",
+  "pair.never_here": "Ne tape jamais ta phrase secrète sur cette page. Tu ne la tapes que sur le serveur. Cette page demande le code que le serveur montre ensuite.",
+  "pair.keeps": "Prends le navigateur que tu veux garder, et pas de fenêtre privée : une fenêtre privée oublie sa clé quand tu la fermes.",
+  "pair.paired_already": "Ce navigateur est déjà associé à un membre. Si tu l’associes à quelqu’un d’autre, ce membre ne pourra plus s’y connecter. Deux membres qui partagent un ordinateur ont chacun leur profil de navigateur.",
+  "pair.passkey": "D’abord, ta clé d’accès",
+  "pair.passkey.needed": "Un navigateur associé ne laisse entrer personne sans clé d’accès. Vérifie que tu peux utiliser la tienne ici :",
+  "pair.passkey.synchronised": "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil. Si ce n’est pas possible ici, utilise le téléphone qui a ta clé d’accès.",
+  "pair.passkey.phone": "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
+  "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi : tu la branches ici, ou tu la poses contre le téléphone.",
+  "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+  "pair.steps": "Ensuite, sur le serveur",
+  "pair.command": "sudo vilicus device pair",
+  "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
+  "pair.step.code": "Le serveur montre alors un code d’association pendant {minutes:number} minutes. C’est ce code que tu tapes ici.",
+  "pair.code": "Code d’association",
+  "pair.code.hint": "Seul le serveur donne ce code. Vilicus n’en envoie aucun par message, et personne ne t’appelle pour t’en donner un.",
+  "pair.code.mistyped": "Ce n’est pas un code d’association. Compare-le avec celui que montre le serveur.",
+  "pair.code.refused": "Vilicus n’accepte pas ce code : il est périmé, il a servi, ou un chiffre est faux. Après quelques codes faux, le bon ne vaut plus rien non plus. « sudo vilicus device pair » en donne un nouveau.",
+  "pair.too_many_tries": "Trop d’essais sont venus de l’adresse de cet appareil. Attends une demi-minute, puis réessaie, avec un nouveau code si celui-ci est périmé.",
+  "pair.in_doubt": "Vilicus n’a pas répondu. Réessaie une fois avec le même code.",
+  "pair.give": "Continuer",
+  "pair.trying": "Création de la clé de ce navigateur.",
+  "pair.number": "Tape ce nombre sur le serveur",
+  "pair.number.words": "{number:text}",
+  "pair.number.refused": "Si le serveur refuse ce nombre, tape « stop » là-bas et recommence avec un nouveau code : les quatre derniers chiffres ont peut-être été mal tapés ici. S’il refuse le nombre d’un code bien tapé, ou n’en a demandé aucun, ne va pas plus loin. Quelqu’un est peut-être entre ce navigateur et Vilicus.",
+  "pair.number.waiting": "Garde cette page ouverte. Elle continue d’elle-même une fois le nombre tapé. Regarde alors le serveur : il reste une étape.",
+  "pair.over": "Ce navigateur n’a pas été associé : le temps est passé, la commande a été arrêtée, ou le nombre n’était pas le bon. Recommence sur le serveur.",
+  "pair.not_kept": "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Sur le serveur, continue et tape « no » quand il demande si tu es connecté : ce navigateur est alors retiré. Autorise ce site à enregistrer des données, puis recommence.",
   "enroll.time_left": {
     by: "minutes",
     cases: {
@@ -2919,7 +3128,7 @@ var fr = {
   "session.unproven.explanation": "Vilicus te redemande ta clé d’accès de temps en temps, pour que personne ne continue à ta place.",
   "session.lost": "Il faut te reconnecter",
   "device.not_paired": "Vilicus ne connaît pas ce navigateur",
-  "device.not_paired.explanation": "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cette version de Vilicus ne sait pas encore le faire.",
+  "device.not_paired.explanation": "Vilicus ne s’ouvre que dans un navigateur associé. Si tu en as associé un, utilise-le dans sa fenêtre habituelle, pas en navigation privée. Si ses données ont été effacées, il faut l’associer de nouveau. Cela se fait sur le serveur, avec la commande « sudo vilicus device pair » et la phrase secrète du membre. Rien d’autre ne donne de code d’association.",
   "device.no_storage": "Ce navigateur ne garde rien pour Vilicus",
   "device.no_storage.explanation": "Vilicus doit garder une clé dans ce navigateur. Autorise ce site à enregistrer des données dans les réglages du navigateur, puis recharge la page.",
   "device.busy": "Vilicus attend un autre onglet",
@@ -2947,6 +3156,14 @@ var fr = {
   "action.confirm": "Confirmer avec une clé d’accès",
   "action.show_again": "Afficher de nouveau",
   "action.next": "Afficher l’action suivante",
+  "members.title": "Membres du foyer",
+  "members.explanation": "Tu vois qui fait partie du foyer et où en est chaque compte. L’administration n’a aucune clé de leurs données.",
+  "members.none": "Aucun membre pour l’instant.",
+  "members.unlocked": "Données déverrouillées",
+  "members.locked": "Données verrouillées",
+  "members.active": "Compte actif",
+  "members.waiting": "Personne ajoutée, pas encore admise dans le foyer",
+  "members.suspended": "Compte suspendu : personne ne peut s’y connecter",
   "private.title": "Serveurs du réseau de la maison",
   "private.explanation": "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",
   "private.none": "Aucun serveur nommé pour l’instant.",
@@ -2965,6 +3182,34 @@ var fr = {
   "private.confirm.remove": "Vilicus ne joindra plus ce serveur. Les notifications qui passent par lui n’arrivent plus, sauf chez ceux qui ont une seconde destination.",
   "private.confirm.replaces": "Ce serveur est déjà dans ta liste. La nouvelle plage remplace celle qu’il a maintenant, pour tous ceux dont les notifications passent par lui :",
   "private.confirm.told": "Chaque adulte du foyer est prévenu. Tant qu’il n’y en a pas, tu es la seule personne prévenue, et les premiers l’apprennent en arrivant. Le journal d’audit le garde.",
+  "stop.open": "Arrêter tous les assistants",
+  "stop.question": "Arrêter tous les assistants et les plugins ?",
+  "stop.what": "Ils s’arrêtent tout de suite, pour tout le foyer. Ce que chacun a déverrouillé se verrouille, et sera à déverrouiller de nouveau. Chaque adulte est prévenu que c’est toi.",
+  "stop.back": "Un adulte pourra les laisser agir à nouveau, avec sa clé d’accès. Ce qu’ils étaient en train de faire ne reprendra pas. Ce qu’ils ont déjà envoyé ou modifié reste tel quel.",
+  "stop.now": "Les arrêter maintenant",
+  "stop.keep": "Ne pas les arrêter",
+  "stop.title": "Tous les assistants et les plugins sont arrêtés",
+  "stop.done": "Plus rien n’agit tout seul pour le foyer, tant qu’un adulte ne l’autorise pas à nouveau. Ce qui était déverrouillé est verrouillé.",
+  "stop.asking": "Vilicus reçoit la demande de les arrêter. Ce n’est pas fait tant que cette page ne le dit pas.",
+  "stop.in_doubt": "Vilicus n’a pas confirmé que c’est fait. Les assistants tournent peut-être encore : réessaie. Cela ne fait aucun mal, même s’ils sont déjà arrêtés.",
+  "stop.at_server": "Si cela ne suffit pas, cette commande les arrête sur le serveur :",
+  "stop.command": "sudo vilicus killswitch",
+  "stopped.explanation": "Rien n’agit tout seul pour le foyer, tant qu’un adulte ne l’autorise pas à nouveau.",
+  "stopped.since": "Ils ont été arrêtés le {when:instant}.",
+  "stopped.people": "Toi, tu peux continuer à utiliser Vilicus.",
+  "stopped.not_kept": "Le serveur ne confirme pas l’avoir enregistré. S’il ne l’a pas fait, personne n’a été prévenu, et les assistants pourront agir à nouveau quand Vilicus redémarrera. Essaie encore une fois, c’est sans risque :",
+  "stopped.again": "Les arrêter encore une fois",
+  "stopped.before": "Avant de les laisser agir à nouveau, cherche pourquoi ils ont été arrêtés.",
+  "stopped.who": "L’alerte dit qui l’a fait.",
+  "stopped.resume": "Les laisser agir à nouveau",
+  "stopped.not_yours": "Un adulte du foyer peut les laisser agir à nouveau, sur son propre appareil.",
+  "stopped.not_yours.admin": "Tu ne peux pas les laisser agir à nouveau, ni ici ni sur le serveur. Un adulte du foyer le fait sur son propre appareil.",
+  "stopped.confirm": "Si tu confirmes, les assistants et les plugins de tout le foyer pourront agir à nouveau.",
+  "stopped.confirm.anew": "Ce qu’ils étaient en train de faire ne reprendra pas. Chacun recommence à neuf quand on en a besoin.",
+  "stopped.confirm.told": "Chaque adulte sera prévenu que c’est toi. Le journal d’audit le garde.",
+  "stopped.resumed": "Les assistants et les plugins peuvent agir à nouveau. Chaque adulte est prévenu que c’est toi.",
+  "stopped.still": "Tous les assistants et les plugins sont toujours arrêtés.",
+  "stopped.in_doubt": "Reviens en arrière : cette page dit alors s’ils sont arrêtés.",
   "clock.title": "L’horloge du serveur est à vérifier",
   "clock.cause.clock_jump": "L’horloge du serveur a fait un saut. Elle a pu être réglée, toute seule ou à la main.",
   "clock.cause.clock_jump.ahead": "L’horloge du serveur a fait un saut en avant. Le serveur a pu être en veille entre-temps, ou son horloge a pu être réglée, toute seule ou à la main.",
@@ -3031,6 +3276,7 @@ var fr = {
   "audit.by.at_host": "Quelqu’un sur le serveur, avec une phrase secrète tapée comme étant la tienne",
   "audit.by.itself": "Vilicus lui-même",
   "audit.by.administrator": "L’administrateur d’alors",
+  "audit.by.somebody_else": "Quelqu’un d’autre qui a un compte",
   "audit.tier.0": "Cela ne fait que lire.",
   "audit.tier.1": "Cela peut être annulé.",
   "audit.tier.2": "Cela ne peut pas être annulé, ou touche quelqu’un à l’extérieur.",
@@ -3091,7 +3337,16 @@ var fr = {
   "audit.did.member.first_signed_in": "Demander si le premier membre s’est connecté",
   "audit.did.member.open_enrollment": "Commencer à ajouter un membre",
   "audit.did.member.add_device": "Ajouter un navigateur ou un appareil",
+  "audit.did.member.open_pairing": "Apporter un code d’association dans un navigateur",
+  "audit.did.member.add_device_from_host": "Associer un navigateur depuis le serveur",
   "audit.did.member.remove_device": "Retirer un navigateur ou un appareil",
+  "audit.did.device.pair": "Demander sur le serveur un code pour associer un navigateur",
+  "audit.did.device.confirm_pairing": "Associer le navigateur qui a apporté le code",
+  "audit.did.device.end_pairing": "Mettre fin à l’association d’un navigateur",
+  "audit.did.device.to_check": "Chercher un navigateur associé qui n’est pas encore vérifié",
+  "audit.did.device.sign_paired_out": "Déconnecter le navigateur associé",
+  "audit.did.device.paired_signed_in": "Vérifier que le membre s’est connecté sur le navigateur associé",
+  "audit.did.device.remove_paired": "Retirer le navigateur associé",
   "audit.did.bootstrap.open": "Ouvrir la configuration avec son code",
   "audit.did.bootstrap.name": "Choisir un nom pour l’instance",
   "audit.did.bootstrap.token": "Faire un code de configuration",
@@ -3124,6 +3379,8 @@ var fr = {
   "audit.did.host.acknowledge_swap": "Accepter un swap qui n’est pas chiffré",
   "audit.did.clock.acknowledge_jump": "Confirmer l’heure du serveur",
   "audit.did.clock.acknowledge": "Confirmer l’heure depuis le serveur",
+  "audit.did.kill_switch.trigger": "Arrêter tous les assistants et les plugins",
+  "audit.did.kill_switch.resume": "Laisser les assistants et les plugins agir à nouveau",
   "audit.did.clock.state": "Demander l’état de l’horloge",
   "audit.did.audit.verify": "Vérifier le journal d’audit",
   "audit.did.audit.loss": "Demander si le journal d’audit a perdu des lignes",
@@ -3226,6 +3483,7 @@ var fr = {
   "error.login.refused": "Vilicus n’accepte pas cette clé d’accès. Essaies-en une autre, ou demande à la personne qui administre Vilicus.",
   "error.passkey.changed": "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
+  "error.login.unchecked": "Personne ne se connecte ici avant la vérification sur le serveur. Continue là-bas, et connecte-toi quand il le dit. Si la commande y a été interrompue, l’administrateur du serveur doit relancer la même.",
   "error.check.of_member": "C’est la clé d’accès d’un membre du foyer, pas celle de l’administrateur. Si les deux sont à toi, réessaie avec celle de l’administrateur. Si tu n’as que celle-ci, arrête-toi là.",
   "error.check.passkey_copied": "C’est bien la clé d’accès de l’administrateur, mais son compteur est revenu en arrière : il en existe peut-être une copie, donc elle n’est pas acceptée. Si tu as le code de secours de l’administrateur, reviens avec lui sur le serveur. Sinon, recommence l’installation.",
   "error.check.not_awaited": "Ta clé d’accès est la bonne, mais le serveur n’attend aucun nombre. Lance la commande sur le serveur, puis utilise ta clé d’accès ici quand elle demande le nombre.",
@@ -3238,6 +3496,8 @@ var fr = {
   "error.request.replayed": "Ce navigateur et Vilicus ne savent plus où en était ta session. Cela arrive quand les données du navigateur viennent d’une sauvegarde. Reconnecte-toi.",
   "error.session.renewed": "Ta session a changé entre-temps. Rien n’a été fait. Réessaie.",
   "error.member.name": "Vilicus ne peut pas afficher ce nom. Prends-en un de 1 à 40 caractères, et pas un code.",
+  "error.pairing.code_mistyped": "Ce n’est pas un code d’association. Compare-le avec celui que montre le serveur.",
+  "error.pairing.code_refused": "Vilicus n’accepte pas ce code d’association. Le serveur en donne un nouveau.",
   "error.device.not_paired": "Vilicus ne connaît pas ce navigateur. Il faut l’associer de nouveau.",
   "error.device.other_member": "Ce navigateur est associé à une autre personne du foyer. Connecte-toi sur ton appareil, ou dans un profil de navigateur à toi.",
   "error.device.refused": "Vilicus n’a pas reconnu la clé de ce navigateur. Il faut l’associer de nouveau.",
@@ -3271,6 +3531,9 @@ var fr = {
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.kill_switch.not_kept": "Tout est arrêté, mais le serveur n’a pas pu l’enregistrer : cela tient jusqu’au prochain redémarrage de Vilicus, et personne n’a été prévenu. Essaie encore une fois.",
+  "error.kill_switch.changed": "Cela a changé entre-temps. Regarde à nouveau.",
+  "error.kill_switch.not_theirs": "Seul un adulte peut laisser les assistants agir à nouveau. Demande à l’un d’eux.",
   "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
   "error.clock.moved_again": "L’horloge a encore bougé, ou Vilicus a redémarré. Regarde l’heure à nouveau, puis confirme.",
   "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
@@ -3355,6 +3618,12 @@ function isErrorKey(key) {
 }
 
 // src/confirmation.ts
+function endOf({ title, isOpen }) {
+  if (isOpen) {
+    return null;
+  }
+  return title === "confirm.done" ? "done" : title === "confirm.in_doubt" ? "in_doubt" : "not_done";
+}
 var waiting = {
   title: "confirm.waiting",
   explanation: "confirm.waiting.explanation",
@@ -3375,7 +3644,16 @@ function confirmationView(outcome) {
         case "retryable":
           return { title: "confirm.not_done", explanation, isOpen: true };
         case "not_retryable":
-          return outcome.error.code === "step_up.unrecorded" ? { title: "confirm.done", explanation, isOpen: false } : { title: "confirm.not_done", explanation, isOpen: false };
+          switch (outcome.error.code) {
+            // The one refusal of what was done all the same.
+            case "step_up.unrecorded":
+              return { title: "confirm.done", explanation, isOpen: false };
+            // An earlier answer was lost, and nobody here knows what it said.
+            case "step_up.used":
+              return { title: "confirm.in_doubt", explanation, isOpen: false };
+            default:
+              return { title: "confirm.not_done", explanation, isOpen: false };
+          }
         default:
           return { title: "confirm.in_doubt", explanation, isOpen: false };
       }
@@ -3840,6 +4118,13 @@ var Confirm = class extends Component {
     this.shown = waiting;
     this.trying = null;
   }
+  /**
+   * Says what an end means for whoever confirmed. An action whose description is wrong, or harmful, once it was not done
+   * has a text of its own for each end.
+   */
+  describeEnd(what, _end) {
+    return this.describe(what);
+  }
   willUpdate(changed) {
     if (!changed.has("asked")) {
       return;
@@ -3892,6 +4177,10 @@ var Confirm = class extends Component {
       this.dispatchEvent(new Event("over"));
     }
   };
+  described({ what }) {
+    const end = endOf(this.shown);
+    return end === null ? this.describe(what) : this.describeEnd(what, end);
+  }
   render() {
     const { title, explanation, isOpen } = this.shown;
     return b2`
@@ -3899,7 +4188,7 @@ var Confirm = class extends Component {
         <h1 tabindex="-1">${text(title)}</h1>
         <p>${text(this.trying !== null ? "passkey.asking" : explanation)}</p>
       </div>
-      ${this.reading === null ? A : this.describe(this.reading.what)}
+      ${this.reading === null ? A : this.described(this.reading)}
       ${this.reading !== null && isOpen ? b2`<button type="button" @click=${this.ask}>${text("action.confirm")}</button>` : A}
       ${this.trying === null && this.asked !== void 0 && this.asked !== this.taken ? b2`<button type="button" @click=${this.goOn}>${text("action.next")}</button>` : A}
     `;
@@ -4174,7 +4463,9 @@ var pages = {
   "/": "home",
   "/admin-recovery": "admin_recovery",
   "/enroll": "enroll_from_host",
+  "/pair": "pair",
   "/check": "check",
+  "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
   "/audit-log": "audit_log"
@@ -4513,6 +4804,19 @@ function enrollErrorKey(failure) {
     default:
       return isInDoubt(failure) ? "enroll.in_doubt" : refusedKey(failure);
   }
+}
+function pairErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "pairing.code_mistyped":
+        return "pair.code.mistyped";
+      case "pairing.code_refused":
+        return "pair.code.refused";
+      case "setup.too_many_tries":
+        return "pair.too_many_tries";
+    }
+  }
+  return failure.kind !== "unsigned" && isInDoubt(failure) ? "pair.in_doubt" : refusedKey(failure);
 }
 var SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
 var GROUPS = 5;
@@ -4888,6 +5192,10 @@ var steps = i`
   a:focus-visible {
     outline: 0.1875rem solid var(--focus);
     outline-offset: 0.1875rem;
+  }
+  .number {
+    font: 600 2rem / 1.3 ui-monospace, monospace;
+    overflow-wrap: normal;
   }
   .said p {
     margin: 0.5rem 0 0;
@@ -5934,6 +6242,8 @@ function whoOf({ principal, whose }) {
       return "audit.by.at_host";
     case "itself":
       return "audit.by.itself";
+    case "somebody_else":
+      return "audit.by.somebody_else";
     case "own":
     case "administrator":
       if (principal === "Member") {
@@ -5976,7 +6286,16 @@ var ACTIONS = {
   "member.first_signed_in": "audit.did.member.first_signed_in",
   "member.open_enrollment": "audit.did.member.open_enrollment",
   "member.add_device": "audit.did.member.add_device",
+  "member.open_pairing": "audit.did.member.open_pairing",
+  "member.add_device_from_host": "audit.did.member.add_device_from_host",
   "member.remove_device": "audit.did.member.remove_device",
+  "device.pair": "audit.did.device.pair",
+  "device.confirm_pairing": "audit.did.device.confirm_pairing",
+  "device.end_pairing": "audit.did.device.end_pairing",
+  "device.to_check": "audit.did.device.to_check",
+  "device.sign_paired_out": "audit.did.device.sign_paired_out",
+  "device.paired_signed_in": "audit.did.device.paired_signed_in",
+  "device.remove_paired": "audit.did.device.remove_paired",
   "bootstrap.open": "audit.did.bootstrap.open",
   "bootstrap.name": "audit.did.bootstrap.name",
   "bootstrap.token": "audit.did.bootstrap.token",
@@ -6010,6 +6329,8 @@ var ACTIONS = {
   "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
   "clock.acknowledge": "audit.did.clock.acknowledge",
   "clock.state": "audit.did.clock.state",
+  "kill_switch.trigger": "audit.did.kill_switch.trigger",
+  "kill_switch.resume": "audit.did.kill_switch.resume",
   "audit.verify": "audit.did.audit.verify",
   "audit.loss": "audit.did.audit.loss",
   "audit.acknowledge": "audit.did.audit.acknowledge",
@@ -6404,6 +6725,522 @@ var AuditSink = class extends Component {
   }
 };
 customElements.define("vilicus-audit-sink", AuditSink);
+
+// src/stopping.ts
+var EVERYTHING2 = { kind: "everything" };
+async function stopEverything() {
+  const outcome = await changeAtOnce(routes.triggerKillSwitch, EVERYTHING2, isKillSwitchScope);
+  switch (outcome.kind) {
+    case "answered":
+      return null;
+    case "refused":
+      return outcome.error.retry_class === "unknown_outcome" ? "stop.in_doubt" : errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "stop.in_doubt";
+  }
+}
+
+// src/kill-switch.ts
+var RESUMED = {
+  done: "stopped.resumed",
+  not_done: "stopped.still",
+  in_doubt: "stopped.in_doubt"
+};
+var ConfirmResume = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    lifts: { attribute: false }
+  };
+  actionName = "kill_switch.resume";
+  constructor() {
+    super();
+    this.lifts = void 0;
+  }
+  understand(parameters) {
+    const lifted = bytesOf(fieldsOf(parameters, ["switch"])("switch")).toHex();
+    if (lifted !== this.lifts?.replaceAll("-", "")) {
+      throw new RangeError("it is not the time that was shown");
+    }
+    return null;
+  }
+  describe() {
+    return b2`<p>${text("stopped.confirm")}</p>
+      <p>${text("stopped.confirm.anew")}</p>
+      <p>${text("stopped.confirm.told")}</p>`;
+  }
+  describeEnd(_none, end) {
+    return b2`<p>${text(RESUMED[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-resume", ConfirmResume);
+var KillSwitchNotice = class extends Component {
+  static properties = {
+    isAdmin: { attribute: false },
+    whenTold: { attribute: false },
+    inForce: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  constructor() {
+    super();
+    this.isAdmin = false;
+    this.whenTold = void 0;
+    this.inForce = void 0;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readIt();
+      }
+    });
+    void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  /** A confirmation goes, finished or not, once everything was stopped again after the time that it is of. */
+  willUpdate() {
+    if (this.asked !== null && this.inForce !== void 0 && this.inForce.switch !== this.asked.lifts) {
+      this.asked = null;
+      this.error = null;
+    }
+  }
+  /** Where no answer comes, what is on the screen stays: the next notice has it read again. */
+  readIt = async () => {
+    const outcome = await readAgain(this.gone.signal, routes.killSwitch, isKillSwitchStatus);
+    if (outcome.kind === "answered") {
+      this.inForce = outcome.answer.in_force;
+      this.whenTold?.({ isStopped: this.inForce !== void 0 });
+    }
+  };
+  /** Has a reader begin at the title, if there is one. */
+  async focusTitle() {
+    await this.updateComplete;
+    this.renderRoot.querySelector("h2")?.focus();
+  }
+  begin = async (lifts) => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(routes.resume, { switch: lifts }, isStepUpPrompt);
+    this.error = null;
+    switch (outcome.kind) {
+      case "answered":
+        this.asked = { stepUp: outcome.answer, lifts };
+        break;
+      case "refused":
+        this.error = errorTextKey(outcome.error);
+        await this.readIt();
+        break;
+      case "unsigned":
+        this.error = unsignedTextKey(outcome);
+        break;
+      case "no_answer":
+        this.error = "error.retryable";
+    }
+    this.isTrying = false;
+    await this.updateComplete;
+    await this.renderRoot.querySelector("vilicus-confirm-resume")?.focusTitle();
+  };
+  /** Everything is stopped, and the server could not store that: once more, so that it lasts. */
+  storeIt = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = await stopEverything();
+    await this.readIt();
+    this.isTrying = false;
+  };
+  goBack = async () => {
+    this.asked = null;
+    this.error = null;
+    await this.readIt();
+    await this.focusTitle();
+  };
+  render() {
+    const { asked, inForce } = this;
+    return b2`
+      <div role="status">
+        ${inForce === void 0 ? A : b2`<h2 tabindex="-1">${text("stop.title")}</h2>
+              <p>${text("stopped.explanation")}</p>`}
+      </div>
+      ${asked === null ? A : b2`<section>
+            <vilicus-confirm-resume
+              .asked=${asked.stepUp}
+              .lifts=${asked.lifts}
+              @confirmed=${this.readIt}
+            ></vilicus-confirm-resume>
+            <button type="button" @click=${this.goBack}>${text("sink.back")}</button>
+          </section>`}
+      ${inForce === void 0 || asked !== null ? A : this.shown(inForce)}
+    `;
+  }
+  shown(inForce) {
+    const { since, is_kept: isKept, may_lift: mayLift } = inForce;
+    return b2`<section>
+      ${since === void 0 ? A : b2`<p>${text("stopped.since", { when: new Date(since) })}</p>`}
+      <p>${text("stopped.people")}</p>
+      ${isKept ? A : b2`<p class="wrong">${text("stopped.not_kept")}</p>
+            <button type="button" ?disabled=${this.isTrying} @click=${this.storeIt}>${text("stopped.again")}</button>`}
+      ${this.error === null ? A : b2`<p class="wrong" role="alert">${text(this.error)}</p>`}
+      ${mayLift ? b2`<p>${text("stopped.before")}</p>
+            ${isKept ? b2`<p>${text("stopped.who")}</p>` : A}
+            <button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.begin(inForce.switch)}>
+              ${text("stopped.resume")}
+            </button>` : isKept || this.isAdmin ? b2`<p>${text(this.isAdmin ? "stopped.not_yours.admin" : "stopped.not_yours")}</p>` : (
+      // The server may not have said who the reader is.
+      A
+    )}
+    </section>`;
+  }
+};
+customElements.define("vilicus-kill-switch-notice", KillSwitchNotice);
+
+// src/member-list.ts
+var MemberList = class extends Component {
+  static properties = {
+    members: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.25rem;
+      }
+      li p {
+        margin: 0.25rem 0 0;
+      }
+      .apart {
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  /** Counts the readings: an answer that another one overtook is not shown. */
+  readings = 0;
+  constructor() {
+    super();
+    this.members = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(() => void this.readAgain());
+    void this.readThem();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  readThem = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    this.readings += 1;
+    const { readings } = this;
+    this.isTrying = true;
+    const outcome = await read(routes.members, isMemberList);
+    this.isTrying = false;
+    if (readings !== this.readings) {
+      return;
+    }
+    switch (outcome.kind) {
+      case "answered":
+        this.members = outcome.answer.members;
+        this.error = null;
+        break;
+      case "refused":
+        this.error = errorTextKey(outcome.error);
+        break;
+      case "unsigned":
+        this.error = unsignedTextKey(outcome);
+        break;
+      case "no_answer":
+        this.error = "error.retryable";
+    }
+  };
+  /** Reads them by itself. Where no answer comes, what is on the screen stays. */
+  async readAgain() {
+    const outcome = await readAgain(this.gone.signal, routes.members, isMemberList);
+    if (outcome.kind === "answered") {
+      this.readings += 1;
+      this.members = outcome.answer.members;
+      this.error = null;
+    }
+  }
+  render() {
+    return b2`
+      <h1 tabindex="-1">${text("members.title")}</h1>
+      <p>${text("members.explanation")}</p>
+      ${this.members === null ? A : this.listed(this.members)}
+      <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+      ${this.error === null ? A : b2`<button type="button" ?disabled=${this.isTrying} @click=${this.readThem}>${text("action.again")}</button>`}
+    `;
+  }
+  listed(members) {
+    if (members.length === 0) {
+      return b2`<p>${text("members.none")}</p>`;
+    }
+    return b2`<ul>
+      ${members.map(
+      (one) => b2`<li>
+          <vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
+          <p>${text(one.is_unlocked ? "members.unlocked" : "members.locked")}</p>
+          ${one.is_waiting ? b2`<p>${text("members.waiting")}</p>` : A}
+          <p class=${one.is_suspended ? "apart" : ""}>${text(one.is_suspended ? "members.suspended" : "members.active")}</p>
+        </li>`
+    )}
+    </ul>`;
+  }
+};
+customElements.define("vilicus-member-list", MemberList);
+
+// src/pair-number.ts
+var GROUP2 = 4;
+function codeDigits(typed) {
+  const digits = typed.replaceAll(/[ -]/g, "");
+  return digits.length === pairing.codeLength && /^[0-9]+$/.test(digits) ? digits : null;
+}
+function sentDigits(digits) {
+  return digits.slice(0, pairing.sentLength);
+}
+async function numberOf(digits, key) {
+  const code = new TextEncoder().encode(digits);
+  const under = await crypto.subtle.importKey("raw", code, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", under, numberBytes(bytesFromBase64Url(key)));
+  const number = new DataView(mac).getBigUint64(0) % 10n ** BigInt(pairing.numberLength);
+  const all = number.toString().padStart(pairing.numberLength, "0");
+  const groups = Array.from({ length: pairing.numberLength / GROUP2 }, (_2, at) => all.slice(at * GROUP2, (at + 1) * GROUP2));
+  return groups.join(" ");
+}
+
+// src/pair.ts
+var ASK_MS = 2e3;
+var Pair = class extends Component {
+  static properties = {
+    error: { state: true },
+    isBusy: { state: true },
+    shown: { state: true },
+    isPairedAlready: { state: true }
+  };
+  static styles = [controls, steps];
+  /** The key of the last try, which is brought again with the same code: its answer may have been lost. */
+  last = null;
+  next;
+  constructor() {
+    super();
+    this.error = null;
+    this.isBusy = false;
+    this.shown = null;
+    this.isPairedAlready = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.lookAtOwn();
+    this.askLater();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearTimeout(this.next);
+  }
+  async lookAtOwn() {
+    const own = await ownDevices();
+    this.isPairedAlready = own.kind === "read" && own.devices.member !== void 0;
+  }
+  giveCode = async (submit) => {
+    submit.preventDefault();
+    const field = this.renderRoot.querySelector("input");
+    if (this.isBusy || field === null) {
+      return;
+    }
+    const digits = codeDigits(field.value);
+    if (digits === null) {
+      field.value = "";
+      this.error = "pair.code.mistyped";
+    } else {
+      this.isBusy = true;
+      this.error = await this.bring(digits);
+      this.isBusy = false;
+    }
+    await this.updateComplete;
+    if (this.shown === null) {
+      field.focus();
+    } else {
+      this.renderRoot.querySelector("h2")?.focus();
+    }
+  };
+  /** Brings a key of this browser with the code, and says what kept it from it. */
+  async bring(digits) {
+    const refused = await keepsAnything();
+    if (refused !== null) {
+      return pairErrorKey(refused);
+    }
+    const sent = sentDigits(digits);
+    const made = this.last?.sent === sent ? this.last : { sent, device: await newDevice(new TextEncoder().encode(sent)) };
+    this.last = made;
+    const { key, proof } = made.device;
+    const brought = await change(
+      routes.openPairing,
+      { code: sent, device_key: key, device_proof: proof },
+      isPendingDevice
+    );
+    if (brought.kind !== "answered") {
+      return pairErrorKey(brought);
+    }
+    this.shown = { made, id: brought.answer.device, number: await numberOf(digits, key) };
+    this.askLater();
+    return null;
+  }
+  askLater() {
+    clearTimeout(this.next);
+    if (this.shown !== null && this.isConnected) {
+      this.next = setTimeout(() => {
+        void this.ask();
+      }, ASK_MS);
+    }
+  }
+  async ask() {
+    const { shown } = this;
+    if (shown === null) {
+      return;
+    }
+    const asked = await read(routes.pairing, isPairingState, shown.id);
+    if (asked.kind !== "answered" || asked.answer.kind === "waiting") {
+      this.askLater();
+      return;
+    }
+    this.shown = null;
+    this.last = null;
+    if (asked.answer.kind === "over") {
+      this.error = "pair.over";
+    } else if (await this.keep(shown, asked.answer.value.user_handle)) {
+      this.dispatchEvent(new Event("made"));
+      return;
+    } else {
+      this.error = "pair.not_kept";
+    }
+    await this.updateComplete;
+    this.renderRoot.querySelector("input")?.focus();
+  }
+  async keep({ made, id }, userHandle) {
+    try {
+      await made.device.keep("member", { id, userHandle });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  render() {
+    return this.shown === null ? this.code() : this.number(this.shown.number);
+  }
+  number(number) {
+    return b2`
+      <h2 tabindex="-1">${text("pair.number")}</h2>
+      <p class="number">${text("pair.number.words", { number })}</p>
+      <p>${text("pair.number.refused")}</p>
+      <p class="quiet">${text("pair.number.waiting")}</p>
+    `;
+  }
+  code() {
+    return b2`
+      <p><strong>${text("pair.never_here")}</strong></p>
+      <p>${text("pair.keeps")}</p>
+      ${this.isPairedAlready ? b2`<p>${text("pair.paired_already")}</p>` : A}
+      <h2>${text("pair.passkey")}</h2>
+      <p>${text("pair.passkey.needed")}</p>
+      <ul>
+        <li>${text("pair.passkey.synchronised")}</li>
+        <li>${text("pair.passkey.phone")}</li>
+        <li>${text("pair.passkey.security_key")}</li>
+        <li>${text("pair.passkey.elsewhere")}</li>
+      </ul>
+      <h2>${text("pair.steps")}</h2>
+      <ol>
+        <li>${text("setup.step.command")} <code>${text("pair.command")}</code></li>
+        <li>${text("pair.step.passphrase")}</li>
+        <li>${text("pair.step.code", { minutes: pairing.codeMinutes })}</li>
+      </ol>
+      <form @submit=${this.giveCode}>
+        <label for="code">${text("pair.code")}</label>
+        <input
+          id="code"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="said"
+          aria-invalid=${this.error === null ? "false" : "true"}
+        />
+        <div id="said" class="said" role="status">${this.said()}</div>
+        <button type="submit" ?disabled=${this.isBusy}>${text("pair.give")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isBusy) {
+      return b2`<p class="quiet">${text("pair.trying")}</p>`;
+    }
+    return this.error === null ? b2`<p class="quiet">${text("pair.code.hint")}</p>` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-pair", Pair);
 
 // src/check.ts
 function checkErrorKey(failure) {
@@ -7187,6 +8024,116 @@ var SetupSecret = class extends Component {
 };
 customElements.define("vilicus-setup-secret", SetupSecret);
 
+// src/stop-everything.ts
+var SLOW_MS = 4e3;
+var StopEverything = class extends Component {
+  static properties = {
+    told: { attribute: false },
+    isAsked: { state: true },
+    isDone: { state: true },
+    isTrying: { state: true },
+    isSlow: { state: true },
+    error: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+        margin-bottom: 1.5rem;
+      }
+      button {
+        margin-top: 0;
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.told = void 0;
+    this.isAsked = false;
+    this.isDone = false;
+    this.isTrying = false;
+    this.isSlow = false;
+    this.error = null;
+  }
+  willUpdate(changed) {
+    if (changed.has("told") && this.told !== void 0) {
+      this.isDone = false;
+    }
+  }
+  async focusTitle() {
+    await this.updateComplete;
+    this.renderRoot.querySelector("h2")?.focus();
+  }
+  ask = async () => {
+    this.isAsked = true;
+    this.error = null;
+    await this.focusTitle();
+  };
+  keep = async () => {
+    this.isAsked = false;
+    this.error = null;
+    await this.updateComplete;
+    this.renderRoot.querySelector("button")?.focus();
+  };
+  stopAll = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const timer = setTimeout(() => {
+      this.isSlow = true;
+    }, SLOW_MS);
+    this.error = await stopEverything();
+    clearTimeout(timer);
+    this.isTrying = false;
+    this.isSlow = false;
+    if (this.error === null) {
+      this.isAsked = false;
+      this.isDone = true;
+      this.dispatchEvent(new Event("locked"));
+      await this.focusTitle();
+    }
+  };
+  render() {
+    const isStopped = this.told?.isStopped === true;
+    return b2`
+      <div role="status">
+        ${this.isDone && !isStopped ? b2`<h2 tabindex="-1">${text("stop.title")}</h2>
+              <p>${text("stop.done")}</p>` : A}
+      </div>
+      ${isStopped || this.isDone ? A : this.isAsked ? this.question() : this.offer()}
+    `;
+  }
+  offer() {
+    return b2`<button type="button" class="other" @click=${this.ask}>${text("stop.open")}</button>`;
+  }
+  question() {
+    const isCommandShown = this.isSlow || this.error !== null && this.error !== "error.kill_switch.not_kept";
+    return b2`
+      <h2 tabindex="-1">${text("stop.question")}</h2>
+      <p>${text("stop.what")}</p>
+      <p>${text("stop.back")}</p>
+      <div role="status">${this.isTrying ? b2`<p>${text("stop.asking")}</p>` : A}</div>
+      ${this.error === null ? A : b2`<p class="wrong" role="alert">${text(this.error)}</p>`}
+      ${isCommandShown ? b2`<p>${text("stop.at_server")} <code>${text("stop.command")}</code></p>` : A}
+      <button type="button" @click=${this.stopAll}>${text("stop.now")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.keep}>${text("stop.keep")}</button>
+    `;
+  }
+};
+customElements.define("vilicus-stop-everything", StopEverything);
+
 // src/set-language.ts
 var served;
 function setLanguage(chosen) {
@@ -7443,6 +8390,14 @@ var FOLLOWING = [
   "administers",
   "destination_again"
 ];
+var STOPPING = [
+  "unlock",
+  "unlocked",
+  "finished",
+  "administers",
+  "destination_again",
+  "prove"
+];
 var OWNERS = ["member", "administrator"];
 var SIGN_IN = { member: "action.sign_in", administrator: "action.administer" };
 function ownersOf({ administrator, member }) {
@@ -7451,7 +8406,7 @@ function ownersOf({ administrator, member }) {
   }
   return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== void 0);
 }
-var ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" };
+var ADMIN_PAGES = { members: "members.title", private_destinations: "private.title", audit_sink: "sink.title" };
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
@@ -7463,6 +8418,7 @@ var Shell = class extends Component {
     windowEnd: { state: true },
     isLockedHere: { state: true },
     isChanging: { state: true },
+    told: { state: true },
     isOvertaken: { state: true }
   };
   static styles = [
@@ -7544,8 +8500,15 @@ var Shell = class extends Component {
     this.windowEnd = void 0;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.told = void 0;
     this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS2;
+  }
+  /** What was said of the kill switch goes with the notice that heard it. */
+  willUpdate() {
+    if (!this.isSignedIn) {
+      this.told = void 0;
+    }
   }
   connectedCallback() {
     super.connectedCallback();
@@ -7582,7 +8545,7 @@ var Shell = class extends Component {
   };
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   get isOfInstance() {
-    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
+    return !["admin_recovery", "enroll_from_host", "pair", "check", "not_found"].includes(this.page);
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   look(isByItself) {
@@ -7677,6 +8640,21 @@ var Shell = class extends Component {
     this.isLockedHere = true;
     this.windowEnd = this.instance.offer === "prove" ? null : void 0;
     this.timeIsOver();
+  };
+  hearStopped = async (told) => {
+    const button = this.renderRoot.querySelector("vilicus-stop-everything");
+    const isAtButton = button !== null && this.shadowRoot?.activeElement === button;
+    this.told = told;
+    if (told.isStopped && isAtButton) {
+      await this.updateComplete;
+      await this.renderRoot.querySelector("vilicus-kill-switch-notice")?.focusTitle();
+    }
+  };
+  /** Everything was stopped here, and what the member unlocked is locked with it. */
+  hasStopped = () => {
+    if (this.windowEnd !== void 0) {
+      this.hasLocked();
+    }
   };
   /** What was asked for is refused, as the member was locked meanwhile. */
   wasOvertaken = () => {
@@ -7797,7 +8775,7 @@ var Shell = class extends Component {
     this.page = "home";
     return this.showSetup(async () => administratorBack);
   };
-  /** The passkey of a new member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, or this browser is paired: what comes next, the instance says. */
   memberIsHere = () => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -7835,7 +8813,8 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log");
+    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log";
+    const page = this.renderRoot.querySelector(pages2);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -7878,6 +8857,8 @@ var Shell = class extends Component {
         return "recovery.title";
       case "enroll_from_host":
         return "enroll_host.title";
+      case "pair":
+        return "pair.title";
       case "check":
         return "check.title";
       case "not_found":
@@ -7925,7 +8906,11 @@ var Shell = class extends Component {
             @over=${this.timeIsOver}
           ></vilicus-unlocked>`}
       <main>
-        ${this.isSignedIn ? b2`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
+        ${this.isSignedIn ? b2`<vilicus-kill-switch-notice
+                .isAdmin=${this.isAdmin}
+                .whenTold=${this.hearStopped}
+              ></vilicus-kill-switch-notice>
+              <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
         ${this.pageShown()}
       </main>
     `;
@@ -7946,6 +8931,14 @@ var Shell = class extends Component {
       <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
     `;
   }
+  /** Nor this one: whether a pairing is under way is not said either. */
+  pairing() {
+    return b2`
+      <h1 tabindex="-1">${text("pair.title")}</h1>
+      <p>${text("pair.explanation")}</p>
+      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+    `;
+  }
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   checking() {
     return b2`
@@ -7962,10 +8955,18 @@ var Shell = class extends Component {
         return this.recovery();
       case "enroll_from_host":
         return this.enrollingFromHost();
+      case "pair":
+        return this.pairing();
       case "check":
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "members":
+        return b2`
+          <vilicus-member-list></vilicus-member-list>
+          ${this.stopping()}
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "private_destinations":
         return b2`
           <vilicus-private-destinations></vilicus-private-destinations>
@@ -8006,6 +9007,7 @@ var Shell = class extends Component {
         ${proofMinutes === void 0 ? A : b2`<p class="quiet">${proofMinutes % 60 === 0 ? text("session.proof_every.hours", { hours: proofMinutes / 60 }) : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
+      ${offer !== void 0 && STOPPING.includes(offer) ? this.stopping() : A}
       ${overAt === void 0 ? A : b2`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : A}
       ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
@@ -8013,9 +9015,16 @@ var Shell = class extends Component {
           </button>`}
     `;
   }
+  stopping() {
+    return b2`<vilicus-stop-everything
+      .told=${this.isSignedIn ? this.told : void 0}
+      @locked=${this.hasStopped}
+    ></vilicus-stop-everything>`;
+  }
   linksOfAdmin() {
     return b2`
       <ul>
+        <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
         <li>${this.linkTo("/audit-log", "audit.title")}</li>

@@ -73,6 +73,8 @@ pub(crate) enum Failure {
     /// The check of the audit log ended, or could not be made, for the first reason, and the Core does not
     /// have that either, for the second one.
     NotKept(Option<Box<Failure>>, Box<Failure>),
+    /// Nobody said that everything is stopped, as root had asked for.
+    StopInDoubt(Box<Failure>),
     /// There is nothing to do.
     Nothing(&'static str),
     /// No instance was made.
@@ -87,6 +89,8 @@ pub(crate) enum Failure {
     NotRecovered(String),
     /// Nobody is known to be a member; why, and what to do, is said.
     NotEnrolled(String),
+    /// No browser was paired; why, and what to do, is said.
+    NotPaired(String),
     /// The setup of this instance ended, and it has no administrator; what to do is said.
     NoAdministrator(String),
     /// The admin recovery code that the operator wrote down was not stored.
@@ -156,6 +160,12 @@ impl fmt::Display for Failure {
             }
             Self::NotKept(Some(why), unkept) => write!(formatter, "{why}\n{NOT_KEPT} {unkept}"),
             Self::NotKept(None, unkept) => write!(formatter, "the chain is as shown. {NOT_KEPT} {unkept}"),
+            Self::StopInDoubt(why) => write!(
+                formatter,
+                "THE CORE DID NOT SAY THAT EVERYTHING IS STOPPED. It is, if the Core had the request: that comes first, and \
+                 what takes long is to store it. Run the command again, which does no harm. If no answer comes again, \
+                 `sudo systemctl stop vilicus.target` stops all of Vilicus, the members included.\n\nThe reason: {why}"
+            ),
             Self::Nothing(why) => formatter.write_str(why),
             Self::Instance(error) => write!(formatter, "{error}. Nothing that was there was changed."),
             Self::Restore(error) => write!(
@@ -168,6 +178,7 @@ impl fmt::Display for Failure {
             | Self::NotRecovered(why)
             | Self::NoAdministrator(why)
             | Self::NotEnrolled(why)
+            | Self::NotPaired(why)
             | Self::NotListening(why)
             | Self::NotAcknowledged(why) => formatter.write_str(why),
             Self::CodeIsVoid(why) => write!(
@@ -352,7 +363,8 @@ pub(crate) trait Host {
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
 
-    /// Has no other process finish the setup, bring the administrator back, or enroll a member beside this one, until this one ends however it does.
+    /// Has no other process finish the setup, bring the administrator back, enroll a member or pair a browser beside this
+    /// one, until this one ends however it does.
     fn hold_finish(&mut self) -> Result<(), Failure>;
 
     /// Starts the Gateway again, which is another process then.
@@ -423,8 +435,8 @@ fn has_uid_of_root(status: &str) -> bool {
 const FINISH_LOCK: &str = "/run/vilicus-finish.lock";
 
 /// What is said when somebody has [`FINISH_LOCK`].
-const FINISHING: &str = "the setup is being finished, the administrator brought back, or a member enrolled, at another \
-                         terminal. Go on there, or end the command there with Ctrl-C and run this one again.";
+const FINISHING: &str = "the setup is being finished, the administrator brought back, a member enrolled, or a browser paired, \
+                         at another terminal. Go on there, or end the command there with Ctrl-C and run this one again.";
 
 /// The lock `path`, held; `busy` when another process has it.
 pub(super) fn only_one(path: &Path, busy: &'static str) -> Result<File, Failure> {

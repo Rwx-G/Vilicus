@@ -45,6 +45,7 @@ So that a suspended member comes back only with the agreement of the household a
 **And** the in-app view of those alerts names the suspended member and the requesting adult, while the push payload stays content-free
 
 **Dependencies:**
+- Story 11.8: a lift calls `Access::member_list_changed` once it is stored
 - Story 9.10: the row of `suspended_members` is what a lift removes; only `queue::active_adults` may ask for it, approve or veto. The devices stay removed, so the member pairs again. `access.tokens().resume(member)` follows the commit, while `known` is held, or they get no capability token before the next start. Once it is there, `vilicus member suspend`, packaging/README.md and R248 no longer say that this version has no way back
 - Story 10.2: `access.tokens().resume(member)` once the lift is stored, or no component can act for the member before the Core starts again
 - Story 9.10 (suspension)

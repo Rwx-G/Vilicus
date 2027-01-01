@@ -24,6 +24,8 @@ export function whoOf({ principal, whose }: Pick<AuditedAction, "principal" | "w
       return "audit.by.at_host";
     case "itself":
       return "audit.by.itself";
+    case "somebody_else":
+      return "audit.by.somebody_else";
     case "own":
     case "administrator":
       if (principal === "Member") {

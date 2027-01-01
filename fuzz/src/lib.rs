@@ -23,8 +23,9 @@ use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
     Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment,
-    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
-    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
+    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PairedCounts, PasskeyStatus,
+    PendingDelay, PendingPairing, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension,
+    TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -40,13 +41,15 @@ use vilicus_proto::client::{
     Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call,
     CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus,
     ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks,
-    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
-    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
-    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
+    DestinationToRemove, DeviceNonce, DeviceProof, DeviceToPair, EnrollmentStep, ExternalLink,
+    ExternalLinks, InstanceState, KillSwitchInForce, KillSwitchScope, KillSwitchStatus,
+    KillSwitchToLift, ListedMember, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
+    MadePasskey, MemberAccount, MemberList, Method, NamedDestination, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairedDevice, PairingState,
+    PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PendingDevice, PushDestination, PushServer,
+    ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
     StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
@@ -71,6 +74,7 @@ use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::pairing::{PairingCode, PairingNumber};
 use vilicus_proto::plugin::{CallTool, PluginReply, PluginRequest, Returned};
 use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
@@ -433,6 +437,14 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "signed::session_bytes",
         "writes what a device signs of the parts it is given",
+    ),
+    (
+        "pairing::number_bytes",
+        "writes what the number of a key is made of, from a key that was verified",
+    ),
+    (
+        "pairing::of",
+        "takes a MAC that the Core computed, all of which are a number",
     ),
     (
         "capability_token::from_bytes",
@@ -1112,6 +1124,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::new_passphrase())),
             to_json(&call_of(sample::unlock_request())),
             to_json(&call_of(LockScope::OwnData)),
+            to_json(&call_of(sample::kill_switch_to_lift())),
+            to_json(&call_of(KillSwitchScope::Everything)),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1159,6 +1173,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<KillSwitchToLift>>(data);
+    json_as::<Call<KillSwitchScope>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
@@ -1380,6 +1396,10 @@ closed_types!(
     AdultsWhoAdd,
     Adult,
     FoundMember,
+    PendingPairing,
+    PairedCounts,
+    PairingCode,
+    PairingNumber,
     HostMember,
     MemberToSuspend,
     WrongCodes,
@@ -1485,6 +1505,10 @@ closed_types!(
     ReachedName,
     NewSetupSession,
     NewHostEnrollment,
+    DeviceToPair,
+    PendingDevice,
+    PairingState,
+    PairedDevice,
     NewPasskey,
     PasskeyAlgorithm,
     MadePasskey,
@@ -1531,6 +1555,8 @@ closed_types!(
     DestinationToRemove,
     NamedDestination,
     NamedDestinations,
+    ListedMember,
+    MemberList,
     SinkToSet,
     SinkToRemove,
     SinkInForce,
@@ -1544,6 +1570,10 @@ closed_types!(
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,
+    KillSwitchScope,
+    KillSwitchInForce,
+    KillSwitchStatus,
+    KillSwitchToLift,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1551,6 +1581,7 @@ closed_types!(
     ByteString,
     bool,
     u16,
+    u32,
     u64,
     i64,
     String,
@@ -1680,6 +1711,8 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<KillSwitchToLift>>(&seeds),
+            read::<Call<KillSwitchScope>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),

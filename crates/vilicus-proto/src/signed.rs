@@ -143,7 +143,7 @@ impl Wire for SignedRequest {
     }
 }
 
-fn length_of(part: &[u8]) -> [u8; 4] {
+pub(crate) fn length_of(part: &[u8]) -> [u8; 4] {
     // A message holds far less, and a part that did not would be told apart by the parts after it still.
     u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes()
 }

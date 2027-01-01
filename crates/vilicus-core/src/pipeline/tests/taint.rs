@@ -364,6 +364,48 @@ fn a_state_that_comes_from_nobody_holds_nothing_back() {
     assert_eq!(home.adds(&by, "household", 10), Ok(()));
 }
 
+/// A call that a tainted task makes again is answered with what it did the first time, and not once everything was stopped as
+/// it waited (Story 10.9).
+#[test]
+fn a_tainted_task_that_is_over_is_not_told_what_it_did() {
+    const TITLE: &str = "holds the file as a tainted task asks again";
+    for (label, is_stopped) in [("asks-again", false), ("asks-again-stopped", true)] {
+        let home = Home::new(label);
+        let by = home.asker(plugin(), everything());
+        let given = || in_partition("household", r#", "title": "once""#);
+        home.call(&by, "tasks.add", given(), call_id(10))
+            .expect("added");
+        by.session.is_given(&tainted());
+        let caller = home.admitted(&by);
+
+        let runtime = &home.house.rooms.runtime;
+        let (started, open) = gate(TITLE);
+        let writers = home.writers(Partition::Household);
+        let blocking = runtime.spawn(async move {
+            let blocked = call_in(&writers, handlers(), "tasks", "block", TITLE);
+            blocked.await.map(drop)
+        });
+        started.recv_timeout(LONG).expect("the handler runs");
+        let asked = home.asked("tasks.add", given());
+        let mut again = std::pin::pin!(home.pipeline.call(&caller, asked, call_id(10)));
+        let first = runtime.block_on(async {
+            std::future::poll_fn(|cx| Poll::Ready(again.as_mut().poll(cx))).await
+        });
+        assert!(first.is_pending());
+        if is_stopped {
+            home.house.core.access.tokens().stop_all(id(77));
+        }
+        open.send(()).expect("the handler waits");
+        let told = runtime.block_on(again).map(drop);
+        let expected = match is_stopped {
+            true => Err("call.task_over".to_owned()),
+            false => Ok(()),
+        };
+        assert_eq!(told.map_err(|error| error.code.to_string()), expected);
+        runtime.block_on(blocking).expect("joined").expect("ran");
+    }
+}
+
 /// AC5 (I21): a member is held back by nothing that they read, and neither is the consumer of an event. Both store what
 /// they derive as what it is.
 #[test]

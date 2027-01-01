@@ -751,3 +751,100 @@ fn the_entries_of_refusals_are_spaced_for_each_instance() {
     // `admit` returned once each was where it stays.
     assert_eq!(host.writer.wait_for(expected).len(), expected);
 }
+
+/// Story 10.9, AC3: no token is good and no task goes on once it is triggered, and nobody has another until it is lifted.
+/// What was begun before is over for good.
+#[test]
+fn the_kill_switch_ends_every_token_and_bars_the_next() {
+    let host = Host::new();
+    let (mut one, mut two) = (host.planner(MEMBER), host.planner(OTHER_MEMBER));
+    let (_, of_one) = one.issue(grant(id(MEMBER)));
+    let (_, of_two) = two.issue(grant(id(OTHER_MEMBER)));
+    let begun = one.held.begin(grant(id(MEMBER))).expect("begun");
+    let run = host.tokens.run().expect("nothing was stopped");
+    let mut stops = host.tokens.stops();
+    assert_eq!(host.tokens.goes_on(&begun), Ok(()));
+
+    assert_eq!(host.tokens.stop_all(id(20)), 2);
+    assert!(run.has_begun() && stops.has_changed().expect("there"));
+    stops.mark_unchanged();
+    for (open, token) in [(&one, &of_one), (&two, &of_two)] {
+        let refused = host.call(open, token);
+        assert_eq!(refused.expect_err("revoked"), TokenRefused::Unknown);
+    }
+    assert!(host.tokens.run().is_none());
+    assert_eq!(host.tokens.goes_on(&begun), Err(NotIssued::KillSwitch));
+    assert_eq!(one.held.issue_for(&begun), Err(NotIssued::KillSwitch));
+    let meanwhile = one.held.begin(grant(id(MEMBER))).expect("begun");
+    let asked = two.held.issue(grant(id(OTHER_MEMBER)));
+    assert_eq!(asked, Err(NotIssued::KillSwitch));
+
+    // That of an earlier time lifts nothing.
+    host.tokens.stop_all(id(21));
+    assert!(!host.tokens.lift(id(20)));
+    assert_eq!(host.tokens.stopped(), Some(id(21)));
+    assert!(host.tokens.lift(id(21)) && !host.tokens.lift(id(21)));
+    assert_eq!(host.tokens.stopped(), None);
+    for over in [&begun, &meanwhile] {
+        assert_eq!(host.tokens.goes_on(over), Err(NotIssued::TaskOver));
+        assert_eq!(one.held.issue_for(over), Err(NotIssued::TaskOver));
+    }
+    assert!(run.has_begun() && !host.tokens.run().expect("lifted").has_begun());
+    let (_, token) = one.issue(grant(id(MEMBER)));
+    host.call(&one, &token).expect("a task that began after");
+}
+
+/// Story 10.9: what `core.db` kept of an earlier run holds from before the first token, and undoes nothing newer.
+#[test]
+fn a_kill_switch_that_was_kept_holds_from_the_start() {
+    let host = Host::new();
+    let fresh = || {
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&host.clocks);
+        let trail = trail_to(host.runtime.handle(), &host.writer, Arc::default(), PATIENT).0;
+        Tokens::new(on, trail)
+    };
+    let kept = fresh();
+    assert!(kept.run().is_none(), "nobody knows yet");
+    kept.was_stopped(id(20));
+    kept.suspended_are([]);
+    assert_eq!(kept.stopped(), Some(id(20)));
+    assert!(kept.run().is_none() && kept.lift(id(20)) && kept.run().is_some());
+    // Read again later, the file may be older than what happened since.
+    kept.was_stopped(id(20));
+    assert_eq!(kept.stopped(), None);
+
+    let triggered = fresh();
+    triggered.stop_all(id(21));
+    triggered.was_stopped(id(20));
+    triggered.suspended_are([]);
+    assert_eq!(triggered.stopped(), Some(id(21)));
+}
+
+/// Story 10.9: whichever comes first, a token that is issued as it is triggered does not outlive it.
+#[test]
+fn a_token_issued_as_everything_stops_does_not_outlive_it() {
+    let host = Host::new();
+    for _ in 0..200 {
+        let open = host.planner(MEMBER);
+        std::thread::scope(|threads| {
+            threads.spawn(|| host.tokens.stop_all(id(20)));
+            threads.spawn(|| {
+                let _ = open.held.issue(grant(id(MEMBER)));
+            });
+        });
+        assert!(host.tokens.table().issued.is_empty());
+        assert!(host.tokens.lift(id(20)));
+    }
+}
+
+/// A resume that failed has everything stopped again, and never in the place of a later time.
+#[test]
+fn what_is_stopped_again_takes_the_place_of_no_later_time() {
+    let host = Host::new();
+    let tokens = &host.tokens;
+    tokens.stop_all_again(id(1));
+    assert_eq!(tokens.stopped(), Some(id(1)));
+    tokens.stop_all(id(2));
+    tokens.stop_all_again(id(1));
+    assert_eq!(tokens.stopped(), Some(id(2)));
+}

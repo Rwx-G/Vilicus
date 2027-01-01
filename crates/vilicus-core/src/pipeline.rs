@@ -92,7 +92,7 @@ use crate::record::{
 };
 use crate::registry::{Registry, action_name, read_call};
 use crate::sockets::{Sealed, Tools};
-use crate::tokens::{Caller, HasRead, Held, Reach};
+use crate::tokens::{Caller, HasRead, Held, Reach, Tokens};
 
 /// Whoever gives the instances their tokens as they connect.
 pub trait Issuer: Send + Sync + 'static {
@@ -103,6 +103,7 @@ pub trait Issuer: Send + Sync + 'static {
 /// The tools of the registered modules, for whoever may call them.
 pub struct Pipeline<I> {
     household: Household,
+    tokens: Tokens,
     states: PluginStates,
     issuer: I,
 }
@@ -375,7 +376,8 @@ impl<I> Pipeline<I> {
     pub fn new(access: &Access, issuer: I) -> Self {
         let household = access.household().clone();
         Self {
-            states: PluginStates::new(household.clone()),
+            tokens: access.tokens().clone(),
+            states: PluginStates::new(household.clone(), access.tokens().clone()),
             household,
             issuer,
         }
@@ -492,6 +494,10 @@ impl<I> Pipeline<I> {
         let (handlers, tool) = (execution.handlers(), asked.tool);
         let is_for_household = by.reaches(Reach::Household);
         let (household, of) = (self.household.clone(), module.clone());
+        let task = match &by {
+            By::Token(caller) => Some((self.tokens.clone(), caller.session().clone())),
+            By::Member(_) => None,
+        };
         let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
             // They may have locked while it waited for its turn, and others keep the household open.
             if !household.serves(member, partition)
@@ -499,6 +505,13 @@ impl<I> Pipeline<I> {
                     ModuleUnavailable::of(of, partition, AvailabilityState::Locked)
             {
                 return Err(HandlerError::Unavailable(locked));
+            }
+            // Or everything was stopped, or they were suspended, and they unlocked again since. From here on the call
+            // ends within its time, whatever is triggered.
+            if let Some((tokens, session)) = &task
+                && tokens.goes_on(session).is_err()
+            {
+                return Err(HandlerError::Refused(RecordError::TaskOver));
             }
             // What was done before the task was tainted is told all the same: that does nothing anew.
             if is_elevated {

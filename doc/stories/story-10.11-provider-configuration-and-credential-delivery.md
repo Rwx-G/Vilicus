@@ -45,6 +45,7 @@ So that no single account, and no other process, decides where household data go
 **Then** every attempt fails, and only allowlisted hosts through the egress proxy succeed
 
 **Dependencies:**
+- Story 10.9 (D218, point 9): as soon as an instance has rules at the egress proxy, the kill switch has to withdraw them where it cuts the instance off (`stop_ended_runs` in `instances.rs`), without waiting for the units helper, and the proxy has to end its open connections. A test has a helper that does not answer
 - Story 10.10 (provider policy)
 - Story 5.5 (egress proxy)
 

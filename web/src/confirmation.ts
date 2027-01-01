@@ -11,6 +11,17 @@ export interface ConfirmationView {
   readonly isOpen: boolean;
 }
 
+/** How a confirmation ended. */
+export type End = "done" | "not_done" | "in_doubt";
+
+/** The end that `view` tells, or `null` as long as the same request can still be confirmed. */
+export function endOf({ title, isOpen }: ConfirmationView): End | null {
+  if (isOpen) {
+    return null;
+  }
+  return title === "confirm.done" ? "done" : title === "confirm.in_doubt" ? "in_doubt" : "not_done";
+}
+
 export const waiting: ConfirmationView = {
   title: "confirm.waiting",
   explanation: "confirm.waiting.explanation",
@@ -34,10 +45,16 @@ export function confirmationView(outcome: Outcome<StepUpResult> | NoAssertion | 
         case "retryable":
           return { title: "confirm.not_done", explanation, isOpen: true };
         case "not_retryable":
-          // The one refusal of what was done all the same.
-          return outcome.error.code === "step_up.unrecorded"
-            ? { title: "confirm.done", explanation, isOpen: false }
-            : { title: "confirm.not_done", explanation, isOpen: false };
+          switch (outcome.error.code) {
+            // The one refusal of what was done all the same.
+            case "step_up.unrecorded":
+              return { title: "confirm.done", explanation, isOpen: false };
+            // An earlier answer was lost, and nobody here knows what it said.
+            case "step_up.used":
+              return { title: "confirm.in_doubt", explanation, isOpen: false };
+            default:
+              return { title: "confirm.not_done", explanation, isOpen: false };
+          }
         default:
           return { title: "confirm.in_doubt", explanation, isOpen: false };
       }

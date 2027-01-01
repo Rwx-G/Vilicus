@@ -6,7 +6,7 @@
 //! acknowledged, the id of the log that has the others, what the last check of its chain found and since when the next one waits, which
 //! entries of the audit spool ([`crate::AuditSpoolFile`]) wait, the name of the instance, what its operator chose for
 //! it, whether its bootstrap ended, who administers it, its members by the name they chose, their passkeys and device
-//! keys, who of them is suspended, the account that is being stored, and where the notifications of each recipient are pushed.
+//! keys, who of them is suspended, whether the kill switch holds, the account that is being stored, and where the notifications of each recipient are pushed.
 //!
 //! This crate stores rows and decides nothing: which deadline is over, which alert is kept and what
 //! a counter means is the Core's. Every operation runs in [`CoreStore::transaction`], so a decision
@@ -74,7 +74,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// left without them (D192). An older intent of an enrollment would be finished again, with the passkey and the device it
 /// was made with (D193). An older addition of a member would have their delay counted from before they enrolled, or
 /// somebody taken for checked whom nobody checked (D204). Without the row that says so, a member who was
-/// suspended would come in again (D208).
+/// suspended would come in again (D208), and what the kill switch stopped would go on (D218).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -98,6 +98,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("administrator", "SELECT * FROM administrator"),
     ("members", "SELECT * FROM members"),
     ("suspended_members", "SELECT * FROM suspended_members"),
+    ("kill_switch", "SELECT * FROM kill_switch"),
     ("enrollment_intent", "SELECT * FROM enrollment_intent"),
     ("additions", "SELECT * FROM additions"),
     ("passkeys", "SELECT * FROM passkeys"),
@@ -296,6 +297,11 @@ const SCHEMA: &str = "
         member BLOB NOT NULL CHECK (length(member) = 16),
         suspended_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE kill_switch (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        triggered_at INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE enrollment_intent (
         one INTEGER PRIMARY KEY CHECK (one = 1),
         id BLOB NOT NULL CHECK (length(id) = 16),
@@ -350,7 +356,8 @@ const SCHEMA: &str = "
         id BLOB NOT NULL CHECK (length(id) = 16),
         member BLOB NOT NULL CHECK (length(member) = 16),
         public_key BLOB NOT NULL CHECK (length(public_key) = 65),
-        registered_at INTEGER NOT NULL
+        registered_at INTEGER NOT NULL,
+        unchecked INTEGER NOT NULL DEFAULT 0 CHECK (unchecked IN (0, 1))
     ) STRICT;
     CREATE TABLE push_destinations (
         seq INTEGER PRIMARY KEY,
@@ -963,6 +970,15 @@ pub struct PrivateDestinationRow {
     pub range: String,
     /// When it was named, on the wall clock.
     pub named_at: UtcMillis,
+}
+
+/// The kill switch, while it holds (D218).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillSwitchRow {
+    /// Names the last time it was triggered, and no other.
+    pub id: Id,
+    /// When that was.
+    pub triggered_at: UtcMillis,
 }
 
 /// The remote audit sink (D192), and how the sending to it goes. Whoever knows the path may be able to send there too,
@@ -2043,6 +2059,31 @@ impl CoreTables<'_> {
         Ok(true)
     }
 
+    /// The kill switch, while it holds.
+    pub fn kill_switch(&self) -> Result<Option<KillSwitchRow>> {
+        let rows = self.rows("SELECT id, triggered_at FROM kill_switch", [], |row| {
+            Ok(KillSwitchRow {
+                id: id_of(row.get(0)?, || malformed("kill_switch", "id"))?,
+                triggered_at: instant(row.get(1)?, malformed("kill_switch", "triggered_at"))?,
+            })
+        })?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Has the kill switch hold, whether or not it did.
+    pub fn set_kill_switch(&self, row: &KillSwitchRow) -> Result<()> {
+        self.change_one(
+            "INSERT OR REPLACE INTO kill_switch (one, id, triggered_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![row.id.to_bytes(), row.triggered_at.as_millis()],
+        )
+    }
+
+    /// Lifts the kill switch, whether or not it held.
+    pub fn lift_kill_switch(&self) -> Result<()> {
+        self.0.execute("DELETE FROM kill_switch", [])?;
+        Ok(())
+    }
+
     /// The account that is to be stored once `wrappers.db` has its keys, if one is.
     pub fn enrollment_intent(&self) -> Result<Option<EnrollmentIntentRow>> {
         let rows = self.rows(
@@ -2212,6 +2253,24 @@ impl CoreTables<'_> {
         }
         self.change_one("DELETE FROM devices WHERE id = ?1", [id.to_bytes()])?;
         Ok(true)
+    }
+
+    /// The device that was paired from the host while nobody said yet that it is the one in front of its member, if there
+    /// is one (Story 9.7).
+    pub fn unchecked_devices(&self) -> Result<Vec<DeviceRow>> {
+        self.rows(
+            "SELECT id, member, public_key, registered_at FROM devices WHERE unchecked = 1 ORDER BY seq",
+            [],
+            device_of,
+        )
+    }
+
+    /// Stores that root did not say yet whose the device `id` is, or that they did.
+    pub fn set_device_unchecked(&self, id: Id, is_unchecked: bool) -> Result<()> {
+        self.change_one(
+            "UPDATE devices SET unchecked = ?2 WHERE id = ?1",
+            rusqlite::params![id.to_bytes(), is_unchecked],
+        )
     }
 
     /// Every destination, in the order they were set.

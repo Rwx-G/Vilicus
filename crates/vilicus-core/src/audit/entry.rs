@@ -243,7 +243,7 @@ pub(crate) enum Authentication {
     /// They locked what they had unlocked.
     Lock,
     /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
-    /// open, or the Core was started again.
+    /// open, the kill switch was triggered, or the Core was started again.
     WindowEnded,
     /// They showed who they are, with their recovery secret.
     Recovery,
@@ -273,10 +273,14 @@ pub(crate) enum Authentication {
     /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
     /// added. They are no member yet.
     EnrollmentOpened,
+    /// A browser brought the pairing code that was made for them at the host. It is paired with nobody yet.
+    PairingOpened,
     /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
     AuthorizedAddition,
     /// A device was paired with them.
     DeviceAdded,
+    /// A browser was paired with them from the host, or their passphrase for it was refused there (Story 9.7).
+    DeviceAddedAtHost,
     /// A device of theirs was removed.
     DeviceRemoved,
 }
@@ -303,8 +307,10 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::PairingOpened,
         Self::AuthorizedAddition,
         Self::DeviceAdded,
+        Self::DeviceAddedAtHost,
         Self::DeviceRemoved,
     ];
 
@@ -329,19 +335,23 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::PairingOpened => "member.open_pairing",
             Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
+            Self::DeviceAddedAtHost => "member.add_device_from_host",
             Self::DeviceRemoved => "member.remove_device",
         })
     }
 
     /// Whose doing its member is told that it is. A passphrase typed at the host as theirs may have been typed by anybody
-    /// there, and what the Core locked is nobody's doing.
+    /// there, and so may what comes of one: a pairing code is given for it. What the Core locked is nobody's doing.
     const fn told_as(self) -> AuditedFor {
         match self {
-            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => {
-                AuditedFor::AtHost
-            }
+            Self::UnlockAtHost
+            | Self::ExtendedAtHost
+            | Self::AuthorizedAddition
+            | Self::PairingOpened
+            | Self::DeviceAddedAtHost => AuditedFor::AtHost,
             Self::WindowEnded => AuditedFor::Itself,
             Self::Unlock
             | Self::Extended
@@ -397,7 +407,9 @@ impl Authentication {
             | Self::AdminRecovery
             | Self::PasskeyCheck
             | Self::Request
-            | Self::DeviceAdded => Standing::Ordinary,
+            | Self::PairingOpened
+            | Self::DeviceAdded
+            | Self::DeviceAddedAtHost => Standing::Ordinary,
         }
     }
 }
@@ -435,6 +447,13 @@ pub(crate) enum Event<'a> {
         /// Whether it was theirs. If not, they did nothing, and somebody may have guessed: the entry says whose it was to
         /// be, and is not theirs.
         is_theirs: bool,
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
+    /// Something `member` did in their session, without a confirmation.
+    InSession {
+        member: Id,
         audited: &'a Audited,
         standing: Standing,
         outcome: AuditOutcome,
@@ -498,6 +517,9 @@ impl Event<'_> {
         let (standing, outcome) = match self {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
+                standing, outcome, ..
+            }
+            | Self::InSession {
                 standing, outcome, ..
             }
             | Self::CommandAbout {
@@ -571,7 +593,13 @@ impl Event<'_> {
                 .unwrap_or_default(),
                 ..plain(id, at, audited, outcome, hashes)?
             },
-            Self::Confirmed {
+            Self::InSession {
+                member,
+                audited,
+                outcome,
+                ..
+            }
+            | Self::Confirmed {
                 member,
                 audited,
                 outcome,

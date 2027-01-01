@@ -12,12 +12,14 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     AuditView, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NamedMember, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep,
-    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, InstanceState,
+    KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PendingDevice,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -107,6 +109,10 @@ pub enum GatewayRequest {
         /// What it made.
         made: MadePasskey,
     },
+    /// The key of a browser that is to be paired, with the pairing code (Story 9.7).
+    OpenPairing(DeviceToPair),
+    /// What became of the browser that was given this id for it.
+    Pairing(Id),
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
     /// What the device of this id signs to have a session bound to it. The Core keeps nothing of it, and does not say
@@ -198,6 +204,8 @@ pub enum SessionRequest {
     ExternalContent(Id),
     /// The private destinations, for the instance admin.
     PrivateDestinations,
+    /// The members and how their accounts stand, for the instance admin.
+    Members,
     /// The naming of a private destination, which waits for its confirmation then.
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
@@ -214,6 +222,12 @@ pub enum SessionRequest {
     Clock,
     /// Asks to confirm that a clock jump is acknowledged.
     AcknowledgeClock(ClockToAcknowledge),
+    /// Whether the kill switch holds.
+    KillSwitch,
+    /// Stops what it stops, at once.
+    TriggerKillSwitch(KillSwitchScope),
+    /// Asks to confirm that the kill switch is lifted.
+    Resume(KillSwitchToLift),
 }
 
 impl RequestBody for SessionRequest {
@@ -230,7 +244,9 @@ impl RequestBody for SessionRequest {
             | Self::TestDestinationAgain
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
+            | Self::Members
             | Self::Clock
+            | Self::KillSwitch
             | Self::AuditLog(_)
             | Self::AuditSink => false,
             Self::Prove(_)
@@ -240,6 +256,8 @@ impl RequestBody for SessionRequest {
             | Self::RemoveDestination(_)
             | Self::SetAuditSink(_)
             | Self::AcknowledgeClock(_)
+            | Self::TriggerKillSwitch(_)
+            | Self::Resume(_)
             | Self::RemoveAuditSink(_)
             | Self::ConfirmBackupSecret(_)
             | Self::TestDestination(_)
@@ -292,6 +310,7 @@ impl Wire for SessionRequest {
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
             Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
+            Self::Members => Cbor::from("members"),
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
@@ -301,6 +320,9 @@ impl Wire for SessionRequest {
             }
             Self::Clock => Cbor::from("clock"),
             Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
+            Self::KillSwitch => Cbor::from("kill_switch"),
+            Self::TriggerKillSwitch(scope) => wire::tagged("trigger_kill_switch", scope.to_cbor()),
+            Self::Resume(asked) => wire::tagged("resume", asked.to_cbor()),
         }
     }
 
@@ -357,6 +379,7 @@ impl Wire for SessionRequest {
             "remove_destination" => {
                 DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
             }
+            "members" => read.no_payload(TYPE).map(|()| Self::Members),
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
             "audit_log" => {
@@ -366,6 +389,11 @@ impl Wire for SessionRequest {
                 Ok(Self::AuditLog(before))
             }
             "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
+            "kill_switch" => read.no_payload(TYPE).map(|()| Self::KillSwitch),
+            "trigger_kill_switch" => {
+                KillSwitchScope::from_cbor(read.payload(TYPE)?).map(Self::TriggerKillSwitch)
+            }
+            "resume" => KillSwitchToLift::from_cbor(read.payload(TYPE)?).map(Self::Resume),
             "acknowledge_clock" => {
                 ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
             }
@@ -437,6 +465,7 @@ impl RequestBody for GatewayRequest {
             | Self::BeginAdministrator(_)
             | Self::BeginRecovery(_)
             | Self::BeginHostEnrollment(_)
+            | Self::Pairing(_)
             | Self::LoginChallenge
             | Self::CheckChallenge
             | Self::DeviceNonce(_)
@@ -450,6 +479,7 @@ impl RequestBody for GatewayRequest {
             | Self::Recover { .. }
             | Self::OpenHostEnrollment(_)
             | Self::EnrollFromHost { .. }
+            | Self::OpenPairing(_)
             | Self::Login(_)
             | Self::CheckPasskey(_) => true,
             Self::InSession { request, .. } => request.writes(),
@@ -515,6 +545,8 @@ impl Wire for GatewayRequest {
                 "enroll_from_host",
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
+            Self::OpenPairing(device) => wire::tagged("open_pairing", device.to_cbor()),
+            Self::Pairing(device) => wire::tagged("pairing", device.to_cbor()),
             Self::LoginChallenge => Cbor::from("login_challenge"),
             Self::CheckChallenge => Cbor::from("check_challenge"),
             Self::CheckPasskey(check) => wire::tagged("check_passkey", check.to_cbor()),
@@ -634,6 +666,8 @@ impl Wire for GatewayRequest {
                 };
                 fields.finish().map(|()| request)
             }
+            "open_pairing" => DeviceToPair::from_cbor(read.payload(TYPE)?).map(Self::OpenPairing),
+            "pairing" => Id::from_cbor(read.payload(TYPE)?).map(Self::Pairing),
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
             "check_challenge" => read.no_payload(TYPE).map(|()| Self::CheckChallenge),
             "check_passkey" => PasskeyCheck::from_cbor(read.payload(TYPE)?).map(Self::CheckPasskey),
@@ -777,6 +811,10 @@ pub enum GatewayReply {
     Recovered(RecoveryStep),
     /// To [`GatewayRequest::OpenHostEnrollment`].
     HostEnrollmentOpened(NewHostEnrollment),
+    /// To [`GatewayRequest::OpenPairing`]: the code was right.
+    PairingOpened(PendingDevice),
+    /// To [`GatewayRequest::Pairing`].
+    Pairing(PairingState),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
     /// To [`GatewayRequest::CheckChallenge`].
@@ -826,12 +864,18 @@ pub enum GatewayReply {
     ExternalContent(ExternalContent),
     /// To [`SessionRequest::PrivateDestinations`].
     PrivateDestinations(NamedDestinations),
+    /// To [`SessionRequest::Members`].
+    Members(MemberList),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
     /// To [`SessionRequest::AuditLog`].
     AuditLog(AuditView),
     /// To [`SessionRequest::Clock`].
     Clock(ClockStatus),
+    /// To [`SessionRequest::KillSwitch`].
+    KillSwitch(KillSwitchStatus),
+    /// To [`SessionRequest::TriggerKillSwitch`]: no assistant may do anything any more, and nobody has anything unlocked.
+    KillSwitchTriggered(KillSwitchScope),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -955,6 +999,8 @@ impl GatewayReply {
             | Self::SetupMark(_)
             | Self::AdministratorBegun(_)
             | Self::RecoveryBegun(_)
+            | Self::PairingOpened(_)
+            | Self::Pairing(_)
             | Self::LoginChallenge(_)
             | Self::CheckChallenge(_)
             | Self::PasskeyChecked(_)
@@ -975,9 +1021,12 @@ impl GatewayReply {
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
+            | Self::Members(_)
             | Self::AuditSink(_)
             | Self::AuditLog(_)
             | Self::Clock(_)
+            | Self::KillSwitch(_)
+            | Self::KillSwitchTriggered(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -1004,6 +1053,8 @@ impl Wire for GatewayReply {
             Self::HostEnrollmentOpened(opened) => {
                 wire::tagged("host_enrollment_opened", opened.to_cbor())
             }
+            Self::PairingOpened(device) => wire::tagged("pairing_opened", device.to_cbor()),
+            Self::Pairing(state) => wire::tagged("pairing", state.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
             Self::CheckChallenge(given) => wire::tagged("check_challenge", given.to_cbor()),
@@ -1030,9 +1081,14 @@ impl Wire for GatewayReply {
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
             }
+            Self::Members(list) => wire::tagged("members", list.to_cbor()),
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::AuditLog(view) => wire::tagged("audit_log", view.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
+            Self::KillSwitch(status) => wire::tagged("kill_switch", status.to_cbor()),
+            Self::KillSwitchTriggered(scope) => {
+                wire::tagged("kill_switch_triggered", scope.to_cbor())
+            }
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -1058,6 +1114,8 @@ impl Wire for GatewayReply {
             "host_enrollment_opened" => {
                 NewHostEnrollment::from_cbor(payload).map(Self::HostEnrollmentOpened)
             }
+            "pairing_opened" => PendingDevice::from_cbor(payload).map(Self::PairingOpened),
+            "pairing" => PairingState::from_cbor(payload).map(Self::Pairing),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
             "check_challenge" => LoginChallenge::from_cbor(payload).map(Self::CheckChallenge),
@@ -1084,9 +1142,14 @@ impl Wire for GatewayReply {
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
+            "members" => MemberList::from_cbor(payload).map(Self::Members),
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "audit_log" => AuditView::from_cbor(payload).map(Self::AuditLog),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
+            "kill_switch" => KillSwitchStatus::from_cbor(payload).map(Self::KillSwitch),
+            "kill_switch_triggered" => {
+                KillSwitchScope::from_cbor(payload).map(Self::KillSwitchTriggered)
+            }
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -1284,8 +1347,9 @@ mod tests {
 
     use crate::client::{
         Account, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Changed, ChangedRecord,
-        DelaysSuspended, DestinationStep, EnrollmentStep, MemberAccount, NamedDestination,
-        PushServer, ServerStep, SetupName, SetupStep, SinkInForce, SinkTaking, sample,
+        DelaysSuspended, DestinationStep, EnrollmentStep, KillSwitchInForce, ListedMember,
+        MemberAccount, NamedDestination, PairedDevice, PushServer, ServerStep, SetupName,
+        SetupStep, SinkInForce, SinkTaking, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1394,6 +1458,8 @@ mod tests {
                 session: secret(),
                 made: sample::made_passkey(),
             },
+            GatewayRequest::OpenPairing(sample::device_to_pair()),
+            GatewayRequest::Pairing(sample::id()),
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::CheckChallenge,
@@ -1435,6 +1501,7 @@ mod tests {
             SessionRequest::Lock(LockScope::OwnData),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
+            SessionRequest::Members,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::AuditSink,
@@ -1442,6 +1509,9 @@ mod tests {
             SessionRequest::AuditLog(Some(sample::id())),
             SessionRequest::Clock,
             SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
+            SessionRequest::KillSwitch,
+            SessionRequest::TriggerKillSwitch(KillSwitchScope::Everything),
+            SessionRequest::Resume(sample::kill_switch_to_lift()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
             SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
@@ -1463,6 +1533,7 @@ mod tests {
                 | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::BeginRecovery(_)
                 | GatewayRequest::BeginHostEnrollment(_)
+                | GatewayRequest::Pairing(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::CheckChallenge
                 | GatewayRequest::DeviceNonce(_)
@@ -1476,6 +1547,7 @@ mod tests {
                 | GatewayRequest::Recover { .. }
                 | GatewayRequest::OpenHostEnrollment(_)
                 | GatewayRequest::EnrollFromHost { .. }
+                | GatewayRequest::OpenPairing(_)
                 | GatewayRequest::Login(_)
                 | GatewayRequest::CheckPasskey(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
@@ -1490,7 +1562,9 @@ mod tests {
                     | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
+                    | SessionRequest::Members
                     | SessionRequest::Clock
+                    | SessionRequest::KillSwitch
                     | SessionRequest::AuditLog(_)
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
@@ -1511,6 +1585,8 @@ mod tests {
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::TriggerKillSwitch(_)
+                    | SessionRequest::Resume(_)
                     | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
@@ -1741,6 +1817,14 @@ mod tests {
                     seconds_left: Some(840),
                 },
             }),
+            GatewayReply::PairingOpened(PendingDevice {
+                device: sample::id(),
+            }),
+            GatewayReply::Pairing(PairingState::Waiting),
+            GatewayReply::Pairing(PairingState::Paired(PairedDevice {
+                user_handle: ByteString(vec![4; 32]),
+            })),
+            GatewayReply::Pairing(PairingState::Over),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::CheckChallenge(challenge.clone()),
             GatewayReply::PasskeyChecked(CheckNumber {
@@ -1793,13 +1877,32 @@ mod tests {
                     named_at: UtcMillis::UNIX_EPOCH,
                 }],
             }),
+            GatewayReply::Members(MemberList {
+                members: vec![ListedMember {
+                    name: "Ella".to_owned(),
+                    is_unlocked: true,
+                    is_suspended: false,
+                    is_waiting: true,
+                }],
+            }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::KillSwitch(KillSwitchStatus { in_force: None }),
+            GatewayReply::KillSwitch(KillSwitchStatus {
+                in_force: Some(KillSwitchInForce {
+                    switch: sample::id(),
+                    since: Some(UtcMillis::UNIX_EPOCH),
+                    is_kept: true,
+                    may_lift: false,
+                }),
+            }),
+            GatewayReply::KillSwitchTriggered(KillSwitchScope::Everything),
             GatewayReply::AuditLog(audit_view(SinkTaking::Absent, Vec::new())),
             GatewayReply::AuditLog(audit_view(
                 SinkTaking::NotYet,
                 vec![
                     audited(AuditedFor::Own, AuditedOutcome::Done),
                     audited(AuditedFor::AtHost, AuditedOutcome::Done),
+                    audited(AuditedFor::SomebodyElse, AuditedOutcome::Done),
                     audited(AuditedFor::Itself, AuditedOutcome::Done),
                     audited(
                         AuditedFor::Nobody,

@@ -1817,6 +1817,7 @@ fn write_error(error: &RecordError) -> WriteError {
         | RecordError::InvalidJournal
         | RecordError::InvalidEvent
         | RecordError::CallIdReused
+        | RecordError::TaskOver
         | RecordError::NeedsApproval
         | RecordError::InvalidEnvelope { .. }
         | RecordError::UnknownVocabulary { .. }

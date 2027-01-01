@@ -17,6 +17,10 @@ first member (Stories 9.1, 9.2, 9.3), whose browser has a DIRECTORY of its own.
                              the member JSON, and makes the passkey and the key of the member in this one
   enroll-from-host           reads what a terminal showed, brings the enrollment token on it and makes the passkey of the member;
                              prints an empty line
+  pair                       reads what a terminal showed, brings the pairing code on it with the key of the browser, and prints
+                             the number of that key alone
+  paired                     asks what became of that key, and keeps whose it is
+  enter-paired               does that and signs in, and prints an empty line
   sign-in                    signs in with both
   check                      has the passkey checked, and prints the number alone if there is one
   enter                      signs in, and prints an empty line
@@ -31,6 +35,7 @@ one does with the page is tested in web/browser. Standard library and openssl on
 
 import base64
 import hashlib
+import hmac
 import http.client
 import http.server
 import json
@@ -242,6 +247,26 @@ class Browser:
             self.keep(session=answer["session"], counter=0)
         return status, answer
 
+    def pair(self, shown: str) -> str:
+        code = re.findall(r"\b\d{3}-\d{4}-\d{4}\b", shown)[-1]
+        digits, key = code.replace("-", "").encode(), self.device.public()
+        sent = digits[:7]
+        proof = self.device.sign_plain(b"vilicus/v1/device-pop" + sized(sent) + key)
+        brought = {"code": sent.decode(), "device_key": text(key), "device_proof": proof}
+        status, answer = self.ask("/api/v1/pairing/open", json.dumps(brought))
+        if status != 200:
+            sys.exit(f"{status} {answer}")
+        self.keep(device=answer["device"])
+        mac = hmac.digest(digits, b"vilicus/v1/pair-number" + key, "sha256")
+        number = f"{int.from_bytes(mac[:8], 'big') % 10**12:012}"
+        return f"{number[:4]} {number[4:8]} {number[8:]}"
+
+    def paired(self) -> tuple[int, dict]:
+        status, answer = self.ask(f"/api/v1/pairing/{self.kept['device']}")
+        if answer.get("kind") == "paired":
+            self.keep(user_handle=answer["value"]["user_handle"])
+        return status, answer
+
     def make_passkey(self, path: str = "/api/v1/setup/administrator") -> tuple[int, dict]:
         status, asked = self.ask(f"{path}/challenge", method="POST")
         if status != 200:
@@ -374,6 +399,15 @@ def main() -> None:
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print()
+        case [directory, base, authority, "enter-paired"]:
+            browser = Browser(directory, base, authority)
+            for step in (browser.paired, browser.sign_in):
+                status, answer = step()
+                if status != 200:
+                    sys.exit(f"{status} {answer}")
+            print()
+        case [directory, base, authority, "pair"]:
+            print(Browser(directory, base, authority).pair(sys.stdin.read()))
         case [directory, base, authority, "time-of-unlocks", asked]:
             print(time_of_unlocks(Browser(directory, base, authority), asked))
         case [directory, base, authority, step, *arguments]:
@@ -382,6 +416,7 @@ def main() -> None:
                 "ask": browser.ask,
                 "passkey": browser.make_passkey,
                 "enroll": browser.enroll,
+                "paired": browser.paired,
                 "sign-in": browser.sign_in,
                 "signed": browser.signed,
                 "confirm": browser.confirm,

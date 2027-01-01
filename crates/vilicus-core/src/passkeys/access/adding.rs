@@ -28,6 +28,8 @@
 //! ([`AdditionRow::waits_since`]), and whether root said that they are the person who was named
 //! ([`Access::added_member_is_checked`]). Admitting them is of Story 9.6, which counts the delay from the one and is to
 //! admit nobody without the other. Until then they count for nothing that an adult does ([`queue::active_adults`]).
+//! Before root said so, nobody signs in as them but during the check, and the session of their enrollment is a short one
+//! ([`super::unchecked`]).
 //!
 //! # A suspension in between
 //!
@@ -213,7 +215,7 @@ fn adult(row: &MemberRow) -> Adult {
 }
 
 /// Whether the one of `row` is a member of whom root did not say yet that they are the person who was named.
-fn is_unchecked(row: &AdditionRow) -> bool {
+pub(super) fn is_unchecked(row: &AdditionRow) -> bool {
     row.enrolled.is_some() && !row.is_checked
 }
 
@@ -903,10 +905,10 @@ impl Access {
     }
 
     /// Ends every session of `member`, who was added and whom nobody checked yet: root had the Gateway started again, and
-    /// they sign in once more.
+    /// they sign in once more, which they cannot before.
     pub(crate) async fn sign_added_member_out(&self, member: Id) -> Result<(), CannotAdd> {
         self.is_to_be_checked(member).await?;
-        self.end_sessions_of(member);
+        self.sign_out_unchecked(Unchecked::Member(member));
         Ok(())
     }
 
@@ -939,6 +941,7 @@ impl Access {
             Ok(Ok(tables.additions()?))
         });
         known.additions = checked.await.map_err(|_| CannotAdd::Unavailable)??;
+        self.state().signed_out.forget(Unchecked::Member(member));
         Ok(())
     }
 }

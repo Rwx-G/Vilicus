@@ -2,7 +2,7 @@
 title: 'Ordered pipeline enforcement'
 epic: 10
 story: 3
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-26, FR-25, AD-8, AD-27, AD-28, I18]

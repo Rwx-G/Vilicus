@@ -207,6 +207,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D205 | A dead letter is replayed by root | Proposed |
 | D203 | The unlock at the host | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
+| D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1725,3 +1726,39 @@ Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11
 Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
 
 Risks R251 to R254 and threats T250 to T253.
+
+## D211. The pipeline: one way to a tool, and events while a partition is open
+
+Made by Story 10.3. **Proposed**, the choice of the author on every point. Completes AD-8, AD-27 to AD-29, D150, D172 and D210, and changes D151 where it holds the opening of a partition for the delivery of its events.
+
+**1. Nothing but the pipeline answers a tool.** The trait that a socket asks for its tools can be implemented in the crate of the Core alone, the pipeline is what implements it, and a build for users has no public function that runs an action. A tool is called by the name of its action, `<module>.<tool>`. The alternative, a trait that anybody implements and a review that looks at it, is what the doubles had until now. It gives up that a gate brings a tool of its own: it uses those of the reference module. The code of a tool is held to what the tool declares, since that is what its call was let through by: a tool of tier 0 changes nothing, and one that declares no outbound effect asks for none.
+
+**2. The partition is an argument of every call.** `partition` is `own` or `household`, the Core adds it to the schema of each tool and reads it itself, and no module may declare an argument of that name. A call is done only while the unlock window of its member lasts, for `household` too, which another member may keep open (D36); this is looked at as the call comes and again as its turn comes. The alternatives: a tool for each partition, twice as many for a model to choose from, or the partition of the token, which would take a token for each. It gives up that a model can leave it out.
+
+**3. A call of no tool counts.** One that names no tool, or not its arguments, is refused before its token is looked at, has an entry (`call.invalid`) without its content, and takes a call from the budget of its token if that is good. The alternative, to take nothing, lets a process try without end.
+
+**4. What a human would have to approve is refused** with `approval.needed` until the queue of Story 10.6: every tool with a light confirmation, and every write of a tainted task. The alternative, to let the exempt record kinds through already, puts half of the rule here and half there. It gives up that an assistant writes to a shopping list after it read a mail, for as long as there is no queue.
+
+**5. A write has a `call_id`, which the caller makes.** An AI process gives it in the metadata of the call, under `vilicus/callId`, and a plugin in its request, as before. A write without one is refused, and a read may leave it out. The same call under the same id is answered with its first outcome; it is the same when the hash of its action, member, partition and arguments is. That is so within the file the call writes to: the id says nothing for another module or partition. A task that was tainted since is told the first outcome as well, since that does nothing anew. The alternative, an id that the Core makes, cannot tell a call sent again from a second one.
+
+**6. The answer is an object with `records`**, the id and the revision of each record the call changed, the same for a call asked again. The object is open: Story 10.4 puts what a tool read beside it, without another change of the protocol. Until then a tool that reads gives nothing out.
+
+**7. Done, or not known, and never "send it again".** A call that was done and whose entry is not known to be recorded is answered `call.done_not_recorded`, and one of which nobody knows `call.unknown_outcome`. What a read gave is not handed out without its entry (D172).
+
+**8. A task outlives its token.** What a task read, and its taint, are of the task: the next token of the same task has them. A task whose member had their tokens revoked since it began gets no other one, which is a count of revocations for each member, compared under the lock of D210. One that begins again under its id has read what it read, for as long as the Core runs; over a restart nothing is kept yet (R259). Another task begins clean (section 9.3 of the architecture), though the process that serves it has a memory of its own: R259 has it, for Story 10.5 to settle before a tool gives anything out.
+
+**9. A partition serves before its events are delivered.** Each open file has a task that goes over its outbox as the partition opens, after each call that left something there, and when an attempt is due again. The consumer runs on the writer of its own file by the way of every action. This changes D151, where the opening delivered first, and a consumer that never returned kept the partition closed. Nothing that a delivery asks of the file of another module is waited for past the fault of that module or the end of the partition, and a file that cannot be read holds up what is for it alone. The alternative, a thread for each consumer, would have two writers on one file.
+
+**10. An attempt is recorded as it begins**, in a new state of the delivery, `started`. One that the end of the partition or a file that is not ready cuts short is taken back; one that ended the process is not. When the last one did not come to an end, the Core asks the file of the consumer whether it has the event, and gives it up only when it has not.
+
+**11. The state of the delivery says whose turn it is.** The delivery takes an event that is pending, and a replay by root (D205) one that is a dead letter; the state changes on the thread of the file that emitted the event, and nowhere else. The consumer's `_consumed` is behind both, as before. D205 was written when events came at the opening alone; they come at any time a partition is open now, and every choice of D205 stands.
+
+**12. The pauses**: one minute after the first failed attempt, then twice as long each time, and half a minute for what waits for a file or for the audit log (`[ASSUMPTION]`). They run on the monotonic clock, which no setting of the time changes (D194), and begin anew at each opening. The alternative, a time in the file, is one of the wall clock, and a jump would hold an event back or let its attempts go at once. It gives up that attempts are far apart when a member locks and unlocks often (R256).
+
+**13. A file of the household opens beside connections that only read it.** A consumer of a member that hangs may still read a file of the household as that closes and opens again. When all that is left are such connections, and the file needs neither a migration nor a new key, it opens beside them. The alternative refuses the file to everybody until the Core starts again.
+
+**14. What an assistant writes still names what it is derived from.** D147 refuses a write that no member made or approved and that names no input, and this story leaves it so: an assistant can derive a record from another one, and cannot make one from nothing but the words of its member (`record.missing_inputs`). The way in is the one D147 has for a rule: the Core gives the recorded request of the member as an implicit input of the task, once there is such a record. The alternative, to take the words of a model as they are because their text is stored `external` anyway, loses the trace from a record to what it came from. It gives up that an assistant adds "milk" on request before requests are records.
+
+Not in this version: the queue (Story 10.6), the results of tools that read (Story 10.4), the taint they bring (Story 10.5), the caps (Story 10.8).
+
+Risks R255 to R259 and threats T254 to T258.

@@ -39,6 +39,7 @@ So that the other adult's personal partition stays out of my reach and out of my
 
 **Dependencies:**
 - Story 10.3 (pipeline)
+- Story 10.3: a tool that reads gives nothing out yet. This story builds its result, since AC2 has to be shown on data: `Tools::call` answers with an open object that has `records`, so what was read goes beside it with no other change of the protocol. Nothing is given out of a read whose entry is not recorded (D172), and a call that is asked again under its `call_id` reads again. `Session::is_given` is told what the task gets before it gets it. The partition of a call is the argument `partition`, held to `Scope::partitions`
 - Story 9.5 (a second adult)
 
 **References:**

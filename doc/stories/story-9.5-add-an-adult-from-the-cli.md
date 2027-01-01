@@ -59,6 +59,7 @@ So that the new adult enrolls with a personal partition of their own from the fi
 **Dependencies:**
 - Story 9.1 (an existing adult member)
 - Story 4.7 (member public key authentication)
+- Story 10.3: `Household::serves` says yes for whoever has an unlock window, since every window came with the household key so far. A member who is enrolled and not admitted has a window and no such key. Whichever of the two stories is merged second gives `serves` the partition, has it ask `Window::has_household` for the household's, and tests that for a token and for `Pipeline::call_by_member`
 
 **References:**
 - `doc/prd.md` FR-8, FR-3, UJ-2

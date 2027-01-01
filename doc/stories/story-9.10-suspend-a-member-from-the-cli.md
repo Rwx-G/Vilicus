@@ -2,7 +2,7 @@
 title: 'Suspend a member from the CLI'
 epic: 9
 story: 10
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-107, D77, D101, FR-3]

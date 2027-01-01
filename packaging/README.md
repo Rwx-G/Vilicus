@@ -295,8 +295,21 @@ sudo vilicus member add
    browser, with every tab of Vilicus closed before. Type yes only when you see on their device that they are signed in, and no if they
    cannot. **Only what you see there counts.**
 
-Every adult is told that somebody was added, by whom and when. The new member has their own data at once, and nothing of what the
-household shares: this version cannot let them in yet. Whoever nobody checked at step 4 is to be let in by no version.
+Every adult is told that somebody was added, by whom and when. The new member has their own data at once. They get what the household
+shares once three things are so: step 4 was done, 24 hours passed since they enrolled, and an adult of the household unlocked after
+that. If their own data is unlocked at that moment, they lock it and unlock it again. When the notifications of an adult do not arrive,
+the 24 hours go on until they do, for 7 days at most.
+
+**Until then any adult can refuse them**, and the one who added them can take it back: on the page "Adults who were added", with a
+passkey, or at a terminal of the host, with their own passphrase:
+
+```
+sudo vilicus member veto
+```
+
+Whoever is refused is signed out at once and cannot sign in any more, and **what they stored since they enrolled is lost for good**.
+They can be added again from the beginning. If the adult who added them is suspended, they wait until another adult takes the addition over on that page.
+`vilicus status` lists who waits, for what, and whose keys are still to be deleted.
 
 | What happened | What to do |
 |---|---|
@@ -305,7 +318,7 @@ household shares: this version cannot let them in yet. Whoever nobody checked at
 | The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
 | The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
 | The command ended before step 4, and there is a new member | Run it again: it goes straight to that step, and adds nobody else before |
-| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. This version has no way to remove them, and adds nobody else meanwhile |
+| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household, and gets none. `sudo vilicus member veto` refuses them |
 | An alert says that an adult was added, and none of you did it | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
 
 ### Another admin recovery code

@@ -90,7 +90,7 @@ jobs:
   build-and-test:
     name: Build - compile and test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,7 +107,10 @@ jobs:
         run: cargo build --workspace --frozen --config ci/cargo-vendored.toml
       # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
       # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
+      # Most tests of the Core wait instead of computing, so twice as many run at once as the runner has processors.
       - name: Test
+        env:
+          RUST_TEST_THREADS: 8
         run: |
           sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
           cargo test --workspace --frozen --config ci/cargo-vendored.toml

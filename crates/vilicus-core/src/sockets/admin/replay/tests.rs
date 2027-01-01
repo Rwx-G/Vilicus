@@ -405,6 +405,13 @@ impl Core {
         entries
     }
 
+    /// How many entries of the consumer's calls the audit writer has.
+    fn reactions(&self) -> usize {
+        let entries = self.writer.entries();
+        let is_its = |entry: &&AuditEntry| entry.principal == Principal::Event;
+        entries.iter().filter(is_its).count()
+    }
+
     /// What a replay does until the consumer has the event.
     fn deliver(&self, letter: Id, within: Duration) -> Result<(), AdminRefused> {
         self.runtime.block_on(async {
@@ -452,6 +459,9 @@ fn says_nothing_of(entries: &[AuditEntry], title: &str) {
         assert_eq!(leaked(&line, title.as_bytes()), None, "{line}");
     }
 }
+
+/// The attempts of the bus on an event that became a dead letter.
+const ATTEMPTS: usize = EVENT_DELIVERY_ATTEMPTS as usize;
 
 const WAITS: (bool, DeliveryState, bool) = (false, DeliveryState::DeadLetter, false);
 const REPLAYED: (bool, DeliveryState, bool) = (true, DeliveryState::Delivered, true);
@@ -769,13 +779,6 @@ fn what_a_consumer_leaves_is_told_when_nobody_waits() {
     const TITLE: &str = "panics late";
     let core = Core::new("late");
     let letter = core.dead_letter(TITLE);
-    let reactions = |core: &Core| {
-        let entries = core.writer.entries();
-        entries
-            .iter()
-            .filter(|entry| entry.principal == Principal::Event)
-            .count()
-    };
     let until = |what: &dyn Fn() -> bool, of: &str| {
         let begun = std::time::Instant::now();
         while !what() {
@@ -783,8 +786,7 @@ fn what_a_consumer_leaves_is_told_when_nobody_waits() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    let attempts = usize::try_from(EVENT_DELIVERY_ATTEMPTS).expect("few");
-    until(&|| reactions(&core) == attempts, "the attempts of the bus");
+    until(&|| core.reactions() == ATTEMPTS, "the attempts of the bus");
     PANICS.lock().expect("held").push(TITLE);
     let (began, has_begun) = mpsc::channel();
     let (open, opened) = mpsc::channel::<()>();
@@ -823,7 +825,7 @@ fn what_a_consumer_leaves_is_told_when_nobody_waits() {
     };
     until(&is_told, "the alert");
     until(
-        &|| reactions(&core) == attempts + 1,
+        &|| core.reactions() == ATTEMPTS + 1,
         "the entry of the reaction",
     );
     assert_eq!(core.stands(letter), WAITS);
@@ -836,6 +838,9 @@ fn a_mark_that_comes_late_has_its_entry_sent() {
     let letter = core.dead_letter("marked late");
     set_broken("marked late", false);
     assert_eq!(core.deliver(letter, LONG), Ok(()));
+    until(|| core.reactions() == ATTEMPTS + 1);
+    // What sends the entries of the files comes to rest: it would find that of the mark by itself if it still ran.
+    std::thread::sleep(Duration::from_millis(300));
     let (began, has_begun) = mpsc::channel();
     let (open, opened) = mpsc::channel::<()>();
     let writers = core.execution.writers(Partition::Household).expect("open");

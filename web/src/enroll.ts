@@ -10,6 +10,7 @@ import "./foreign.ts";
 import { isLanguage, type Language, language } from "./language.ts";
 import { beginMember } from "./passkey.ts";
 import { enrollErrorKey } from "./setup.ts";
+import { forgetTest } from "./setup-destination.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -162,6 +163,7 @@ class Enroll extends Component {
     const made = await beginMember();
     this.isMaking = false;
     if (made.kind === "answered") {
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     }

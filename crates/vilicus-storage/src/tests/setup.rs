@@ -347,8 +347,8 @@ fn a_rekey_moves_the_file_to_its_new_key_and_epoch() {
 }
 
 /// A key text lent once for the re-key and another for every later lend: the read-back of the
-/// re-key then opens the file with a key it is not under, as it would after a re-key whose commit
-/// failed while SQLCipher reported success.
+/// re-key then opens the file with a key it is not under, as it would after a re-key that failed
+/// while SQLCipher reported success.
 struct Switching {
     first: [u8; KEY_TEXT_LEN],
     then: [u8; KEY_TEXT_LEN],
@@ -424,6 +424,70 @@ fn a_refused_rekey_leaves_the_file_as_it_was() {
     handle.close().expect("close");
     assert_eq!(read_epoch(&file).expect("sidecar"), EPOCH);
     assert_eq!(open::<Read>(&file, &KEY).expect("open").epoch(), EPOCH);
+}
+
+const REKEY_DIRECTORY_VAR: &str = "VILICUS_TEST_REKEY_DIRECTORY";
+
+/// A re-key whose commit fails is an error that leaves the file under its key and epoch, with no
+/// frame of the failed commit in the WAL and no pending sidecar. The commit fails on a limit of the
+/// size of a file, which binds a whole process: the re-key runs in one of its own.
+#[test]
+fn a_rekey_whose_commit_fails_leaves_the_file_as_it_was() {
+    let dir = scratch_dir("rekey-commit");
+    let file = create_module_file(&dir);
+    let writer = open::<Write>(&file, &KEY).expect("open");
+    writer
+        .execute(
+            "INSERT INTO items (label) VALUES (hex(zeroblob(200000)))",
+            [],
+        )
+        .expect("write");
+    writer.close().expect("close");
+    // 128 blocks are 64 KiB or 128 KiB, by the shell: more than the shared-memory file, and less
+    // than the 400 KiB of the WAL of the re-key. An ignored SIGXFSZ makes the write fail.
+    let child = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 128; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("this binary"))
+        .args(["--exact", "--ignored", "tests::setup::rekey_process"])
+        .env(REKEY_DIRECTORY_VAR, &dir)
+        .output()
+        .expect("run the process");
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{output}");
+    assert!(output.contains("1 passed"), "{output}");
+    assert_eq!(read_epoch(&file).expect("sidecar"), EPOCH);
+    assert!(matches!(
+        open::<Read>(&file, &OTHER_KEY),
+        Err(Error::WrongKey)
+    ));
+    let reader = open::<Read>(&file, &KEY).expect("open under the old key");
+    let length: i64 = reader
+        .query_row("SELECT max(length(label)) FROM items", [], |row| row.get(0))
+        .expect("read");
+    assert_eq!(length, 400_000);
+}
+
+#[test]
+#[ignore = "the process of a_rekey_whose_commit_fails_leaves_the_file_as_it_was"]
+fn rekey_process() {
+    let Some(dir) = std::env::var_os(REKEY_DIRECTORY_VAR) else {
+        return;
+    };
+    let file = module_file(Path::new(&dir));
+    let next = KeyEpoch {
+        partition_root_version: 1,
+        generation: 1,
+    };
+    let mut handle = open::<Write>(&file, &KEY).expect("open");
+    let failed = handle.rekey(&OTHER_KEY, next);
+    assert!(matches!(failed, Err(Error::Sqlite(_))), "{failed:?}");
+    assert_eq!(wal_len(&file.wal_path()), 0);
+    assert!(!file.pending_epoch_path().exists());
+    assert_eq!(handle.epoch(), EPOCH);
+    handle
+        .execute("INSERT INTO items (label) VALUES ('after')", [])
+        .expect("the handle writes under the old key");
+    handle.close().expect("close");
 }
 
 /// Review item 4: a read handle relies on `query_only`, which the authorizer keeps anyone from

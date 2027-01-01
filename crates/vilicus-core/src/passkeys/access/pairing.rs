@@ -291,7 +291,7 @@ impl Access {
         })
     }
 
-    /// Whether `passphrase` is that of `member`: it opens their key, and that the confirmed one of the household, so that
+    /// Whether `passphrase` is that of `member`: it opens their key, and that the confirmed one of the household if they were admitted to it, so that
     /// a `wrappers.db` that was put back answers for no passphrase of before. Neither key is kept. A
     /// failure comes with those it is counted with, which are those of an unlock at the host.
     async fn opens_key_of(

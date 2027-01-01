@@ -12,9 +12,9 @@
 #   docker run --rm -v "$PWD:/w" -w /w <image> bash crates/vilicus-storage/sqlcipher/regenerate.sh
 set -euo pipefail
 
-TAG=v4.20.0
-TAG_OBJECT=52252487a5cada9b430e8d4b20025790c5a6ba20
-COMMIT=355d4db92d3404e71faa8088d071a71d767807f4
+TAG=v4.22.0
+TAG_OBJECT=54a50980874f60f7dc135f0769d99ff1ffd2db9d
+COMMIT=9c847bda1c2a24f1fdec634399529253163766fc
 REPOSITORY=https://github.com/sqlcipher/sqlcipher
 # Files taken from the tag as they are, then the generated amalgamation.
 COPIED=(LICENSE.md SQLITE_LICENSE.md)

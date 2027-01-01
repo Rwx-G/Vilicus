@@ -72,7 +72,9 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// With an older private destination the Core would reach a host of the household that was taken back since (D189). An
 /// older remote audit sink would have the places of the log sent to somebody who was given up, and the one that is meant
 /// left without them (D192). An older intent of an enrollment would be finished again, with the passkey and the device it
-/// was made with (D193). Without the row that says so, a member who was suspended would come in again (D208).
+/// was made with (D193). An older addition of a member would have their delay counted from before they enrolled, or
+/// somebody taken for checked whom nobody checked (D204). Without the row that says so, a member who was
+/// suspended would come in again (D208).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -97,6 +99,7 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("members", "SELECT * FROM members"),
     ("suspended_members", "SELECT * FROM suspended_members"),
     ("enrollment_intent", "SELECT * FROM enrollment_intent"),
+    ("additions", "SELECT * FROM additions"),
     ("passkeys", "SELECT * FROM passkeys"),
     ("devices", "SELECT * FROM devices"),
     ("push_destinations", "SELECT * FROM push_destinations"),
@@ -313,6 +316,21 @@ const SCHEMA: &str = "
         topic TEXT NOT NULL,
         token TEXT,
         from_host INTEGER NOT NULL CHECK (from_host IN (0, 1))
+    ) STRICT;
+    CREATE TABLE additions (
+        seq INTEGER PRIMARY KEY,
+        member BLOB NOT NULL CHECK (length(member) = 16),
+        added_by BLOB NOT NULL CHECK (length(added_by) = 16),
+        begun_at INTEGER NOT NULL,
+        enrolled_at INTEGER,
+        enrolled_uptime INTEGER CHECK (enrolled_uptime >= 0),
+        waits_at INTEGER,
+        waits_uptime INTEGER CHECK (waits_uptime >= 0),
+        is_checked INTEGER NOT NULL CHECK (is_checked IN (0, 1)),
+        CHECK ((enrolled_at IS NULL) = (enrolled_uptime IS NULL)),
+        CHECK ((waits_at IS NULL) = (waits_uptime IS NULL)),
+        CHECK (waits_at IS NULL OR enrolled_at IS NOT NULL),
+        CHECK (is_checked = 0 OR enrolled_at IS NOT NULL)
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -834,6 +852,24 @@ impl EnrollmentIntentRow {
     pub fn destination(&self) -> &PushDestinationRow {
         &self.destination
     }
+}
+
+/// A member whom an adult had added, from the command at the host until they have the key of the household (Story 9.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdditionRow {
+    /// Who is added. They have a row of their own once they enrolled.
+    pub member: Id,
+    /// The adult whose passphrase had it begun.
+    pub added_by: Id,
+    /// When that was, on the wall clock.
+    pub begun_at: UtcMillis,
+    /// When they enrolled; `None` until then.
+    pub enrolled: Option<Moment>,
+    /// From when on their delay counts: since they enrolled, or `None` since they or who added them were suspended. Nobody
+    /// is admitted without it, and the lift of a suspension has to begin it anew.
+    pub waits_since: Option<Moment>,
+    /// Whether root said that they are the person who was named, and they were not suspended since.
+    pub is_checked: bool,
 }
 
 /// What the operator chose for the instance in its setup (Story 8.3).
@@ -1510,6 +1546,23 @@ fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
     ))
 }
 
+fn addition_of(row: &Row<'_>) -> Result<AdditionRow> {
+    let column = |column| malformed("additions", column);
+    let at = |wall: Option<i64>, uptime: Option<i64>, name| {
+        let both = wall.zip(uptime);
+        both.map(|(wall, uptime)| moment(wall, uptime, column(name)))
+            .transpose()
+    };
+    Ok(AdditionRow {
+        member: id_of(row.get(0)?, || column("member"))?,
+        added_by: id_of(row.get(1)?, || column("added_by"))?,
+        begun_at: instant(row.get(2)?, column("begun_at"))?,
+        enrolled: at(row.get(3)?, row.get(4)?, "enrolled_at")?,
+        waits_since: at(row.get(5)?, row.get(6)?, "waits_at")?,
+        is_checked: row.get(7)?,
+    })
+}
+
 fn setup_choice_of(row: &Row<'_>) -> Result<SetupChoiceRow> {
     let column = |column| malformed("setup_choice", column);
     let confirmed_at: Option<i64> = row.get(2)?;
@@ -1956,8 +2009,9 @@ impl CoreTables<'_> {
     }
 
     /// Suspends `member` at `at`: their devices are gone, and nobody has to say any more whether they are who they
-    /// should be. Their passkeys and all else that is stored of them stays. False, and nothing changes, when they are no
-    /// member or are suspended already.
+    /// should be. Their passkeys and all else that is stored of them stays. Whoever was added and has no key of the household
+    /// is unchecked again, and the delay ends of them and of all whom the suspended one added. False, and nothing changes,
+    /// when they are no member or are suspended already.
     pub fn suspend_member(&self, member: Id, at: UtcMillis) -> Result<bool> {
         let is_member = self.members()?.iter().any(|row| row.id == member);
         if !is_member || self.is_suspended(member)? {
@@ -1977,6 +2031,15 @@ impl CoreTables<'_> {
         let administrator = self.administrator()?;
         if administrator.is_some_and(|row| row.unchecked_member == Some(member)) {
             self.set_unchecked_member(None)?;
+        }
+        for row in self.additions()? {
+            if row.enrolled.is_some() && (row.member == member || row.added_by == member) {
+                let is_checked = row.is_checked && row.member != member;
+                self.change_one(
+                    "UPDATE additions SET is_checked = ?2, waits_at = NULL, waits_uptime = NULL WHERE member = ?1",
+                    rusqlite::params![row.member.to_bytes(), is_checked],
+                )?;
+            }
         }
         Ok(true)
     }
@@ -2040,6 +2103,57 @@ impl CoreTables<'_> {
     /// Forgets the account that was to be stored; fails when there is none.
     pub fn remove_enrollment_intent(&self) -> Result<()> {
         self.change_one("DELETE FROM enrollment_intent WHERE one = 1", [])
+    }
+
+    /// Every member who is being added, in the order it was begun.
+    pub fn additions(&self) -> Result<Vec<AdditionRow>> {
+        self.rows(
+            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, waits_at, waits_uptime, is_checked
+             FROM additions ORDER BY seq",
+            [],
+            addition_of,
+        )
+    }
+
+    /// Stores that `added_by` had the addition of `member` begun at `at`; false when that member is being added already.
+    pub fn insert_addition(&self, member: Id, added_by: Id, at: UtcMillis) -> Result<bool> {
+        if self.additions()?.iter().any(|row| row.member == member) {
+            return Ok(false);
+        }
+        self.change_one(
+            "INSERT INTO additions (member, added_by, begun_at, is_checked) VALUES (?1, ?2, ?3, 0)",
+            rusqlite::params![member.to_bytes(), added_by.to_bytes(), at.as_millis()],
+        )?;
+        Ok(true)
+    }
+
+    /// Stores that `member`, who is being added, enrolled at `at`, and waits since; fails when they are not, or did already.
+    pub fn set_addition_enrolled(&self, member: Id, at: Moment) -> Result<()> {
+        self.change_one(
+            "UPDATE additions SET enrolled_at = ?2, enrolled_uptime = ?3, waits_at = ?2, waits_uptime = ?3
+             WHERE member = ?1 AND enrolled_at IS NULL",
+            rusqlite::params![
+                member.to_bytes(),
+                at.wall.as_millis(),
+                signed(at.uptime, malformed("additions", "enrolled_uptime"))?,
+            ],
+        )
+    }
+
+    /// Stores that root said that `member`, who enrolled, is the person who was named; fails when they did already.
+    pub fn set_addition_checked(&self, member: Id) -> Result<()> {
+        self.change_one(
+            "UPDATE additions SET is_checked = 1 WHERE member = ?1 AND is_checked = 0",
+            rusqlite::params![member.to_bytes()],
+        )
+    }
+
+    /// Forgets the addition of `member`; fails when there is none.
+    pub fn remove_addition(&self, member: Id) -> Result<()> {
+        self.change_one(
+            "DELETE FROM additions WHERE member = ?1",
+            rusqlite::params![member.to_bytes()],
+        )
     }
 
     /// Stores what an assertion says of the passkey of that credential id; fails when none has it.

@@ -65,6 +65,7 @@ mod log;
 pub mod member_keys;
 mod outgoing;
 pub mod passkeys;
+pub mod pipeline;
 pub mod private_destinations;
 pub mod process;
 pub mod push;

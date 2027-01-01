@@ -203,6 +203,8 @@ pub struct CallOutcome<T> {
     /// Every effect intent the call wrote; an effect whose key an earlier intent holds is that
     /// intent's, and not listed again.
     pub effects: Vec<RequestedEffect>,
+    /// Whether the call left an event or a link request in the outbox, which the Core delivers now.
+    pub left_mail: bool,
     /// The call's audit entry, which the file holds as well until the audit log is known to have it.
     pub entry: OwedEntry,
 }
@@ -311,6 +313,7 @@ pub(crate) fn run_call_reading<T>(
             changes: Vec::new(),
             removed: Vec::new(),
             effects: Vec::new(),
+            left_mail: false,
             reads,
             read_records: Vec::new(),
             refusal: None,
@@ -324,6 +327,7 @@ pub(crate) fn run_call_reading<T>(
         let CallRecords {
             changes,
             effects,
+            left_mail,
             refusal,
             ..
         } = records;
@@ -339,6 +343,7 @@ pub(crate) fn run_call_reading<T>(
                     value,
                     changes,
                     effects,
+                    left_mail,
                     entry,
                 }))
             }
@@ -415,6 +420,47 @@ pub(crate) fn leave_refusal(
         .entry(stamper.now(), stamper.id_random(), hashes)
         .map_err(|_| RecordError::NoAuditEntry)?;
     in_write_transaction(handle, || keep_entry(handle, call, invocation, &owed))
+}
+
+/// Records in the source file of `handle` that its dead letter `letter` was replayed, with `owed`, the audit entry of the
+/// command that did it, in one transaction.
+pub(crate) fn record_replayed(
+    handle: &Handle<Write>,
+    letter: Id,
+    owed: &OwedEntry,
+) -> Result<(), RecordError> {
+    let stored = owed.to_stored().map_err(|_| RecordError::NoAuditEntry)?;
+    let entry = owed.entry();
+    in_write_transaction(handle, || {
+        handle.record_replayed(letter, entry.at)?;
+        handle.append_audit_intent(&AuditIntent {
+            call: CallKey {
+                principal: entry.principal,
+                source: &Source::System,
+                call_id: entry.id.into(),
+            },
+            id: entry.id,
+            action: entry.action.as_str(),
+            entry: stored.as_bytes(),
+            created_at: entry.at,
+        })?;
+        Ok(())
+    })
+}
+
+/// The result of the call of this principal, `source` and `call_id` that wrote in the file of `handle` before, if one did.
+/// Nothing runs: for a call that may not be made, and that is told what it did when it was made.
+pub(crate) fn repeated_call(
+    handle: &Handle<Write>,
+    call: &Call,
+    invocation: &Invocation,
+) -> Result<Option<EarlierCall>, RecordError> {
+    let key = CallKey {
+        principal: call.principal,
+        source: &call.source,
+        call_id: invocation.call_id,
+    };
+    earlier_call(handle, &key, invocation.request_hash)
 }
 
 /// The result of the earlier call of `key` in this file, if one wrote there: its journal rows and
@@ -593,6 +639,7 @@ struct CallRecords<'a> {
     /// about the deletion carries.
     removed: Vec<RecordProvenance>,
     effects: Vec<RequestedEffect>,
+    left_mail: bool,
     /// What the call's typed API reads are served from; `None` refuses them.
     reads: Option<ApiReads<'a>>,
     /// The provenance of each record the call read through another module's typed API, each id
@@ -960,6 +1007,7 @@ impl CallRecords<'_> {
             payload,
             created_at: self.started,
         })?;
+        self.left_mail = true;
         Ok(id)
     }
 
@@ -992,6 +1040,7 @@ impl CallRecords<'_> {
             member,
             created_at: self.started,
         })?;
+        self.left_mail = true;
         Ok(id)
     }
 
@@ -1359,6 +1408,7 @@ fn write_error(error: &RecordError) -> WriteError {
         | RecordError::InvalidJournal
         | RecordError::InvalidEvent
         | RecordError::CallIdReused
+        | RecordError::NeedsApproval
         | RecordError::InvalidEnvelope { .. }
         | RecordError::UnknownVocabulary { .. }
         | RecordError::InvalidLabel { .. }

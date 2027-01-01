@@ -1,5 +1,9 @@
-//! Whoever root has yet to see (D200, D206): the first member who was enrolled from the host, and a browser that was
-//! paired from there.
+//! Whoever root has yet to see (D200, D204, D206): the first member who was enrolled from the host, each adult who was
+//! added there, and a browser that was paired from there.
+//!
+//! Each is known by their id, and nobody by being the one who waits: two members may wait at once, and a member may on a
+//! browser that does too. Both checks come first then. A suspension has an added adult wait anew. Of a browser there is
+//! nothing to set back, as it takes the device away.
 //!
 //! A false page could have sent what is stored of them, and can pass a sign-in on until the check at the host finds it. So
 //! nobody signs in as them before that check had their sessions end, in this run of the Core, and then only with a
@@ -27,9 +31,12 @@ pub(super) enum Unchecked {
 impl Unchecked {
     fn all(tables: &CoreTables<'_>) -> vilicus_storage::Result<Vec<Self>> {
         let member = tables.administrator()?.and_then(|own| own.unchecked_member);
+        let added = tables.additions()?.into_iter();
+        let added = added.filter(adding::is_unchecked).map(|row| row.member);
         let paired = tables.unchecked_devices()?.into_iter();
         let paired = paired.map(|row| Self::Device(row.id));
-        Ok(member.map(Self::Member).into_iter().chain(paired).collect())
+        let members = member.into_iter().chain(added).map(Self::Member);
+        Ok(members.chain(paired).collect())
     }
 
     /// All that bars a sign-in on `device`.

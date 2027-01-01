@@ -72,6 +72,7 @@ kinds!(
     Setup,
     Status,
     Health,
+    EventReplay,
     Listen,
     ListenEnded,
     BootstrapToken,
@@ -97,6 +98,12 @@ kinds!(
     RemovePaired,
     FirstMemberSignOut,
     FirstMemberSignedIn,
+    MayAddAdult,
+    AddAdult,
+    CancelAddition,
+    AddedMemberSignOut,
+    AddedMemberSignedIn,
+    AuthorizedAddition,
     Members,
     SuspendMember,
     AdminRecovery,
@@ -130,6 +137,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Command { .. } | Recorded::CommandAbout { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
+            Some(AdminRequest::EventReplay { .. }) => Kind::EventReplay,
             Some(AdminRequest::Listen { .. }) => Kind::Listen,
             Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
@@ -155,6 +163,11 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::RemovePaired { .. }) => Kind::RemovePaired,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
             Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
+            Some(AdminRequest::MayAddAdult) => Kind::MayAddAdult,
+            Some(AdminRequest::AddAdult { .. }) => Kind::AddAdult,
+            Some(AdminRequest::CancelAddition) => Kind::CancelAddition,
+            Some(AdminRequest::AddedMemberSignOut { .. }) => Kind::AddedMemberSignOut,
+            Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
             Some(AdminRequest::Members) => Kind::Members,
             Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
             Some(AdminRequest::ClockState) => Kind::ClockState,
@@ -191,6 +204,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
+            Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
@@ -503,6 +517,43 @@ impl Core {
                 self.wait(asked).expect_err("no member");
                 "member.first_signed_in"
             }
+            Kind::MayAddAdult => {
+                let asked = self.admin.answer(AdminRequest::MayAddAdult);
+                self.wait(asked).expect_err("no member");
+                "member.may_add_adult"
+            }
+            Kind::AddAdult => {
+                let add = AdminRequest::AddAdult {
+                    by: ella(),
+                    new: sample::new_member(),
+                };
+                let asked = self.admin.answer_to(add, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "member.add_adult"
+            }
+            Kind::CancelAddition => {
+                let asked = self.admin.answer(AdminRequest::CancelAddition);
+                self.wait(asked).expect_err("nobody is added");
+                "member.cancel_addition"
+            }
+            Kind::AddedMemberSignOut => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::AddedMemberSignOut { member: ella() });
+                self.wait(asked).expect_err("nobody was added");
+                "member.sign_added_out"
+            }
+            Kind::AddedMemberSignedIn => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::AddedMemberSignedIn { member: ella() });
+                self.wait(asked).expect_err("nobody was added");
+                "member.added_signed_in"
+            }
+            Kind::AuthorizedAddition => self.authenticate(
+                Authentication::AuthorizedAddition,
+                "member.authorize_addition",
+            ),
             Kind::Members => {
                 let asked = self.admin.answer(AdminRequest::Members);
                 self.wait(asked).expect("answered");
@@ -538,6 +589,12 @@ impl Core {
                 let asked = self.admin.answer(AdminRequest::Health { is_at_terminal });
                 self.wait(asked).expect("answered");
                 "instance.status"
+            }
+            Kind::EventReplay => {
+                let dead_letter = ella();
+                let asked = self.admin.answer(AdminRequest::EventReplay { dead_letter });
+                self.wait(asked).expect_err("no file is known");
+                "events.replay"
             }
             Kind::Listen => {
                 let asked = self.admin.answer(AdminRequest::Listen {
@@ -665,7 +722,10 @@ impl Core {
                 "egress.connect"
             }
             Kind::TokenRefusal => {
-                let instance = Arc::new(crate::instances::Instance::plugin("a").expect("a plugin"));
+                let instance = Arc::new(
+                    crate::instances::Instance::plugin("a", crate::tokens::tests::id(90))
+                        .expect("a plugin"),
+                );
                 let peer = Peer::Unit(instance.unit().clone());
                 let connection = Arc::new(Connection::new(peer));
                 let on = Arc::<SetClocks>::clone(&self.clocks);
@@ -718,11 +778,13 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Enrolled
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
+            | Kind::AuthorizedAddition
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
             Kind::EgressRefusal | Kind::TokenRefusal => Principal::Plugin,
             Kind::Status
             | Kind::Health
+            | Kind::EventReplay
             | Kind::Listen
             | Kind::ListenEnded
             | Kind::BootstrapToken
@@ -748,6 +810,11 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::RemovePaired
             | Kind::FirstMemberSignOut
             | Kind::FirstMemberSignedIn
+            | Kind::MayAddAdult
+            | Kind::AddAdult
+            | Kind::CancelAddition
+            | Kind::AddedMemberSignOut
+            | Kind::AddedMemberSignedIn
             | Kind::Members
             | Kind::SuspendMember
             | Kind::ClockState

@@ -12,6 +12,7 @@ use crate::alert::queue;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::pairing::CannotPair;
 use crate::passkeys::access::unlocking::TOLD_FROM;
+use crate::push::tests::at_once;
 use crate::sockets::admin::AdminRefused;
 
 /// What a code is refused with, whatever is wrong with it.
@@ -561,12 +562,25 @@ fn nobody_signs_in_on_what_was_paired_before_its_check() {
 #[test]
 fn who_waits_for_two_checks_needs_both() {
     let _alone = alone();
+    for is_added in [false, true] {
+        needs_both(is_added);
+    }
+}
+
+/// One check is of the paired browser, the other of the first member, or of an adult who was added.
+fn needs_both(is_added: bool) {
     let mut home = Home::locked("pair-both");
     let ella = home.ella.member;
     let (device, number) = home.claimed();
     home.types(number).expect("paired");
-    home.wizard
-        .read(move |tables| tables.set_unchecked_member(Some(ella)));
+    home.wizard.read(move |tables| {
+        if is_added {
+            assert!(tables.insert_addition(ella, noe(), noon())?);
+            tables.set_addition_enrolled(ella, at_once(noon()))
+        } else {
+            tables.set_unchecked_member(Some(ella))
+        }
+    });
     home.crashes();
     let sign_in = |home: &Home, device: &SoftDevice| {
         let asked = home.core().begin_login();
@@ -574,7 +588,12 @@ fn who_waits_for_two_checks_needs_both() {
     };
     let member_signs_out = |home: &Home| {
         let access = &home.core().access;
-        assert_eq!(home.core().wait(access.sign_first_member_out()), Ok(true));
+        if is_added {
+            let signed_out = home.core().wait(access.sign_added_member_out(ella));
+            assert_eq!(signed_out, Ok(()));
+        } else {
+            assert_eq!(home.core().wait(access.sign_first_member_out()), Ok(true));
+        }
         home.core().clocks.pass(MOMENT);
     };
     let unchecked = Err(ApiError::LoginUnchecked);

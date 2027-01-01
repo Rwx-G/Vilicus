@@ -250,6 +250,24 @@ pub enum AdultsAlert {
         /// When. Each time is a cause of its own.
         at: UtcMillis,
     },
+    /// Another adult is enrolled, whom one there is added at the host (Story 9.5). They have no key of the household yet.
+    AdultAdded {
+        /// The new member.
+        member: Id,
+        /// Whose passphrase was typed for it.
+        by: Id,
+        /// How many passkeys the new one has.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+    },
+    /// An adult was being added, and is not: the time was over, who added them was locked, or the Core ended.
+    AdditionEnded {
+        /// Who was to be added.
+        member: Id,
+        /// Who added them, and is to do it again.
+        by: Id,
+    },
     /// A member is suspended (D208, FR-107), and is told of it as the others are: whoever has the passphrase of one of
     /// them can have done it.
     MemberSuspended {
@@ -441,6 +459,24 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "a further browser was paired with member {member} from the host, at {at}: they have {passkeys} passkey(s) and \
                  {devices} paired device(s) now. If that is more than they know of, one is of somebody else"
+            ),
+            Self::AdultAdded {
+                member,
+                by,
+                passkeys,
+                devices,
+            } => write!(
+                formatter,
+                "member {member} was added at the host with the passphrase of member {by}, and has {passkeys} \
+                 passkey(s) and {devices} paired device(s). They have no data of the household yet. If member {by} did \
+                 not add them, somebody has that passphrase and is root on the host: take the host off the network, and \
+                 see its log before it is used again"
+            ),
+            Self::AdditionEnded { member, by } => write!(
+                formatter,
+                "member {member}, whom member {by} was adding at the host, was not enrolled: the time was over, member \
+                 {by} was locked, or the Core ended. The token is good for nothing now. If they are still to be added, \
+                 member {by} does it again at the host"
             ),
             Self::MemberSuspended {
                 member,
@@ -695,9 +731,9 @@ pub enum InstanceAdminAlert {
         /// The module the link targets, when it is a registered one: the request may name anything.
         target_module: Option<ModuleName>,
     },
-    /// An event consumer still ran past its time budget while its partition was being opened: the
-    /// partition is locked, and stays so until the consumer returns; its event stays pending, so
-    /// a restart of the Core runs it again (AD-9, D151).
+    /// An event consumer still ran past its time budget: its module does not serve in the partition before the Core starts
+    /// again, and the event it was given waits for that, or is among its dead letters if no attempt was left (AD-9, D151,
+    /// D211).
     ConsumerStuck {
         /// The consumer's module.
         module: ModuleName,
@@ -1007,8 +1043,8 @@ impl fmt::Display for InstanceAdminAlert {
                 ..
             } => write!(
                 formatter,
-                "{partition}: the consumer {consumer} still runs past its time budget; the \
-                 partition is locked until it returns, and a restart of the Core runs it again"
+                "{partition}: the consumer {consumer} still runs past its time budget; its module \
+                 serves again there once the Core was restarted, which runs the consumer again"
             ),
             Self::ClocksMoved { cause } => write!(
                 formatter,

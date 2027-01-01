@@ -40,6 +40,16 @@ pub struct Admitted {
 }
 
 impl Admitted {
+    /// That of a session of `member` that no login began.
+    #[cfg(test)]
+    pub(crate) fn of_for_tests(member: Id) -> Self {
+        let secret = SessionSecret::from_bytes([0; _]);
+        Self {
+            handle: SessionHandle::of(&secret),
+            member,
+        }
+    }
+
     /// Whose session it is.
     pub const fn member(&self) -> Id {
         self.member
@@ -156,6 +166,8 @@ impl Access {
         request: &SessionRequest,
         call_id: Option<CallId>,
     ) -> Result<Admitted, ApiError> {
+        // The session of an addition that is over ends with it, whenever that is noticed.
+        self.look_at_addition();
         let handle = SessionHandle::of(&signed.session);
         let now = self.now();
         let session = self.state().sessions.look(handle, now);

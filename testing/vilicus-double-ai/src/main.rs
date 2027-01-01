@@ -18,6 +18,9 @@ use std::time::Duration;
 use serde_json::Value;
 use vilicus_proto::{SocketKind, frame};
 
+/// The tool the testbed lets it call.
+const TOOL: &str = "reference.list_items";
+
 /// What each request says of its client.
 const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"vilicus-double-ai","version":"0"}}"#;
 
@@ -42,10 +45,12 @@ fn request(method: &str, params: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":"a","method":"{method}","params":{{{META}{params}}}}}"#)
 }
 
-fn call(arguments: &str) -> String {
+/// A call of `tool` in the shared partition, with the arguments `more` besides.
+fn call(tool: &str, more: &str) -> String {
+    let arguments = format!(r#"{{"partition":"household"{more}}}"#);
     request(
         "tools/call",
-        &format!(r#","name":"repeat","arguments":{arguments}"#),
+        &format!(r#","name":"{tool}","arguments":{arguments}"#),
     )
 }
 
@@ -83,24 +88,26 @@ fn stay(socket: &str) -> ! {
             "/error/code",
         ),
         ("tools", request("tools/list", ""), "/result/tools/0/name"),
+        ("call", call(TOOL, ""), "/result/structuredContent/records"),
         (
-            "call",
-            call(r#"{"text":"milk"}"#),
-            "/result/structuredContent/text",
+            "another tool",
+            call("reference.add_item", r#","title":"milk","quantity":1"#),
+            "/result/structuredContent/code",
         ),
+        ("no tool", call("reference.none", ""), "/error/code"),
         (
             "an unknown argument",
-            call(r#"{"text":"milk","x":1}"#),
+            call(TOOL, r#","x":1"#),
             "/error/code",
         ),
         (
             "an argument twice",
-            call(r#"{"text":"milk","text":"bread"}"#),
+            call(TOOL, r#","partition":"household""#),
             "/error/code",
         ),
         (
             "an unknown parameter",
-            call(r#"{"text":"milk"},"x":1"#),
+            call(TOOL, "").replacen(r#""name""#, r#""x":1,"name""#, 1),
             "/error/code",
         ),
         (
@@ -115,10 +122,10 @@ fn stay(socket: &str) -> ! {
             pointer,
         );
     }
-    let milk = call(r#"{"text":"milk"}"#);
+    let good = call(TOOL, "");
     for (what, message) in [
-        ("without a token", milk.clone()),
-        ("another token", with_token(&milk, &"0".repeat(32))),
+        ("without a token", good.clone()),
+        ("another token", with_token(&good, &"0".repeat(32))),
     ] {
         tell(what, ask(&mut stream, &message), "/error/data/code");
     }

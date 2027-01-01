@@ -357,6 +357,7 @@ export const fr = {
   "action.administer": "Administrer Vilicus",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: cette version de Vilicus ne sait pas encore le faire.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -393,7 +394,7 @@ export const fr = {
   "window.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être encore déverrouillées\u202f: réessaie.",
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
-  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration\u202f: elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien. Si elle ne le propose pas, le membre existe\u202f: connecte-toi avec l’autre bouton.",
+  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Si c’est toi qui administres Vilicus, ouvre d’abord l’administration\u202f: elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien. Si elle ne le propose pas, ou si quelqu’un d’autre administre Vilicus, connecte-toi avec l’autre bouton. Si Vilicus y refuse ta clé d’accès, rien n’a été gardé, et il en va de même pour les deux.",
   "sign_in.unsettled_alone": "Vilicus n’a pas dit à ce navigateur que ton ajout était allé au bout. Essaie de te connecter. Si Vilicus refuse ta clé d’accès, rien de ce qui est à toi n’a été gardé. Si quelqu’un vérifie cela avec toi au serveur, dis-lui que ta clé d’accès a été refusée. Ensuite, jette le papier avec le secret de récupération, si tu en as écrit un, et supprime la clé d’accès qui commence par «\u202fMembre\u202f»\u202f: ils ne servent à rien.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
@@ -427,31 +428,37 @@ export const fr = {
   "enroll.make": "Créer la clé d’accès de ce membre",
   "enroll.leave": "Ne plus ajouter ce membre",
   "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence comme tu as commencé, depuis l’administration ou avec un nouveau jeton du serveur, et supprime la nouvelle clé d’accès de ton appareil.",
-  "enroll_host.title": "Devenir le premier membre",
+  "enroll_host.title": "Rejoindre le foyer",
   "enroll_host.explanation":
-    "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
-  "enroll_host.command": "sudo vilicus member enroll-first",
-  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
+    "Cette page sert à la personne qui rejoint le foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "enroll_host.command": "sudo vilicus member add",
+  "enroll_host.step.code": "Là-bas, un adulte du foyer tape sa propre phrase secrète. Il n’y a encore aucun membre\u202f? Alors la commande est «\u202fsudo vilicus member enroll-first\u202f», et c’est le code de secours de l’administrateur qu’on y tape. Ni la phrase secrète ni le code ne se tapent jamais sur cette page.",
   "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
   "enroll_host.token": "Jeton d’inscription",
   "enroll_host.token.mistyped":
     "Ce n’est pas un jeton d’inscription\u202f: un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
   "enroll_host.token.refused":
-    "Vilicus n’attend pas ce jeton. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un.",
+    "Vilicus n’attend pas ce jeton. La commande sur le serveur t’en donne un.",
   "enroll_host.token.expired":
-    "Ce jeton n’est plus valable. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau.",
+    "Ce jeton n’est plus valable. Relance la commande sur le serveur\u202f: elle t’en donne un nouveau.",
   "enroll_host.token.used":
-    "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+    "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Arrête la commande sur le serveur et relance-la\u202f: elle t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "enroll_host.taken":
+    "Un membre se connecte avec ce navigateur, et un navigateur ne sert qu’à un seul membre. Prends un autre navigateur ou ton propre appareil\u202f: le jeton est toujours valable.",
   "enroll_host.ended":
-    "Ce navigateur ne peut plus créer la clé d’accès\u202f: il a trop attendu, sa dernière réponse s’est perdue, ou un nouveau jeton a été fait. Si tu as créé une clé d’accès qui commence par «\u202fMembre\u202f», supprime-la. Sur le serveur, «\u202fsudo vilicus member enroll-first\u202f» te donne un nouveau jeton.",
+    "Ce navigateur ne peut plus créer la clé d’accès\u202f: le temps est écoulé, sa dernière réponse s’est perdue, ou on y a mis fin sur le serveur. Si tu as créé une clé d’accès qui commence par «\u202fMembre\u202f», supprime-la. La commande sur le serveur te donne un nouveau jeton.",
   "enroll_host.other_name":
     "Le serveur a nommé quelqu’un d’autre depuis. Le nom ci-dessus est celui qui compte maintenant. Si c’est le tien, appuie encore sur le bouton. Sinon, ferme cette page.",
   "enroll_host.not_due":
-    "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, «\u202fsudo vilicus status\u202f» dit où en est l’installation.",
+    "Vilicus n’attend pas de nouveau membre pour l’instant. Sur le serveur, «\u202fsudo vilicus status\u202f» dit où on en est.",
   "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
   "enroll_host.passkey.self":
     "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
   "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
+  "enroll_host.passkey.unsettled":
+    "Quelqu’un a déjà commencé à rejoindre le foyer dans ce navigateur, et Vilicus n’a pas dit ici que c’était allé au bout. Si ce n’était pas toi et que cette personne est maintenant membre, arrête-toi là et prends un autre navigateur ou ton propre appareil\u202f: ta clé d’accès prendrait la place de ce qui la connecte ici.",
+  "enroll_host.time_over":
+    "Le temps devrait être écoulé. Si rien n’a été terminé dans un autre onglet, la personne qui t’ajoute recommence sur le serveur.",
   "enroll_host.make": "Créer ma clé d’accès",
   "pair.title": "Associer ce navigateur",
   "pair.explanation":
@@ -493,6 +500,17 @@ export const fr = {
     "Ce navigateur n’a pas été associé\u202f: le temps est passé, la commande a été arrêtée, ou le nombre n’était pas le bon. Recommence sur le serveur.",
   "pair.not_kept":
     "Vilicus a associé ce navigateur, mais le navigateur n’a pas gardé sa clé, qui ne sert donc à rien. Sur le serveur, continue et tape «\u202fno\u202f» quand il demande si tu es connecté\u202f: ce navigateur est alors retiré. Autorise ce site à enregistrer des données, puis recommence.",
+  "enroll.time_left": {
+    by: "minutes",
+    cases: {
+      one: "Il reste {minutes:number}\u00a0minute pour toutes les étapes.",
+      many: "Il reste {minutes:number}\u00a0de minutes pour toutes les étapes.",
+      other: "Il reste {minutes:number}\u00a0minutes pour toutes les étapes.",
+    },
+  },
+  "enroll.time_over": "Le temps devrait être écoulé. Recharge cette page\u202f: elle dit où tu en es.",
+  "enroll.too_late": "Le temps a manqué, et rien n’a été gardé. La personne qui t’ajoute recommence sur le serveur.",
+  "enroll.elsewhere": "Cette inscription ne continue pas ici. Recharge cette page\u202f: elle dit où tu en es.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi\u202f: il te faut les deux.",
@@ -511,7 +529,7 @@ export const fr = {
   "enroll.papers.new": "Ce papier",
   "enroll.papers.new.head": "En haut, écris\u202f:",
   "enroll.papers.new.title": "Vilicus - secours - {name:text}",
-  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et celles du foyer\u202f: ne le montre à personne, pas même à qui administre Vilicus.",
+  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et, une fois que tu y as accès, celles du foyer\u202f: ne le montre à personne, pas même à qui administre Vilicus.",
   "enroll.papers.new.place": "Garde-le à la maison, avec tes papiers à toi, et jamais avec le secret de sauvegarde.",
   "enroll.papers.before": "Les papiers de la configuration",
   "enroll.papers.before.explanation": "Si c’est toi qui as configuré Vilicus, tu en as deux autres. Regarde la première lettre du code, et écris en haut ce qui manque\u202f:",
@@ -795,7 +813,7 @@ export const fr = {
     "Cette clé d’accès a changé depuis son enregistrement, et Vilicus ne l’accepte plus. Connecte-toi avec une autre, puis enregistre celle-ci à nouveau. Si tu n’en as pas d’autre, demande à la personne qui administre Vilicus.",
   "error.login.expired": "Cela a pris trop de temps, ou cet essai a déjà servi. Connecte-toi à nouveau.",
   "error.login.unchecked":
-    "Personne ne se connecte ici avant la vérification sur le serveur. Continue là-bas, et connecte-toi quand il le dit. Si la commande y a été interrompue, l’administrateur du serveur doit la relancer. «\u202fsudo vilicus status\u202f» dit laquelle.",
+    "Personne ne se connecte ici avant la vérification sur le serveur. Continue là-bas, et connecte-toi quand il le dit. Si la commande y a été interrompue, l’administrateur du serveur doit relancer la même.",
   "error.check.of_member":
     "C’est la clé d’accès d’un membre du foyer, pas celle de l’administrateur. Si les deux sont à toi, réessaie avec celle de l’administrateur. Si tu n’as que celle-ci, arrête-toi là.",
   "error.check.passkey_copied":

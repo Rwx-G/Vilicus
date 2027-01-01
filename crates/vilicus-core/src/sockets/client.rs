@@ -317,6 +317,44 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "that is not how an admin recovery code is written: a character is missing, wrong or too many. It counts as \
              no try. Read the paper again, and run the command again."
         }
+        "admin.dead_letter_unknown" => {
+            "no module file has a dead letter with that id. Nothing was changed. `sudo vilicus status` shows \
+             those that wait."
+        }
+        "admin.dead_letter_locked" => {
+            "nothing that is unlocked now has that dead letter, or can take its event. It may be in what a \
+             member who is locked has: have each member unlock Vilicus, and run the command again. Nothing \
+             was changed, and the event stays."
+        }
+        "admin.dead_letter_not_looked_at" => {
+            "not every module file could be looked at, and no other one has that dead letter. Nothing was \
+             changed. `sudo vilicus status` says which files are not in use."
+        }
+        "admin.already_replayed" => "that dead letter was replayed already. Nothing was changed.",
+        "admin.no_consumer" => {
+            "no module of this version takes that event any more. Nothing was changed, and the event stays."
+        }
+        "admin.consumer_not_ready" => {
+            "the module that takes that event is not in use now. Nothing was changed, and the event stays. \
+             `sudo vilicus status` says why. A module that failed is used again once `sudo systemctl restart \
+             vilicus.target` ran, which locks every member."
+        }
+        "admin.event_malformed" => {
+            "that event cannot be read, so no module can be given it. Nothing was changed. The file it is in \
+             is damaged, or somebody changed it."
+        }
+        "admin.replay_failed" => {
+            "the module failed on that event again. What it did was undone, and the event stays. `journalctl \
+             -u vilicus-core` may say more, and `sudo vilicus status` whether the module is out of use since. \
+             An upgrade of Vilicus may be what it needs."
+        }
+        "admin.replay_not_noted" => {
+            "the event was delivered, but its dead letter could not be marked. Run the command again: it \
+             marks it, and delivers nothing twice."
+        }
+        "admin.replay_unknown" => {
+            "the module did not end in time, or the disk failed. Nothing is ever delivered twice."
+        }
         "admin.no_secret" => "the command came without the secret it needs. Nothing was changed.",
         "admin.no_such_member" => {
             "no member has that name. `sudo vilicus status` shows the names, at a terminal. If you typed a passphrase in the \
@@ -407,8 +445,36 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.no_first_member" => {
             "nobody waits for the check of the first member. Nothing was changed."
         }
+        "admin.no_member" => {
+            "the household has no member yet who could add an adult. `sudo vilicus status` says how the first one is \
+             enrolled."
+        }
+        "admin.added_unchecked" => {
+            "nobody checked yet who an adult is who was added. Nobody else is added before that. Run `sudo vilicus member \
+             add` at a terminal, with that person beside you, to check it. Nothing was changed."
+        }
+        "admin.addition_under_way" => {
+            "an adult is being added already. Nobody else is added before that is over. Nothing was changed."
+        }
+        "admin.no_addition" => {
+            "no adult is being added now, and none waits to be checked. Nothing was changed."
+        }
+        "admin.not_a_member" => {
+            "whoever was to add the new adult is no member of this household. Nothing was changed."
+        }
+        "admin.not_admitted" => {
+            "whoever was to add the new adult was added themselves, and has no data of the household yet. Another adult \
+             has to do it. Nothing was changed."
+        }
+        "admin.name_taken" => {
+            "another member has that name, one who is suspended perhaps, and the household could not tell the two apart. Add \
+             them under another name. Nothing was changed."
+        }
+        "admin.adult_locked" => {
+            "whoever adds the new adult was locked meanwhile, so nobody was added. Run the command again."
+        }
         "admin.member_suspended" => {
-            "the member is suspended, or the one whose passphrase was asked for is. Nothing was changed. `sudo vilicus status` \
+            "the member is suspended, or the one whose passphrase was asked for is, or every adult. Nothing was changed. `sudo vilicus status` \
              says who is suspended, and another adult has to lift it."
         }
         "admin.last_adult" => {

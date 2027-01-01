@@ -239,6 +239,19 @@ export async function ownDevices(): Promise<
   }
 }
 
+/**
+ * Whether this browser has the key of a member: of one who is `enrolled`, or of whom it is not known here, or why it cannot
+ * say.
+ */
+export async function memberHere(): Promise<Unsigned | { readonly kind: "none" | "unsettled" | "enrolled" }> {
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  const { member } = own.devices;
+  return { kind: member === undefined ? "none" : member.isUnsettled ? "unsettled" : "enrolled" };
+}
+
 /** The session this browser has, as far as it knows. */
 export async function ownSession(): Promise<Pick<OwnSession, "id" | "owner"> | null> {
   try {

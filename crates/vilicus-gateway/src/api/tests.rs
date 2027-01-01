@@ -704,9 +704,12 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Recovered(RecoveryStep::Recovered),
         GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
             secret: secret(),
-            member: vilicus_proto::client::NewMember {
-                name: String::new(),
-                language: vilicus_types::Language::French,
+            named: vilicus_proto::client::NamedMember {
+                member: vilicus_proto::client::NewMember {
+                    name: String::new(),
+                    language: vilicus_types::Language::French,
+                },
+                seconds_left: None,
             },
         }),
         GatewayReply::PairingOpened(vilicus_proto::client::PendingDevice { device: member() }),
@@ -1132,7 +1135,7 @@ fn the_tries_of_a_token_are_limited() {
     let challenge = "/api/v1/admin/recovery/challenge";
     let begun = GatewayRequest::BeginRecovery(secret());
     tries_are_limited((OPEN_RECOVERY, next), (challenge, begun));
-    let next = json!({ "name": "Ella", "language": "fr" });
+    let next = json!({ "member": { "name": "Ella", "language": "fr" } });
     let challenge = "/api/v1/enrollment/host/challenge";
     let begun = GatewayRequest::BeginHostEnrollment(secret());
     tries_are_limited((OPEN_HOST_ENROLLMENT, next), (challenge, begun));

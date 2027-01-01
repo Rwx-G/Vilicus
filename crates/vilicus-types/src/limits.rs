@@ -26,6 +26,9 @@ pub const UNLOCK_WINDOW_DEFAULT: Duration = Duration::from_secs(12 * HOUR);
 /// How long any adult may veto a change of rights before it takes effect (PRD FR-8).
 pub const ADULT_VETO_DELAY: Duration = Duration::from_secs(24 * HOUR);
 
+/// The longest that delay goes on for an adult who cannot be reached (PRD FR-56, D212).
+pub const ADULT_VETO_CAP: Duration = Duration::from_secs(7 * DAY);
+
 /// The wait of a recovery whose member redeemed the token of its alert (PRD FR-14,
 /// `[ASSUMPTION]`).
 pub const RECOVERY_WAIT: Duration = Duration::from_secs(48 * HOUR);
@@ -159,6 +162,7 @@ mod tests {
     #[test]
     fn the_durable_delays_of_the_prd() {
         assert_eq!(ADULT_VETO_DELAY, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(ADULT_VETO_CAP, Duration::from_secs(7 * 24 * 60 * 60));
         assert_eq!(RECOVERY_WAIT, Duration::from_secs(48 * 60 * 60));
         assert_eq!(RECOVERY_CAP, Duration::from_secs(7 * 24 * 60 * 60));
         assert_eq!(REQUEST_LIFETIME, Duration::from_secs(24 * 60 * 60));

@@ -73,7 +73,7 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// older remote audit sink would have the places of the log sent to somebody who was given up, and the one that is meant
 /// left without them (D192). An older intent of an enrollment would be finished again, with the passkey and the device it
 /// was made with (D193). An older addition of a member would have their delay counted from before they enrolled, or
-/// somebody taken for checked whom nobody checked (D204).
+/// somebody taken for checked whom nobody checked (D204), or admitted whom an adult refused (D212).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -318,6 +318,10 @@ const SCHEMA: &str = "
         enrolled_at INTEGER,
         enrolled_uptime INTEGER CHECK (enrolled_uptime >= 0),
         is_checked INTEGER NOT NULL CHECK (is_checked IN (0, 1)),
+        refused_by BLOB CHECK (length(refused_by) = 16),
+        refused_at INTEGER,
+        CHECK ((refused_by IS NULL) = (refused_at IS NULL)),
+        CHECK (refused_at IS NULL OR enrolled_at IS NOT NULL),
         CHECK ((enrolled_at IS NULL) = (enrolled_uptime IS NULL)),
         CHECK (is_checked = 0 OR enrolled_at IS NOT NULL)
     ) STRICT;
@@ -855,6 +859,17 @@ pub struct AdditionRow {
     pub enrolled: Option<Moment>,
     /// Whether root said that they are the person who was named.
     pub is_checked: bool,
+    /// Who refused them, once an adult did (Story 9.6). The row stays until their keys are gone.
+    pub refused: Option<Refused>,
+}
+
+/// That an adult refused a member who was added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// The adult.
+    pub by: Id,
+    /// When, on the wall clock.
+    pub at: UtcMillis,
 }
 
 /// What the operator chose for the instance in its setup (Story 8.3).
@@ -1535,6 +1550,8 @@ fn addition_of(row: &Row<'_>) -> Result<AdditionRow> {
     let column = |column| malformed("additions", column);
     let enrolled: Option<i64> = row.get(3)?;
     let uptime: Option<i64> = row.get(4)?;
+    let refused_by: Option<Vec<u8>> = row.get(6)?;
+    let refused_at: Option<i64> = row.get(7)?;
     Ok(AdditionRow {
         member: id_of(row.get(0)?, || column("member"))?,
         added_by: id_of(row.get(1)?, || column("added_by"))?,
@@ -1544,6 +1561,15 @@ fn addition_of(row: &Row<'_>) -> Result<AdditionRow> {
             .map(|(wall, uptime)| moment(wall, uptime, column("enrolled_at")))
             .transpose()?,
         is_checked: row.get(5)?,
+        refused: refused_by
+            .zip(refused_at)
+            .map(|(by, at)| {
+                Ok::<_, Error>(Refused {
+                    by: id_of(by, || column("refused_by"))?,
+                    at: instant(at, column("refused_at"))?,
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -2041,7 +2067,8 @@ impl CoreTables<'_> {
     /// Every member who is being added, in the order it was begun.
     pub fn additions(&self) -> Result<Vec<AdditionRow>> {
         self.rows(
-            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, is_checked FROM additions ORDER BY seq",
+            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, is_checked, refused_by, refused_at \
+             FROM additions ORDER BY seq",
             [],
             addition_of,
         )
@@ -2077,6 +2104,58 @@ impl CoreTables<'_> {
             "UPDATE additions SET is_checked = 1 WHERE member = ?1 AND is_checked = 0",
             rusqlite::params![member.to_bytes()],
         )
+    }
+
+    /// Has `by` answer for the addition of `member`, who enrolled and whom nobody refused; fails otherwise.
+    pub fn set_addition_adder(&self, member: Id, by: Id) -> Result<()> {
+        self.change_one(
+            "UPDATE additions SET added_by = ?2 \
+             WHERE member = ?1 AND enrolled_at IS NOT NULL AND refused_at IS NULL",
+            rusqlite::params![member.to_bytes(), by.to_bytes()],
+        )
+    }
+
+    /// Stores that an adult refused `member`, who enrolled, and takes every way in from them: their passkeys, their
+    /// devices, and where their notifications go. Their name stays with the addition until it is forgotten. Fails when they
+    /// were refused already, or are not being added.
+    pub fn refuse_addition(&self, member: Id, refused: Refused) -> Result<()> {
+        self.change_one(
+            "UPDATE additions SET refused_by = ?2, refused_at = ?3 \
+             WHERE member = ?1 AND enrolled_at IS NOT NULL AND refused_at IS NULL",
+            rusqlite::params![
+                member.to_bytes(),
+                refused.by.to_bytes(),
+                refused.at.as_millis()
+            ],
+        )?;
+        let passkeys = self.passkeys()?;
+        let passkeys = passkeys.iter().filter(|row| row.member == member).count();
+        self.change_all(
+            "DELETE FROM passkeys WHERE member = ?1",
+            [member.to_bytes()],
+            passkeys,
+        )?;
+        let devices = self.devices()?;
+        let devices = devices.iter().filter(|row| row.member == member).count();
+        self.change_all(
+            "DELETE FROM devices WHERE member = ?1",
+            [member.to_bytes()],
+            devices,
+        )?;
+        for is_second in [false, true] {
+            self.remove_push_destination(AlertRecipient::Member(member), is_second)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets `member`, whom an adult refused, with their addition: their keys are gone. Fails when nobody refused them.
+    pub fn remove_refused_member(&self, member: Id) -> Result<()> {
+        self.change_one(
+            "DELETE FROM additions WHERE member = ?1 AND refused_at IS NOT NULL",
+            [member.to_bytes()],
+        )?;
+        self.remove_household_key_version(member)?;
+        self.change_one("DELETE FROM members WHERE id = ?1", [member.to_bytes()])
     }
 
     /// Forgets the addition of `member`; fails when there is none.

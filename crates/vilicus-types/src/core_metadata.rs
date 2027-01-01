@@ -10,6 +10,8 @@ closed_set! {
     pub enum DeadlineKind {
         /// The delay during which any adult may veto a change of rights (PRD FR-8).
         AdultVeto => "adult_veto",
+        /// The longest that such a delay goes on for an adult who cannot be reached (D212).
+        AdultVetoCap => "adult_veto_cap",
         /// The wait of a recovery whose member redeemed the token of its alert (PRD FR-14).
         RecoveryWait => "recovery_wait",
         /// The wait of a recovery whose token nobody redeemed (PRD FR-14).
@@ -27,7 +29,7 @@ impl DeadlineKind {
     /// it is over, so doubt ends it.
     pub const fn is_security_delay(self) -> bool {
         match self {
-            Self::AdultVeto | Self::RecoveryWait | Self::RecoveryCap => true,
+            Self::AdultVeto | Self::AdultVetoCap | Self::RecoveryWait | Self::RecoveryCap => true,
             Self::RequestExpiry | Self::UnlockWindow => false,
         }
     }
@@ -185,7 +187,15 @@ mod tests {
             .filter(|kind| kind.is_security_delay())
             .map(|kind| kind.as_str())
             .collect();
-        assert_eq!(delays, ["adult_veto", "recovery_wait", "recovery_cap"]);
+        assert_eq!(
+            delays,
+            [
+                "adult_veto",
+                "adult_veto_cap",
+                "recovery_wait",
+                "recovery_cap"
+            ]
+        );
     }
 
     #[test]

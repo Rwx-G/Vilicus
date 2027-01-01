@@ -42,16 +42,18 @@ use vilicus_proto::client::{
     AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
     AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
     AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient, AboutRemovedServer,
-    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, Account, AlertList,
-    AlertSubject, AlertToAdministrator, AlertToAdults, AuditView, AuditedAction, AuditedFor,
-    AuditedOutcome, AuditedServer, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber,
-    ChosenName, ClientType, ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext,
-    DestinationStep, DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof,
-    DeviceToPair, EnrollmentStep, ExternalLink, ExternalLinks, InstanceState, KillSwitchInForce,
-    KillSwitchScope, KillSwitchStatus, KillSwitchToLift, ListedMember, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, MemberAccount, MemberList, Method, NamedDestination,
-    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairedDevice,
-    PairingState, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PendingDevice, PushDestination,
+    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, Account,
+    AccountNotice, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, AnotherPasskey,
+    AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call, CertificateFinding,
+    Changed, ChangedRecord, CheckNumber, ChosenLanguage, ChosenName, ClientType, ClockStatus,
+    ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
+    DestinationToRemove, DeviceNonce, DeviceProof, DeviceToPair, EnrollmentStep, ExternalLink,
+    ExternalLinks, InstanceState, KillSwitchInForce, KillSwitchScope, KillSwitchStatus,
+    KillSwitchToLift, ListedMember, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
+    MadePasskey, MemberAccount, MemberList, Method, NamedDestination, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, OwnDestination, OwnPasskey,
+    PairedDevice, PairingState, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingDevice, Profile, PushDestination,
     PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, SeenAlert,
     SeenAlerts, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
     SetupName, SetupState, SetupStep, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
@@ -1131,6 +1133,10 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::new_member())),
             to_json(&call_of(sample::new_passphrase())),
             to_json(&call_of(sample::unlock_request())),
+            to_json(&call_of(sample::chosen_language())),
+            to_json(&call_of(sample::passkey_to_add())),
+            to_json(&call_of(sample::passkey_to_remove())),
+            to_json(&call_of(sample::passphrase_change())),
             to_json(&call_of(LockScope::OwnData)),
             to_json(&call_of(sample::kill_switch_to_lift())),
             to_json(&call_of(KillSwitchScope::Everything)),
@@ -1190,6 +1196,10 @@ fn client_json(data: &[u8]) {
     json_as::<Call<NewMember>>(data);
     json_as::<Call<NewPassphrase>>(data);
     json_as::<Call<UnlockRequest>>(data);
+    json_as::<Call<ChosenLanguage>>(data);
+    json_as::<Call<PasskeyToAdd>>(data);
+    json_as::<Call<PasskeyToRemove>>(data);
+    json_as::<Call<PassphraseChange>>(data);
     json_as::<Call<LockScope>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
@@ -1579,6 +1589,16 @@ closed_types!(
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,
+    AccountNotice,
+    AnotherPasskey,
+    ChosenLanguage,
+    OwnDestination,
+    OwnPasskey,
+    PasskeyToAdd,
+    PasskeyToRemove,
+    PassphraseChange,
+    PassphraseNext,
+    Profile,
     AboutMember,
     AboutNamedServer,
     AboutDeadLetter,
@@ -1768,6 +1788,10 @@ mod tests {
             read::<Call<NewMember>>(&seeds),
             read::<Call<NewPassphrase>>(&seeds),
             read::<Call<UnlockRequest>>(&seeds),
+            read::<Call<ChosenLanguage>>(&seeds),
+            read::<Call<PasskeyToAdd>>(&seeds),
+            read::<Call<PasskeyToRemove>>(&seeds),
+            read::<Call<PassphraseChange>>(&seeds),
             read::<Call<LockScope>>(&seeds),
         ];
         assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");

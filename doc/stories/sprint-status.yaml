@@ -155,7 +155,7 @@ development_status:
   10-10-model-connector-interface-and-provider-policy: ready-for-dev
   10-11-provider-configuration-and-credential-delivery: ready-for-dev
   10-12-channel-model-against-a-channel-test-double: ready-for-dev
-  10-13-encrypted-plugin-state-store: ready-for-dev
+  10-13-encrypted-plugin-state-store: done
   epic-10-retrospective: optional
 
   epic-11: in-progress

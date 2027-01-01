@@ -108,7 +108,7 @@ pub enum StateRefused {
     /// The store would hold too many values, or too many bytes.
     Full,
     /// The plugin is of the household, and its process called a tool for the own partition of a member: what it stores
-    /// could be theirs, and would be readable while they are locked.
+    /// could be theirs, and would be readable while they are locked. What it deletes could tell of it as well.
     Personal,
     /// The plugin was removed.
     Removed,

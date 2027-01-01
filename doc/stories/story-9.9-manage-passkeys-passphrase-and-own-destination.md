@@ -99,7 +99,7 @@ The choices are in D207, which is Proposed as a whole. The story had two criteri
 | 9.14 | `Household::begin_to_rekey` and what it gives, and `PassphraseIntentRow` for the write: a completed recovery changes the same keys |
 | 12.4 | A restore of `wrappers.db` and of the files is of one moment: the copies that an unlock finds are judged by the version of the key alone. A backup takes `wrappers.db`, the files and the directory `<member>.rekeyed` of one moment: between the write and the exchange the files under the key there is are in that directory alone, and those of the state of a plugin in the one in its store. It registers its connections with the module states as a bring-up does, or a change of the keys does not see them |
 
-**What came with the base**, which has 9.5, 9.7, 9.10, 10.2, 10.3, 10.4, 10.9, 10.13, 11.8, 11.10 and the follow-up of the unlock:
+**What came with the base**, which has 9.5, 9.7, 9.10, 10.2, 10.3, 10.4, 10.5, 10.9, 10.13, 11.8, 11.10 and the follow-up of the unlock:
 
 | From | What was done | Tests |
 |---|---|---|

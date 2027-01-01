@@ -184,6 +184,7 @@ pub(crate) fn read(
             return Ok(Served {
                 module: target.name,
                 table,
+                partition,
                 record: ReadRecord { id, fields },
                 provenance,
             });
@@ -199,6 +200,8 @@ pub(crate) fn read(
 pub(crate) struct Served {
     pub(crate) module: &'static str,
     pub(crate) table: &'static Table,
+    /// The partition of its file.
+    pub(crate) partition: Partition,
     pub(crate) record: ReadRecord,
     pub(crate) provenance: RecordProvenance,
 }

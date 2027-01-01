@@ -2,7 +2,7 @@
 title: 'Kill switch and resume'
 epic: 10
 story: 9
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-30, FR-12, FR-3, I10, I12, AD-11, D31, D86, D101]
@@ -82,3 +82,25 @@ So that I can stop every assistant and plugin activity at once when something lo
 - **An instance with egress** does not exist. The story that gives it rules at the proxy takes them away as it is cut off (Story 10.11).
 - **In the client**: the pages that finish something (a new destination, another recovery code) have no change stream, so the notice is there from when they open or not at all; a session that waits for a passkey is not told that everything is stopped already; when the connection goes while the page looks again, "not available" takes the place of the open question and of the command; a request of the page that the kill switch overtook is refused and sent again, and the member reads the refusal in their view of the audit log as `request.replayed`; before there is an adult, the administrator is told that an adult resumes, as if there were one.
 - **The reference host** (AC3): the time was taken in the build container. Story 14.1 takes it there.
+
+## Result
+
+Tests without a place are in `crates/vilicus-core/src/passkeys/access/tests/kill_switch.rs`.
+
+| Criterion | Result | Shown by |
+|---|---|---|
+| AC1 | Pass | `a_member_stops_everything_and_an_adult_resumes`, `the_instance_admin_triggers_and_does_not_resume`, `root_stops_everything_at_the_host`, which look at the entry and the alert too; the command: `root_stops_everything_without_a_question` and `what_is_told_is_what_became_of_it` (`crates/vilicus/src/cli/killswitch_tests.rs`); in the browsers, the tests of Story 10.9 in `client.test.mjs` and `passkeys.test.mjs`, and that of Story 11.8 in `setup.test.mjs` for the instance admin |
+| AC2 | Pass | `no_assistant_and_no_plugin_reaches_the_kill_switch` (`pipeline/tests.rs`) |
+| AC3 | Pass in the build container | `every_token_ends_within_the_time_of_fr_30`: of a release build, 500 tokens ended and the answer came in 13.3 ms from the web and in 10.0 ms from the host. The reference host is open (Story 14.1) |
+| AC4, instances and windows | Pass | `the_kill_switch_stops_every_instance_and_bars_the_next`, `the_kill_switch_cuts_off_while_a_change_is_under_way`, `an_instance_that_is_being_started_does_not_outlive_the_kill_switch` (`instances/tests.rs`); `everybody_is_locked_and_unlocks_again`, `an_unlock_that_was_under_way_opens_nothing` (`unlocking/stopped.rs`); `nothing_is_read_or_stored_once_the_kill_switch_was_triggered` (`plugin_state/tests.rs`); in the VM, the gate `testbed-instances` |
+| AC4, requests that wait | Not done: there is no queue before Story 10.6 | None |
+| AC5 | Pass | The first one of AC1, `a_resume_is_of_the_time_that_was_shown`, `who_is_being_recovered_does_not_resume`, `a_trigger_beside_a_resume_is_never_lost`; in the browsers, `Story 10.9: a member stops everything from a session of their own, and resumes with their passkey`; in the VM, the gate `package-setup-makes-the-administrator` |
+| AC6 | Not done: there is no detector before Story 10.8 | None |
+| It holds over a restart, and where something fails | Pass | `it_holds_over_a_restart`, `everything_stops_without_core_db`, `everything_stops_before_the_file_answers`, `everything_stops_while_the_audit_log_takes_nothing` |
+| A browser is paired while it holds (Story 9.7) | Pass | `a_browser_is_paired_while_the_kill_switch_holds` (`unlocking/pairing.rs`) |
+
+**What ran on `d9bbef65`, with the epic up to Story 9.7 merged:** clippy of the workspace; all tests of `vilicus-proto`, `vilicus-gateway`, `vilicus` and the fuzz crate; the tests of `vilicus-core` and `vilicus-storage` for what the merged stories share; the check of the web client; the browser tests of the setup in the current Chrome and Firefox. All passed.
+
+**Before that merge, on `923bf5ef`:** the browser tests of the client and of the passkeys in both browsers, the checks of `ci/`, and the gates `package-setup-makes-the-administrator` and `testbed-instances` in the VM. All passed. The time of AC3 and the comparison with `webauthn-rs` were taken on `4e8e02a8`.
+
+**What did not run:** the whole tests of the workspace in one run; the previous versions of the browsers; `administrator.sh` with the steps of Story 9.7 and of this one together; the mutations; the tests 100 times under load, but for some of `instances` and of the kill switch on an earlier state of the branch, where none failed.

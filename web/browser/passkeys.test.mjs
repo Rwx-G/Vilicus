@@ -1153,6 +1153,12 @@ for (const browser of CHOSEN) {
       await page.unroute(status, lifted);
       await page.reload();
       await notice.waitFor();
+
+      // The browsers after this one have the same instance.
+      await button("stopped.resume").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await notice.waitFor({ state: "detached" });
       assert.deepEqual(faults, []);
     });
 

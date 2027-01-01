@@ -37,6 +37,7 @@
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -81,7 +82,7 @@ use crate::audit::Trail;
 use crate::execution::Progress;
 use crate::instances::Instance;
 use crate::log;
-use crate::tokens::Tokens;
+use crate::tokens::{Process, Tokens};
 
 use connection::{Greeted, Protocol};
 use directory::Directory;
@@ -328,6 +329,7 @@ impl Sockets {
                 instance,
                 tools,
                 tokens,
+                process: Process::default(),
             };
             return self.listen_unit(unit, cgroups, mcp);
         }
@@ -335,7 +337,8 @@ impl Sockets {
             instance,
             tools,
             tokens,
-            memory: std::sync::Mutex::default(),
+            process: Process::default(),
+            is_personal: AtomicBool::new(false),
         };
         self.listen_peer(unit, cgroups, Arc::new(calls))
     }

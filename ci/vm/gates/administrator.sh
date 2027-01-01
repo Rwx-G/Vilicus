@@ -462,6 +462,7 @@ echo "$shown" | grep -aq '^-- exited 1, echo on$' || failed "another passphrase 
 is "another passphrase gives no token" "$(echo "$shown" | grep -acE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' || true)" 0
 sleep 1
 by=$passphrase
+of_ella=("${of_member[@]}")
 of_member=(python3 "$here/administrator_browser.py" "$work/added")
 passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
 topic=vilicus-gate-added-7c1m9x4d2p8s5w3j
@@ -548,7 +549,7 @@ what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
 
 # --- Story 9.10: the only adult suspends themselves at the terminal, and comes in nowhere
-browser=("${of_member[@]}")
+browser=("${of_ella[@]}")
 gets "the member signs in" 200 '"name":"Ella"' sign-in
 gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 suspend="-- /usr/bin/vilicus member suspend"

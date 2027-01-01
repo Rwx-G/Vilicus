@@ -90,6 +90,14 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::OtherHousehold
         | AdminRefused::NameRefused
         | AdminRefused::NoFirstMember
+        | AdminRefused::NoMember
+        | AdminRefused::AddedUnchecked
+        | AdminRefused::AdditionUnderWay
+        | AdminRefused::NoAddition
+        | AdminRefused::NotAMember
+        | AdminRefused::NotAdmitted
+        | AdminRefused::NameTaken
+        | AdminRefused::AdultLocked
         | AdminRefused::MemberSuspended
         | AdminRefused::LastAdult
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
@@ -200,9 +208,9 @@ pub(crate) fn of_unlock<T>(unlock: &Result<T, UnlockRefused>) -> AuditOutcome {
 /// Of a household key that a member did not receive at their unlock.
 pub(crate) fn of_household_key(refused: &MemberKeyRefused) -> AuditOutcome {
     match refused {
-        MemberKeyRefused::Tampering { .. } | MemberKeyRefused::NoHouseholdAccess => {
-            failed("household_key.refused")
-        }
+        MemberKeyRefused::Tampering { .. }
+        | MemberKeyRefused::NoHouseholdAccess
+        | MemberKeyRefused::HouseholdKeyNotWrapped => failed("household_key.refused"),
         _ => failed("household_key.failed"),
     }
 }

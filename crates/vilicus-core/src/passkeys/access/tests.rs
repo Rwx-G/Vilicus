@@ -467,6 +467,8 @@ impl Access {
             enrolling,
             // Nor is an enrollment token of these.
             from_host: _,
+            // Who is added is of the tests of an addition.
+            adding: _,
             clock_news: _,
         } = &*state;
         (
@@ -498,10 +500,12 @@ fn state_of(member: Id) -> SessionState {
             language: Language::English,
             unlocked_minutes: None,
             window_minutes: 720,
+            has_household: true,
         }),
         proof_minutes: super::finishing::proof_minutes(),
         setup: None,
         enrollment: None,
+        enrollment_seconds_left: None,
     }
 }
 

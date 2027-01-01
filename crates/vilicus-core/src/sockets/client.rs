@@ -428,8 +428,36 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.no_first_member" => {
             "nobody waits for the check of the first member. Nothing was changed."
         }
+        "admin.no_member" => {
+            "the household has no member yet who could add an adult. `sudo vilicus status` says how the first one is \
+             enrolled."
+        }
+        "admin.added_unchecked" => {
+            "nobody checked yet who an adult is who was added. Nobody else is added before that. Run `sudo vilicus member \
+             add` at a terminal, with that person beside you, to check it. Nothing was changed."
+        }
+        "admin.addition_under_way" => {
+            "an adult is being added already. Nobody else is added before that is over. Nothing was changed."
+        }
+        "admin.no_addition" => {
+            "no adult is being added now, and none waits to be checked. Nothing was changed."
+        }
+        "admin.not_a_member" => {
+            "whoever was to add the new adult is no member of this household. Nothing was changed."
+        }
+        "admin.not_admitted" => {
+            "whoever was to add the new adult was added themselves, and has no data of the household yet. Another adult \
+             has to do it. Nothing was changed."
+        }
+        "admin.name_taken" => {
+            "another member has that name, one who is suspended perhaps, and the household could not tell the two apart. Add \
+             them under another name. Nothing was changed."
+        }
+        "admin.adult_locked" => {
+            "whoever adds the new adult was locked meanwhile, so nobody was added. Run the command again."
+        }
         "admin.member_suspended" => {
-            "the member is suspended, or the one whose passphrase was asked for is. Nothing was changed. `sudo vilicus status` \
+            "the member is suspended, or the one whose passphrase was asked for is, or every adult. Nothing was changed. `sudo vilicus status` \
              says who is suspended, and another adult has to lift it."
         }
         "admin.last_adult" => {

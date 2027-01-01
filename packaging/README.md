@@ -258,8 +258,7 @@ sudo vilicus member enroll-first
    passkey a false page stored can sign in as well, from anywhere, so that Vilicus knows of a sign-in proves nothing.
 
 It is there while the instance has its administrator, no other step of the setup is open, and nobody is a member: the first member who
-is stored ends it for good, but for the check of step 4. An adult of the household adds the others, and not in this
-way. An enrollment that was begun in a browser ends as the token is made, and leaves nothing.
+is stored ends it for good, but for the check of step 4. An adult of the household adds the others ("Another adult" below). An enrollment that was begun in a browser ends as the token is made, and leaves nothing.
 
 | What happened | What to do |
 |---|---|
@@ -274,6 +273,43 @@ Step 4 does not find a false page that the browser keeps over a reload, which is
 
 The administrator is told that the member was enrolled from the host, and so is the member. The token shows nobody anything of the
 household, and neither does the code: they let a person begin, and that person chooses what opens their data.
+
+### Another adult
+
+An adult of the household adds another one, at a terminal of the host. You need root there, an adult who types their own passphrase, and
+the person to add beside you, with their device, pen and paper, a dictionary, and the phone their notifications go to. Neither root
+nor the administrator adds anybody alone.
+
+```
+sudo vilicus member add
+```
+
+1. Type the name and the language of the new adult. With more than one adult, say who adds them. **That adult types their own
+   passphrase, which the prompt does not show, and lets nobody see it.** It is typed there and nowhere else: a page that asks for it
+   is not this instance. It unlocks nothing.
+2. The command starts the Gateway again and shows the address of a page and a token. **The new adult types the token on their own
+   device**, in a browser where nobody signs in to this instance, best one that never opened it.
+3. The page goes on with a passkey, the passphrase, the recovery secret and the notifications, which are theirs alone. It shows how
+   much of the 15 minutes is left, which are for all of it. Press Enter at the terminal once the page says that they are a member.
+4. As for the first member, the command starts the Gateway once more and signs the new member out, and they sign in again in the same
+   browser, with every tab of Vilicus closed before. Type yes only when you see on their device that they are signed in, and no if they
+   cannot. **Only what you see there counts.**
+
+Every adult gets a notification when somebody was added. It says that there is something, and not what: tell them yourself. Who was
+added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
+The new member has their own data at once, and nothing of what the household shares: this version cannot let them in yet. Whoever
+nobody checked at step 4 is to be let in by no version.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment that grows with each wrong one. The host has a delay of its own: wrong ones in a browser do not count here, nor these there. It is in the audit log |
+| The time is over, the adult who adds locked their data or their time to be unlocked ended, or Vilicus stopped meanwhile | The command again. Nothing of the new one is stored, and what they wrote down opens nothing. Every adult gets a notification of this too. Delete the passkey that begins with "Member" on the device |
+| The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
+| The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
+| The command ended before step 4, and there is a new member | Run it again: it names them, goes straight to that step, and adds nobody else before |
+| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. Keep them out with `sudo vilicus member suspend` (below), and others can be added again. This version has no way to remove them, and their name stays taken: add the person under another name |
+| The command says that the new member is suspended | Another adult did it meanwhile. Nobody checks them while they are |
+| A notification comes that nobody can explain, and the log of the Core says that an adult was added whom none of you added | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
 
 ### Suspending a member
 
@@ -293,6 +329,7 @@ cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus st
 
 - **Nothing is deleted.** Their data, passkeys and keys stay. What they saw or copied before stays with them, and their passphrase
   still opens a copy of the files of this server that they can get at, such as a backup.
+- **Their name stays taken,** so nobody else can be added under it.
 - **The way back takes another adult**, who lifts the suspension in Vilicus with their passkey. It takes effect after a delay in
   which any adult can object, and the member then pairs their devices again. **This version cannot do that yet:** the member stays
   suspended until an update brings it.

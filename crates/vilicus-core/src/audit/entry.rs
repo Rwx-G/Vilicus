@@ -255,8 +255,11 @@ pub(crate) enum Authentication {
     Enrolled,
     /// They did, and root had it begun at the host (D200).
     EnrolledFromHost,
-    /// An enrollment token was given, which lets a browser make the passkey of the first member. Nobody is a member yet.
+    /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
+    /// added. They are no member yet.
     EnrollmentOpened,
+    /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
+    AuthorizedAddition,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -285,6 +288,7 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::AuthorizedAddition,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -310,6 +314,7 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -337,6 +342,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::AuthorizedAddition
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck

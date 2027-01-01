@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, oneshot};
@@ -23,8 +23,9 @@ use tokio::time::{Instant, sleep, timeout};
 use vilicus_types::Id;
 
 use crate::log;
+use crate::sockets::race::{First, first};
 use crate::sockets::{
-    Change, Changed, Limits, PeerUnit, Running, SocketError, Sockets, Tools, UnitCgroups,
+    Change, Changed, Limits, PeerUnit, Running, SocketError, Sockets, Stop, Tools, UnitCgroups,
     UnitsHelper,
 };
 use crate::tokens::Tokens;
@@ -230,6 +231,8 @@ impl Bounds {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum NotStarted {
+    /// The kill switch holds, or was triggered meanwhile, or nobody knows yet whether it holds. It does not run.
+    KillSwitch,
     /// The units helper refused it: nothing was done.
     Refused,
     /// Its name is that of another instance, which runs: nothing was done. Neither is ever given the other's process.
@@ -247,6 +250,7 @@ pub enum NotStarted {
 impl fmt::Display for NotStarted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::KillSwitch => formatter.write_str("the kill switch holds, or nobody knows yet"),
             Self::Refused => formatter.write_str("the units helper refused to start it"),
             Self::NameTaken => formatter.write_str("another instance has its name"),
             Self::Unknown => formatter.write_str("nobody says whether its name is free"),
@@ -292,6 +296,10 @@ impl std::error::Error for NotStopped {}
 
 /// Starts and stops the instances, one change at a time, each with its socket.
 ///
+/// The kill switch (Story 10.9) stops all of them, and none starts until it is lifted. Each is cut off at once, whatever
+/// change is under way, and its process is stopped when that change is done. No plugin says yet whether it reaches the
+/// network, so each is taken for one that does.
+///
 /// What it serves is what it started, as the instance it was started as. Anything else that runs under the name of
 /// an instance is stopped, as soon as it is seen: what an earlier Core left, what somebody else started, and what did
 /// not end when it was told to. An instance that lost its Core would run on with nobody to talk to.
@@ -306,12 +314,17 @@ struct Changes<T> {
     tokens: Tokens,
     /// The instances that are served. Locked for as long as a change lasts.
     served: Mutex<HashMap<PeerUnit, Served>>,
+    /// Those that have a socket or are about to, each with the run that it ends with: what the kill switch cuts off
+    /// without waiting for a change.
+    runs: StdMutex<HashMap<PeerUnit, Stop>>,
     bounds: Bounds,
 }
 
 /// An instance that is served.
 struct Served {
     instance: Instance,
+    /// What it ends with.
+    run: Stop,
     /// Of this start of it, and no other.
     start: Arc<()>,
     /// How many asked for it, and heard that they have it or may still.
@@ -344,9 +357,11 @@ impl<T: Tools> Instances<T> {
             tools,
             tokens,
             served: Mutex::default(),
+            runs: StdMutex::default(),
             bounds,
         });
         runtime.spawn(stop_strangers(Arc::downgrade(&changes)));
+        runtime.spawn(stop_with_the_switch(Arc::downgrade(&changes)));
         Self { changes }
     }
 
@@ -402,11 +417,16 @@ impl<T: Tools> Changes<T> {
         instance: &Instance,
     ) -> Result<Arc<()>, NotStarted> {
         let unit = &instance.unit;
+        let run = self.tokens.run().ok_or(NotStarted::KillSwitch)?;
         let running = self.running(unit).await.ok_or(NotStarted::Unknown)?;
         if running != Running::No {
             match served.get_mut(unit) {
                 Some(other) if other.instance != *instance => return Err(NotStarted::NameTaken),
-                Some(same) if running == Running::Yes && self.sockets.is_listening(unit) => {
+                Some(same)
+                    if running == Running::Yes
+                        && !same.run.has_begun()
+                        && self.sockets.is_listening(unit) =>
+                {
                     same.askers += 1;
                     return Ok(Arc::clone(&same.start));
                 }
@@ -422,12 +442,14 @@ impl<T: Tools> Changes<T> {
         if self.ask(Change::Start, unit).await == Changed::Refused {
             return Err(NotStarted::Refused);
         }
-        let started = if self.becomes(unit, Running::Yes, self.bounds.start).await {
-            self.listen(instance).map_err(NotStarted::Socket)
-        } else {
-            Err(NotStarted::DoesNotRun)
+        let becomes = self.becomes(unit, Running::Yes, self.bounds.start);
+        let started = match first(run.begun(), becomes).await {
+            First::A(()) => Err(NotStarted::KillSwitch),
+            First::B(true) => self.listen_for(instance, &run).await,
+            First::B(false) => Err(NotStarted::DoesNotRun),
         };
         if let Err(error) = started {
+            self.runs().remove(unit);
             self.ask(Change::Stop, unit).await;
             return Err(error);
         }
@@ -435,6 +457,7 @@ impl<T: Tools> Changes<T> {
         let start = Arc::default();
         let one = Served {
             instance: instance.clone(),
+            run,
             start: Arc::clone(&start),
             askers: 1,
         };
@@ -456,6 +479,7 @@ impl<T: Tools> Changes<T> {
         if one.askers == 0 {
             log::line(format_args!("{unit}: whoever started it went away"));
             served.remove(unit);
+            self.runs().remove(unit);
             self.sockets.cut_off(unit).await;
             // Said by the log.
             let _ = self.end(unit).await;
@@ -470,6 +494,7 @@ impl<T: Tools> Changes<T> {
             return Err(NotStopped::NameTaken);
         }
         served.remove(unit);
+        self.runs().remove(unit);
         self.sockets.cut_off(unit).await;
         self.end(unit).await
     }
@@ -488,6 +513,53 @@ impl<T: Tools> Changes<T> {
             Err(error) => log::line(format_args!("{unit}: not stopped: {error}")),
         }
         ended
+    }
+
+    fn runs(&self) -> MutexGuard<'_, HashMap<PeerUnit, Stop>> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives `instance` its socket, unless the kill switch was triggered since it was asked for.
+    async fn listen_for(&self, instance: &Instance, run: &Stop) -> Result<(), NotStarted> {
+        // Known before there is a socket, and looked at after: the kill switch finds it, or it finds the kill switch.
+        self.runs().insert(instance.unit.clone(), run.clone());
+        self.listen(instance).map_err(NotStarted::Socket)?;
+        if run.has_begun() {
+            self.sockets.cut_off(&instance.unit).await;
+            return Err(NotStarted::KillSwitch);
+        }
+        Ok(())
+    }
+
+    /// Cuts off the instances that began before the kill switch was last triggered, whatever change is under way, and has
+    /// systemd stop them when that change is done. It waits for none of it.
+    fn stop_ended_runs(self: &Arc<Self>) {
+        let mut ended = Vec::new();
+        for (unit, _) in self.runs().extract_if(|_, run| run.has_begun()) {
+            log::line(format_args!("{unit}: the kill switch was triggered"));
+            // Here, and not in the task: a start that comes next makes another socket.
+            let cut = self.sockets.cut_off(&unit);
+            ended.push((unit, cut));
+        }
+        if ended.is_empty() {
+            return;
+        }
+        let changes = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut served = changes.served.lock().await;
+            for (unit, cut) in ended {
+                cut.await;
+                // It may have been stopped since, or be another start of it.
+                if served.get(&unit).is_some_and(|one| one.run.has_begun()) {
+                    served.remove(&unit);
+                    // Nobody waits here for the end of one, which would keep the next from being stopped: what runs still
+                    // is stopped again as one that is not served.
+                    if changes.ask(Change::Stop, &unit).await == Changed::Refused {
+                        log::line(format_args!("{unit}: not stopped: {}", NotStopped::Refused));
+                    }
+                }
+            }
+        });
     }
 
     /// Has systemd stop the instances that run and are not served. It does not wait for their end, which would
@@ -558,6 +630,22 @@ async fn stop_strangers<T: Tools>(changes: Weak<Changes<T>>) {
         let pause = changes.bounds.strangers;
         drop(changes);
         sleep(pause).await;
+    }
+}
+
+/// Stops the instances as the kill switch is triggered, for as long as somebody has them.
+async fn stop_with_the_switch<T: Tools>(changes: Weak<Changes<T>>) {
+    let Some(mut stops) = changes.upgrade().map(|changes| changes.tokens.stops()) else {
+        return;
+    };
+    while let Some(changes) = changes.upgrade() {
+        changes.stop_ended_runs();
+        let pause = changes.bounds.strangers;
+        drop(changes);
+        // Nobody says that the instances are gone: it looks.
+        if let Ok(Err(_)) = timeout(pause, stops.changed()).await {
+            return;
+        }
     }
 }
 

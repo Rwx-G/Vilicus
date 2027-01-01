@@ -101,13 +101,16 @@ For the owner, each Proposed in D214:
 | AC4 | Pass | `nobody_but_the_instance_admin_sees_the_list`; in the browsers, the page is not there for a member |
 | Changes as they come | Pass | `the_instance_admin_hears_of_each_change_of_the_list_they_read`, `the_instance_admin_hears_of_a_new_member`; in the browsers, a suspension by root |
 
-**What ran, with Story 9.10 at `04271586` merged:** clippy and the tests of the workspace, and those of the fuzz crate. All passed but
-`the_encoding_is_the_documented_layout` of `vilicus-crypto`, which this story does not touch: it looks for line ends that a checkout on
-Windows does not have.
+**What ran on `47151786`, with the epic up to Story 11.10 merged:** clippy of the workspace; the tests of `vilicus-core` for passkeys,
+the household, the members and the socket of root, all of `vilicus-proto` and `vilicus-gateway`, and those of the fuzz crate; the checks of
+the workspace, the supply chain, the packaging, the HPKE wording, the web client and the release gates; the browser tests of the setup in
+the current Chrome and Firefox. All passed.
 
-**Before that merge:** the check of the web client, the checks of `ci/`, and the browser tests in the current and the previous release of
-Chrome and Firefox. Those of this story passed in all four. Three runs of two older tests failed in Firefox on a busy host: "a lock from
-another browser wins" looks for a title after a fixed 500 ms, twice, and "every state fits a small phone" ran into a limit of 30 s, once.
-Eleven mutations of the checks and of the notices in the Core were each found by a test.
+**Before that merge:** all tests of the workspace, and the browser tests of this story in the previous Chrome and Firefox too. Eleven
+mutations of the checks and of the notices in the Core were each found by a test.
+One test failed there, `the_encoding_is_the_documented_layout` of `vilicus-crypto`, which this story does not touch: it looks for line ends
+that a checkout on Windows does not have, and passes with them.
 
-**What did not run:** the gates in the VM, and the rustdoc form of the fuzz coverage, which needs the nightly toolchain.
+**What did not run:** the mutations on the merged code, with those for what changed since; the other browser tests and the whole tests of
+the workspace on the merged code; the gates in the VM; the rustdoc form of the fuzz coverage, which needs the nightly toolchain. No test
+holds the notice for an account whose keys were written and that is stored only later (`settle_enrollment`).

@@ -102,7 +102,7 @@ pub use journal::{AuthorityKind, CallKey, JournalEntry, JournalPurge, JournalRow
 pub use migration::FrozenMigration;
 pub use outbox::{EffectIntent, EffectRow, EffectState};
 pub use record_key::Shredded;
-pub use rekeyed_copy::RekeyedCopies;
+pub use rekeyed_copy::{CopiedFile, RekeyedCopies};
 pub use schema::{
     ColumnInfo, ForeignKey, IndexColumn, IndexInfo, Schema, SchemaObject, TableInfo, TableKind,
 };

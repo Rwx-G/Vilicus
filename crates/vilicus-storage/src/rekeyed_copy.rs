@@ -15,7 +15,8 @@
 //!
 //! The caller has closed every connection to the files, and opens none before the copies are settled. A copy is begun for a
 //! version that `wrappers.db` has not, after [`RekeyedCopies::begin`] removed what was there: no copy of a try that failed is
-//! ever taken for one of a later try.
+//! ever taken for one of a later try. Right before `wrappers.db` is written the caller asks whether all of it is still so
+//! ([`RekeyedCopies::are_whole`]): a file without its copy would be lost with its key.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,8 +26,17 @@ use vilicus_types::{Id, ModuleName, Partition};
 use crate::error::{Error, Result};
 use crate::file::{self, KeyEpoch, ModuleFile};
 use crate::handle::{self, FileKeying, Write};
-use crate::maintenance::copy_file;
+use crate::maintenance::{Snapshot, copy_file, snapshot};
 use crate::migration_copy::remove_cold_copies;
+
+/// A file that has its copy, as it was before it was copied.
+#[derive(Debug)]
+pub struct CopiedFile {
+    file: ModuleFile,
+    was: Snapshot,
+    /// That of the copy.
+    epoch: KeyEpoch,
+}
 
 /// The copies of the files of one member.
 #[derive(Debug)]
@@ -72,6 +82,23 @@ impl RekeyedCopies {
         self.files_in(&self.data, "")
     }
 
+    /// How many bytes the copies may need while they are made: every file, and twice the largest for what its re-key
+    /// writes beside it.
+    pub fn room(&self) -> Result<u64> {
+        let (mut all, mut largest) = (0_u64, 0);
+        for file in self.files()? {
+            let length = |path: &Path| match fs::metadata(path) {
+                Ok(metadata) => Ok(metadata.len()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                Err(error) => Err(Error::from(error)),
+            };
+            let bytes = length(&file.path())?.saturating_add(length(&file.wal_path())?);
+            all = all.saturating_add(bytes);
+            largest = bytes.max(largest);
+        }
+        Ok(all.saturating_add(largest.saturating_mul(2)))
+    }
+
     /// An empty place for the copies, whatever an earlier try left there.
     pub fn begin(&self) -> Result<()> {
         self.discard()?;
@@ -86,14 +113,46 @@ impl RekeyedCopies {
         from: &dyn FileKeying,
         to: &dyn FileKeying,
         epoch: KeyEpoch,
-    ) -> Result<()> {
-        let copy = ModuleFile::new(self.directory(), file.module().clone(), file.partition());
+    ) -> Result<CopiedFile> {
+        // Before the copy is begun: whatever changes the file from here on is seen.
+        let was = snapshot(file)?;
+        let copy = self.copy_of(file);
         copy_file(file, &copy.path())?;
         let mut open = handle::open::<Write>(&copy, from)?;
         open.rekey(to, epoch)?;
         open.close()?;
+        if !handle::wal_of_is_empty(&copy.wal_path())? {
+            return Err(Error::WalNotEmpty(copy.wal_path()));
+        }
         fs::File::open(copy.path())?.sync_all()?;
-        file::sync_parent(&copy.path())
+        file::sync_parent(&copy.path())?;
+        Ok(CopiedFile {
+            file: file.clone(),
+            was,
+            epoch,
+        })
+    }
+
+    fn copy_of(&self, file: &ModuleFile) -> ModuleFile {
+        ModuleFile::new(self.directory(), file.module().clone(), file.partition())
+    }
+
+    /// Whether `copied` is every file of the member, each as it was when it was copied, with its copy there under the next
+    /// key.
+    pub fn are_whole(&self, copied: &[CopiedFile]) -> Result<bool> {
+        let files = self.files()?;
+        if !files.iter().eq(copied.iter().map(|one| &one.file)) {
+            return Ok(false);
+        }
+        for one in copied {
+            let copy = self.copy_of(&one.file);
+            let is_there = copy.path().try_exists()? && copy.epoch_path().try_exists()?;
+            if !is_there || file::read_epoch(&copy)? != one.epoch || snapshot(&one.file)? != one.was
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Removes the copies.
@@ -116,10 +175,16 @@ impl RekeyedCopies {
         for copy in self.files_in(&directory, ".epoch")? {
             match file::read_epoch(&copy) {
                 Ok(epoch) if epoch.partition_root_version == version => {
-                    self.put_in_place(&copy)?;
-                    settled += 1;
+                    settled += usize::from(self.put_in_place(&copy, version)?);
                 }
-                // Of a try that wrote nothing: the copies are all whole before `wrappers.db` is written.
+                // The copies are all whole before `wrappers.db` is written: nothing that may be the only one under the key
+                // there is goes for a half of it.
+                Err(Error::EpochTransitionPending { current, pending })
+                    if pending.partition_root_version == version =>
+                {
+                    return Err(Error::EpochTransitionPending { current, pending });
+                }
+                // Of a try that wrote nothing.
                 Ok(_) | Err(Error::EpochTransitionPending { .. }) => {}
                 Err(error) => return Err(error),
             }
@@ -128,22 +193,26 @@ impl RekeyedCopies {
         Ok(settled)
     }
 
-    fn put_in_place(&self, copy: &ModuleFile) -> Result<()> {
+    /// False for a copy that was never re-keyed: its file is under that very key, and nothing of it is given up.
+    fn put_in_place(&self, copy: &ModuleFile, version: u32) -> Result<bool> {
         let file = ModuleFile::new(&self.data, copy.module().clone(), copy.partition());
         if copy.path().try_exists()? {
-            // Pages under the key that is gone would be read into the new file.
-            for wal in [file.wal_path(), copy.wal_path()] {
-                if !handle::wal_of_is_empty(&wal)? {
-                    return Err(Error::WalNotEmpty(wal));
-                }
+            if file::read_epoch(&file).is_ok_and(|epoch| epoch.partition_root_version == version) {
+                return Ok(false);
             }
+            if !handle::wal_of_is_empty(&copy.wal_path())? {
+                return Err(Error::WalNotEmpty(copy.wal_path()));
+            }
+            // What a connection left there is under the key that is gone: nobody can read it any more, and its pages would
+            // be read into the new file.
             handle::remove_if_present(&file.wal_path())?;
             fs::rename(copy.path(), file.path())?;
             file::sync_parent(&file.path())?;
         }
         remove_cold_copies(&file)?;
         fs::rename(copy.epoch_path(), file.epoch_path())?;
-        file::sync_parent(&file.epoch_path())
+        file::sync_parent(&file.epoch_path())?;
+        Ok(true)
     }
 }
 

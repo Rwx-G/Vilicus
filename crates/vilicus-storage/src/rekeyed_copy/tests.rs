@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use vilicus_types::{Id, ModuleName, Partition};
 
-use super::RekeyedCopies;
+use super::{CopiedFile, RekeyedCopies};
 use crate::error::Error;
 use crate::tests::{
     EPOCH, KEY, TestKey, create_module_file, key_text, raw_connection_keyed, scratch_dir,
@@ -56,12 +56,15 @@ impl Files {
     }
 
     /// Every copy, as before `wrappers.db` is written.
-    fn copied(&self) {
+    fn copied(&self) -> Vec<CopiedFile> {
         self.copies.begin().expect("begun");
-        for file in self.copies.files().expect("found") {
-            let added = self.copies.add(&file, &KEY, &NEW_KEY, NEW);
-            added.expect("copied");
-        }
+        let files = self.copies.files().expect("found").into_iter();
+        files
+            .map(|file| {
+                let added = self.copies.add(&file, &KEY, &NEW_KEY, NEW);
+                added.expect("copied")
+            })
+            .collect()
     }
 
     /// Each file opens with `key` alone, at `epoch`, and has what it had; no copy is left.
@@ -159,20 +162,109 @@ fn an_exchange_that_was_cut_short_goes_on() {
     }
 }
 
-/// A file that somebody has open is not exchanged, and its copy waits.
+/// A log beside a file is in the way of a copy. Once the copy counts, its key is gone, and it goes with it: it would keep the
+/// member from their files for good.
 #[test]
-fn a_file_with_something_in_its_log_is_not_exchanged() {
+fn a_log_is_in_the_way_of_a_copy_until_the_copy_counts() {
     let files = Files::new("rekeyed-wal");
-    files.copied();
     let wal = files.own[0].wal_path();
     fs::write(&wal, [0]).expect("written");
-    let version = NEW.partition_root_version;
-    let refused = files.copies.settle(version);
+    files.copies.begin().expect("begun");
+    let refused = files.copies.add(&files.own[0], &KEY, &NEW_KEY, NEW);
     assert!(matches!(refused, Err(Error::WalNotEmpty(_))));
-    assert!(files.copies.directory().exists());
     fs::remove_file(&wal).expect("removed");
-    files.copies.settle(version).expect("settled");
+    let copied = files.copied();
+    assert!(files.copies.are_whole(&copied).expect("read"));
+    fs::write(&wal, [0]).expect("written");
+    assert!(!files.copies.are_whole(&copied).expect("read"));
+    let settled = files.copies.settle(NEW.partition_root_version);
+    assert_eq!(settled.expect("settled"), files.own.len());
+    assert!(!wal.exists());
     files.are_under(&NEW_KEY, NEW);
+}
+
+/// Right before the key is given up, each file is there as it was copied, and its copy is under the next one.
+#[test]
+fn a_file_that_has_not_its_copy_is_found() {
+    let files = Files::new("rekeyed-lacking");
+    let are_whole = |copied: &[CopiedFile]| files.copies.are_whole(copied).expect("read");
+    let copied = files.copied();
+    assert!(are_whole(&copied));
+    assert!(!are_whole(&copied[1..]));
+
+    let copies = files.copies.directory();
+    for name in [
+        files.own[1].file_name(),
+        format!("{}.epoch", files.own[1].file_name()),
+    ] {
+        let copied = files.copied();
+        fs::remove_file(copies.join(name)).expect("removed");
+        assert!(!are_whole(&copied));
+    }
+    let copied = files.copied();
+    fs::copy(
+        files.own[1].epoch_path(),
+        copies.join(format!("{}.epoch", files.own[1].file_name())),
+    )
+    .expect("copied");
+    assert!(!are_whole(&copied));
+
+    let copied = files.copied();
+    let changed = fs::File::options().write(true).open(files.own[0].path());
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let changed = changed.expect("opened");
+    changed.set_modified(later).expect("changed");
+    assert!(!are_whole(&copied));
+
+    let copied = files.copied();
+    let another = Partition::Member(member(1));
+    let another = ModuleFile::new(&files.data, ModuleName::from_static("notes"), another);
+    let made = create(&another, &KEY, EPOCH).expect("created");
+    made.close().expect("closed");
+    assert!(!are_whole(&copied));
+}
+
+/// A copy that was cut short before its re-key is one of the file under the key that it has.
+#[test]
+fn a_copy_under_the_key_of_its_file_takes_nothing_from_it() {
+    let files = Files::new("rekeyed-same");
+    files.copies.begin().expect("begun");
+    let copy = files.copies.directory().join(files.own[0].file_name());
+    crate::maintenance::copy_file(&files.own[0], &copy).expect("copied");
+    let wal = files.own[0].wal_path();
+    fs::write(&wal, [7]).expect("written");
+    let settled = files.copies.settle(EPOCH.partition_root_version);
+    assert_eq!(settled.expect("settled"), 0);
+    assert_eq!(fs::read(&wal).expect("read"), [7]);
+    fs::remove_file(&wal).expect("removed");
+    files.are_under(&KEY, EPOCH);
+}
+
+/// A copy of the version that counts is never thrown away, in whatever state it is.
+#[test]
+fn a_half_copy_of_the_version_that_counts_is_an_error() {
+    let files = Files::new("rekeyed-half-counts");
+    files.copied();
+    let half = files.copies.directory();
+    let half = half.join(format!("{}.epoch", files.own[1].file_name()));
+    fs::copy(&half, half.with_extension("epoch.next")).expect("copied");
+    let refused = files.copies.settle(NEW.partition_root_version);
+    assert!(matches!(refused, Err(Error::EpochTransitionPending { .. })));
+    assert!(half.exists());
+}
+
+/// There is to be room for every file, and for twice the largest beside them.
+#[test]
+fn the_room_is_that_of_every_file_and_of_what_is_written_beside_them() {
+    let files = Files::new("rekeyed-room");
+    let lengths = files.own.iter().map(|file| {
+        let metadata = fs::metadata(file.path());
+        metadata.expect("there").len()
+    });
+    let lengths: Vec<u64> = lengths.collect();
+    let largest = lengths.iter().max().expect("two");
+    let needed = lengths.iter().sum::<u64>() + 2 * largest;
+    assert_eq!(files.copies.room().expect("read"), needed);
 }
 
 /// What an earlier try left is not taken for a copy of a later one, and an old state goes with its key.

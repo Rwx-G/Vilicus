@@ -508,8 +508,7 @@ pub fn run_with_instances<F: Future<Output = ()> + Send + 'static>(
             prepared.await;
             let helper = Arc::new(crate::sockets::units_helper());
             let tools = Arc::new(crate::pipeline::Pipeline::new(&access, issuer));
-            let tokens = access.tokens().clone();
-            let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
+            let running = crate::instances::Instances::new(sockets, helper, tools, &access);
             // Each outcome is in the log.
             for one in &instances {
                 let _ = running.start(one).await;

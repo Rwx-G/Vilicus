@@ -13,11 +13,13 @@ use std::sync::{Mutex as StdMutex, MutexGuard};
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
 use vilicus_proto::plugin_state::{StateReply, StateRequest};
-use vilicus_types::{CallId, ClientError, UtcMillis};
+use vilicus_types::{CallId, ClientError, UNLOCK_WINDOW_DEFAULT, UtcMillis};
 
 use super::*;
+use crate::household::tests::Home;
 use crate::plugin_state::StateRefused;
 use crate::record::Consumed;
+use crate::record::tests_call::{ella, noe};
 use crate::sockets::Sealed;
 use crate::sockets::race::{First, first};
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
@@ -40,6 +42,9 @@ fn plugin() -> Instance {
 struct NoTools;
 
 impl Sealed for NoTools {}
+
+/// The plugins whose state was removed. One test removes any.
+static REMOVED: StdMutex<Vec<Id>> = StdMutex::new(Vec::new());
 
 impl Tools for NoTools {
     type Read = ();
@@ -67,7 +72,8 @@ impl Tools for NoTools {
         Err(StateRefused::Unavailable)
     }
 
-    async fn remove_state(&self, _: Id) -> std::io::Result<()> {
+    async fn remove_state(&self, plugin: Id) -> std::io::Result<()> {
+        REMOVED.lock().expect("held").push(plugin);
         Ok(())
     }
 }
@@ -151,6 +157,12 @@ impl Host {
 
     fn within(start: Job, stop: Job, bounds: Bounds) -> Self {
         let core = Core::new(LIMITS);
+        let household = core.household();
+        Self::of(core, household, start, stop, bounds)
+    }
+
+    /// One whose members are those of `household`.
+    fn of(core: Core, household: Household, start: Job, stop: Job, bounds: Bounds) -> Self {
         let units = Units {
             peers: core.peers.clone(),
             cgroups: core.cgroups.clone(),
@@ -182,9 +194,9 @@ impl Host {
             let _ = connection.write_all(said.as_bytes());
         });
         let sockets = Arc::clone(&core.sockets);
-        let tokens = core.tokens.clone();
+        let (tools, tokens) = (Arc::new(NoTools), core.tokens.clone());
         let instances =
-            Instances::within(sockets, helper.client(), Arc::new(NoTools), tokens, bounds);
+            Instances::within(sockets, helper.client(), tools, tokens, household, bounds);
         Self {
             core,
             helper,
@@ -209,6 +221,14 @@ impl Host {
         UnixStream::connect(self.core.path(instance.unit().as_str()))
     }
 
+    /// The process of `instance` over a new connection, once the Core took its `Hello`.
+    fn greeted(&self, instance: &Instance) -> Client {
+        let unit = instance.unit().as_str();
+        let mut client = Client::connect(&self.core.path(unit));
+        client.greet(unit);
+        client
+    }
+
     /// Whether a client that connects now hears of the Core.
     fn is_served(&self, instance: &Instance) -> bool {
         let connected = self.connect(instance);
@@ -220,6 +240,132 @@ impl Host {
         let verb = |line: String| line.split(' ').next().expect("a verb").to_owned();
         self.helper.asked.try_iter().map(verb).collect()
     }
+}
+
+/// A plugin of Ella.
+fn plugin_of_ella() -> Instance {
+    let name = plugin().unit().as_str().replace("vilicus-plugin@", "");
+    let name = name.trim_end_matches(".service");
+    Instance::plugin_of(name, crate::tokens::tests::id(91), ella()).expect("a name")
+}
+
+/// Far above what any step of these tests takes.
+const LONG: Duration = Duration::from_secs(60);
+
+fn eventually(what: &str, is_so: impl Fn() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !is_so() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(QUICK.again);
+    }
+}
+
+/// AC3 of Story 10.13 (D111): a plugin of a member is not started while they are locked, and is cut off and stopped as
+/// they are. One of the household, and one of another member, goes on.
+#[test]
+fn a_plugin_of_a_member_runs_while_they_are_unlocked() {
+    let home = Home::new("instances");
+    let (core, household) = (Core::new(LIMITS), home.household.clone());
+    let host = Host::of(core, household, QUEUED, QUEUED, QUICK);
+    let (own, shared) = (plugin_of_ella(), plugin());
+    assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
+    assert_eq!(host.verbs(), Vec::<String>::new());
+    host.start(&shared).expect("started");
+
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    host.start(&own).expect("started");
+    let mut open = host.greeted(&own);
+    let of_noe = Instance::plugin_of("of-noe", crate::tokens::tests::id(92), noe());
+    let started = host.start(&of_noe.expect("a name"));
+    assert!(matches!(started, Err(NotStarted::OwnerLocked)));
+
+    assert!(home.lock(ella()));
+    eventually("it runs on", || !host.runs(&own));
+    assert!(open.is_closed());
+    assert!(host.connect(&own).is_err());
+    assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
+    assert!(host.runs(&shared));
+    host.greeted(&shared);
+
+    // The end of the window locks as well.
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    host.start(&own).expect("started again");
+    home.core.clocks.pass(UNLOCK_WINDOW_DEFAULT);
+    home.turn();
+    eventually("it runs on", || !host.runs(&own));
+    assert!(host.runs(&shared));
+}
+
+/// A member who locks and unlocks at once has their plugins stopped all the same, and each starts anew: it is asked for
+/// before anybody looked, and has another process.
+#[test]
+fn a_plugin_ends_with_the_opening_it_began_in() {
+    let home = Home::new("instances-again");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (core, household) = (Core::new(LIMITS), home.household.clone());
+    let host = Host::of(core, household, QUEUED, QUEUED, QUICK);
+    let own = plugin_of_ella();
+    host.start(&own).expect("started");
+    let mut open = host.greeted(&own);
+    {
+        // Another change is under way, and waited for by the end of the process alone.
+        let _held = host.core.block_on(host.instances.changes.served.lock());
+        assert!(home.lock(ella()));
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        assert!(open.is_closed());
+        assert!(host.runs(&own));
+    }
+    eventually("the first process runs on", || !host.runs(&own));
+    host.start(&own).expect("started");
+    host.greeted(&own);
+}
+
+/// A lock that comes while the plugin starts leaves it without a socket, and ends it.
+#[test]
+fn a_plugin_whose_owner_is_locked_as_it_starts_is_stopped() {
+    let home = Home::new("instances-meanwhile");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (core, household) = (Core::new(LIMITS), home.household.clone());
+    let patient = Bounds {
+        start: LONG,
+        ..QUICK
+    };
+    let host = Host::of(core, household, QUEUED, QUEUED, patient);
+    host.units.word.set("changing");
+    let own = plugin_of_ella();
+    let runtime = host.core.sockets.runtime().clone();
+    let (instances, asked) = (&host.instances, &own);
+    let started = std::thread::scope(|scope| {
+        let starting = scope.spawn(move || runtime.block_on(instances.start(asked)));
+        eventually("it is not asked for", || host.runs(&own));
+        assert!(home.lock(ella()));
+        let unit = own.unit().to_string();
+        host.units.said().insert(unit, "active");
+        starting.join().expect("no panic")
+    });
+    assert!(matches!(started, Err(NotStarted::OwnerLocked)));
+    assert!(host.connect(&own).is_err());
+    eventually("it runs on", || !host.runs(&own));
+}
+
+/// Its state goes with it, and not that of another one that has its name.
+#[test]
+fn a_plugin_that_is_removed_is_stopped_first() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    let name = plugin.unit().as_str().replace("vilicus-plugin@", "");
+    let name = name.trim_end_matches(".service");
+    let other = Instance::plugin(name, crate::tokens::tests::id(93)).expect("a name");
+    let removed = host.core.block_on(host.instances.remove(&other));
+    let taken = NotStopped::NameTaken;
+    assert!(matches!(removed, Err(NotRemoved::Stop(why)) if why == taken));
+    assert!(host.runs(&plugin));
+    assert_eq!(*REMOVED.lock().expect("held"), []);
+    let removed = host.core.block_on(host.instances.remove(&plugin));
+    removed.expect("removed");
+    assert!(!host.runs(&plugin));
+    let id = plugin.plugin_id().expect("a plugin");
+    assert_eq!(*REMOVED.lock().expect("held"), [id]);
 }
 
 #[test]

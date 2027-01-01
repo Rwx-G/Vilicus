@@ -710,7 +710,15 @@ GATE_JOBS = {
             "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
             "pkg-config --modversion openssl",
             "cargo build --workspace --frozen --config ci/cargo-vendored.toml",
-            "cargo test --workspace --frozen --config ci/cargo-vendored.toml",
+            "cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking::",
+        ),
+    ),
+    "unlock-tests": (
+        "Build - tests of the unlock",
+        (
+            "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
+            "pkg-config --modversion openssl",
+            "cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking::",
         ),
     ),
     "deny": ("Supply chain - cargo deny", ("cargo deny --locked check",)),
@@ -735,7 +743,14 @@ GATE_JOBS = {
         "Web - content security policy in browsers",
         (
             'docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml',
-            "bash web/browser/run.sh target/debug/vilicus target/debug/vilicus-testbed",
+            "bash web/browser/run.sh --only pages target/debug/vilicus target/debug/vilicus-testbed",
+        ),
+    ),
+    "web-setup": (
+        "Web - setup in browsers",
+        (
+            'docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml',
+            "bash web/browser/run.sh --only setup target/debug/vilicus target/debug/vilicus-testbed",
         ),
     ),
     "web-external-content": (

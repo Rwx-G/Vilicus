@@ -709,11 +709,17 @@ fn two_instances_of_one_name_never_share_a_process() {
 #[test]
 fn a_start_whose_caller_goes_away_is_undone() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
-    // It leaves as the start begins.
-    host.core.block_on(async {
-        let starting = host.instances.start(&plugin);
-        assert!(matches!(first(starting, async {}).await, First::B(())));
-    });
+    // It leaves as the start begins. A start that was over by then is no such case: once more.
+    let left = || {
+        host.core.block_on(async {
+            let starting = host.instances.start(&plugin);
+            matches!(first(starting, async {}).await, First::B(()))
+        })
+    };
+    while !left() {
+        host.stop(&plugin).expect("stopped");
+        let _ = host.verbs();
+    }
     let mut asked = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !asked.contains(&"stop".to_owned()) || host.runs(&plugin) {
@@ -757,9 +763,8 @@ fn a_stop_whose_caller_goes_away_is_done() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
     host.start(&plugin).expect("started");
     host.core.block_on(async {
-        // Once, so that the stop begins.
-        let stopping = host.instances.stop(&plugin);
-        assert!(matches!(first(stopping, async {}).await, First::B(())));
+        // Once, so that the stop begins. It may be over by then.
+        let _ = first(host.instances.stop(&plugin), async {}).await;
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while host.runs(&plugin) {

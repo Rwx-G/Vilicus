@@ -480,6 +480,24 @@ fn an_unlocked_member_is_locked_when_the_command_answers() {
     assert_eq!(home.wizard.entries_like(member, ended, 2).len(), 2);
 }
 
+/// The entry is stored with the suspension, so that a crash before the audit log has it loses none, and nothing is stored
+/// of what is refused.
+#[test]
+fn the_entry_is_stored_with_the_suspension() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("suspend-entry");
+    let (core, member) = (home.core(), home.ella.member);
+    let kept = || home.wizard.read(|tables| tables.audit_entries()).len();
+    let before = kept();
+    let refused = core.wait(home.stores(by(noe(), new_id())));
+    assert_eq!(
+        (refused, kept()),
+        (Err(CannotSuspend::NoSuchMember), before)
+    );
+    let stored = core.wait(home.stores(by(noe(), member)));
+    assert_eq!((stored, kept()), (Ok(()), before + 1));
+}
+
 /// Nobody is suspended without a record of it, and nothing of theirs ends.
 #[test]
 fn nobody_is_suspended_without_a_record() {

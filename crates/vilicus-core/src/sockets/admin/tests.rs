@@ -500,9 +500,12 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-                AuditOutcome::Failed(refused.code())
-            }
+            AdminRefused::CoreDbFailed
+            | AdminRefused::NoAdminCode
+            | AdminRefused::EventMalformed
+            | AdminRefused::ReplayFailed
+            | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(refused.code()),
+            AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);
@@ -1246,6 +1249,46 @@ fn the_entry_of_an_enrollment_token_names_nobody() {
         audited(&request).expect("an entry").0
     };
     assert_eq!(entry_of("Ella"), entry_of("Noe"));
+}
+
+/// Story 9.5: nor is that of an adult who is to be added. Whose passphrase was to be typed is.
+#[test]
+fn the_entry_of_an_addition_says_who_adds_and_not_whom() {
+    let entry_of = |by, name: &str| {
+        let new = NewMember {
+            name: name.to_owned(),
+            ..sample::new_member()
+        };
+        let request = AdminRequest::AddAdult { by, new };
+        audited(&request).expect("an entry").0
+    };
+    let other = crate::record::tests_call::noe();
+    assert_eq!(entry_of(ella(), "Lou"), entry_of(ella(), "Noe"));
+    assert_ne!(entry_of(ella(), "Lou"), entry_of(other, "Lou"));
+}
+
+/// Story 9.5, AC1 and AC5: a command that brings no passphrase is refused as that, whoever asks, and so is one where there
+/// is no adult yet. Each has its entry.
+#[test]
+fn root_alone_adds_no_adult() {
+    let core = Core::new("admin-add-adult");
+    let add = || AdminRequest::AddAdult {
+        by: ella(),
+        new: sample::new_member(),
+    };
+    assert_eq!(core.answer(add()), Err(AdminRefused::NoSecret));
+    let typed = Some(crate::keys::tests::secret_text("x"));
+    let refused = core.runtime.block_on(core.service.answer_to(add(), typed));
+    assert_eq!(refused, Err(AdminRefused::NoMember));
+    let is_tried = |entry: &&AuditEntry| entry.action.as_str() == "member.add_adult";
+    let entries = core.entries();
+    let outcomes: Vec<_> = entries
+        .iter()
+        .filter(is_tried)
+        .map(|entry| entry.outcome.clone())
+        .collect();
+    let refused = ["admin.no_secret", "admin.no_member"].map(outcome::refused);
+    assert_eq!(outcomes, refused);
 }
 
 /// One whose administrator has a code, and signs in as the setup ends. With `is_set_up` the setup waits for the first

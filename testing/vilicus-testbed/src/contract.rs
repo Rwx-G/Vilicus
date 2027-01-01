@@ -584,6 +584,45 @@ fn the_tier_0_tool_runs_and_writes_nothing() {
     assert!(handle.outbox_events().expect("read").is_empty());
 }
 
+/// Story 10.4 (I5): the list is of the partition the call is in, by status and a page at a time; the other member's items
+/// are in none that is for Ella.
+#[test]
+fn the_reference_module_lists_the_items_of_one_partition() {
+    let mut house = House::new("list", &REGISTRY, &[Partition::Household, ellas(), noes()]);
+    for partition in [Partition::Household, ellas(), noes()] {
+        every_file_is_ready(&house.unlock(partition, &REGISTRY, HANDLERS));
+    }
+    let id = |partition, title| add_item(&house, partition, title, 3).committed().changes[0].id;
+    let pommes = id(ellas(), "Pommes");
+    let poires = id(ellas(), "Poires");
+    let shared = id(Partition::Household, "Prunes");
+    let theirs = id(noes(), "Mirabelles");
+    let list = |partition, arguments: &[(&str, Value)]| {
+        let tool = "list_items";
+        let listed = call_tool(
+            &house,
+            partition,
+            &REGISTRY,
+            HANDLERS,
+            tool,
+            arguments,
+            ella(),
+        );
+        let given = &listed.committed().given.records;
+        let ids: Vec<Id> = given.iter().map(|one| one.provenance.id).collect();
+        ids
+    };
+    assert_eq!(list(ellas(), &[]), [poires, pommes]);
+    assert_eq!(list(Partition::Household, &[]), [shared]);
+    assert_eq!(list(ellas(), &[("status", text("done"))]), []);
+    let after = |id: Id| ("after", Value::Blob(id.to_bytes().to_vec()));
+    assert_eq!(list(ellas(), &[after(poires)]), [pommes]);
+    // An id of the other partition is a place in the order, and leads nowhere.
+    for partition in [ellas(), Partition::Household] {
+        assert!(!list(partition, &[after(theirs)]).contains(&theirs));
+    }
+}
+
 /// AC1 (FR-58, D98, D104): a write of the reference module holds every value to its declaration:
 /// a label no adult confirmed in the file, or a quantity outside its bounds, refuses the whole
 /// call, and nothing of it is stored.

@@ -133,6 +133,7 @@ class MemberList extends Component {
         (one) => html`<li>
           <vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
           <p>${text(one.is_unlocked ? "members.unlocked" : "members.locked")}</p>
+          ${one.is_waiting ? html`<p>${text("members.waiting")}</p>` : nothing}
           <p class=${one.is_suspended ? "apart" : ""}>${text(one.is_suspended ? "members.suspended" : "members.active")}</p>
         </li>`,
       )}

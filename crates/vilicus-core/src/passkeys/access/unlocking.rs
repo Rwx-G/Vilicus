@@ -11,6 +11,10 @@
 //! 5. The window is stored with its entry, and the member is unlocked ([`Household::unlock`]). They are told so; the
 //!    files open after that (AD-54).
 //!
+//! A member who was added and is not admitted yet has no key of the household (Story 9.5): `core.db` says so, and they
+//! unlock their own data alone. Of anybody else it is a change behind the back of the Core. The unlock of an adult who has
+//! that key takes away what additions left that enroll nobody any more.
+//!
 //! The same with a member who is unlocked sets another end, which is no later than the longest window from now.
 //!
 //! # At the host
@@ -62,7 +66,7 @@ const LOOKS: usize = 4;
 pub(super) const TOLD_FROM: u32 = crate::unlock::PASSPHRASE_TRIES as u32;
 
 /// What the client is told of an unlock that did not open the key.
-fn told_of(refused: &UnlockRefused) -> ApiError {
+pub(super) fn told_of(refused: &UnlockRefused) -> ApiError {
     match refused {
         UnlockRefused::InFlight => ApiError::UnlockInFlight,
         UnlockRefused::Backoff => ApiError::UnlockTooSoon,
@@ -239,7 +243,11 @@ impl Access {
         if !lasts() {
             return Err(Failed::new(ApiError::SessionEnded));
         }
-        let had_window = self.household().has_window(member);
+        let household = self.household();
+        let (had_window, was_unlocked) = (
+            household.has_window(member),
+            household.left(member).is_some(),
+        );
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
@@ -257,9 +265,12 @@ impl Access {
         })?;
         if let Some(openings) = openings {
             self.open_in_the_background(member, openings);
-            self.window_changed(member);
-        } else {
+        }
+        // Another end to a window may open files too, and changes nothing in the list.
+        if was_unlocked {
             self.end_of_window_changed(member);
+        } else {
+            self.window_changed(member);
         }
         Ok(())
     }
@@ -269,7 +280,7 @@ impl Access {
         self.proposed_window().await.map(minutes_of)
     }
 
-    /// The members whom root calls `name`: nothing keeps two of them from having the same.
+    /// The members whom root calls `name`. The Core stores no two of one name, and `core.db` does not refuse them.
     pub(crate) async fn members_named(&self, name: &str) -> Result<Vec<Named>, ApiError> {
         let name = normalized(name.trim());
         let known = self.known().await?;
@@ -367,12 +378,23 @@ impl Access {
         })?
     }
 
-    /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it.
+    /// Whether `member` was added, is enrolled, and was not admitted to the household yet.
+    async fn is_not_admitted(&self, member: Id) -> Result<bool, Failed> {
+        let core_db = self.core_db().map_err(Failed::new)?;
+        let read = core_db.passkeys(move |tables| {
+            let is_theirs = |row: &AdditionRow| row.member == member && row.enrolled.is_some();
+            Ok(tables.additions()?.iter().any(is_theirs))
+        });
+        Ok(read.await?)
+    }
+
+    /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it; none for a
+    /// member who was not admitted yet.
     pub(super) async fn receive_household_key(
         &self,
         wrappers: Wrappers,
         opened: OpenedDek,
-    ) -> Result<(MemberDek, HouseholdKey), Failed> {
+    ) -> Result<(MemberDek, Option<HouseholdKey>), Failed> {
         let unavailable = || Failed::new(ApiError::StorageUnavailable);
         let core_db = self.core_db().map_err(Failed::new)?;
         let member = opened.dek().member();
@@ -387,8 +409,15 @@ impl Access {
             });
             let (back, received) = looked.await.map_err(|_| unavailable())?;
             held = back;
-            let (household_key, set) =
-                received.map_err(|refused| self.not_received(member, refused))?;
+            let (household_key, set) = match received {
+                Ok(received) => received,
+                Err(MemberKeyRefused::HouseholdKeyNotWrapped)
+                    if self.is_not_admitted(member).await? =>
+                {
+                    return Ok((held.1.into_dek(), None));
+                }
+                Err(refused) => return Err(self.not_received(member, refused)),
+            };
             match core_db.settle_wrapper_counter(copy, &set).await {
                 Ok(()) => {}
                 // Somebody wrote the file since: what was read may be from before that.
@@ -397,7 +426,17 @@ impl Access {
             }
             let version = household_key.version();
             core_db.raise_confirmed_version(member, version).await?;
-            return Ok((held.1.into_dek(), household_key));
+            let left = self.left_in(&set);
+            let (wrappers, opened) = held;
+            // Each write opens the file for itself.
+            drop(wrappers);
+            let household_key = if left.is_empty() {
+                household_key
+            } else {
+                let kept = self.remove_left(household_key, left).await;
+                kept.ok_or_else(unavailable)?
+            };
+            return Ok((opened.into_dek(), Some(household_key)));
         }
         Err(Failed::new(ApiError::Busy))
     }
@@ -409,7 +448,9 @@ impl Access {
             "member {member} stays locked: the key of the household: {refused}"
         ));
         let alert = match &refused {
-            MemberKeyRefused::NoHouseholdAccess => Some(AdultsAlert::WrappersRefused),
+            MemberKeyRefused::NoHouseholdAccess | MemberKeyRefused::HouseholdKeyNotWrapped => {
+                Some(AdultsAlert::WrappersRefused)
+            }
             other => other.alert().cloned(),
         };
         let is_tampering = alert.is_some();

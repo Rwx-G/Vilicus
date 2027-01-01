@@ -51,7 +51,8 @@
 //! }
 //! ```
 //!
-//! The web client and `vilicus unlock` at the host both unlock this way (`passkeys/access/unlocking.rs`).
+//! The web client, `vilicus unlock` at the host, and an adult who adds another one there, all unlock this way
+//! (`passkeys/access/unlocking.rs`, `passkeys/access/adding.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -449,6 +450,14 @@ impl UnlockGate {
                 delay.retry_at += time;
             }
         }
+    }
+
+    /// Whether an unlock of `member` is under way.
+    #[cfg(test)]
+    pub(crate) fn is_in_flight_for_tests(&self, member: Id) -> bool {
+        self.members()
+            .get(&member)
+            .is_some_and(|state| !state.in_flight.is_empty())
     }
 
     /// How many members the gate keeps a state for.

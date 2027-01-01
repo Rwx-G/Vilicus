@@ -122,6 +122,18 @@ fn samples() -> Vec<Alert> {
             from_host: true,
         }
         .into(),
+        AdultsAlert::AdultAdded {
+            member: noe(),
+            by: ella(),
+            passkeys: 1,
+            devices: 1,
+        }
+        .into(),
+        AdultsAlert::AdditionEnded {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
         AdultsAlert::MemberSuspended {
             member: ella(),
             by: ella(),

@@ -707,6 +707,167 @@ test(`Story 9.3: a member locks and unlocks their data, in ${browser?.name}`, as
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.5: an adult is added with a token of the server, in ${browser?.name}`, async () => {
+  // This browser is Ella's: it takes nobody else's token, and spends none.
+  const [here] = await held.passkeys();
+  const adds = async (passphrase) => {
+    const answer = await host({ add_adult: { name: "Bob", language, passphrase } });
+    if (answer.refused !== "admin.passphrase_too_soon") {
+      return answer;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return adds(passphrase);
+  };
+  assert.deepEqual(await adds("quartz umbrella ninety candle"), { refused: "admin.wrong_passphrase" });
+  const given = await adds(ella.passphrase);
+  assert.match(given, /^(\w{4}-){6}\w{4}$/);
+  const give = async (where, typed) => {
+    await where.goto(`${ORIGIN}/enroll`);
+    await where.getByRole("textbox", { name: text("enroll_host.token"), exact: true }).fill(typed);
+    await where.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+  };
+  await page.evaluate(withAnotherTab);
+  const settled = await page.evaluate(memberKey);
+  assert.ok(settled.id && !settled.isUnsettled);
+  const sent = [];
+  const note = (request) => sent.push(new URL(request.url()).pathname);
+  page.on("request", note);
+  await give(page, given);
+  await says("enroll_host.taken");
+  assert.ok(!sent.includes(routes.openHostEnrollment.path));
+  page.off("request", note);
+  await page.evaluate(withAnotherTab);
+  assert.deepEqual(await page.evaluate(memberKey), settled);
+
+  const other = await launched.newContext({ locale: language });
+  await held.unplug();
+  try {
+    const where = await other.newPage();
+    const own = await authenticators(browser.engine, where);
+    await own.plug();
+    // The tokens of the tests before count too: the Gateway gives an address so many tries at once, and one more in each
+    // while. The page says to wait, and that the token stays good.
+    const gives = async (typed) => {
+      const answer = where.waitForResponse((response) => new URL(response.url()).pathname === routes.openHostEnrollment.path);
+      await give(where, typed);
+      if ((await (await answer).json()).code !== "setup.too_many_tries") {
+        return;
+      }
+      await where.getByRole("status").getByText(text("recovery.too_many_tries"), { exact: true }).waitFor();
+      await new Promise((resolve) => setTimeout(resolve, 30_000));
+      await gives(typed);
+    };
+    await addAdult(where, gives, given);
+    await own.unplug();
+  } finally {
+    await other.close();
+    await held.plug();
+    await held.holds(here);
+  }
+  assert.deepEqual(faults, []);
+});
+
+/** Story 9.5, in the page `where` of a browser that has nothing of the instance. `token` is the one that root was given. */
+async function addAdult(where, give, token) {
+  const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
+  const told = (key) => where.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+  const shootThere = (name) => where.screenshot({ path: `/tmp/shots/add-${browser.name}-${language}-${name}.png`, fullPage: true });
+  const timeLeft = async () => {
+    const words = await where.locator("vilicus-time-left p").textContent();
+    const minutes = Number(/\d+/.exec(words)?.[0]);
+    assert.equal(words.trim(), text("enroll.time_left", { minutes }));
+    assert.ok(minutes > 0 && minutes <= 15, words);
+  };
+  await give("000G-40R4-0M30-E209-185G-R38E-1XHC");
+  await told("enroll_host.token.refused");
+  // Somebody stopped at the last step in this tab before, with a topic that their phone has.
+  await where.evaluate(() => {
+    sessionStorage.setItem("vilicus-topic-member", "topic-of-somebody-else");
+    sessionStorage.setItem("vilicus-test-sent-member", "");
+  });
+  // AC6: how long all of it may take still, from here to the last step, and for a page that is loaded again.
+  for (const _ of ["first", "again"]) {
+    await give(token);
+    await where.getByRole("heading", { level: 2, name: text("enroll_host.passkey", { name: "Bob" }), exact: true }).waitFor();
+    await timeLeft();
+  }
+  await shootThere("passkey");
+  await pressed("enroll_host.make").click();
+  await title("enroll.passphrase", where).waitFor();
+  await timeLeft();
+  await shootThere("passphrase");
+  const chosen = randomBytes(24).toString("hex").match(/.{8}/g).join(" ");
+  for (const field of ["enroll.passphrase.field", "enroll.passphrase.again"]) {
+    await where.getByLabel(text(field), { exact: true }).fill(chosen);
+  }
+  await pressed("enroll.passphrase.give").click();
+  await title("enroll.secret", where).waitFor();
+  await timeLeft();
+  const shown = where.waitForResponse((response) => new URL(response.url()).pathname === routes.beginRecoverySecret.path);
+  await pressed("enroll.secret.show").click();
+  const { groups } = await (await shown).json();
+  const secret = await where.locator(".secret").textContent();
+  await pressed("setup.secret.written").click();
+  for (const [each, group] of groups.entries()) {
+    await where.getByRole("textbox").nth(each).fill(secret.split("-")[group - 1]);
+  }
+  await pressed("setup.secret.confirm").click();
+  await title("enroll.destination", where).waitFor();
+  await timeLeft();
+  const before = (await host({ pushed: {} })).length;
+  await where.getByRole("radio", { name: text("alerts.server.offered"), exact: true }).check();
+  const topic = await where.locator("code").textContent();
+  assert.notEqual(topic, "topic-of-somebody-else");
+  await pressed("alerts.send").click();
+  const reference = where.getByRole("textbox", { name: text("alerts.reference"), exact: true });
+  await reference.waitFor();
+  await reference.fill(await arrivedAt(topic, before + 1));
+
+  // Another tab stands at the same step, on a device whose clock goes ahead. It asks Vilicus, and the step stays.
+  const tab = await where.context().newPage();
+  await tab.clock.install();
+  const opens = async () => {
+    await tab.goto(`${ORIGIN}/`);
+    await title("enroll.destination", tab).waitFor();
+  };
+  const runsOut = async () => {
+    const asked = tab.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
+    await tab.clock.fastForward("16:00");
+    await asked;
+  };
+  await opens();
+  await runsOut();
+  await tab.locator("vilicus-time-left p").getByText(text("enroll.time_over"), { exact: true }).waitFor();
+  await title("enroll.destination", tab).waitFor();
+  await opens();
+  await pressed("alerts.check").click();
+  await title("session.signed_in", where).waitFor();
+  // The time runs out there once they are a member by the first tab: nobody is told that nothing is stored.
+  await runsOut();
+  await title("session.signed_in", tab).waitFor();
+  assert.equal(await tab.locator("vilicus-time-left").count(), 0);
+  await tab.close();
+  // AC4: they have their own data, and none of the household's. The time is over with the enrollment.
+  await where.getByText(text("member.no_household"), { exact: true }).waitFor();
+  assert.equal(await where.locator("vilicus-time-left").count(), 0);
+  await shootThere("added");
+
+  // Root has them sign in once more, and nobody else is added before it.
+  const unchecked = await host({ add_adult: { name: "Cleo", language, passphrase: ella.passphrase } });
+  assert.deepEqual(unchecked, { refused: "admin.added_unchecked" });
+  assert.equal(await host({ added_sign_out: {} }), "done");
+  assert.equal(await host({ added_signed_in: {} }), false);
+  await where.goto(`${ORIGIN}/`);
+  await pressed("action.sign_in").click();
+  await title("session.signed_in", where).waitFor();
+  await where.getByText(text("member.no_household"), { exact: true }).waitFor();
+  assert.equal(await host({ added_signed_in: {} }), true);
+  const log = String(await host({ audited: {} }));
+  for (const one of [token, chosen, secret, ella.passphrase]) {
+    assert.ok(!log.includes(one));
+  }
+}
+
 test(`Story 11.8: the administrator sees how the account of each member stands, in ${browser?.name}`, async () => {
   await listMembers();
   assert.deepEqual(faults, []);
@@ -843,19 +1004,23 @@ async function listMembers() {
   await page.getByRole("link", { name: text("members.title"), exact: true }).click();
   await title("members.title").waitFor();
   assert.ok(await title("members.title").evaluate((shown) => shown.matches(":focus")), "a reader starts at the title");
-  const row = page.getByRole("listitem");
-  const stands = (key) => row.getByText(text(key), { exact: true });
-  await row.getByText("Ella", { exact: true }).waitFor();
-  await stands("members.unlocked").waitFor();
-  await stands("members.active").waitFor();
-  assert.equal(await row.count(), 1);
+  const rows = page.getByRole("listitem");
+  const rowOf = (name) => rows.filter({ has: page.getByText(name, { exact: true }) });
+  const stands = (name, key) => rowOf(name).getByText(text(key), { exact: true });
+  await stands("Ella", "members.unlocked").waitFor();
+  await stands("Ella", "members.active").waitFor();
+  assert.equal(await stands("Ella", "members.waiting").count(), 0);
+  // Story 9.5 left Bob, who has no key of the household.
+  await stands("Bob", "members.waiting").waitFor();
+  assert.equal(await rows.count(), 2);
   assert.equal(reads[0], "", "the administrator opened the page");
   await shoot("members");
 
   // Root suspends them, and the page says so by itself.
-  assert.equal(await host({ suspend_only_member: { passphrase: ella.passphrase } }), "done");
-  await stands("members.suspended").waitFor(BY_ITSELF);
-  await stands("members.locked").waitFor();
+  assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
+  await stands("Ella", "members.suspended").waitFor(BY_ITSELF);
+  await stands("Ella", "members.locked").waitFor();
+  assert.equal(await stands("Bob", "members.active").count(), 1);
   assert.ok(reads.slice(1).length > 0 && reads.slice(1).every((search) => search === "?by-itself"), String(reads));
   await shoot("members-suspended");
 }

@@ -48,6 +48,8 @@ export type NoAssertion =
 export interface OtherName {
   readonly kind: "other_name";
   readonly name: string;
+  /** What is left for their whole enrollment, if that is counted. */
+  readonly secondsLeft: number | undefined;
 }
 
 /** The passkey that was given is of the other account this browser has a key for. Nothing was sent. */
@@ -367,14 +369,16 @@ export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion
 }
 
 /**
- * The same with the enrollment token of the server, in a browser that has no session (Story 9.2). The Core takes the passkey
- * only while there is no member and as long as this browser has the token's place, of which another tab makes no passkey
- * beside this one. So the new key takes the place of the one that was here for a member only when the Core said that the
- * session is open, and before any other tab has its turn: a dialog that is answered late overwrites nothing. When that
- * answer is lost the key is gone, and nothing was stored: the server gives another token.
+ * The same with the enrollment token of the server, in a browser that has no session (Stories 9.2 and 9.5). The Core takes
+ * the passkey only as long as this browser has the token's place, of which another tab makes no passkey beside this one. So
+ * the new key takes the place of the one that was here for a member only when the Core said that the session is open, and
+ * before any other tab has its turn: a dialog that is answered late overwrites nothing. That one is of an enrollment of
+ * which this browser does not know that it ended well: the page takes no token where a member is known to sign in, and says
+ * beforehand that another one may lose their key. When that answer is lost the key is gone, and nothing was stored: the
+ * server gives another token.
  */
 export async function enrollFromHost(shown: string | undefined): Promise<Outcome<SessionState> | NoAssertion | OtherName> {
-  const found: { name?: string } = {};
+  const found: { other?: OtherName } = {};
   const made = await makePasskey(
     "member",
     async () => {
@@ -382,13 +386,13 @@ export async function enrollFromHost(shown: string | undefined): Promise<Outcome
       if (begun.kind !== "answered" || begun.answer.name === undefined || begun.answer.name === shown) {
         return begun;
       }
-      found.name = begun.answer.name;
+      found.other = { kind: "other_name", name: begun.answer.name, secondsLeft: begun.answer.seconds_left };
       return { kind: "not_given" };
     },
     (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id }),
   );
-  if (found.name !== undefined) {
-    return { kind: "other_name", name: found.name };
+  if (found.other !== undefined) {
+    return found.other;
   }
   if (made.kind !== "made") {
     return made;

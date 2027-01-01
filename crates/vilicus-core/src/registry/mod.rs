@@ -73,6 +73,7 @@ use vilicus_types::{ActionName, ModuleName};
 use crate::alert::InstanceAdminAlert;
 
 pub use arguments::read_arguments;
+pub(crate) use arguments::read_call;
 pub use matrix::{
     CapabilityMatrix, MatrixCheckError, MatrixDifference, MatrixEntry, MatrixError, MatrixSection,
     RegisteredTool, RowClass, RowTier,

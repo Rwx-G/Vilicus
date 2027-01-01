@@ -3,15 +3,39 @@
 //! A module reads no JSON: its function is given a [`ToolCall`](vilicus_module_api::ToolCall), whose values come from
 //! here. So the arguments of every tool are of a closed type, the one it declares, and no module can leave it open.
 
-use vilicus_module_api::{Field, FieldKind, Structured, Tool, Value};
+use std::collections::BTreeMap;
+
+use vilicus_module_api::{Field, FieldKind, PARTITION_ARGUMENT, Structured, Tool, Value};
 use vilicus_proto::mcp::{Arguments, Fault, Scalar};
 use vilicus_types::Id;
+
+use crate::pipeline::name_of;
+use crate::tokens::Reach;
+
+/// The values of the arguments of a tool, each with its name.
+type Read = Vec<(&'static str, Value)>;
 
 /// The arguments of `tool` that `given` has, in the order of its declaration. A field the tool does not declare is
 /// refused, and so is one that is there twice, one that is missing and is not optional, and a value its declaration does
 /// not take. A UUID is its text. One that may be left out has no `null` in its place.
 pub fn read_arguments(tool: &Tool, given: &Arguments) -> Result<Vec<(&'static str, Value)>, Fault> {
+    read_fields(tool, given.fields()?)
+}
+
+/// The partition that a call of `tool` with `given` names, which every call does, and its arguments as
+/// [`read_arguments`] has them.
+pub(crate) fn read_call(tool: &Tool, given: &Arguments) -> Result<(Reach, Read), Fault> {
     let mut given = given.fields()?;
+    let Some(Scalar::Text(named)) = given.remove(PARTITION_ARGUMENT) else {
+        return Err(Fault::InvalidParams);
+    };
+    let reach = Reach::all()
+        .find(|reach| name_of(*reach) == named)
+        .ok_or(Fault::InvalidParams)?;
+    Ok((reach, read_fields(tool, given)?))
+}
+
+fn read_fields(tool: &Tool, mut given: BTreeMap<String, Scalar>) -> Result<Read, Fault> {
     let mut read = Vec::with_capacity(tool.arguments.len());
     for field in tool.arguments {
         let value = match given.remove(field.name) {

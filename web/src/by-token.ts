@@ -10,7 +10,7 @@ import { type TextKey, text } from "./text.ts";
 export interface TokenWords {
   /** The command that gives it. */
   readonly commandKey: TextKey;
-  /** Who types the recovery code there. */
+  /** Who types a secret there. */
   readonly codeKey: TextKey;
   /** What there is to do with the token. */
   readonly stepKey: TextKey;
@@ -21,8 +21,8 @@ export interface TokenWords {
 }
 
 /**
- * A page that takes a token, which root was given at the server for the admin recovery code, and makes a passkey for it. It
- * is the same whether a token waits or not. It sends `made` at its end.
+ * A page that takes a token, which root was given at the server for a secret that somebody typed there, and makes a passkey
+ * for it. It is the same whether a token waits or not. It sends `made` at its end.
  */
 export abstract class ByToken extends Component {
   static override properties = {

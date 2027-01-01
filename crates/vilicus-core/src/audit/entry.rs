@@ -10,6 +10,7 @@ use vilicus_proto::audit::{
 use vilicus_proto::canonical::CanonicalBytes;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::profile::Rejection;
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_proto::{Wire, wire};
 use vilicus_types::{
     ActionName, Id, IdError, Principal, SHA256_LEN, Source, Taint, Tier, UtcMillis,
@@ -99,13 +100,19 @@ pub struct Audited {
     says: Said,
 }
 
-/// What the entry of an action that a person confirmed says of its parameters, beside their hash.
+/// What the entry of an action that a person confirmed, or root, says of its parameters, beside their hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     /// The private destination or the audit sink it names or takes back.
     pub(crate) destination: Option<AuditDestination>,
     /// For the acknowledgement of a clock jump: whether a delay that was held up is for a change of their own.
     pub(crate) own_delay: Option<bool>,
+    /// For the acknowledgement of swap that is not encrypted: what root accepted.
+    pub(crate) accepted_swap: Option<AcceptedSwap>,
+    /// What a command of the host names by its id, which the operator has to find again in the log.
+    pub(crate) named: Option<Id>,
+    /// The capability token an AI process or a plugin asked with, by the id the log has for it.
+    pub(crate) token: Option<Id>,
 }
 
 impl Audited {
@@ -131,6 +138,12 @@ impl Audited {
         })
     }
 
+    /// The same, whose entry says what root accepted of the swap.
+    pub(crate) fn with_accepted_swap(mut self, accepted: AcceptedSwap) -> Self {
+        self.says.accepted_swap = Some(accepted);
+        self
+    }
+
     /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for. What
     /// they say beside that is in the entry as it is.
     pub(crate) fn of_canonical(action: ActionName, canonical: &[u8], says: Said) -> Self {
@@ -140,6 +153,18 @@ impl Audited {
             parameters: Digest(vilicus_crypto::sha256(canonical)),
             says,
         }
+    }
+
+    /// The same, whose entry names `id` in clear, beside the hash.
+    pub(crate) fn naming(mut self, id: Id) -> Self {
+        self.says.named = Some(id);
+        self
+    }
+
+    /// The same, asked with the token that the log calls `token`.
+    pub(crate) fn under_token(mut self, token: Id) -> Self {
+        self.says.token = Some(token);
+        self
     }
 
     /// The action.
@@ -230,8 +255,11 @@ pub(crate) enum Authentication {
     Enrolled,
     /// They did, and root had it begun at the host (D200).
     EnrolledFromHost,
-    /// An enrollment token was given, which lets a browser make the passkey of the first member. Nobody is a member yet.
+    /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
+    /// added. They are no member yet.
     EnrollmentOpened,
+    /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
+    AuthorizedAddition,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -260,6 +288,7 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::AuthorizedAddition,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -285,6 +314,7 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -312,6 +342,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::AuthorizedAddition
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck
@@ -526,6 +557,7 @@ impl Event<'_> {
                     .map_err(NotMade::Parameters)?,
                 destination: None,
                 own_delay: None,
+                accepted_swap: None,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -616,6 +648,7 @@ fn plain(
     let parameters = hashes
         .of(id, audited.parameters)
         .map_err(NotMade::Parameters)?;
+    let named = audited.says.named.into_iter().collect();
     Ok(AuditEntry {
         id,
         at,
@@ -623,13 +656,14 @@ fn plain(
         member: None,
         assistant: None,
         task: None,
-        capability_token: None,
+        capability_token: audited.says.token,
         action: audited.action.clone(),
         tier: audited.tier,
-        identifiers: AuditIdentifiers::default(),
+        identifiers: AuditIdentifiers::new(named).unwrap_or_default(),
         parameters,
         destination: audited.says.destination.clone(),
         own_delay: audited.says.own_delay,
+        accepted_swap: audited.says.accepted_swap,
         taint: Taint::Trusted,
         outcome,
     })

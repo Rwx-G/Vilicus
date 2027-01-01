@@ -2,7 +2,7 @@
 title: 'Suspend a member from the CLI'
 epic: 9
 story: 10
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-107, D77, D101, FR-3]
@@ -117,7 +117,8 @@ stores it.
 
 - Two members of one name look alike in the list. Whoever has to tell them apart suspends nobody here before one of them has another name.
 - While others unlock, the command may not get its turn at the derivations within four seconds. It answers that the Core is busy, and is
-  run again.
+  run again. On a host whose Core has one blocking permit, one browser that unlocks in a loop is enough for that when a derivation
+  takes longer than those four seconds.
 - If the commit fails after the sessions were ended, the member is signed out and locked, and not suspended. The operator is told that
   it was not done.
 
@@ -136,7 +137,7 @@ For the owner, each Proposed in D208:
 
 | Finding | Now |
 |---|---|
-| F1: unlocks in a loop from a browser keep the command out | The host has its own request in flight: `a_browser_that_unlocks_in_a_loop_keeps_root_out_of_nothing`, `the_host_and_the_browsers_hold_each_other_up_nowhere`, `a_browser_and_the_host_at_once_leave_one_window` |
+| F1: unlocks in a loop from a browser keep the command out | The host has its own request in flight: `a_browser_that_unlocks_in_a_loop_keeps_root_out_of_nothing`, `the_host_and_the_browsers_hold_each_other_up_nowhere`, `a_browser_and_the_host_at_once_leave_one_window`, `two_unlocks_at_once_begin_one_window` |
 | F2: an adult who waits for the household key | `somebody_without_the_key_of_the_household_suspends_nobody`; the rest is for Story 9.5 |
 | F3: what a suspended member began | It stays (D208): `a_change_that_they_began_goes_on_and_their_pages_end` |
 | F4: a place that forgets to ask | `insert_passkey` and `insert_device` refuse |
@@ -158,10 +159,22 @@ several in a row (`guesses_by_a_suspension_are_told`).
 | AC4: every adult is told, the member too | `everything_ends_at_once_and_the_keys_stay` for the alert, `a_suspended_adult_is_told_and_counts_for_nothing_else` for the pushes |
 | AC5: what is under way | `nothing_is_left_of_what_runs_beside_a_suspension`, `two_who_suspend_each_other_leave_one`, `a_login_under_way_opens_no_session`, `a_registration_under_way_stores_no_passkey`, `a_step_up_under_way_does_nothing_after_it` |
 
-**What ran**, in the pinned image: clippy over `vilicus-core`, `vilicus-proto` and `vilicus`; the tests of the suspension; those of the
-administration socket, the audit log, the alerts, the pushes and the clocks in the Core; the CLI; all of `vilicus-storage` and
-`vilicus-proto`. Mutations of each check of the suspension, one at a time: each is caught by a test. One that left the entry out of the
-transaction was not at first, and `the_entry_is_stored_with_the_suspension` was written for it. On the host: `check_workspace`,
-`check_supply_chain` and `check_packaging`.
+**What ran**, in the pinned image unless it says otherwise. The commits before the merge are those of the story's branch.
 
-**What did not run:** the whole workspace, the runs under load, the other gates, the virtual machine, and the command at a real terminal.
+- `0c6f9e70`: clippy over the workspace, and over `vilicus-core`, `vilicus-proto` and `vilicus` with all features; the checks of `ci/`; the
+  tests of the workspace: 2944 passed, 9 ignored, and `somebody_without_the_key_of_the_household_suspends_nobody` failed. It expected another
+  refusal than the one that is right for an adult who waits for the key, and was corrected.
+- `04271586`: the tests of the unlock in the Core. Mutations: eight of nine were caught. Without the lock that lets one window begin at a
+  time no test failed. Of ten rounds of the tests of the suspension under load three failed, in
+  `a_browser_and_the_host_at_once_leave_one_window` and `a_browser_that_unlocks_in_a_loop_keeps_root_out_of_nothing`: the Core of the tests
+  had one blocking permit, and the host waited behind the derivation of the browser for longer than it may.
+- `e1ca3a93`, with a permit for each derivation that is admitted, and `two_unlocks_at_once_begin_one_window`: both mutations of the two
+  sides are caught, and the three tests that race passed 102 rounds of 102, six at a time on three processors.
+- `dca780a1`, the same change on a later base: the format, clippy over `vilicus-core` with all features, and the tests of the
+  pipeline, the household, the tokens and the unlocks at once: 91 passed.
+- `070bc8ee`, in the CI (run 53095307769): the gate `package-setup-makes-the-administrator`, in which a member suspends themselves at a
+  terminal of an installed instance, passed. The run as a whole failed, in three tests of other stories: the gate `testbed-instances`,
+  `a_stop_whose_caller_goes_away_is_done` and `write_the_fixtures`.
+
+**What did not run:** the other tests of the suspension 100 times under load, and the workspace on the commit of these results, which is
+left to the CI.

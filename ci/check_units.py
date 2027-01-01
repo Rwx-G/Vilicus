@@ -73,6 +73,7 @@ AUDIT_HELPER_SOCKET = "vilicus-units-audit.socket"
 WITNESS = "vilicus-filter-witness.service"
 PROBE = "vilicus-filter-probe.service"
 HOST_SECRET = "vilicus-host-secret.service"
+SWAP_LOOK = "vilicus-swap-look.service"
 EGRESS = "vilicus-egress.service"
 AUDIT = "vilicus-audit.service"
 GATEWAY_SOCKET = "vilicus-gateway.socket"
@@ -298,8 +299,8 @@ WantedBy=multi-user.target
     CORE: (SERVICE, MEMBER, RESTARTED, """
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
-Requires=vilicus-filter-probe.service vilicus-host-secret.service
-After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service vilicus-host-secret.service time-sync.target
+Requires=vilicus-filter-probe.service vilicus-host-secret.service vilicus-swap.service
+After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service vilicus-host-secret.service vilicus-swap.service time-sync.target
 [Service]
 Type=notify
 User=vilicus-core
@@ -560,6 +561,44 @@ BindReadOnlyPaths=-/run/credstore.encrypted
 PrivateUsers=yes
 ExecPaths=/usr/bin/vilicus /usr/bin/systemd-creds /usr/bin/systemd-id128 /usr/lib
 """),
+    # Before the Core (D202).
+    SWAP_LOOK: (SERVICE, """
+[Unit]
+After=swap.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus swap-look
+TimeoutStartSec=*
+SyslogLevel=4
+LogLevelMax=5
+RuntimeDirectory=vilicus/swap
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+InaccessiblePaths=-/var/lib/vilicus -/var/lib/vilicus-host
+BindPaths=/run/vilicus/swap
+PrivateUsers=yes
+ProtectHome=read-only
+ProcSubset=all
+ExecPaths=/usr/bin/vilicus /usr/lib
+"""),
+    "vilicus-swap.service": (SERVICE, """
+[Unit]
+Requires=vilicus-swap-look.service
+After=vilicus-swap-look.service
+PartOf=vilicus.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus swap-check
+TimeoutStartSec=*
+InaccessiblePaths=-/var/lib/vilicus
+BindReadOnlyPaths=/run/vilicus/swap
+RuntimeDirectory=vilicus/swap-accepted
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+BindPaths=/run/vilicus/swap-accepted
+PrivateUsers=yes
+ExecPaths=/usr/bin/vilicus /usr/lib
+"""),
     "vilicus-clock-wait.service": (SERVICE, """
 [Unit]
 Wants=time-sync.target
@@ -581,7 +620,7 @@ ExecPaths=/usr/bin/timeout /usr/bin/chronyc /usr/lib
 
 # What the architecture document asks of every service and one has not: at all, or with that value (D168).
 WITHOUT = {(WITNESS, "IPAddressDeny")}
-OTHERWISE = {(EGRESS, "IPAddressDeny")}
+OTHERWISE = {(EGRESS, "IPAddressDeny"), (SWAP_LOOK, "ProtectHome")}
 
 
 # By default systemd leaves such a unit failed after five starts in ten seconds, whoever asked for them. No start

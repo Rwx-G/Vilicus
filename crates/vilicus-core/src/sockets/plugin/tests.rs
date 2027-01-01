@@ -10,7 +10,7 @@ use vilicus_proto::frame;
 use vilicus_proto::mcp::{Arguments, Object};
 use vilicus_proto::message::{Message, Response};
 use vilicus_proto::plugin::PluginMessage;
-use vilicus_types::Principal;
+use vilicus_types::{ErrorCode, Principal};
 
 use super::*;
 use crate::instances::{AiProcess, AiRole, Provider};
@@ -22,7 +22,7 @@ use crate::tokens::Held;
 use crate::tokens::tests::{grant, id};
 
 fn plugin() -> Instance {
-    Instance::plugin("double").expect("a plugin")
+    Instance::plugin("double", crate::tokens::tests::id(90)).expect("a plugin")
 }
 
 fn planner() -> Instance {
@@ -107,6 +107,8 @@ fn a_plugin_calls_a_tool_with_its_token() {
         call(&mut client, Some(&token), "echo"),
         r#"{"label":"milk"}"#
     );
+    let call_id = call(&mut client, Some(&token), "call_id");
+    assert_eq!(call_id, format!(r#"{{"call_id":"{}"}}"#, id(8)));
     let who = call(&mut client, Some(&token), "who");
     assert!(
         who.contains(&format!("a plugin for {}", id(1))),

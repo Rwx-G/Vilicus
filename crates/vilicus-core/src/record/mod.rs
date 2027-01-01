@@ -83,10 +83,14 @@ use crate::availability::ModuleUnavailable;
 use crate::execution::commit_clock;
 
 pub use call::{
-    Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, Invocation,
-    MAX_WRITE_INPUTS, RecordChange, RequestedEffect, Stamper, run_call,
+    Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, FOUND_BYTES,
+    FOUND_RECORDS, GIVEN_BYTES, GIVEN_RECORDS, Given, GivenRecord, Invocation, MAX_WRITE_INPUTS,
+    RecordChange, RequestedEffect, Stamper, run_call,
 };
-pub(crate) use call::{EntryOf, call_member, leave_refusal, read_record, run_call_reading};
+pub(crate) use call::{
+    EntryOf, call_member, leave_refusal, read_record, record_replayed, repeated_call,
+    run_call_reading,
+};
 pub use effect::{
     ReportTo, UnknownEffect, effects_to_perform, record_effect_outcome, retry_failed_effect,
 };
@@ -229,6 +233,8 @@ pub enum RecordError {
     /// A call whose principal, `source` and `call_id` name an earlier call of the file that
     /// carried another request hash: the call id is reused for another request.
     CallIdReused,
+    /// A write of a tainted task, which a human has to approve, and which was not done before.
+    NeedsApproval,
     /// An event of a topic the module does not declare (AD-29).
     UnknownTopic,
     /// An event of a topic of another module: the Core stamps the real emitter, and a claim of
@@ -241,8 +247,10 @@ pub enum RecordError {
     /// A link request whose target module is not a module name, or is the module itself (AD-10).
     InvalidLink,
     /// A consumer's call requested an outbound effect or emitted an event: a write in reaction to
-    /// an event is at most tier 1 (AD-27, D20), and an event does not trigger another.
+    /// an event is at most tier 1 (AD-27, D20), and an event does not trigger another. Or it gave a record: nobody asked.
     NotInConsumer,
+    /// A call gives a record that it did not read.
+    NotRead,
     /// An event's provenance in the outbox does not decode.
     InvalidEvent,
     /// A read of a query no registered module offers under that name (AD-5).
@@ -341,6 +349,7 @@ impl fmt::Display for RecordError {
                 formatter.write_str("an effect of that name and key exists for another request")
             }
             Self::CallIdReused => formatter.write_str("the call id names another request"),
+            Self::NeedsApproval => formatter.write_str("a human has to approve the call"),
             Self::UnknownTopic => formatter.write_str("the module declares no such topic"),
             Self::PayloadTooLong => formatter.write_str("an event payload longer than the bound"),
             Self::ForeignTopic => formatter.write_str("a topic of another module"),
@@ -353,6 +362,7 @@ impl fmt::Display for RecordError {
             Self::NotInConsumer => {
                 formatter.write_str("a consumer of an event requests no effect and emits no event")
             }
+            Self::NotRead => formatter.write_str("a record given that the call did not read"),
             Self::InvalidEvent => formatter.write_str("an event of the outbox is malformed"),
             Self::UnknownQuery => formatter.write_str("no module offers such a query"),
             Self::QueryNotAllowed { query } => {

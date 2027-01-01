@@ -257,6 +257,21 @@ pub enum StageRefused {
         /// How many sets of connections, one per bring-up that opened the file.
         connections: usize,
     },
+    /// As [`ConnectionsOpen`](Self::ConnectionsOpen), but every connection only reads, for calls of other modules that
+    /// have not returned: the file may be opened beside them as it is, if it needs no migration.
+    ReadersOpen {
+        /// How many.
+        connections: usize,
+    },
+}
+
+/// What a connection of a module file that the Core holds open is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Connection {
+    /// The writes of its module, with the reads of a bring-up beside them.
+    Write,
+    /// The reads of another module's calls.
+    Read,
 }
 
 #[derive(Debug)]
@@ -270,6 +285,8 @@ struct Entry {
     writer: Option<u64>,
     /// The bring-ups whose write and read connections of the file are still open.
     connections: usize,
+    /// The connections other modules' calls read the file through.
+    readers: usize,
 }
 
 impl Default for Entry {
@@ -281,11 +298,19 @@ impl Default for Entry {
             calls: Vec::new(),
             writer: None,
             connections: 0,
+            readers: 0,
         }
     }
 }
 
 impl Entry {
+    fn open(&mut self, connection: Connection) -> &mut usize {
+        match connection {
+            Connection::Write => &mut self.connections,
+            Connection::Read => &mut self.readers,
+        }
+    }
+
     fn state(&self) -> AvailabilityState {
         if self.deactivated {
             AvailabilityState::Deactivated
@@ -526,6 +551,11 @@ impl ModuleStates {
                     connections: entry.connections,
                 });
             }
+            if entry.readers > 0 {
+                return Err(StageRefused::ReadersOpen {
+                    connections: entry.readers,
+                });
+            }
             entry.writer = Some(generation.number);
         } else if holds && !stage.holds_the_writer() {
             entry.writer = None;
@@ -534,21 +564,53 @@ impl ModuleStates {
         Ok(())
     }
 
-    /// A bring-up opened the write and read connections of `module`'s file in `partition`: until
-    /// [`connections_closed`](Self::connections_closed), the file is neither re-keyed nor
-    /// migrated ([`StageRefused::ConnectionsOpen`]).
-    pub(crate) fn connections_opened(&self, module: &ModuleName, partition: Partition) {
-        self.files()
-            .entries
-            .entry((module.clone(), partition))
-            .or_default()
-            .connections += 1;
+    /// Whether nothing keeps the bring-up of `generation` from changing `module`'s file but calls of other modules that
+    /// read it.
+    pub(crate) fn is_read_only_by_others(
+        &self,
+        generation: Generation,
+        module: &ModuleName,
+    ) -> bool {
+        let files = self.files();
+        let entry = files.entries.get(&(module.clone(), generation.partition));
+        entry.is_some_and(|entry| {
+            let is_changed = entry.writer.is_some() || !entry.calls.is_empty();
+            entry.readers > 0 && entry.connections == 0 && !is_changed
+        })
     }
 
-    /// The connections a bring-up opened of `module`'s file in `partition` are closed.
-    pub(crate) fn connections_closed(&self, module: &ModuleName, partition: Partition) {
+    /// How many connections the calls of other modules read `module`'s file in `partition` through.
+    #[cfg(test)]
+    pub(crate) fn readers(&self, module: &ModuleName, partition: Partition) -> usize {
+        let files = self.files();
+        let entry = files.entries.get(&(module.clone(), partition));
+        entry.map_or(0, |entry| entry.readers)
+    }
+
+    /// The Core opened `connection` of `module`'s file in `partition`: until
+    /// [`connections_closed`](Self::connections_closed), the file is neither re-keyed nor
+    /// migrated ([`StageRefused::ConnectionsOpen`], [`StageRefused::ReadersOpen`]).
+    pub(crate) fn connections_opened(
+        &self,
+        module: &ModuleName,
+        partition: Partition,
+        connection: Connection,
+    ) {
+        let mut files = self.files();
+        let entry = files.entries.entry((module.clone(), partition));
+        *entry.or_default().open(connection) += 1;
+    }
+
+    /// `connection` of `module`'s file in `partition` is closed.
+    pub(crate) fn connections_closed(
+        &self,
+        module: &ModuleName,
+        partition: Partition,
+        connection: Connection,
+    ) {
         if let Some(entry) = self.files().entries.get_mut(&(module.clone(), partition)) {
-            entry.connections = entry.connections.saturating_sub(1);
+            let open = entry.open(connection);
+            *open = open.saturating_sub(1);
         }
     }
 

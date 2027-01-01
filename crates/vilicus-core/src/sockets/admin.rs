@@ -6,7 +6,8 @@
 //!
 //! Each request leaves one entry in the audit log, with the command and how it ended, refusals included
 //! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves. `vilicus status` alone is
-//! answered without one when none can be recorded ([`health`]).
+//! answered without one when none can be recorded ([`health`]). The entry of a replay is in the file of the module whose
+//! event it is ([`replay`]).
 
 use std::sync::Arc;
 
@@ -34,13 +35,16 @@ use crate::bootstrap::name::NameSetup;
 use crate::bootstrap::{self, NoToken};
 use crate::core_db::{CoreDb, CoreDbError, Opening};
 use crate::deadlines::Deadline;
+use crate::passkeys::access::adding::CannotAdd;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::NotUnlocked;
 
+mod files;
 pub(crate) mod health;
+mod replay;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,14 +121,50 @@ pub(crate) enum AdminRefused {
     NameRefused,
     /// Nobody is the only member.
     NoFirstMember,
+    /// The household has no member who could add an adult.
+    NoMember,
+    /// Nobody checked yet who the adult is who was added last.
+    AddedUnchecked,
+    /// An adult is being added.
+    AdditionUnderWay,
+    /// No adult is being added, or waits to be checked.
+    NoAddition,
+    /// Whoever is to add an adult is no member.
+    NotAMember,
+    /// They were added themselves, and have no key of the household yet.
+    NotAdmitted,
+    /// Another member has that name.
+    NameTaken,
+    /// Whoever adds an adult was locked before the token was made.
+    AdultLocked,
     /// The member is suspended, or the one whose passphrase was typed is.
     MemberSuspended,
     /// No adult would be left who could lift it, and the operator was not told so.
     LastAdult,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
-    /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
-    /// is sent again.
+    /// No file has that dead letter, and every one was looked at.
+    DeadLetterUnknown,
+    /// No file that is open has that dead letter, or its consumer cannot be given it, and a partition is locked.
+    DeadLetterLocked,
+    /// No file that answered has that dead letter, and one did not, or is not in use.
+    DeadLetterNotLookedAt,
+    /// That dead letter was replayed.
+    AlreadyReplayed,
+    /// No module of this version consumes that event under the name of the dead letter.
+    NoConsumer,
+    /// The file of the consumer, or one that it reads, is not in use.
+    ConsumerNotReady,
+    /// The event does not decode, so that no consumer can be given it.
+    EventMalformed,
+    /// The consumer failed on the event again, and what it did was rolled back.
+    ReplayFailed,
+    /// The event was delivered, and the dead letter does not say so: another replay notes it, and delivers nothing.
+    ReplayNotNoted,
+    /// Nobody knows whether the event was delivered. Another replay delivers it if it was not.
+    ReplayUnknown,
+    /// It was done, and its audit entry is not known to be recorded yet. A file of the Core or the spool has it, and
+    /// it is sent again.
     DoneUnrecorded,
     /// It was done, and the audit log has another entry under the id of its own, which is never recorded.
     DoneConflict,
@@ -215,6 +255,30 @@ impl From<CannotEnroll> for AdminRefused {
     }
 }
 
+impl From<CannotAdd> for AdminRefused {
+    fn from(why: CannotAdd) -> Self {
+        match why {
+            CannotAdd::Unavailable => Self::CoreDbFailed,
+            CannotAdd::Busy => Self::Busy,
+            CannotAdd::NoMember => Self::NoMember,
+            CannotAdd::FirstUnchecked => Self::FirstUnchecked,
+            CannotAdd::AddedUnchecked => Self::AddedUnchecked,
+            CannotAdd::UnderWay => Self::AdditionUnderWay,
+            CannotAdd::NotUnderWay => Self::NoAddition,
+            CannotAdd::NotAMember => Self::NotAMember,
+            CannotAdd::NotAdmitted => Self::NotAdmitted,
+            CannotAdd::Suspended => Self::MemberSuspended,
+            CannotAdd::Name => Self::NameRefused,
+            CannotAdd::NameTaken => Self::NameTaken,
+            CannotAdd::Passphrase => Self::WrongPassphrase,
+            CannotAdd::TooSoon => Self::PassphraseTooSoon,
+            CannotAdd::KeysRefused => Self::KeysRefused,
+            CannotAdd::Locked => Self::AdultLocked,
+            CannotAdd::NoToken => Self::NoToken,
+        }
+    }
+}
+
 impl From<CannotSuspend> for AdminRefused {
     fn from(why: CannotSuspend) -> Self {
         match why {
@@ -283,9 +347,27 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
             Self::NoFirstMember => "admin.no_first_member",
+            Self::NoMember => "admin.no_member",
+            Self::AddedUnchecked => "admin.added_unchecked",
+            Self::AdditionUnderWay => "admin.addition_under_way",
+            Self::NoAddition => "admin.no_addition",
+            Self::NotAMember => "admin.not_a_member",
+            Self::NotAdmitted => "admin.not_admitted",
+            Self::NameTaken => "admin.name_taken",
+            Self::AdultLocked => "admin.adult_locked",
             Self::MemberSuspended => "admin.member_suspended",
             Self::LastAdult => "admin.last_adult",
             Self::NotRecorded => "admin.not_recorded",
+            Self::DeadLetterUnknown => "admin.dead_letter_unknown",
+            Self::DeadLetterLocked => "admin.dead_letter_locked",
+            Self::DeadLetterNotLookedAt => "admin.dead_letter_not_looked_at",
+            Self::AlreadyReplayed => "admin.already_replayed",
+            Self::NoConsumer => "admin.no_consumer",
+            Self::ConsumerNotReady => "admin.consumer_not_ready",
+            Self::EventMalformed => "admin.event_malformed",
+            Self::ReplayFailed => "admin.replay_failed",
+            Self::ReplayNotNoted => "admin.replay_not_noted",
+            Self::ReplayUnknown => "admin.replay_unknown",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
         })
@@ -329,9 +411,27 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
             Self::NoFirstMember => "error.admin.no_first_member",
+            Self::NoMember => "error.admin.no_member",
+            Self::AddedUnchecked => "error.admin.added_unchecked",
+            Self::AdditionUnderWay => "error.admin.addition_under_way",
+            Self::NoAddition => "error.admin.no_addition",
+            Self::NotAMember => "error.admin.not_a_member",
+            Self::NotAdmitted => "error.admin.not_admitted",
+            Self::NameTaken => "error.admin.name_taken",
+            Self::AdultLocked => "error.admin.adult_locked",
             Self::MemberSuspended => "error.admin.member_suspended",
             Self::LastAdult => "error.admin.last_adult",
             Self::NotRecorded => "error.admin.not_recorded",
+            Self::DeadLetterUnknown => "error.admin.dead_letter_unknown",
+            Self::DeadLetterLocked => "error.admin.dead_letter_locked",
+            Self::DeadLetterNotLookedAt => "error.admin.dead_letter_not_looked_at",
+            Self::AlreadyReplayed => "error.admin.already_replayed",
+            Self::NoConsumer => "error.admin.no_consumer",
+            Self::ConsumerNotReady => "error.admin.consumer_not_ready",
+            Self::EventMalformed => "error.admin.event_malformed",
+            Self::ReplayFailed => "error.admin.replay_failed",
+            Self::ReplayNotNoted => "error.admin.replay_not_noted",
+            Self::ReplayUnknown => "error.admin.replay_unknown",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
         })
@@ -344,10 +444,17 @@ impl ClientFacingError for AdminRefused {
             | Self::CoreDbFailed
             | Self::NoToken
             | Self::NoAdminCode
+            | Self::DeadLetterLocked
+            | Self::DeadLetterNotLookedAt
+            | Self::ConsumerNotReady
+            | Self::ReplayFailed
+            | Self::ReplayNotNoted
             | Self::PassphraseTooSoon
+            | Self::AdultLocked
             | Self::UnlockInFlight
             | Self::UnlockBusy
             | Self::NotRecorded => RetryClass::Retryable,
+            Self::ReplayUnknown => RetryClass::UnknownOutcome,
             Self::NotSuspended
             | Self::DoubtedAgain
             | Self::NothingLost
@@ -369,6 +476,10 @@ impl ClientFacingError for AdminRefused {
             | Self::CheckRefused
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
+            | Self::DeadLetterUnknown
+            | Self::AlreadyReplayed
+            | Self::NoConsumer
+            | Self::EventMalformed
             | Self::PublicAddress
             | Self::HasMember
             | Self::FirstUnchecked
@@ -376,6 +487,13 @@ impl ClientFacingError for AdminRefused {
             | Self::OtherHousehold
             | Self::NameRefused
             | Self::NoFirstMember
+            | Self::NoMember
+            | Self::AddedUnchecked
+            | Self::AdditionUnderWay
+            | Self::NoAddition
+            | Self::NotAMember
+            | Self::NotAdmitted
+            | Self::NameTaken
             | Self::MemberSuspended
             | Self::LastAdult
             | Self::DoneUnrecorded
@@ -447,6 +565,9 @@ impl AdminService {
         if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
             let health = self.health(is_at_terminal, &audited, standing).await;
             return Ok(AdminReply::Health(Box::new(health)));
+        }
+        if let AdminRequest::EventReplay { dead_letter } = request {
+            return self.replay(dead_letter, &audited, standing).await;
         }
         let about = match &request {
             AdminRequest::SuspendMember(asked) => Some(*asked),
@@ -524,7 +645,7 @@ impl AdminService {
         // First: without it there is no spool either, and the writer is not what the operator has to see to.
         let core_db: &CoreDb = self.core_db.get().ok_or(AdminRefused::CoreDbNotOpen)?;
         // What a check of the log found is kept whatever the log and the spool take: a broken chain is when it
-        // matters. So is how a change of where Vilicus listens ended. Its entry stays in `core.db` when the spool has no
+        // matters. So is how a change of where Vilicus listens ended, and what root acknowledged of the swap. Its entry stays in `core.db` when the spool has no
         // room for it.
         let is_result = matches!(
             request,
@@ -532,6 +653,7 @@ impl AdminService {
                 | AdminRequest::AuditSinkDiffers { .. }
                 | AdminRequest::AuditSinkHolds { .. }
                 | AdminRequest::ListenEnded { .. }
+                | AdminRequest::SwapAcknowledged { .. }
         );
         if !is_result {
             self.trail.ready(audited.tier(), standing).await?;
@@ -542,7 +664,9 @@ impl AdminService {
                 Ok((AdminReply::Status(status), None))
             }
             // Answered before, whatever this refuses.
-            AdminRequest::Health { .. } => Err(AdminRefused::NotRecorded),
+            AdminRequest::Health { .. } | AdminRequest::EventReplay { .. } => {
+                Err(AdminRefused::NotRecorded)
+            }
             AdminRequest::BootstrapToken => {
                 self.look_at_the_bootstrap().await?;
                 self.pending_setup().await?.ok_or(AdminRefused::SetupDone)?;
@@ -673,6 +797,47 @@ impl AdminService {
                 let access = &self.names.access;
                 let redeemed = access.enroll_first(new, typed, owed.clone()).await?;
                 Ok(answered(redeemed, owed))
+            }
+            AdminRequest::MayAddAdult => {
+                let adults = self.names.access.may_add_adult().await?;
+                Ok((AdminReply::AdultsWhoAdd(adults), None))
+            }
+            AdminRequest::AddAdult { by, new } => {
+                let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let (member, token) = access.add_adult(by, new, passphrase, owed.clone()).await?;
+                Ok((AdminReply::AdditionBegun { member, token }, Some(owed)))
+            }
+            AdminRequest::CancelAddition => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                self.names.access.cancel_addition(owed.clone()).await?;
+                Ok((AdminReply::AdditionCancelled, Some(owed)))
+            }
+            AdminRequest::AddedMemberSignOut { member } => {
+                self.names.access.sign_added_member_out(member).await?;
+                Ok((AdminReply::AddedMemberSignedOut, None))
+            }
+            AdminRequest::AddedMemberSignedIn { member } => {
+                if !self.names.access.is_added_member_signed_in(member).await? {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                access.added_member_is_checked(member, owed.clone()).await?;
+                Ok((AdminReply::SignedIn(true), Some(owed)))
             }
             AdminRequest::Members => {
                 let members = self.names.access.members_at_host().await?;
@@ -891,6 +1056,15 @@ impl AdminService {
                 }
                 Ok((AdminReply::ListenEndKept, Some(owed)))
             }
+            AdminRequest::SwapAcknowledged { .. } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                core_db.owe(owed.clone()).await?;
+                Ok((AdminReply::SwapAcknowledgementKept, Some(owed)))
+            }
             AdminRequest::OpenSinkRecords { records, .. } => {
                 let seal = core_db.sink_seal();
                 let opened = (0..).zip(&records).filter_map(|(number, record)| {
@@ -966,6 +1140,15 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
+        AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
+        AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),
+        AdminRequest::AddedMemberSignOut { .. } => {
+            ("member.sign_added_out", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::AddedMemberSignedIn { .. } => {
+            ("member.added_signed_in", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::Members => ("member.list", Tier::Read, Ordinary),
         // The set of section 17 is closed, and does not name it (D208).
         AdminRequest::SuspendMember(_) => ("member.suspend", Tier::HumanOnly, Ordinary),
@@ -979,7 +1162,11 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Listen { .. } | AdminRequest::ListenEnded { .. } => {
             ("instance.listen", Tier::HumanOnly, Ordinary)
         }
+        AdminRequest::SwapAcknowledged { .. } => {
+            ("host.acknowledge_swap", Tier::HumanOnly, Ordinary)
+        }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
+        AdminRequest::EventReplay { .. } => ("events.replay", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
             ("audit.compare_sink", Tier::Read, Ordinary)
         }
@@ -987,13 +1174,21 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
     let action = ActionName::from_static(action);
     let audited = match request {
         AdminRequest::FinishCopied { .. } => Audited::new(action, tier, &AdminRequest::FinishBegin),
+        AdminRequest::SwapAcknowledged { accepted } => {
+            Audited::new(action, tier, request).map(|audited| audited.with_accepted_swap(*accepted))
+        }
         // Whoever reads the log could try names against the hash, and what was typed may be a passphrase by mistake.
         AdminRequest::FindMember { .. } => Audited::new(action, tier, &AdminRequest::Status),
         // Nor whose name was typed, which the hash of a guess would show.
         AdminRequest::EnrollFirst(_) => Audited::new(action, tier, &AdminRequest::MayEnrollFirst),
+        // Whose passphrase it was to be, and no name.
+        AdminRequest::AddAdult { by, .. } => Audited::new(action, tier, by),
         _ => Audited::new(action, tier, request),
     };
-    let audited = audited.ok()?;
+    let mut audited = audited.ok()?;
+    if let AdminRequest::EventReplay { dead_letter } = request {
+        audited = audited.naming(*dead_letter);
+    }
     Some((audited, standing))
 }
 
@@ -1044,7 +1239,15 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 41] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 59] = [
+    AdminRefused::NoMember,
+    AdminRefused::AddedUnchecked,
+    AdminRefused::AdditionUnderWay,
+    AdminRefused::NoAddition,
+    AdminRefused::NotAMember,
+    AdminRefused::NotAdmitted,
+    AdminRefused::NameTaken,
+    AdminRefused::AdultLocked,
     AdminRefused::SeveralMembers,
     AdminRefused::NoSuchMember,
     AdminRefused::WrongPassphrase,
@@ -1074,6 +1277,16 @@ pub(super) const ALL_REFUSED: [AdminRefused; 41] = [
     AdminRefused::LostAgain,
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
+    AdminRefused::DeadLetterUnknown,
+    AdminRefused::DeadLetterLocked,
+    AdminRefused::DeadLetterNotLookedAt,
+    AdminRefused::AlreadyReplayed,
+    AdminRefused::NoConsumer,
+    AdminRefused::ConsumerNotReady,
+    AdminRefused::EventMalformed,
+    AdminRefused::ReplayFailed,
+    AdminRefused::ReplayNotNoted,
+    AdminRefused::ReplayUnknown,
     AdminRefused::PublicAddress,
     AdminRefused::HasMember,
     AdminRefused::FirstUnchecked,

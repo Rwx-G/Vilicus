@@ -29,6 +29,7 @@ use vilicus_proto::client::sample::push_destination;
 use vilicus_proto::health::{FirstMember, InstanceHealth, WrappersState};
 use vilicus_types::{ENROLLMENT_LIFETIME, PASSPHRASE_MAX_COMBINING_RUN};
 
+mod adding;
 mod from_host;
 
 pub(super) const PASSPHRASE: &str = "quartz umbrella ninety lantern";

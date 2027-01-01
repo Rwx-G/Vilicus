@@ -235,7 +235,7 @@ fn add(
         .run(file.handle, &REFERENCE, call, invocation, stamps, write)
 }
 
-struct NoLinks;
+pub(crate) struct NoLinks;
 
 impl LinkTable for NoLinks {
     fn register(&mut self, _: &Link) -> Result<(), StorageError> {

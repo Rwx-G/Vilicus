@@ -46,7 +46,7 @@
 #![forbid(unsafe_code)]
 
 use vilicus_module_api::{
-    Confirmation, Consumer, ConsumerHandler, DataType, Event, ExceptionClass, Field, FieldKind,
+    Confirmation, Consumer, ConsumerHandler, DataType, Event, ExceptionClass, Field, FieldKind, Id,
     MatrixRow, Migration, ModuleCode, ModuleDeclaration, Query, Records, Structured, Table, Tier,
     Tool, ToolCall, ToolHandler, Topic, UndoCall, UndoHandler, Value, WriteError, sha256_hex,
 };
@@ -214,14 +214,21 @@ const ADD_ITEM_ARGUMENTS: &[Field] = &[
     ITEM_FIELDS[4],
 ];
 
-/// Lists the items, a tier 0 read.
+/// Lists the items, the newest first, after the one `after` if it is given: a tier 0 read.
 pub const LIST_ITEMS: Tool = Tool {
     name: "list_items",
-    arguments: &[Field {
-        name: "status",
-        kind: ITEM_FIELDS[1].kind,
-        optional: true,
-    }],
+    arguments: &[
+        Field {
+            name: "status",
+            kind: ITEM_FIELDS[1].kind,
+            optional: true,
+        },
+        Field {
+            name: "after",
+            kind: FieldKind::Structured(Structured::Uuid),
+            optional: true,
+        },
+    ],
     tier: Tier::Read,
     network_effect: false,
     exception_class: None,
@@ -304,8 +311,18 @@ pub const REFERENCE_CODE: ModuleCode = ModuleCode {
 
 const _: () = REFERENCE_CODE.assert_bound(&REFERENCE);
 
-/// A read: it writes nothing. Its output comes with the module read handle (Story 10.3).
-fn list_items(_: &ToolCall<'_>, _: &mut dyn Records) -> Result<(), WriteError> {
+/// Gives a page of the items, those of the status the arguments name if they name one.
+fn list_items(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let status = call.argument("status").map(|one| ("status", one.clone()));
+    let after = match call.argument("after") {
+        Some(Value::Blob(id)) => Some(id.as_slice().try_into().map_err(|_| WriteError::Failed)?),
+        _ => None,
+    };
+    let after = after.map(Id::from_bytes).transpose();
+    let after = after.map_err(|_| WriteError::Failed)?;
+    for item in records.find(ITEMS.name, status.as_slice(), after)?.records {
+        records.give(item.id)?;
+    }
     Ok(())
 }
 

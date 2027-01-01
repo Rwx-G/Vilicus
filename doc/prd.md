@@ -392,7 +392,7 @@ A member who lost every passkey but kept their passphrase, or whose passkeys sto
 A member can unlock their partition with their passphrase after a passkey login.
 
 **Consequences (testable):**
-- Argon2id runs only after a successful first factor, under a global concurrency limit of at most two derivations at once in arrival order, with one request in flight per member and a backoff after a failed passphrase, for each of their devices; one use of the passkey is good for five tries of the passphrase (D198); a request that cannot start within 4 seconds is refused as retryable; parameters are stored in the wrapper header and checked against a floor and a ceiling (DC-80).
+- Argon2id runs only after a successful first factor, under a global concurrency limit of at most two derivations at once in arrival order, with one request in flight per member from their browsers and one from the host (D208) and a backoff after a failed passphrase, for each of their devices; one use of the passkey is good for five tries of the passphrase (D198); a request that cannot start within 4 seconds is refused as retryable; parameters are stored in the wrapper header and checked against a floor and a ceiling (DC-80).
 - Unlock completes within a target latency on the reference host (section 7). `[ASSUMPTION]` under 2 seconds, parameters set by E12. Unlock completes when keys are derived and the session is usable; each file then goes through re-key, migration, ingestion and outbox delivery in the background (architecture spine AD-54).
 - A restart leaves every member locked; there is no automatic unlock.
 
@@ -828,7 +828,7 @@ The web client provides the member and instance admin screens of V0.1. Every V0.
 | Configure the remote audit sink (FR-32) | instance admin | instance admin web | step-up, every adult notified |
 | Name a private destination for Core traffic (FR-56) | instance admin | instance admin web | H: step-up, every adult alerted |
 | Configure a model provider (FR-68) | adult | Core API only, exercised by the test double; screen with the meals milestone | H: step-up, delay, adult veto |
-| Acknowledge unencrypted swap (section 7) | operator | root CLI `vilicus host acknowledge-swap` | none |
+| Acknowledge unencrypted swap that the memory of the Core can reach (section 7) | operator | root CLI `vilicus host acknowledge-swap` | a question at the terminal that names the risks |
 | Replay a dead letter (FR-24) | operator | root CLI `vilicus events replay` | none |
 | Acknowledge a wall-clock jump that suspended security delays (D165) | adult, or operator | member web, or root CLI `vilicus clock acknowledge` | step-up bound to the acknowledgement in the member web, none at the CLI; every adult notified |
 | Read the member list with locked or suspended state | instance admin | instance admin web | none |
@@ -1029,7 +1029,7 @@ The design documents hold the detail; this section names what is release-blockin
 - **Privacy:** no sensitive parameter in audit entries, notifications or secondary-channel replies; provider policy by data type (FR-68). No audit entry carries presence state or a presence trigger; the home partition keeps the shortest event window the active rules need, within the maximum of FR-71. Arming and disarming remain individual audit entries, which reveal departures and arrivals (section 8.2).
 - **Reliability:** failure behavior as in `doc/architecture.md` section 17; idempotency keys on every write; a failed migration is recoverable by FR-54. Home rules resume after a restart with every member locked, and an adapter failure never stops the rules of other adapters.
 - **Performance:** handles a household's volume (thousands to low millions of rows) on a small host; unlock latency per FR-11. A home rule acts shortly after its local trigger. `[ASSUMPTION]` under 1 second from a Zigbee event to a Zigbee action. Reference host: 4 cores, 8 GB RAM, an SSD, no GPU, Debian 13 amd64 (DC-68). Every latency target of this PRD is measured on it. E25 is run on the reference host and on the household's host; the household's host is not a reference for any other target.
-- **Host hygiene:** the installer refuses to start the Core on a host with unencrypted swap unless root acknowledges the risk with `vilicus host acknowledge-swap`, audited, and shown to the instance admin at bootstrap and in `vilicus status` (`doc/architecture.md` section 4).
+- **Host hygiene:** the Core refuses to start on a host where its memory can reach unencrypted swap, which is so when such swap is active and the host can hibernate or its kernel does not enforce the swap limit of the units (D202), unless root acknowledges the risk with `vilicus host acknowledge-swap`, audited, and shown to the instance admin at bootstrap and in `vilicus status` (`doc/architecture.md` section 4).
 - **Supply chain:** `cargo deny`, `cargo vet`, `cargo audit` clean; minimal Core dependencies; SBOM per release (D28).
 - **Honesty of claims:** a property that depends on deployment or hardware (TPM, reverse proxy, certificate source) is documented as a condition (`doc/architecture.md` section 2, rule 7).
 

@@ -64,6 +64,7 @@ pub use client::{AdminClient, AskError, Server, explain};
 pub(crate) use connection::not_served_errors;
 pub use connection::{Connection, Peer, Service};
 pub use directory::{PEERS_DIRECTORY, Peers, RUNTIME_DIRECTORY, SocketError};
+pub(crate) use mcp::Sealed;
 pub use mcp::Tools;
 pub use peer::PeerGreeting;
 pub use race::Stop;

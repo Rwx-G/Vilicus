@@ -19,6 +19,7 @@ use vilicus_core::instance::{InstanceError, RestoreError};
 
 use super::listen::{HostSockets, Sockets};
 use super::status::{self, Observed, Service};
+use super::swap::{self, HostSwap, Swap};
 use super::systemctl::{self, Systemctl};
 use super::{date, host_secret};
 
@@ -108,6 +109,10 @@ pub(crate) enum Failure {
     NotRootToListen,
     /// Vilicus does not listen as root said; why, and what holds now, is said.
     NotListening(String),
+    /// Only root acknowledges the swap of the host.
+    NotRootToAcknowledge,
+    /// The swap of the host is not acknowledged, or not all came of it; what, is said.
+    NotAcknowledged(String),
     /// The report has this many things to see to.
     ToSeeTo(usize),
     /// The chain of the audit log was found broken by its last check, as the report says.
@@ -163,7 +168,8 @@ impl fmt::Display for Failure {
             | Self::NotRecovered(why)
             | Self::NoAdministrator(why)
             | Self::NotEnrolled(why)
-            | Self::NotListening(why) => formatter.write_str(why),
+            | Self::NotListening(why)
+            | Self::NotAcknowledged(why) => formatter.write_str(why),
             Self::CodeIsVoid(why) => write!(
                 formatter,
                 "THE CODE ON YOUR PAPER OPENS NOTHING: it was not stored. Destroy that paper, and clear this terminal. \
@@ -193,6 +199,8 @@ impl fmt::Display for Failure {
             Self::NotRootToListen => {
                 formatter.write_str("only root may say where Vilicus listens. Nothing was changed.")
             }
+            Self::NotRootToAcknowledge => formatter
+                .write_str("only root may acknowledge the swap of this host. Nothing was changed."),
             Self::ToSeeTo(count) => {
                 let things = if *count == 1 { "thing" } else { "things" };
                 write!(formatter, "{count} {things} to see to: the report begins with them.")
@@ -273,7 +281,7 @@ impl Failure {
             | Self::NotAsSent { .. }
             | Self::ChainNotWhole
             | Self::LogNotAsSent => 3,
-            Self::NotRoot | Self::NotRootToListen => NOT_ROOT,
+            Self::NotRoot | Self::NotRootToListen | Self::NotRootToAcknowledge => NOT_ROOT,
             Self::Unexplained { .. } | Self::ToSeeTo(_) => TO_SEE_TO,
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
@@ -344,7 +352,7 @@ pub(crate) trait Host {
         secret: &SecretText,
     ) -> Result<AdminReply, Failure>;
 
-    /// Has no other process finish the setup, bring the administrator back, or enroll the first member beside this one, until this one ends however it does.
+    /// Has no other process finish the setup, bring the administrator back, or enroll a member beside this one, until this one ends however it does.
     fn hold_finish(&mut self) -> Result<(), Failure>;
 
     /// Starts the Gateway again, which is another process then.
@@ -358,6 +366,11 @@ pub(crate) trait Host {
     /// The socket units of this host, for the one command that writes them. No other host has them.
     fn sockets(&mut self) -> Result<&mut dyn Sockets, Failure> {
         Err(Failure::Nothing("this command changes no socket."))
+    }
+
+    /// The swap of this host, for the one command that acknowledges it.
+    fn swap(&mut self) -> Result<&mut dyn Swap, Failure> {
+        Err(Failure::Nothing("this command acknowledges no swap."))
     }
 
     /// `at` as the clock of the host shows it, with its zone.
@@ -410,7 +423,7 @@ fn has_uid_of_root(status: &str) -> bool {
 const FINISH_LOCK: &str = "/run/vilicus-finish.lock";
 
 /// What is said when somebody has [`FINISH_LOCK`].
-const FINISHING: &str = "the setup is being finished, the administrator brought back, or the first member enrolled, at another \
+const FINISHING: &str = "the setup is being finished, the administrator brought back, or a member enrolled, at another \
                          terminal. Go on there, or end the command there with Ctrl-C and run this one again.";
 
 /// The lock `path`, held; `busy` when another process has it.
@@ -437,6 +450,7 @@ pub(crate) struct Session {
     finish: Option<File>,
     words: Vec<OsString>,
     sockets: HostSockets,
+    swap: HostSwap,
 }
 
 impl Session {
@@ -448,6 +462,7 @@ impl Session {
             finish: None,
             words,
             sockets: HostSockets::default(),
+            swap: HostSwap,
         }
     }
 }
@@ -513,6 +528,13 @@ impl Host for Session {
         Ok(&mut self.sockets)
     }
 
+    fn swap(&mut self) -> Result<&mut dyn Swap, Failure> {
+        if !is_root() {
+            return Err(Failure::NotRootToAcknowledge);
+        }
+        Ok(&mut self.swap)
+    }
+
     fn local_time(&mut self, at: UtcMillis) -> String {
         date::local_time(at)
     }
@@ -525,6 +547,7 @@ impl Host for Session {
         let audit_writer = self.audit_writer.clone();
         let audit_writer = audit_writer.within(STATUS_PLACE, STATUS_ANSWER);
         let host_secret = within(STATUS_PLACE + STATUS_ANSWER, host_secret::told);
+        let swap = within(STATUS_PLACE + STATUS_ANSWER, swap::told);
         let question = status::question(io::stdout().is_terminal());
         Ok(std::thread::scope(|scope| {
             let units = scope.spawn(|| systemctl::states(&Service::ALL.map(Service::unit)));
@@ -541,6 +564,7 @@ impl Host for Session {
                     _ => None,
                 }),
                 host_secret: host_secret(),
+                swap: swap(),
             }
         }))
     }

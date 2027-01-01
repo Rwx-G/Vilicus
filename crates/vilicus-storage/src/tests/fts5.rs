@@ -199,3 +199,43 @@ fn fts5_integrity_check_passes_after_a_migration() {
     let damaged = integrity_check(&file, "stored");
     assert!(damaged.is_err(), "{damaged:?}");
 }
+
+/// A deleted word is gone from an index with `secure-delete` (D132), the key of its page included,
+/// which SQLite before 3.55.0 left in the `_idx` shadow table (D215). The rows make the word the
+/// first of a page, as SQLite's own test does (`fts5secure.test`, 9.1).
+#[test]
+fn a_deleted_word_leaves_no_trace_in_the_index() {
+    let file = create_module_file(&scratch_dir("fts5-deleted-word"));
+    let connection = raw_connection(&file.path());
+    let traces = || -> (i64, i64) {
+        connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM words_data WHERE instr(block, x'6d7973656372')),
+                        (SELECT count(*) FROM words_idx WHERE instr(term, x'6d7973656372'))",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("look for the bytes of 'mysecr'")
+    };
+    connection
+        .execute_batch(
+            "CREATE VIRTUAL TABLE words USING fts5(body);
+             INSERT INTO words (words, rank) VALUES ('secure-delete', 1);
+             INSERT INTO words (words, rank) VALUES ('pgsz', 64);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+                 INSERT INTO words (rowid, body) SELECT i, printf('mysecq%03d', i) FROM n;
+             INSERT INTO words (rowid, body) VALUES (1000, 'mysecretpassword');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+                 INSERT INTO words (rowid, body) SELECT 2000 + i, printf('zulu%03d', i) FROM n;
+             INSERT INTO words (words) VALUES ('optimize');",
+        )
+        .expect("an index of several pages");
+    assert_eq!(traces(), (1, 1), "the word is the key of its page");
+    connection
+        .execute("DELETE FROM words WHERE rowid = 1000", [])
+        .expect("delete");
+    assert_eq!(traces(), (0, 0));
+    connection
+        .execute_batch("INSERT INTO words (words, rank) VALUES ('integrity-check', 0)")
+        .expect("the index is whole");
+}

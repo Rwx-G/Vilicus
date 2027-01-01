@@ -387,6 +387,17 @@ pub fn run_with_setup<F: Future<Output = ()>>(
     run_with_gateway(handlers, paths, audit, cgroups, false, work)
 }
 
+/// What root does at the host of the Core that [`run_with`] runs over `paths` as `execution`. It needs no runtime
+/// directory, without which [`run_with_setup`] has no socket and begins no work.
+#[cfg(feature = "testing")]
+pub fn root_at(execution: &Arc<Execution>, paths: &CorePaths) -> crate::testing::Host {
+    let names = setup_of(execution, paths, &Settings::default());
+    names.access.household().is_of(execution, &paths.data);
+    let (core_db, trail) = (execution.core_db_opening(), execution.trail().clone());
+    let service = AdminService::new(core_db, trail, names.clone());
+    crate::testing::Host::new(service, names.access, crate::testing::PushServer::default())
+}
+
 #[cfg(feature = "testing")]
 fn run_with_gateway<F: Future<Output = ()>>(
     handlers: Handlers,
@@ -457,7 +468,7 @@ pub fn run_with_peers(
     units: Vec<crate::sockets::PeerUnit>,
     cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets, _| async move {
+    run_with_sockets(handlers, |_, sockets, _| async move {
         let has_directory = |unit: &crate::sockets::PeerUnit| {
             Path::new(crate::sockets::PEERS_DIRECTORY)
                 .join(unit.as_str())
@@ -481,40 +492,50 @@ pub fn run_with_peers(
     })
 }
 
-/// [`run`], which starts `instances` with `tools`, and stops them once the file `until` exists,
-/// for the release gate of Story 10.1. The log says how each went.
+/// [`run`], which starts `instances`, has `issuer` give them their tokens, unlocks the member `unlocked.0` once the file
+/// `unlocked.1` exists, and stops the instances once the file `until` exists, for the release gate of Story 10.1. The log
+/// says how each went.
 #[cfg(feature = "testing")]
-pub fn run_with_instances<T: crate::sockets::Tools>(
+pub fn run_with_instances(
     handlers: Handlers,
     instances: Vec<crate::instances::Instance>,
-    tools: Arc<T>,
+    issuer: impl crate::pipeline::Issuer,
+    unlocked: (vilicus_types::Id, PathBuf),
     until: PathBuf,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets, tokens| async move {
-        let helper = Arc::new(crate::sockets::units_helper());
-        // An instance that is greeted before would get no token.
-        while !tokens.knows_who_is_suspended() {
-            tokio::time::sleep(LOOK_AGAIN).await;
-        }
-        let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
-        // Each outcome is in the log.
-        for one in &instances {
-            let _ = running.start(one).await;
-        }
-        while !until.exists() {
-            tokio::time::sleep(LOOK_AGAIN).await;
-        }
-        for one in &instances {
-            let _ = running.stop(one).await;
+    run_with_sockets(handlers, |_, sockets, access| {
+        async move {
+            let mut unlocked = Some(unlocked);
+            let helper = Arc::new(crate::sockets::units_helper());
+            let tools = Arc::new(crate::pipeline::Pipeline::new(&access, issuer));
+            let tokens = access.tokens().clone();
+            // An instance that is greeted before would get no token.
+            while !tokens.knows_who_is_suspended() {
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
+            // Each outcome is in the log.
+            for one in &instances {
+                let _ = running.start(one).await;
+            }
+            while !until.exists() {
+                if let Some((member, _)) = unlocked.take_if(|(_, file)| file.exists()) {
+                    crate::testing::unlock_anew(&access, member).await;
+                }
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            for one in &instances {
+                let _ = running.stop(one).await;
+            }
         }
     })
 }
 
-/// [`run`], with the task `work` makes of its sockets and its capability tokens run beside the loop.
+/// [`run`], with the task `work` makes of its execution model, its sockets and its logins run beside the loop.
 #[cfg(feature = "testing")]
 fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
-    work: impl FnOnce(Arc<Sockets>, crate::tokens::Tokens) -> F,
+    work: impl FnOnce(Arc<Execution>, Arc<Sockets>, crate::passkeys::access::Access) -> F,
 ) -> Result<(), StartError> {
     let (given, taken) = mpsc::channel();
     let mut work = Some(work);
@@ -524,13 +545,13 @@ fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
         None,
         vilicus_storage::initialise,
         move |_, _, names| {
-            let _ = given.send(names.access.tokens().clone());
+            let _ = given.send(names.access.clone());
         },
-        move |_, _, sockets| {
-            if let (Some(work), Some(sockets), Ok(tokens)) =
+        move |_, execution, sockets| {
+            if let (Some(work), Some(sockets), Ok(access)) =
                 (work.take(), sockets, taken.try_recv())
             {
-                tokio::spawn(work(Arc::clone(sockets), tokens));
+                tokio::spawn(work(Arc::clone(execution), Arc::clone(sockets), access));
             }
         },
     )

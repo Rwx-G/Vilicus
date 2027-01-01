@@ -62,7 +62,8 @@ of an enrollment. Whatever adds a member, or changes what the list says of one, 
 | Story | What it needs |
 |---|---|
 | 9.4 | Nothing: its unlock calls `window_changed` as the one in the browser does, and a test here holds that |
-| 9.5, 9.6 | A field of its own on `ListedMember` for a member who waits for their admission, set in `member_list::list` from what is stored in the same transaction, a text on the page, and the call above as they enroll, are admitted or are refused. Until then such a member is listed as any other |
+| 9.5 | Nothing: who was added and waits to be admitted has `is_waiting`, from the additions in `core.db`, and the call above is made as an account is stored |
+| 9.6 | The call above as a member is admitted or an addition is vetoed |
 | 9.11 | The call above as a suspension is lifted |
 | 9.16 | Nothing: the alerts have their own place on the page |
 | 10.9 | The control of the kill switch, in `linksOfAdmin` or beside it, and the test of AC3 |

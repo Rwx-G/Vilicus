@@ -3,8 +3,8 @@
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
-//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2) and of the
-//! member list (Story 11.8).
+//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2), of an adult who
+//! is added (Story 9.5) and of the member list (Story 11.8).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -156,10 +156,19 @@ enum Asked {
         language: Language,
         code: String,
     },
-    /// What root does with `vilicus member suspend`, for the only member and with their own passphrase.
-    SuspendOnlyMember {
+    /// What root does with `vilicus member suspend`, for the member who was enrolled first and with their own passphrase.
+    SuspendFirstMember {
         passphrase: String,
     },
+    /// What root does with `vilicus member add`, with the passphrase of the adult who was enrolled first.
+    AddAdult {
+        name: String,
+        language: Language,
+        passphrase: String,
+    },
+    /// Whether root sees the adult who was added signed in, once their sessions were ended.
+    AddedSignOut {},
+    AddedSignedIn {},
     /// The notifications that the phone of the administrator shows, by their topics.
     Pushed {},
     /// The push server of the administrator is away from now on, or is there again.
@@ -236,7 +245,9 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
             _ => panic!("no code waits"),
         },
         Ok(AdminReply::AdminCode(code)) => json!({ "secret": code.secret, "groups": code.groups }),
-        Ok(AdminReply::AdminToken(given)) => given.token.to_text().into(),
+        Ok(AdminReply::AdminToken(given) | AdminReply::AdditionBegun { token: given, .. }) => {
+            given.token.to_text().into()
+        }
         Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
         Ok(AdminReply::SignedIn(is_signed_in)) => is_signed_in.into(),
         Ok(_) => "done".into(),
@@ -246,6 +257,15 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
 
 impl Test {
     /// What the Core answers to root, or the code of its refusal.
+    /// The adult who was added and whom nobody checked yet.
+    async fn unchecked(&self) -> Id {
+        let host = self.host.as_ref().expect("an instance to set up");
+        match host.ask(AdminRequest::MayAddAdult).await {
+            Ok(AdminReply::AdultsWhoAdd(who)) => who.unchecked.first().expect("one").id,
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn at_the_host(&self, request: AdminRequest) -> Value {
         let host = self.host.as_ref().expect("an instance to set up");
         said(host.ask(request).await)
@@ -364,9 +384,33 @@ impl Test {
                 let new = NewMember { name, language };
                 said(host.enroll_first(new, &code).await)
             }
-            Asked::SuspendOnlyMember { passphrase } => {
+            Asked::SuspendFirstMember { passphrase } => {
                 let host = self.host.as_ref().expect("an instance to set up");
-                said(host.suspend_only_member(&passphrase).await)
+                said(host.suspend_first_member(&passphrase).await)
+            }
+            Asked::AddAdult {
+                name,
+                language,
+                passphrase,
+            } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                let adults = match host.ask(AdminRequest::MayAddAdult).await {
+                    Ok(AdminReply::AdultsWhoAdd(who)) => who.adults,
+                    other => return Ok(said(other)),
+                };
+                let by = adults.first().expect("an adult").id;
+                let new = NewMember { name, language };
+                said(host.add_adult(by, new, &passphrase).await)
+            }
+            Asked::AddedSignOut {} => {
+                let member = self.unchecked().await;
+                let asked = AdminRequest::AddedMemberSignOut { member };
+                self.at_the_host(asked).await
+            }
+            Asked::AddedSignedIn {} => {
+                let member = self.unchecked().await;
+                let asked = AdminRequest::AddedMemberSignedIn { member };
+                self.at_the_host(asked).await
             }
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");

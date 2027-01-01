@@ -73,14 +73,14 @@ fn the_instance_admin_sees_how_each_account_stands_and_nothing_else() {
     };
     assert_eq!(
         text(),
-        r#"{"members":[{"name":"Ella","is_unlocked":false,"is_suspended":false},{"name":"Noe","is_unlocked":false,"is_suspended":false}]}"#
+        r#"{"members":[{"name":"Ella","is_unlocked":false,"is_suspended":false,"is_waiting":false},{"name":"Noe","is_unlocked":false,"is_suspended":false,"is_waiting":false}]}"#
     );
     home.unlock(PASSPHRASE, HOUR).expect("unlocked");
     let stored = home.core().wait(home.stores(by(noe(), home.ella.member)));
     assert_eq!(stored, Ok(()));
     assert_eq!(
         text(),
-        r#"{"members":[{"name":"Ella","is_unlocked":true,"is_suspended":false},{"name":"Noe","is_unlocked":false,"is_suspended":true}]}"#
+        r#"{"members":[{"name":"Ella","is_unlocked":true,"is_suspended":false,"is_waiting":false},{"name":"Noe","is_unlocked":false,"is_suspended":true,"is_waiting":false}]}"#
     );
 }
 

@@ -7,7 +7,16 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber, ChosenLanguage, ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext, PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, to_json,
+    AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber, ChosenLanguage, ClientJson,
+    ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove,
+    DeviceNonce, DeviceToPair, ExternalLinks, InstanceState, KillSwitchScope, KillSwitchStatus,
+    KillSwitchToLift, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase,
+    PairingState, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext,
+    PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    UnlockRequest, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -1167,6 +1176,35 @@ client_routes! {
         scope: in_session,
         changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
         sample: crate::client::sample::clock_to_acknowledge(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Whether the kill switch holds.
+    killSwitch {
+        method: Get,
+        path: "kill-switch",
+        scope: in_session,
+        reads: SessionRequest::KillSwitch,
+        answer: KillSwitch(KillSwitchStatus),
+    }
+
+    /// Triggers the kill switch, at once and without a confirmation by the server.
+    triggerKillSwitch {
+        method: Post,
+        path: "kill-switch/trigger",
+        scope: in_session,
+        changes: KillSwitchScope => SessionRequest::TriggerKillSwitch,
+        sample: KillSwitchScope::Everything,
+        answer: KillSwitchTriggered(KillSwitchScope),
+    }
+
+    /// Asks to resume after the kill switch. Nothing is changed before the adult confirmed it.
+    resume {
+        method: Post,
+        path: "kill-switch/resume",
+        scope: in_session,
+        changes: KillSwitchToLift => SessionRequest::Resume,
+        sample: crate::client::sample::kill_switch_to_lift(),
         answer: ToConfirm(StepUpPrompt),
     }
 

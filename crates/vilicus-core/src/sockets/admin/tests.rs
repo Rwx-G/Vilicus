@@ -504,7 +504,8 @@ fn a_command_that_failed_is_recorded_as_failed() {
             | AdminRefused::NoAdminCode
             | AdminRefused::EventMalformed
             | AdminRefused::ReplayFailed
-            | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(refused.code()),
+            | AdminRefused::ReplayNotNoted
+            | AdminRefused::KillSwitchNotKept => AuditOutcome::Failed(refused.code()),
             AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
             _ => AuditOutcome::Refused(refused.code()),
         };

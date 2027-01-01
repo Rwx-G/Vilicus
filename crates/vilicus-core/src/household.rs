@@ -154,6 +154,8 @@ struct Windows {
     locks: HashMap<Id, u64>,
     /// The members who get other keys: nothing of theirs opens ([`Rekeying`]).
     rekeying: HashSet<Id>,
+    /// How often everybody was.
+    locks_of_all: u64,
     /// How many members are locked whose files close still. Their writers read the partition of the household.
     closing: usize,
     /// The ends that `core.db` did not take, for the unlock that replaces their window there.
@@ -176,7 +178,7 @@ impl Windows {
     }
 
     fn locks_of(&self, member: Id) -> u64 {
-        self.locks.get(&member).copied().unwrap_or(0)
+        self.locks.get(&member).copied().unwrap_or(0) + self.locks_of_all
     }
 
     /// Whether `member` alone needs the partition of the household, which a window without its key does not.
@@ -1189,6 +1191,18 @@ impl Household {
             stores: HeldStores::default(),
         };
         Some((closing, rekeying))
+    }
+
+    /// Locks everybody now, as [`begin_to_lock`](Self::begin_to_lock) does one member. Each that it gives is for
+    /// [`finish_locking`](Self::finish_locking).
+    pub(crate) fn begin_to_lock_all(&self) -> Vec<Closing> {
+        let unlocked: Vec<Id> = {
+            let mut windows = self.windows();
+            windows.locks_of_all += 1;
+            windows.of.keys().copied().collect()
+        };
+        let lock = |member| self.begin_to_lock_if(member, |_| true);
+        unlocked.into_iter().filter_map(lock).collect()
     }
 
     fn begin_to_lock_if(&self, member: Id, is_it: impl Fn(&Window) -> bool) -> Option<Closing> {

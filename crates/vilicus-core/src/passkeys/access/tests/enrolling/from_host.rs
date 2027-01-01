@@ -127,6 +127,7 @@ fn the_first_member_keeps_their_passkey_until_root_checked() {
     let ella = wizard.newcomer_on(&wizard.brought(), 2);
     wizard.goes_on(&ella);
     wizard.ends(&ella);
+    wizard.signs_out();
     let secret = core.login_on(&ella.device, &ella.soft);
     let by = core.admitted(&secret).expect("let in");
     let begun = || core.wait(core.access.begin_passkey(&by)).map(drop);

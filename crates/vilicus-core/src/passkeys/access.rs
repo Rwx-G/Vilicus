@@ -110,6 +110,7 @@ mod devices;
 pub(crate) mod enrolling;
 pub(crate) mod finishing;
 pub(crate) mod from_host;
+pub(crate) mod kill_switch;
 pub(crate) mod pairing;
 mod passphrase;
 pub(crate) mod recovery;
@@ -287,6 +288,8 @@ enum Counted {
     AtHost(Id),
     /// Those that were wrong: each has its entry, since the delay lets fewer through than there is room for.
     WrongAtHost(Id),
+    /// The times that somebody triggered the kill switch, which a session does without a passkey.
+    KillSwitch(Id),
     /// Everything else a member tries.
     Of(Id),
     /// The same of nobody that is known.
@@ -716,9 +719,13 @@ impl Access {
             let (held, at) = (self.state().adding.member(), self.0.clocks.read().wall);
             let read = core_db.passkeys(move |tables| {
                 adding::forget_left(tables, held, at)?;
-                Known::read(tables)
+                Ok((Known::read(tables)?, tables.kill_switch()?))
             });
-            let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            let (mut read, stopped) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            // First: nobody has a token before the next line, and nobody after it where the kill switch holds.
+            if let Some(stopped) = stopped {
+                self.0.tokens.was_stopped(stopped.id);
+            }
             // Whoever suspends somebody holds `known` too, so this is never the older word.
             self.0.tokens.suspended_are(read.suspended.iter().copied());
             if read.members.is_empty() && !read.is_unsettled {
@@ -1009,6 +1016,16 @@ impl Access {
 
     /// The same, counted with those of `of`.
     fn failed_among(&self, of: Counted, how: Authentication, failed: Failed) -> ApiError {
+        if self.has_entry(of) {
+            let trail = &self.0.trail;
+            drop(trail.authenticating(failed.member, how, failed.outcome));
+        }
+        failed.told
+    }
+
+    /// Whether what happened now has an entry in the audit log, counted with those of `of`. The log of the Core says when
+    /// there were too many.
+    fn has_entry(&self, of: Counted) -> bool {
         let now = self.now();
         let entry = {
             let mut state = self.state();
@@ -1023,15 +1040,16 @@ impl Access {
                          there were too many"
                     ));
                 }
-                let trail = &self.0.trail;
-                drop(trail.authenticating(failed.member, how, failed.outcome));
+                true
             }
-            Entry::FirstWithout => log::line(format_args!(
-                "too many logins, or attempts of one member, fail for each to have its entry in the audit log"
-            )),
-            Entry::Without => {}
+            Entry::FirstWithout => {
+                log::line(format_args!(
+                    "too many logins, or attempts of one member, fail for each to have its entry in the audit log"
+                ));
+                false
+            }
+            Entry::Without => false,
         }
-        failed.told
     }
 
     /// Ends the session `by` was let into, if it lasts. What its member unlocked stays so.

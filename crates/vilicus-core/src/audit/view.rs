@@ -38,7 +38,8 @@ use vilicus_crypto::os_random;
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{
     AUDIT_CHECK_TIME, AUDIT_PROTOCOL, AUDIT_READ_TIME, AuditDestination, AuditEntry, AuditMessage,
-    AuditOutcome, AuditPage, AuditPosition, AuditReading, AuditReply, AuditRequest, ParametersHash,
+    AuditOutcome, AuditPage, AuditPosition, AuditReading, AuditReply, AuditRequest,
+    DONE_TO_EVERYBODY, ParametersHash,
 };
 use vilicus_proto::client::{
     ApiError, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, SinkTaking,
@@ -376,6 +377,9 @@ fn told(entry: AuditEntry, member: Id) -> AuditedAction {
             }
             Some(theirs) if theirs == member => {
                 Authentication::of_action_told_as(&entry.action).unwrap_or(AuditedFor::Own)
+            }
+            Some(_) if DONE_TO_EVERYBODY.contains(&entry.action.as_str()) => {
+                AuditedFor::SomebodyElse
             }
             Some(_) if entry.principal == Principal::Member => AuditedFor::Administrator,
             // Of a command of root about them, they are not told whose passphrase it was.

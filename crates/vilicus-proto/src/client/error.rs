@@ -305,6 +305,13 @@ client_errors! {
         ClockMovedAgain: "clock.moved_again", NotRetryable;
         /// It is for another adult to acknowledge: the account of this one is being recovered.
         ClockNotTheirs: "clock.not_theirs", NotRetryable;
+        /// Everything is stopped, and that could not be stored: it lasts until the server restarts. Triggering again tries
+        /// to store it again.
+        KillSwitchNotKept: "kill_switch.not_kept", Retryable;
+        /// The kill switch was lifted, or triggered again, since it was shown.
+        KillSwitchChanged: "kill_switch.changed", NotRetryable;
+        /// It is for another adult to lift: this member is none, or their account is being recovered.
+        KillSwitchNotTheirs: "kill_switch.not_theirs", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

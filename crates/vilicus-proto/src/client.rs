@@ -1108,6 +1108,8 @@ client_type! {
         Nobody => "nobody",
         /// The instance admin did it, for the whole household.
         Administrator => "administrator",
+        /// Somebody else who has an account did it, to everybody. Who it was is not said.
+        SomebodyElse => "somebody_else",
     ]
 }
 
@@ -1235,6 +1237,44 @@ client_type! {
         suspension: u64,
         /// The last time the clocks came in doubt, which came with it.
         last_doubt: u64,
+    }
+}
+
+client_type! {
+    /// What the kill switch stops.
+    KillSwitchScope [
+        /// Every assistant, every plugin, and what every member unlocked.
+        Everything => "everything",
+    ]
+}
+
+client_type! {
+    /// The kill switch, while it holds.
+    KillSwitchInForce {
+        /// Names the last time it was triggered, for the one who lifts it.
+        switch: Id,
+        /// When that was. Absent when it is not stored.
+        since: Option<UtcMillis>,
+        /// Whether it is stored. If not, it holds until the server restarts, and no longer.
+        is_kept: bool,
+        /// Whether the member may lift it: an adult whose account is not being recovered.
+        may_lift: bool,
+    }
+}
+
+client_type! {
+    /// Whether the kill switch holds.
+    KillSwitchStatus {
+        /// The one that holds.
+        in_force: Option<KillSwitchInForce>,
+    }
+}
+
+client_type! {
+    /// The kill switch that an adult lifts, as they were shown it.
+    KillSwitchToLift {
+        /// Names the last time it was triggered.
+        switch: Id,
     }
 }
 

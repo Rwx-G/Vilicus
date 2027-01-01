@@ -481,6 +481,11 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "no adult would be left who could lift it, which was not so a moment ago. Nothing was changed. Run the command \
              again: it says what that means."
         }
+        "admin.kill_switch_not_kept" => {
+            "everything is stopped, and that could not be stored: it holds until the Core stops or the host restarts, and no \
+             longer. Run the command again, which tries to store it again. `sudo vilicus status` says what is wrong. To keep \
+             everything stopped whatever happens, run `sudo systemctl stop vilicus.target`, which stops all of Vilicus."
+        }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {
             "the host could not make the code now. A code that was shown is good for nothing. Run the command again."

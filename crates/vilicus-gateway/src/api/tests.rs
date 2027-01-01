@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    AnotherPasskey, Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LockScope, LoggedIn, LoginChallenge, LogoutScope, Made, MemberList, Method as RouteMethod, NamedDestinations, PassphraseNext, Profile, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
+    AnotherPasskey, Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext,
+    DeviceNonce, InstanceState, KillSwitchScope, KillSwitchStatus, LockScope, LoggedIn,
+    LoginChallenge, LogoutScope, Made, MemberList, Method as RouteMethod, NamedDestinations,
+    PassphraseNext, Profile, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState,
+    ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -663,6 +667,8 @@ fn a_reply_to_another_request_is_none() {
             members: Vec::new(),
         }),
         GatewayReply::AuditSink(SinkStatus { sink: None }),
+        GatewayReply::KillSwitch(KillSwitchStatus { in_force: None }),
+        GatewayReply::KillSwitchTriggered(KillSwitchScope::Everything),
         // Of both routes of the audit log.
         GatewayReply::AuditLog(empty_audit_view()),
         GatewayReply::Clock(ClockStatus {

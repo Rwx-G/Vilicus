@@ -23,7 +23,9 @@ fn new_plugin(owner: Option<Id>) -> OwnedPlugin {
 }
 
 fn states(home: &Home) -> PluginStates {
-    PluginStates::new(home.household.clone())
+    let tokens = home.core.access.tokens();
+    tokens.suspended_are([]);
+    PluginStates::new(home.household.clone(), tokens.clone())
 }
 
 fn name(text: &str) -> StateName {
@@ -251,6 +253,33 @@ fn a_request_that_waited_while_its_owner_was_locked_is_refused() {
     let get = StateRequest::Get(name("a"));
     let done = waiting(&home, &states, plugin, get, || assert!(home.lock(ella())));
     assert_eq!(done, Err(StateRefused::OwnerLocked));
+}
+
+/// Story 10.9: while the kill switch holds nothing is read or stored, whoever owns the plugin, and a request that waited as
+/// it was triggered does nothing, also when it was lifted meanwhile.
+#[test]
+fn nothing_is_read_or_stored_once_the_kill_switch_was_triggered() {
+    let home = Home::new("state-kill-switch");
+    let (plugin, states) = (new_plugin(None), states(&home));
+    let tokens = home.core.access.tokens();
+    let switch = Id::new_v7(UtcMillis::UNIX_EPOCH, [200; 10]).expect("an id");
+    let stored = put(&home, &states, plugin, "a", b"1");
+    assert_eq!(stored, Ok(StateReply::Stored));
+
+    let done = waiting(&home, &states, plugin, put_of("a", b"2"), || {
+        tokens.stop_all(switch);
+        assert!(tokens.lift(switch));
+    });
+    assert_eq!(done, Err(StateRefused::KillSwitch));
+    assert_eq!(get(&home, &states, plugin, "a"), found(b"1"));
+
+    tokens.stop_all(switch);
+    for asked in [StateRequest::Names, put_of("a", b"3")] {
+        let done = ask(&home, &states, plugin, asked);
+        assert_eq!(done, Err(StateRefused::KillSwitch));
+    }
+    assert!(tokens.lift(switch));
+    assert_eq!(get(&home, &states, plugin, "a"), found(b"1"));
 }
 
 #[test]

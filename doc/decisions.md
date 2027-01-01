@@ -217,6 +217,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 | D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 | D206 | A further browser, paired from the host | Proposed; that pairing goes through the host alone for now is decided |
+| D218 | The kill switch: stopped in memory first, stored next, lifted by an adult alone | Proposed |
 
 ## D1. Rust, single binary, no container requirement
 
@@ -1951,6 +1952,36 @@ Risks R272 and R273, threats T271 and T272.
 **6. At the end of a process** SQLCipher no longer wipes its own heap while a keyed connection is open, since another thread may still use it. The Core closes its files as it stops; where it cannot, the memory goes back to the kernel unwiped by SQLCipher.
 
 Consequences: no migration is needed. SQLCipher 5 is announced as imminent, with another file format, and 4.21.0 had been announced as the last release of series 4: the weekly check prints a later major version and does not fail on it, so the move to 5 needs a decision of its own (R269).
+
+## D218. The kill switch: stopped in memory first, stored next, lifted by an adult alone
+
+**Proposed**, the choices of the author. Made by Story 10.9. Applies D31, D86 and D101.
+
+**1. Memory first, then the file.** Decision: under one lock the Core bars new tokens and instances and ends every token and task; it then locks every member and cuts off every instance; only after that does `core.db` store it, with the alert and the audit entry, and systemd stop the processes. It is told as done once it is stored. Alternative: to store first. It gives up the kill switch when the disk is full or `core.db` hangs, which a compromised process may have brought about.
+
+**2. When it cannot be stored, it holds until the Core ends**, and whoever triggered it is told so, with a way to store it again. Alternative: a file of its own beside `core.db`. It gives up that one place says what holds (R274).
+
+**3. Nobody is asked for a passkey or a passphrase to trigger it**, and a session that waits for a passkey may do it too. The browser and the Gateway send it past every other request. The stop is made each time; its entries in the audit log are bounded for each member, as those of failures are. Alternative: a passkey in the browser. It gives up the seconds of whoever is in a hurry, and the kill switch for whoever has no passkey at hand (R276).
+
+**4. Every plugin is stopped.** No manifest says yet which has a network effect. Alternative: to stop the AI processes alone until one does. It gives up what AD-11 asks for. Stopping too many does no harm that a start does not mend (R277). The plugin that mails home alerts is exempt once it exists.
+
+**5. Members go on.** They stay signed in, and may unlock and pair a browser from the host while it holds. Alternative: no unlock before the resume. It gives up the household's own use of its data because of an assistant, and makes the kill switch a way to shut everybody out.
+
+**6. An adult alone resumes**, with a step-up that names the one time it was triggered: not somebody who is suspended, not yet a member, or whose account is being recovered. There is no way at the host. Alternative: a command of root with the passphrase of an adult. It gives up that the resume needs a passkey (FR-30), and what the household stopped could be undone by whoever has the host and one passphrase. What the choice gives up: in a household where no adult can sign in, the assistants stay stopped until one can (R275).
+
+**7. A resume brings nothing back.** No token, task or instance goes on; each begins anew. Alternative: to start again what ran. It gives up that an adult decides what runs after something went wrong.
+
+**8. What is done stays done.** What was already sent or changed is not taken back, and the page says so. A call that waits for its turn asks for its task again on the thread of its file, and does nothing once that is over. A call that runs by then ends within its time budget and commits, and the answer does not wait for it. The events of committed calls still reach the modules. Alternative: to interrupt the calls that run, and to hold the events until the resume. It gives up what members wait for, whose calls share the thread, and leaves the modules out of step with what is stored.
+
+**9. Cut off is not ended.** An instance loses its connection to the Core at once. When the units helper hangs, its process is not reached: it runs on until systemd ends it, which is asked again, and the log says so. It reaches nothing while no instance has egress. The story that gives an instance rules at the proxy (10.11) withdraws them as it is cut off, and ends its open connections. Alternative: to say "stopped" only once each process ended. It gives up a prompt answer because of a helper that hangs.
+
+**10. The adults are told once.** The first trigger and the resume raise an alert; another trigger while it holds is in the audit log alone. Alternative: an alert each time. It gives up that the alerts of the household cannot be flooded with it.
+
+**11. Everybody reads in the audit log that it happened, and not by whom.** A trigger from the host, a trigger by a member and a resume are in the view of every member (D209), since each ends or begins again what assistants do for them. Of another member it says "somebody else with an account". Who it was is in the alert, which the adults get. Alternative: to name the member to everybody. It gives up that a child who pulled the switch, or an adult, is not shown to the others for it. What the choice gives up: a member who is no adult has to ask.
+
+Not in this version: pending requests (Story 10.6), and rules, playbooks, scheduled tasks and connector units, which do not exist yet. `vilicus status` does not say that the kill switch holds.
+
+Risks R274 to R277 and threats T273 to T276.
 
 ## D206. A further browser, paired from the host
 

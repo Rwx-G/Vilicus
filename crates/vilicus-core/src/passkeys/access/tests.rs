@@ -15,6 +15,7 @@ mod devices;
 mod enrolling;
 mod finishing;
 mod first;
+mod kill_switch;
 mod passphrase;
 mod private_destinations;
 pub(crate) mod recovery;

@@ -12,6 +12,7 @@ use crate::alert::AccountChange;
 use crate::execution::tests::{call as call_of, gate};
 use crate::keys::Wrappers;
 use crate::keys::tests::secret_text;
+use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::passkeys::access::unlocking::NotUnlocked;
 use crate::unlock::FirstFactor;
 
@@ -143,6 +144,12 @@ impl Home {
         let counter = self.wizard.read(|tables| tables.wrapper_counter());
         assert_eq!(counter.intended, None);
         (own, counter.confirmed.expect("written"))
+    }
+
+    fn stops_everything(&self) {
+        let access = &self.core().access;
+        let triggered = access.trigger_kill_switch(TriggeredBy::Host);
+        assert_eq!(self.core().wait(triggered), Triggered::Recorded);
     }
 
     fn intents(&self) -> usize {
@@ -531,6 +538,33 @@ fn a_suspension_in_the_middle_keeps_the_keys() {
     assert_eq!(home.wrappers(), before);
     assert_eq!((home.intents(), home.changes_told()), (0, vec![]));
     assert!(!home.copies().exists());
+}
+
+/// D207, point 14: the kill switch locks a member whose change waits to be confirmed, so the change goes with its keys. While
+/// it holds they change their keys as ever, also where it is triggered in the middle of that, and it goes on holding.
+#[test]
+fn keys_change_while_the_kill_switch_holds() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-switch");
+    let access = &home.core().access;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let before = home.wrappers();
+    let prompt = home.asks_for_other_keys();
+    home.stops_everything();
+    assert_eq!(access.state().changing.len(), 0);
+    home.confirms(&prompt).expect_err("locked");
+    home.is_as_before(before);
+
+    let prompt = home.asks_for_other_keys();
+    home.confirms_while(&prompt, || home.stops_everything())
+        .expect("changed");
+    let stopped = access.tokens().stopped();
+    assert!(stopped.is_some());
+    assert!(!home.opens(PASSPHRASE));
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(home.ella.member, true);
+    assert_eq!(access.tokens().stopped(), stopped);
 }
 
 /// Somebody who was thrown out of their session while the files were copied has nothing written either.

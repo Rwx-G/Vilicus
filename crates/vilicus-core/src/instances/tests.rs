@@ -317,7 +317,7 @@ fn a_plugin_ends_with_the_opening_it_began_in() {
         let _held = host.core.block_on(host.instances.changes.served.lock());
         {
             // Whoever hears of the lock looks once she is unlocked again.
-            let _unseen = host.instances.changes.of_members();
+            let _unseen = host.instances.changes.ends();
             assert!(home.lock(ella()));
             home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
         }
@@ -327,6 +327,38 @@ fn a_plugin_ends_with_the_opening_it_began_in() {
     eventually("the first process runs on", || !host.runs(&own));
     host.start(&own).expect("started");
     host.greeted(&own);
+}
+
+/// One that does not end as its owner is locked is cut off, asked for again, and holds nobody up.
+#[test]
+fn a_plugin_that_outlives_the_lock_holds_nobody_up() {
+    let home = Home::new("instances-outlives");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (core, household) = (Core::new(LIMITS), home.household.clone());
+    let not_done = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    let bounds = Bounds {
+        stop: LONG,
+        ..QUICK
+    };
+    let host = Host::of(core, household, QUEUED, not_done, bounds);
+    let own = plugin_of_ella();
+    host.start(&own).expect("started");
+    let mut open = host.greeted(&own);
+    let begun = Instant::now();
+    assert!(home.lock(ella()));
+    let served = || {
+        host.core
+            .block_on(host.instances.changes.served.lock())
+            .len()
+    };
+    eventually("it is served", || served() == 0);
+    host.start(&plugin()).expect("started");
+    assert!(begun.elapsed() < LONG / 2);
+    assert!(open.is_closed());
+    assert!(host.runs(&own));
 }
 
 /// A lock that comes while the plugin starts leaves it without a socket, and ends it.
@@ -887,4 +919,140 @@ fn the_core_waits_for_longer_than_systemd_takes_to_stop_an_instance() {
         // Then the last SIGKILL, and one question.
         assert!(Bounds::CORE.stop.as_secs() >= seconds + 5, "{template}");
     }
+}
+
+fn until(mut is_so: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !is_so() {
+        assert!(Instant::now() < deadline, "it never is");
+        std::thread::sleep(QUICK.again);
+    }
+}
+
+/// Story 10.9, AC3 and AC4: the connection ends and the process is stopped, without anybody asking for it. None starts
+/// until it is lifted, and then one does.
+#[test]
+fn the_kill_switch_stops_every_instance_and_bars_the_next() {
+    let host = Host::new(QUEUED, QUEUED);
+    let plugins = [plugin(), plugin(), plugin()];
+    let mut open = Vec::new();
+    for plugin in &plugins {
+        host.start(plugin).expect("started");
+        let mut client = Client::connect(&host.core.path(plugin.unit().as_str()));
+        client.greet(plugin.unit().as_str());
+        open.push(client);
+    }
+    let switch = crate::tokens::tests::id(20);
+    host.core.tokens.stop_all(switch);
+    for (plugin, client) in plugins.iter().zip(&mut open) {
+        assert!(client.is_closed());
+        until(|| !host.runs(plugin));
+        assert!(host.connect(plugin).is_err());
+        assert!(matches!(host.start(plugin), Err(NotStarted::KillSwitch)));
+    }
+    assert!(host.core.tokens.lift(switch));
+    for plugin in &plugins {
+        assert!(!host.runs(plugin), "nobody starts it again by itself");
+        host.start(plugin).expect("started");
+        let unit = plugin.unit().as_str();
+        Client::connect(&host.core.path(unit)).greet(unit);
+    }
+}
+
+/// Story 10.9: an instance is cut off at once, also while another change waits for systemd.
+#[test]
+fn the_kill_switch_cuts_off_while_a_change_is_under_way() {
+    let not_done = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    let patient = Bounds {
+        stop: Duration::from_secs(3600),
+        ..QUICK
+    };
+    let host = Host::within(QUEUED, not_done, patient);
+    let (served, ends) = (plugin(), plugin());
+    host.start(&served).expect("started");
+    host.start(&ends).expect("started");
+    let mut client = Client::connect(&host.core.path(served.unit().as_str()));
+    client.greet(served.unit().as_str());
+    let (changes, one) = (Arc::clone(&host.instances.changes), ends.clone());
+    let runtime = host.core.sockets.runtime();
+    runtime.spawn(async move { changes.stop(&one).await });
+    until(|| !host.core.sockets.is_listening(ends.unit()));
+    host.core.tokens.stop_all(crate::tokens::tests::id(20));
+    assert!(client.is_closed());
+    assert!(host.runs(&served), "its turn to be stopped has not come");
+    // As systemd ends the other one, it is.
+    host.units.end(ends.unit().as_str());
+    let stops = |line: &String| line.trim_end() == format!("stop {}", served.unit());
+    until(|| host.helper.asked.try_iter().any(|line| stops(&line)));
+}
+
+/// Story 10.9: one that is being started ends with it, without waiting for systemd, and is never served.
+#[test]
+fn an_instance_that_is_being_started_does_not_outlive_the_kill_switch() {
+    let lost = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    let patient = Bounds {
+        start: Duration::from_secs(3600),
+        ..QUICK
+    };
+    let (host, one) = (Host::within(lost, QUEUED, patient), plugin());
+    let (changes, asked) = (Arc::clone(&host.instances.changes), one.clone());
+    let runtime = host.core.sockets.runtime();
+    let started = runtime.spawn(async move { changes.start(&asked).await });
+    until(|| {
+        let mut asked = host.helper.asked.try_iter();
+        asked.any(|line| line.starts_with("start "))
+    });
+    host.core.tokens.stop_all(crate::tokens::tests::id(20));
+    let started = host.core.block_on(started).expect("ended");
+    assert!(matches!(started, Err(NotStarted::KillSwitch)));
+    assert!(!host.core.sockets.is_listening(one.unit()));
+}
+
+/// Story 10.9: whenever it is triggered during a start, the instance is not served after.
+#[test]
+fn whenever_it_is_triggered_no_start_leaves_an_instance() {
+    let host = Host::new(QUEUED, QUEUED);
+    let switch = crate::tokens::tests::id(20);
+    for round in 0..40_u32 {
+        let one = plugin();
+        let tokens = host.core.tokens.clone();
+        let stopping = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_micros(u64::from(round) * 100));
+            tokens.stop_all(switch);
+        });
+        let _ = host.start(&one);
+        stopping.join().expect("triggered");
+        until(|| !host.core.sockets.is_listening(one.unit()) && !host.runs(&one));
+        assert!(host.core.tokens.lift(switch));
+    }
+}
+
+/// Story 10.9: before `core.db` said whether it holds, nothing starts.
+#[test]
+fn nothing_starts_before_it_is_known_whether_everything_is_stopped() {
+    let host = Host::new(QUEUED, QUEUED);
+    let clocks: Arc<dyn crate::clock::Clocks> = Arc::new(crate::clock::testing::SetClocks::at(
+        crate::record::tests::noon(),
+    ));
+    let trail = crate::audit::tests::trail_to(
+        host.core.sockets.runtime(),
+        &host.core.writer,
+        Arc::default(),
+        crate::audit::tests::PATIENT,
+    );
+    let tokens = Tokens::new(clocks, trail.0);
+    let (sockets, helper) = (Arc::clone(&host.core.sockets), host.helper.client());
+    let (tools, household) = (Arc::new(NoTools), host.core.household());
+    let instances = Instances::within(sockets, helper, tools, tokens.clone(), household, QUICK);
+    let one = plugin();
+    let start = || host.core.block_on(instances.start(&one));
+    assert!(matches!(start(), Err(NotStarted::KillSwitch)));
+    tokens.suspended_are([]);
+    start().expect("started");
 }

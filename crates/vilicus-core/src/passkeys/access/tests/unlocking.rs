@@ -21,6 +21,7 @@ use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
 
 mod pairing;
+mod stopped;
 mod suspending;
 
 const WRONG: &str = "quartz umbrella ninety candle";

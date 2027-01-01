@@ -151,6 +151,40 @@ const DERIVE: Tool = Tool {
     ..ADD_NOTE
 };
 
+/// Gives a page of the notes, those of `title` alone if it is given.
+const LIST: Tool = Tool {
+    name: "list",
+    arguments: &[
+        Field {
+            optional: true,
+            ..TITLE[0]
+        },
+        Field {
+            name: "after",
+            kind: FieldKind::Structured(Structured::Uuid),
+            optional: true,
+        },
+    ],
+    tier: Tier::Read,
+    matrix_row: MatrixRow {
+        section: "3",
+        action: "Read notes",
+    },
+    ..ADD_NOTE
+};
+
+/// Gives the note `of`, which another module has.
+const SEE_NOTE: Tool = Tool {
+    name: "see_note",
+    arguments: &[DERIVE.arguments[1]],
+    tier: Tier::Read,
+    matrix_row: MatrixRow {
+        section: "2",
+        action: "Read tasks",
+    },
+    ..ADD
+};
+
 /// Adds a note and asks to link it to a task that is not there.
 const LINK: Tool = Tool {
     name: "link",
@@ -253,6 +287,10 @@ const TASK_CODE: ModuleCode = ModuleCode {
             tool: "block",
             run: block,
         },
+        ToolHandler {
+            tool: "see_note",
+            run: see_note,
+        },
     ],
     undo_handlers: &[],
     consumers: &[ConsumerHandler {
@@ -282,14 +320,32 @@ fn link(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError
     Ok(())
 }
 
-fn derive(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
-    let Some(Value::Blob(of)) = call.argument("of") else {
-        return Err(WriteError::Failed);
+fn id_in(call: &ToolCall<'_>, name: &str) -> Option<Id> {
+    let Some(Value::Blob(id)) = call.argument(name) else {
+        return None;
     };
-    let of = of.as_slice().try_into().map_err(|_| WriteError::Failed)?;
-    let of = Id::from_bytes(of).map_err(|_| WriteError::Failed)?;
+    Id::from_bytes(id.as_slice().try_into().ok()?).ok()
+}
+
+fn derive(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let of = id_in(call, "of").ok_or(WriteError::Failed)?;
     records.insert("notes", &[("title", title_of(call))], &[of])?;
     Ok(())
+}
+
+fn list(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let title = call.argument("title").map(|title| ("title", title.clone()));
+    let found = records.find("notes", title.as_slice(), id_in(call, "after"))?;
+    for note in &found.records {
+        records.give(note.id)?;
+    }
+    Ok(())
+}
+
+fn see_note(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    let of = id_in(call, "of").ok_or(WriteError::Failed)?;
+    let note = records.read("notes", "note", of)?;
+    records.give(note.id)
 }
 
 const NOTE_CODE: ModuleCode = ModuleCode {
@@ -310,6 +366,10 @@ const NOTE_CODE: ModuleCode = ModuleCode {
         ToolHandler {
             tool: "link",
             run: link,
+        },
+        ToolHandler {
+            tool: "list",
+            run: list,
         },
     ],
     undo_handlers: &[],
@@ -340,12 +400,17 @@ fn declare(
 pub(crate) fn handlers() -> Handlers {
     let tasks = ModuleDeclaration {
         consumers: CONSUMERS,
-        ..declare("tasks", TASKS, &["2"], &[ADD, CRASH, BLOCK])
+        ..declare("tasks", TASKS, &["2"], &[ADD, CRASH, BLOCK, SEE_NOTE])
     };
     let notes = ModuleDeclaration {
         topics: TOPICS,
         queries: TITLES,
-        ..declare("notes", NOTES, &["3"], &[ADD_NOTE, ANNOUNCE, DERIVE, LINK])
+        ..declare(
+            "notes",
+            NOTES,
+            &["3"],
+            &[ADD_NOTE, ANNOUNCE, DERIVE, LINK, LIST],
+        )
     };
     let modules: Vec<&'static ModuleDeclaration> =
         vec![Box::leak(Box::new(tasks)), Box::leak(Box::new(notes))];

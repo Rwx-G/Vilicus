@@ -13,6 +13,11 @@
 //! Nothing is done for a member who is locked, in the household either, which others may keep open (D36): that is looked
 //! at before the call waits for its file, and again on the thread of the file.
 //!
+//! A call reaches one file, in a partition of its scope, and what it reads of other modules is in that scope too: for a
+//! member, their own partition and that of the household, and for a token no more than it is good for (I5, Story 10.4).
+//! No argument names another member's partition. What a tool gives of what it read is made here from the records of the
+//! Core, once the entry of the call is in the audit log, and a task is marked with its taint before it has it.
+//!
 //! What has to be approved by a human is refused, since nothing asks one yet (Story 10.6). What is left is done by
 //! `Actions::act` of [`crate::execution`], which has the module at the other end, the entry in the audit log and the first outcome of a call
 //! that is asked again. An event reaches its consumer the same way ([`crate::execution`]).
@@ -46,7 +51,7 @@ use vilicus_module_api::{
     Confirmation, Field, FieldKind, ModuleDeclaration, PARTITION_ARGUMENT, Structured, Tool, Value,
 };
 use vilicus_proto::canonical::CanonicalBytes;
-use vilicus_proto::mcp::{self, Arguments, Fault, Object, Property};
+use vilicus_proto::mcp::{self, Arguments, Fault, Object, Property, Scalar, Shown};
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Wire};
 use vilicus_storage::Partition;
@@ -55,14 +60,16 @@ use vilicus_types::{
     MessageKey, ModuleName, Principal, RetryClass, Rev, Source, Taint, Tier,
 };
 
+use crate::api::{Apis, OwnPartition};
 use crate::audit::Audited;
 use crate::availability::ModuleUnavailable;
-use crate::boundary::HandlerError;
+use crate::boundary::{Boundary, HandlerError};
 use crate::execution::{ActionError, ActionTimer, OpenFile, Refusal};
 use crate::household::Household;
 use crate::passkeys::access::{Access, Admitted};
 use crate::record::{
-    Authority, Call, CallResult, Consumed, Invocation, RecordChange, RecordError, repeated_call,
+    Authority, Call, CallResult, Consumed, Given, GivenRecord, Invocation, RecordChange,
+    RecordError, repeated_call,
 };
 use crate::registry::{Registry, action_name, read_call};
 use crate::sockets::{Sealed, Tools};
@@ -153,6 +160,30 @@ impl By<'_> {
         match self {
             Self::Token(caller) => caller.scope().member(),
             Self::Member(member) => *member,
+        }
+    }
+
+    /// Whether it may read what is in the partition `reach` at all.
+    fn reaches(&self, reach: Reach) -> bool {
+        match self {
+            Self::Member(_) => true,
+            Self::Token(caller) => caller.scope().partitions().contains(&reach),
+        }
+    }
+
+    /// Notes in the task that it is given `given`, before it has it.
+    fn is_given(&self, given: &Given) {
+        let Self::Token(caller) = self else {
+            return;
+        };
+        for record in &given.records {
+            let (seen, task) = record.taint_for(self.member());
+            let data_types = record.provenance.data_types.clone();
+            let consumed = Consumed {
+                data_types,
+                taint: seen,
+            };
+            caller.session().is_given(task, &consumed);
         }
     }
 
@@ -398,7 +429,8 @@ impl<I> Pipeline<I> {
             execution.record_refusal(call, audited, &refusal).await;
             return Err(told(&refusal));
         };
-        let (handlers, tool) = (execution.handlers(), asked.tool.name);
+        let (handlers, tool) = (execution.handlers(), asked.tool);
+        let may_read_household = by.reaches(Reach::Household);
         let (household, of) = (self.household.clone(), module.clone());
         let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
             // They may have locked while it waited for its turn, and others keep the household open.
@@ -415,10 +447,21 @@ impl<I> Pipeline<I> {
                     None => Err(HandlerError::Refused(RecordError::NeedsApproval)),
                 };
             }
+            let own = file
+                .boundary
+                .apis
+                .map(|apis| (apis, OwnPartition(apis.files)));
+            let boundary = match &own {
+                Some((apis, files)) if !may_read_household => Boundary {
+                    apis: Some(Apis { files, ..*apis }),
+                    ..file.boundary
+                },
+                _ => file.boundary,
+            };
             handlers.call_tool(
-                &file.boundary,
+                &boundary,
                 file.handle,
-                tool,
+                tool.name,
                 &asked.arguments,
                 call,
                 invocation,
@@ -433,7 +476,11 @@ impl<I> Pipeline<I> {
             (call, invocation),
             job,
         );
-        answer(acted.await.map(|(done, _)| done))
+        let given = acted.await.map(|(done, _)| done);
+        if let Ok(CallResult::Committed(outcome)) = &given {
+            by.is_given(&outcome.given);
+        }
+        answer(tool.tier, given)
     }
 }
 
@@ -449,12 +496,20 @@ fn tools(
 }
 
 /// What the caller is told of how its call ended. A call that is asked again is told what it changed the first time.
-fn answer(acted: Result<CallResult<()>, ActionError<()>>) -> Result<Object, ClientError> {
+fn answer(
+    tier: Tier,
+    acted: Result<CallResult<()>, ActionError<()>>,
+) -> Result<Object, ClientError> {
     let refusal = match acted {
-        Ok(CallResult::Committed(outcome)) => return Ok(given(&outcome.changes)),
-        Ok(CallResult::Deduplicated(earlier)) => return Ok(given(&earlier.changes)),
+        Ok(CallResult::Committed(outcome)) => {
+            return Ok(match tier {
+                Tier::Read => shown(outcome.given),
+                _ => changed(&outcome.changes),
+            });
+        }
+        Ok(CallResult::Deduplicated(earlier)) => return Ok(changed(&earlier.changes)),
         // Of a consumer alone.
-        Ok(CallResult::AlreadyConsumed) => return Ok(given(&[])),
+        Ok(CallResult::AlreadyConsumed) => return Ok(changed(&[])),
         // It is done, and asking again would not have its entry recorded sooner (D172).
         Err(ActionError::Unaudited { outcome: Ok(_), .. }) => {
             return Err(Unanswered::NotRecorded.to_client_error());
@@ -469,8 +524,46 @@ fn answer(acted: Result<CallResult<()>, ActionError<()>>) -> Result<Object, Clie
     Err(told(&refusal))
 }
 
+/// What the caller of a tool that reads is given.
+fn shown(given: Given) -> Object {
+    let has_more = given.has_more;
+    let records = given.records.into_iter().map(|record| {
+        let GivenRecord {
+            module,
+            table,
+            rev,
+            fields,
+            provenance,
+        } = record;
+        let fields = fields.into_iter();
+        Shown {
+            kind: format!("{module}.{table}"),
+            id: provenance.id,
+            revision: rev.map(Rev::get),
+            fields: fields
+                .map(|(field, value)| (field.name, scalar(value)))
+                .collect(),
+        }
+    });
+    mcp::has_read(records, has_more)
+}
+
+/// `value` as the arguments of a tool have it.
+fn scalar(value: Value) -> Option<Scalar> {
+    match value {
+        Value::Integer(number) => Some(Scalar::Integer(number)),
+        Value::Text(text) => Some(Scalar::Text(text)),
+        Value::Blob(bytes) => {
+            let id = <[u8; 16]>::try_from(bytes.as_slice()).ok()?;
+            Some(Scalar::Text(Id::from_bytes(id).ok()?.to_string()))
+        }
+        // No field of a module holds a real number.
+        Value::Null | Value::Real(_) => None,
+    }
+}
+
 /// What the caller is given of `changes`.
-fn given(changes: &[RecordChange]) -> Object {
+fn changed(changes: &[RecordChange]) -> Object {
     let changed = changes
         .iter()
         .map(|change| (change.id, change.after.map(Rev::get)));

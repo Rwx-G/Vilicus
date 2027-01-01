@@ -5,9 +5,11 @@
 //! the event it consumes recorded with it, and its audit entry left beside them until the audit log has
 //! it (AD-17).
 
+use core::fmt;
+
 use vilicus_module_api::{
-    EVENT_PAYLOAD_MAX_LEN, FieldKind, ModuleDeclaration, ReadRecord, Records, Table, Value,
-    WriteError, Written, is_identifier, topic_module,
+    EVENT_PAYLOAD_MAX_LEN, Field, FieldKind, Found, FoundRecord, ModuleDeclaration, ReadRecord,
+    Records, Table, Value, WriteError, Written, is_identifier, topic_module,
 };
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{
@@ -15,14 +17,16 @@ use vilicus_storage::{
     JournalRow, LinkIntent, Role, SqlValue, Write,
 };
 use vilicus_types::{
-    CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Rev, Source, Taint, UtcMillis,
+    CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Projection, Rev, Source, Taint,
+    UtcMillis,
 };
 
 use super::envelope::{self, data_types_text};
 use super::journal;
 use super::provenance::{self, RecordProvenance, Stamp, Stored};
 use super::{
-    RecordError, declared_table, from_stored, in_write_transaction, insert_row, update_row,
+    RecordError, declared_table, from_stored, in_write_transaction, insert_row, to_stored,
+    update_row,
 };
 use crate::api::{self, ApiReads};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Unrecorded};
@@ -175,6 +179,76 @@ pub struct RequestedEffect {
 /// that resolving and journaling them stays cheap.
 pub const MAX_WRITE_INPUTS: usize = 4096;
 
+/// The most records that [`Records::find`] returns at once. `[ASSUMPTION]`: a page that a model reads.
+pub const FOUND_RECORDS: usize = 100;
+
+/// The bytes of values past which [`Records::find`] returns no further record. An answer over a control socket has each
+/// value twice, as JSON and as JSON in a text, and is to fit its frame whatever the values are escaped to.
+pub const FOUND_BYTES: usize = 128 << 10;
+
+/// A record that a call gives to whoever made it, as the Core read it.
+#[derive(Clone, PartialEq)]
+pub struct GivenRecord {
+    /// The module whose record it is.
+    pub module: &'static str,
+    /// Its table.
+    pub table: &'static str,
+    /// Its revision; `None` for a record of another module, whose typed API tells none.
+    pub rev: Option<Rev>,
+    /// The fields that were read, each with its value.
+    pub fields: Vec<(&'static Field, Value)>,
+    /// Where it comes from, its id included.
+    pub provenance: RecordProvenance,
+}
+
+/// Leaves the values out: they are record content (spine conventions, Logging).
+impl fmt::Debug for GivenRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GivenRecord")
+            .field("module", &self.module)
+            .field("table", &self.table)
+            .field("rev", &self.rev)
+            .field("provenance", &self.provenance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GivenRecord {
+    /// The taint that reading what is given has for `viewer`, and that of a task acting for them once it read it: free
+    /// text of another member taints it, and a structured field of theirs does not (D70).
+    pub(crate) fn taint_for(&self, viewer: Id) -> (EffectiveTaint, Taint) {
+        let is_text = |(field, value): &(&Field, Value)| {
+            matches!(field.kind, FieldKind::FreeText { .. }) && *value != Value::Null
+        };
+        let projection = if self.fields.iter().any(is_text) {
+            Projection::WithFreeText
+        } else {
+            Projection::Structured
+        };
+        let RecordProvenance { labels, author, .. } = &self.provenance;
+        let seen = labels.for_viewer(*author, Some(viewer), projection);
+        let task = match (seen, projection) {
+            (EffectiveTaint::External, _) | (EffectiveTaint::Member, Projection::WithFreeText) => {
+                Taint::External
+            }
+            (EffectiveTaint::Member, Projection::Structured) | (EffectiveTaint::Trusted, _) => {
+                Taint::Trusted
+            }
+        };
+        (seen, task)
+    }
+}
+
+/// What a call gives to whoever made it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    /// The records, in the order the module's code gave them.
+    pub records: Vec<GivenRecord>,
+    /// Whether the last record of a page that was cut is among them: there are others after it.
+    pub has_more: bool,
+}
+
 /// A record a call changed: what the write journal of the call records (AD-26).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordChange {
@@ -200,6 +274,8 @@ pub struct CallOutcome<T> {
     pub value: T,
     /// Every record the call changed.
     pub changes: Vec<RecordChange>,
+    /// What the call gives to whoever made it, once the audit log has its entry (D172).
+    pub given: Given,
     /// Every effect intent the call wrote; an effect whose key an earlier intent holds is that
     /// intent's, and not listed again.
     pub effects: Vec<RequestedEffect>,
@@ -316,6 +392,9 @@ pub(crate) fn run_call_reading<T>(
             left_mail: false,
             reads,
             read_records: Vec::new(),
+            seen: Vec::new(),
+            cut_after: Vec::new(),
+            given: Given::default(),
             refusal: None,
         };
         let returned = body(&mut records);
@@ -326,6 +405,7 @@ pub(crate) fn run_call_reading<T>(
         };
         let CallRecords {
             changes,
+            given,
             effects,
             left_mail,
             refusal,
@@ -342,6 +422,7 @@ pub(crate) fn run_call_reading<T>(
                 Ok(CallResult::Committed(CallOutcome {
                     value,
                     changes,
+                    given,
                     effects,
                     left_mail,
                     entry,
@@ -642,9 +723,14 @@ struct CallRecords<'a> {
     left_mail: bool,
     /// What the call's typed API reads are served from; `None` refuses them.
     reads: Option<ApiReads<'a>>,
-    /// The provenance of each record the call read through another module's typed API, each id
+    /// The provenance of each record the call read, in its own file or through another module's typed API, each id
     /// once: an input of every write the call makes after the read (AD-7).
     read_records: Vec<RecordProvenance>,
+    /// What the module's code was last shown of each of them.
+    seen: Vec<GivenRecord>,
+    /// The last record of each page that was cut.
+    cut_after: Vec<Id>,
+    given: Given,
     /// The first refused write of the call, which ends it.
     refusal: Option<RecordError>,
 }
@@ -698,6 +784,19 @@ impl Records for CallRecords<'_> {
 
     fn read(&mut self, module: &str, query: &str, id: Id) -> Result<ReadRecord, WriteError> {
         self.attempt(|records| records.read_through_api(module, query, id))
+    }
+
+    fn find(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, WriteError> {
+        self.attempt(|records| records.find_in_file(table, matching, after))
+    }
+
+    fn give(&mut self, record: Id) -> Result<(), WriteError> {
+        self.attempt(|records| records.give_record(record))
     }
 }
 
@@ -1069,7 +1168,7 @@ impl CallRecords<'_> {
     /// one of its implicit inputs (D147: an implicit input counts as captured, even when the
     /// module names it), otherwise a record of this file, read in the write transaction, or one
     /// the call read from another file; then the call's other implicit inputs, the records it read
-    /// through another module's typed API included. A snapshot whose record the call also read
+    /// included. A snapshot whose record the call also read
     /// afresh counts as the two combined, the most restrictive of both
     /// ([`RecordProvenance::combined`]), so a fresher read never lowers a snapshot. A write that
     /// must declare inputs and has none is refused, and so is one of more than
@@ -1119,8 +1218,7 @@ impl CallRecords<'_> {
 
     /// The inputs every write of the call derives from without the module naming them, as a write
     /// counts them: the call's implicit inputs, each captured ([`captured`](Self::captured)), then
-    /// each record the call has read so far through another module's typed API that is not one of
-    /// them (AD-7).
+    /// each record the call has read so far that is not one of them (AD-7).
     fn implicit_inputs(&self) -> Vec<RecordProvenance> {
         self.call
             .implicit_inputs
@@ -1130,8 +1228,7 @@ impl CallRecords<'_> {
             .collect()
     }
 
-    /// The records the call read through another module's typed API that are not among its
-    /// implicit inputs.
+    /// The records the call read that are not among its implicit inputs.
     fn reads_beside_implicit(&self) -> impl Iterator<Item = &RecordProvenance> {
         self.read_records.iter().filter(|read| {
             !self
@@ -1165,7 +1262,7 @@ impl CallRecords<'_> {
         id: Id,
     ) -> Result<ReadRecord, RecordError> {
         let reads = self.reads.ok_or(RecordError::UnknownQuery)?;
-        let (record, provenance) = api::read(
+        let served = api::read(
             reads,
             self.module,
             self.handle.file().partition(),
@@ -1173,15 +1270,130 @@ impl CallRecords<'_> {
             query,
             id,
         )?;
-        match self
-            .read_records
-            .iter_mut()
-            .find(|read| read.id == provenance.id)
-        {
-            Some(earlier) => *earlier = earlier.combined(&provenance),
-            None => self.read_records.push(provenance),
+        let declared = served.table.fields.iter();
+        let fields = served.record.fields.iter().filter_map(|(name, value)| {
+            let field = declared.clone().find(|field| field.name == *name)?;
+            Some((field, value.clone()))
+        });
+        self.has_seen(GivenRecord {
+            module: served.module,
+            table: served.table.name,
+            rev: None,
+            fields: fields.collect(),
+            provenance: served.provenance,
+        });
+        Ok(served.record)
+    }
+
+    /// Keeps `read`, which the module's code is now shown: its provenance as an input of every later write of the call,
+    /// combined with that of an earlier read of the same record.
+    fn has_seen(&mut self, read: GivenRecord) {
+        let provenance = &read.provenance;
+        let mut earlier = self.read_records.iter_mut();
+        match earlier.find(|earlier| earlier.id == provenance.id) {
+            Some(earlier) => *earlier = earlier.combined(provenance),
+            None => self.read_records.push(provenance.clone()),
         }
-        Ok(record)
+        self.seen
+            .retain(|seen| seen.provenance.id != read.provenance.id);
+        self.seen.push(read);
+    }
+
+    /// The records of `table` in this file that hold the values of `matching`, a page of them, the newest first.
+    fn find_in_file(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, RecordError> {
+        let table = declared_table(self.module, table)?;
+        let (mut conditions, mut values) = (Vec::new(), Vec::new());
+        let mut named: Vec<&str> = Vec::new();
+        for (name, value) in matching {
+            let mut fields = table.fields.iter();
+            let field = fields
+                .find(|field| field.name == *name)
+                .ok_or(RecordError::UnknownColumn { table: table.name })?;
+            if named.contains(name) {
+                return Err(RecordError::DuplicateColumn {
+                    table: table.name,
+                    column: field.name,
+                });
+            }
+            named.push(name);
+            field
+                .check_value(value)
+                .map_err(|error| RecordError::Invalid {
+                    table: table.name,
+                    column: field.name,
+                    error,
+                })?;
+            values.push(to_stored(value));
+            conditions.push(format!("{} IS ?{}", field.name, values.len()));
+        }
+        if let Some(after) = after {
+            values.push(SqlValue::Blob(after.to_bytes().to_vec()));
+            conditions.push(format!("id < ?{}", values.len()));
+        }
+        let which = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
+        // The ids first: a row may hold long texts, and no more of them are read than are returned.
+        let sql = format!(
+            "SELECT id FROM {}{which} ORDER BY id DESC LIMIT {}",
+            table.name,
+            FOUND_RECORDS + 1
+        );
+        let ids = self.handle.query_values(&sql, &values)?;
+        let mut found = Found {
+            records: Vec::new(),
+            has_more: false,
+        };
+        let mut bytes = 0;
+        for row in ids {
+            if found.records.len() == FOUND_RECORDS || bytes >= FOUND_BYTES {
+                found.has_more = true;
+                break;
+            }
+            let id = stored_id(table, row.into_iter().next())?;
+            let (stored, rev) = read_stored(self.handle, table, id)?;
+            bytes += stored.held.iter().map(size_of_value).sum::<usize>();
+            let names = table.fields.iter().map(|field| field.name);
+            found.records.push(FoundRecord {
+                id,
+                rev,
+                fields: names.zip(stored.held.iter().cloned()).collect(),
+            });
+            self.has_seen(GivenRecord {
+                module: self.module.name,
+                table: table.name,
+                rev: Some(rev),
+                fields: table.fields.iter().zip(stored.held).collect(),
+                provenance: stored.provenance,
+            });
+        }
+        if found.has_more {
+            self.cut_after
+                .extend(found.records.last().map(|last| last.id));
+        }
+        Ok(found)
+    }
+
+    /// Puts the record `id`, as the module's code last saw it, in what the call gives, once.
+    fn give_record(&mut self, id: Id) -> Result<(), RecordError> {
+        if self.call.principal == Principal::Event {
+            return Err(RecordError::NotInConsumer);
+        }
+        let is_it = |record: &&GivenRecord| record.provenance.id == id;
+        if self.given.records.iter().any(|record| is_it(&record)) {
+            return Ok(());
+        }
+        let seen = self.seen.iter().find(is_it).ok_or(RecordError::NotRead)?;
+        self.given.records.push(seen.clone());
+        self.given.has_more |= self.cut_after.contains(&id);
+        Ok(())
     }
 
     /// The provenance of the record `id` of this file, in whichever of the module's tables holds
@@ -1340,6 +1552,28 @@ fn provenance_of(
     })
 }
 
+/// What counts of `value` for the size of a page.
+fn size_of_value(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Integer(_) | Value::Real(_) => size_of::<i64>(),
+        Value::Text(text) => text.len(),
+        Value::Blob(bytes) => bytes.len(),
+    }
+}
+
+/// A stored id, held to its stored form.
+fn stored_id(table: &'static Table, value: Option<SqlValue>) -> Result<Id, RecordError> {
+    let id = match value {
+        Some(SqlValue::Blob(bytes)) => <[u8; 16]>::try_from(bytes.as_slice()).ok(),
+        _ => None,
+    };
+    id.and_then(|bytes| Id::from_bytes(bytes).ok())
+        .ok_or(RecordError::InvalidEnvelope {
+            table: table.name,
+            column: "id",
+        })
+}
+
 /// A stored revision, held to its stored form.
 fn stored_rev(table: &'static Table, value: Option<Value>) -> Result<Rev, RecordError> {
     match value {
@@ -1401,6 +1635,7 @@ fn write_error(error: &RecordError) -> WriteError {
         RecordError::PayloadTooLong => WriteError::PayloadTooLong,
         RecordError::InvalidLink => WriteError::InvalidLink,
         RecordError::NotInConsumer => WriteError::NotInConsumer,
+        RecordError::NotRead => WriteError::NotRead,
         RecordError::UnknownQuery => WriteError::UnknownQuery,
         RecordError::QueryNotAllowed { .. } => WriteError::QueryNotAllowed,
         RecordError::Unavailable(_) => WriteError::ModuleUnavailable,

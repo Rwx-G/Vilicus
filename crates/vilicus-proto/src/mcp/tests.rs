@@ -392,6 +392,43 @@ fn what_a_call_changed_is_given_back() {
     assert_eq!(given, json!({ "records": expected }));
 }
 
+/// Story 10.4: beside what it changed, which is nothing.
+#[test]
+fn what_a_call_read_is_given_back() {
+    let id = Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id");
+    let one = |revision, fields| Shown {
+        kind: "notes.notes".to_owned(),
+        id,
+        revision,
+        fields,
+    };
+    let text = |text: &str| Some(Scalar::Text(text.to_owned()));
+    let shown = [
+        one(
+            Some(2),
+            vec![
+                ("title", text("\"records\": []")),
+                ("count", Some(Scalar::Integer(-1))),
+                ("due", None),
+            ],
+        ),
+        one(None, Vec::new()),
+    ];
+    let given = Value::Object(has_read(shown, true));
+    let id = id.to_string();
+    let fields = json!({ "title": "\"records\": []", "count": -1, "due": null });
+    let expected = json!([
+        { "kind": "notes.notes", "id": id, "revision": 2, "fields": fields },
+        { "kind": "notes.notes", "id": id, "revision": null, "fields": {} },
+    ]);
+    assert_eq!(
+        given,
+        json!({ "records": [], "read": expected, "more": true })
+    );
+    let nothing = Value::Object(has_read([], false));
+    assert_eq!(nothing, json!({ "records": [], "read": [], "more": false }));
+}
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// Story 10.2, AC3: the token goes with every request.

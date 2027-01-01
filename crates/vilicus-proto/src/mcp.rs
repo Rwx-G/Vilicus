@@ -399,7 +399,7 @@ pub fn closed_schema<'a>(
 }
 
 /// What a call gives back: the records it changed, each with the revision it has since, or `null` for one that is deleted.
-/// The object is open: what a tool read comes beside them.
+/// The object is open: what a tool read comes beside them ([`has_read`]).
 pub fn changed(records: impl IntoIterator<Item = (Id, Option<i64>)>) -> Object {
     let records = records.into_iter();
     let records =
@@ -407,6 +407,43 @@ pub fn changed(records: impl IntoIterator<Item = (Id, Option<i64>)>) -> Object {
     [("records".to_owned(), records.collect())]
         .into_iter()
         .collect()
+}
+
+/// A record that a tool read, as its caller is given it.
+pub struct Shown<'a> {
+    /// What it is, `<module>.<table>`.
+    pub kind: String,
+    /// Its id.
+    pub id: Id,
+    /// Its revision, if the tool was told.
+    pub revision: Option<i64>,
+    /// Each field that was read, with its value; `None` for one that holds none.
+    pub fields: Vec<(&'a str, Option<Scalar>)>,
+}
+
+/// What a call that read gives back: that it changed nothing, what it read, and whether there is more after the last of
+/// it.
+pub fn has_read<'a>(shown: impl IntoIterator<Item = Shown<'a>>, has_more: bool) -> Object {
+    let shown = shown.into_iter().map(|one| {
+        let fields = one.fields.into_iter().map(|(name, value)| {
+            let value = match value {
+                Some(Scalar::Integer(number)) => json!(number),
+                Some(Scalar::Text(text)) => Value::String(text),
+                None => Value::Null,
+            };
+            (name.to_owned(), value)
+        });
+        json!({
+            "kind": one.kind,
+            "id": one.id.to_string(),
+            "revision": one.revision,
+            "fields": Value::Object(fields.collect()),
+        })
+    });
+    let mut given = changed([]);
+    given.insert("read".to_owned(), shown.collect());
+    given.insert("more".to_owned(), has_more.into());
+    given
 }
 
 #[derive(Deserialize)]

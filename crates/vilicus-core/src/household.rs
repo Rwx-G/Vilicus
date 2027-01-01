@@ -353,6 +353,11 @@ impl Household {
         self.windows().of.get(&member)?.left(now)
     }
 
+    /// Whether `member` has a window, also one whose time is over and that nothing ended yet.
+    pub(crate) fn has_window(&self, member: Id) -> bool {
+        self.windows().of.contains_key(&member)
+    }
+
     /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
     pub(crate) fn asked(&self, member: Id) -> Asked {
         let now = self.0.clocks.read();

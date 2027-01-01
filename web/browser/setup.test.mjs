@@ -815,7 +815,7 @@ async function unlockAndLock() {
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
 }
 
-/** Story 11.8: the member that {@link unlockAndLock} left, who is signed in and locked. */
+/** Story 11.8: the member that {@link unlockAndLock} left, who is signed in and locked. It ends with them suspended, so it is the last. */
 async function listMembers() {
   const spoken = language === "fr" ? "en" : "fr";
   const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });

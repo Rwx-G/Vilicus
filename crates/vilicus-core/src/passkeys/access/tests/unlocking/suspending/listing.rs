@@ -135,6 +135,9 @@ fn the_instance_admin_hears_of_each_change_of_the_list_they_read() {
     home.at_host(PASSPHRASE, HOUR).expect("unlocked");
     assert!(pages.hears(admin), "unlocked at the host");
     home.wizard.has_partitions(member, true);
+    home.unlock(PASSPHRASE, HOUR).expect("extended");
+    home.at_host(PASSPHRASE, HOUR).expect("extended");
+    assert!(!pages.hears(admin), "another end is not in the list");
 
     // Refused, it changes nothing.
     let stranger = core.wait(home.stores(by(new_id(), member)));
@@ -151,6 +154,53 @@ fn the_instance_admin_hears_of_each_change_of_the_list_they_read() {
     home.wizard.has_partitions(member, false);
     assert!(pages.hears(admin), "the window ended");
     assert_eq!(pages.shown(), [row("Ella", false, false), noe_is(true)]);
+}
+
+/// A window whose time is over, and that no turn found yet, ends for an unlock that fails after it.
+#[test]
+fn the_instance_admin_hears_of_a_window_that_ended_for_an_unlock_that_failed() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("list-late");
+    let (core, admin) = (home.core(), home.wizard.made.row().member);
+    home.at_host(PASSPHRASE, 1).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    // Nothing says any more which key a file has, so none is there for the next unlock.
+    for entry in std::fs::read_dir(&core.data).expect("read") {
+        let path = entry.expect("read").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "epoch")
+        {
+            std::fs::write(&path, b"").expect("written");
+        }
+    }
+    core.clocks.pass(Duration::from_secs(60));
+    // A stream that nobody asks about does not last for a minute, so it is opened now.
+    let mut pages = Administration::of(&home.wizard.made);
+    let locked = [row("Ella", false, false), row("Noe", false, false)];
+    assert_eq!(pages.shown(), locked);
+    home.at_host(PASSPHRASE, HOUR).expect_err("no files");
+    assert!(pages.hears(admin), "the window ended");
+    assert_eq!(pages.shown(), locked);
+    home.at_host(PASSPHRASE, HOUR).expect_err("no files");
+    assert!(!pages.hears(admin), "they were locked before");
+}
+
+/// An instance admin who came back has the same id. Until root checked them they hear of no change, though the list was
+/// read before.
+#[test]
+fn an_instance_admin_who_came_back_hears_of_nothing_before_they_are_checked() {
+    let _alone = alone();
+    let (mut home, _) = Home::of_two("list-recovered");
+    let admin = home.wizard.made.row().member;
+    Administration::of(&home.wizard.made).shown();
+    let (soft, device) = home.wizard.made.come_back(&home.wizard.code, 3);
+    (home.wizard.made.soft, home.wizard.made.device) = (soft, device);
+    let mut pages = Administration::of(&home.wizard.made);
+    let refused = listed(home.core(), &pages.session).map(drop);
+    assert_eq!(refused, Err(ApiError::NotFound));
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    assert!(!pages.hears(admin));
 }
 
 /// Somebody becomes a member while the list is open.

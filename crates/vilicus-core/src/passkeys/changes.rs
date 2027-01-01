@@ -177,6 +177,11 @@ impl Streams {
         self.list_reader = Some(admin);
     }
 
+    /// Nobody is told of the member list until it is read again.
+    pub(super) const fn member_list_is_read_by_nobody(&mut self) {
+        self.list_reader = None;
+    }
+
     /// The member list changed. The record that changed has the id of the instance admin who read it, and not that of a
     /// member. As long as nobody read it, nobody is told.
     pub(super) fn member_list_changed(&mut self, now: Duration) {

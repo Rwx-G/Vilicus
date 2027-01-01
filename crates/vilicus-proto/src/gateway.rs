@@ -1800,6 +1800,7 @@ mod tests {
                 vec![
                     audited(AuditedFor::Own, AuditedOutcome::Done),
                     audited(AuditedFor::AtHost, AuditedOutcome::Done),
+                    audited(AuditedFor::Itself, AuditedOutcome::Done),
                     audited(
                         AuditedFor::Nobody,
                         AuditedOutcome::Refused("a.b".to_owned()),

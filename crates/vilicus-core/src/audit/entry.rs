@@ -8,6 +8,7 @@ use vilicus_proto::audit::{
     AuditDestination, AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash,
 };
 use vilicus_proto::canonical::CanonicalBytes;
+use vilicus_proto::client::AuditedFor;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::profile::Rejection;
 use vilicus_proto::swap::AcceptedSwap;
@@ -333,15 +334,17 @@ impl Authentication {
         })
     }
 
-    /// Whether it is a passphrase typed at the host as that of the member. It may have been anybody there, so nobody is
-    /// told that they did it.
-    const fn is_typed_at_host(self) -> bool {
+    /// Whose doing its member is told that it is. A passphrase typed at the host as theirs may have been typed by anybody
+    /// there, and what the Core locked is nobody's doing.
+    const fn told_as(self) -> AuditedFor {
         match self {
-            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => true,
+            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => {
+                AuditedFor::AtHost
+            }
+            Self::WindowEnded => AuditedFor::Itself,
             Self::Unlock
             | Self::Extended
             | Self::Lock
-            | Self::WindowEnded
             | Self::Recovery
             | Self::Login
             | Self::Logout
@@ -356,14 +359,14 @@ impl Authentication {
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
             | Self::DeviceAdded
-            | Self::DeviceRemoved => false,
+            | Self::DeviceRemoved => AuditedFor::Own,
         }
     }
 
-    /// The same, of the action of an entry.
-    pub(crate) fn names_one_typed_at_host(action: &ActionName) -> bool {
-        let mut typed = Self::ALL.iter().filter(|how| how.is_typed_at_host());
-        typed.any(|how| how.action() == *action)
+    /// The same, of an entry with `action`, if it is of one of these.
+    pub(crate) fn of_action_told_as(action: &ActionName) -> Option<AuditedFor> {
+        let how = Self::ALL.iter().find(|how| how.action() == *action)?;
+        Some(how.told_as())
     }
 
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits

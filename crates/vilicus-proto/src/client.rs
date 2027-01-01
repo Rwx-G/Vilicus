@@ -911,6 +911,8 @@ client_type! {
         /// Somebody at the host did it, or tried to, and typed a passphrase as that of the member who reads it. Whether it
         /// was them nobody knows.
         AtHost => "at_host",
+        /// Vilicus did it by itself, to what is of the member who reads it.
+        Itself => "itself",
         /// Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
         /// showed no account.
         Nobody => "nobody",

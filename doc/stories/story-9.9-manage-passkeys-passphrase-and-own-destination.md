@@ -106,7 +106,7 @@ The choices are in D207, which is Proposed as a whole. The story had two criteri
 | 9.10, the host has a request in flight of its own | `UnlockGate::begin_recovery` marks the one of the browsers alone there. A change of the keys has to hold both: an unlock from the host that runs beside it would open files that are about to be replaced. It needs a mark of its own, for both sides or neither, and a test with an unlock from the host in the middle of the copy |
 | 9.5, a member without the household key | `receive_household_key` gives no key for who is not admitted yet, and nobody can seal `wrappers.db` without it (D155). So such a member changes no passphrase, with other keys or without: they are refused before a try is spent, with an error of its own, and the page says that it is possible once they are admitted. Passkeys, destination and language need no key and stay possible |
 | 9.5, whoever adds an adult | A change with other keys locks the member, which ends an addition they began (AC7 of 9.5). A plain change does not. The page says it only if it is so |
-| 9.5, a member whose check is open | To be decided with the base: D207, point 9 keeps the passkeys of the administrator as they are while root checks them. The same rule for an added adult, and for the first member, until root said yes |
+| 9.5 and 9.7, a member whose check is open | An added adult's passkeys stay as they are until root has checked them (D207, point 9), by the id of the member, since there can be two. 9.7 builds the one rule, `passkeys/access/unchecked.rs`: this story uses it if the base has it by then, and has one that 9.7 can replace if not. Adding and removing are refused where they are asked for and in the transaction, with a test of each |
 
 ## Deviations
 

@@ -37,6 +37,27 @@ So that the other adult's personal partition stays out of my reach and out of my
 **When** a token for member A is processed
 **Then** the handles are bound to one module and to partitions in member A's scope only, and no handle to a file of member B's partition is opened
 
+## Implementation Notes
+
+- The choices are in D217.
+- `Records::find` reads the module's own file by the values of its fields, a page at a time (`FOUND_RECORDS`, `FOUND_BYTES`), and `Records::give` names a record that the call read. What is given is `CallOutcome::given`, which the Core made from its own reading, with the provenance of each record.
+- `pipeline::answer` makes the object of a tool of tier 0 from it: `read` and `more` beside `records`. `By::is_given` says it to the task first (`GivenRecord::taint_for`).
+- `Handlers::call_tool` lets a tool of tier 0 alone give records.
+- The files of a call are those its writer was started with: the partition of the file, and that of the household. `api::OwnPartition` takes the household's away from a call whose token is not good for it.
+- The test over every tool is `pipeline::tests::isolation`. It takes the tools and their arguments from the registry, and fails for a kind of argument it has no value for.
+
+## Deviations
+
+- AC3, "any client API route": one route looks into a partition so far, that of the external content of a record (`gateway::external`, Story 7.5), and it asks for that of its member alone. No route calls a tool yet: the first screen of a module brings it, over `Pipeline::call_by_member`, which is what the tests here call.
+- AC1, AC2, "every registered tool": a registry of the tests, and the reference module in the testbed. The product has no module with a tool yet.
+- AC4, "opened for a call": the Core opens no file for a call. A writer has the files of its partition from the unlock on, and opens a read connection at the first read that needs it. The test counts those of the other member's files.
+
+## Open points
+
+- `external` free text is given to an assistant as it is, and taints its task (R273): Story 10.5 withholds or quotes it, in `pipeline::shown`, where the field and the provenance of each value are at hand.
+- A tool gives records and no total or text of its own. A module that has to, as a budget, needs a typed result whose inputs the Core knows.
+- The entry of a read says which tool was called, and not which records it gave.
+
 **Dependencies:**
 - Story 10.3 (pipeline)
 - Story 10.3: a tool that reads gives nothing out yet. This story builds its result, since AC2 has to be shown on data: `Tools::call` answers with an open object that has `records`, so what was read goes beside it with no other change of the protocol. Nothing is given out of a read whose entry is not recorded (D172), and a call that is asked again under its `call_id` reads again. `Session::is_given` is told what the task gets before it gets it. The partition of a call is the argument `partition`, held to `Scope::partitions`

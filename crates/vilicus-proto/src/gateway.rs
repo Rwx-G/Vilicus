@@ -1799,6 +1799,7 @@ mod tests {
                 SinkTaking::NotYet,
                 vec![
                     audited(AuditedFor::Own, AuditedOutcome::Done),
+                    audited(AuditedFor::AtHost, AuditedOutcome::Done),
                     audited(
                         AuditedFor::Nobody,
                         AuditedOutcome::Refused("a.b".to_owned()),

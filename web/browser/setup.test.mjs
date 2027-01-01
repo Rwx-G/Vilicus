@@ -1060,6 +1060,11 @@ async function readTheAuditLog() {
   for (const action of ["member.unlock", "bootstrap.token"]) {
     assert.ok(await entries.filter({ hasText: said(`audit.did.${action}`) }).count() > 0, action);
   }
+  // Their passphrase was typed on the server to add somebody (Story 9.5), and it is not said that they did it.
+  const typed = entries.filter({ hasText: said("audit.did.member.authorize_addition") });
+  const byThem = typed.getByText(said("audit.by", { who: said("audit.by.at_host") }), { exact: true });
+  assert.ok(await typed.count() > 0);
+  assert.equal(await byThem.count(), await typed.count());
   assert.ok(!answers.join().includes("tasks.of_somebody_else"));
   // AC4: what the head hash is for, and the sink without its place: the administrator set one before.
   for (const key of ["audit.head.title", "audit.head.explanation", "audit.head.information", "audit.sink.title"]) {

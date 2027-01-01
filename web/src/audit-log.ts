@@ -27,6 +27,12 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "member.unlock_at_host": "audit.did.member.unlock_at_host",
   "member.find": "audit.did.member.find",
   "member.list": "audit.did.member.list",
+  "member.may_add_adult": "audit.did.member.may_add_adult",
+  "member.add_adult": "audit.did.member.add_adult",
+  "member.authorize_addition": "audit.did.member.authorize_addition",
+  "member.cancel_addition": "audit.did.member.cancel_addition",
+  "member.sign_added_out": "audit.did.member.sign_added_out",
+  "member.added_signed_in": "audit.did.member.added_signed_in",
   "member.lock": "audit.did.member.lock",
   "member.suspend": "audit.did.member.suspend",
   "member.unlock_ended": "audit.did.member.unlock_ended",
@@ -75,6 +81,7 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "instance.name_private_destination": "audit.did.instance.name_private_destination",
   "instance.remove_private_destination": "audit.did.instance.remove_private_destination",
   "instance.listen": "audit.did.instance.listen",
+  "host.acknowledge_swap": "audit.did.host.acknowledge_swap",
   "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
   "clock.acknowledge": "audit.did.clock.acknowledge",
   "clock.state": "audit.did.clock.state",
@@ -89,6 +96,7 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "tool.list": "audit.did.tool.list",
   "tool.call": "audit.did.tool.call",
   "tool.request": "audit.did.tool.request",
+  "events.replay": "audit.did.events.replay",
 };
 
 /** Who acted, where it was not the member who reads. */
@@ -115,8 +123,14 @@ const TIERS = {
 const isKnown = <Known extends object>(known: Known, key: PropertyKey): key is keyof Known => Object.hasOwn(known, key);
 
 function whoOf({ principal, whose }: AuditedAction): TextKey {
-  if (principal === "Member" && whose.kind !== "nobody") {
-    return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+  switch (whose.kind) {
+    case "at_host":
+      return "audit.by.at_host";
+    case "own":
+    case "administrator":
+      if (principal === "Member") {
+        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+      }
   }
   return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
 }

@@ -1323,7 +1323,7 @@ function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
 }
-var AUDITED_FOR = { own: null, nobody: null, administrator: null };
+var AUDITED_FOR = { own: null, at_host: null, nobody: null, administrator: null };
 var OUTCOMES = { done: null, refused: null, failed: null, unknown: null };
 var TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null };
 var isOfKind = (kinds, withText, value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(kinds, value["kind"]) && (!withText.includes(value["kind"]) || typeof value["value"] === "string");
@@ -2229,7 +2229,7 @@ var en = {
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "audit.title": "What the audit log says about you",
-  "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
+  "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
   "audit.reading": "Vilicus is reading the audit log.",
   "audit.none": "There is nothing about you in the audit log.",
@@ -2239,6 +2239,7 @@ var en = {
   "audit.at": "On {when:instant}",
   "audit.by": "By: {who:text}",
   "audit.by.you": "You",
+  "audit.by.at_host": "Somebody at the server, with a passphrase typed as yours",
   "audit.by.administrator": "The administrator, at the time",
   "audit.tier.0": "It only reads.",
   "audit.tier.1": "It can be undone.",
@@ -2276,6 +2277,12 @@ var en = {
   "audit.did.member.unlock_at_host": "Ask at the server to unlock the data of a member",
   "audit.did.member.find": "Look for a member by name",
   "audit.did.member.list": "List the members",
+  "audit.did.member.may_add_adult": "Ask whether an adult can be added",
+  "audit.did.member.add_adult": "Begin to add an adult",
+  "audit.did.member.authorize_addition": "Allow an adult to be added",
+  "audit.did.member.cancel_addition": "Stop adding an adult",
+  "audit.did.member.sign_added_out": "Sign out the adult who was added",
+  "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
   "audit.did.member.suspend": "Suspend a member",
   "audit.did.member.unlock_ended": "The time was over, and the data locked by itself",
@@ -2324,6 +2331,7 @@ var en = {
   "audit.did.instance.name_private_destination": "Name a server at home that Vilicus may reach",
   "audit.did.instance.remove_private_destination": "Remove a server at home from the list",
   "audit.did.instance.listen": "Change where Vilicus can be reached",
+  "audit.did.host.acknowledge_swap": "Accept swap that is not encrypted",
   "audit.did.clock.acknowledge_jump": "Confirm the time of the server",
   "audit.did.clock.acknowledge": "Confirm the time from the server",
   "audit.did.clock.state": "Ask how the clock is doing",
@@ -2338,6 +2346,7 @@ var en = {
   "audit.did.tool.list": "Ask which tools there are",
   "audit.did.tool.call": "Use a tool",
   "audit.did.tool.request": "Ask for something that Vilicus did not understand",
+  "audit.did.events.replay": "Give an event to a module again",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
   "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
@@ -3007,7 +3016,7 @@ var fr = {
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
   "audit.title": "Ce que le journal d’audit dit de toi",
-  "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
+  "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi ou en ton nom, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
   "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
   "audit.reading": "Vilicus lit le journal d’audit.",
   "audit.none": "Il n’y a rien sur toi dans le journal d’audit.",
@@ -3017,6 +3026,7 @@ var fr = {
   "audit.at": "Le {when:instant}",
   "audit.by": "Par : {who:text}",
   "audit.by.you": "Toi",
+  "audit.by.at_host": "Quelqu’un sur le serveur, avec une phrase secrète tapée comme étant la tienne",
   "audit.by.administrator": "L’administrateur d’alors",
   "audit.tier.0": "Cela ne fait que lire.",
   "audit.tier.1": "Cela peut être annulé.",
@@ -3054,6 +3064,12 @@ var fr = {
   "audit.did.member.unlock_at_host": "Demander sur le serveur à déverrouiller les données d’un membre",
   "audit.did.member.find": "Chercher un membre par son nom",
   "audit.did.member.list": "Lister les membres",
+  "audit.did.member.may_add_adult": "Demander si un adulte peut être ajouté",
+  "audit.did.member.add_adult": "Commencer l’ajout d’un adulte",
+  "audit.did.member.authorize_addition": "Autoriser l’ajout d’un adulte",
+  "audit.did.member.cancel_addition": "Arrêter l’ajout d’un adulte",
+  "audit.did.member.sign_added_out": "Déconnecter l’adulte ajouté",
+  "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
   "audit.did.member.suspend": "Suspendre un membre",
   "audit.did.member.unlock_ended": "Le temps était écoulé, et les données se sont verrouillées seules",
@@ -3102,6 +3118,7 @@ var fr = {
   "audit.did.instance.name_private_destination": "Désigner un serveur de la maison que Vilicus peut joindre",
   "audit.did.instance.remove_private_destination": "Retirer un serveur de la maison de la liste",
   "audit.did.instance.listen": "Changer où Vilicus est joignable",
+  "audit.did.host.acknowledge_swap": "Accepter un swap qui n’est pas chiffré",
   "audit.did.clock.acknowledge_jump": "Confirmer l’heure du serveur",
   "audit.did.clock.acknowledge": "Confirmer l’heure depuis le serveur",
   "audit.did.clock.state": "Demander l’état de l’horloge",
@@ -3116,6 +3133,7 @@ var fr = {
   "audit.did.tool.list": "Demander quels outils existent",
   "audit.did.tool.call": "Utiliser un outil",
   "audit.did.tool.request": "Demander quelque chose que Vilicus n’a pas compris",
+  "audit.did.events.replay": "Redonner un événement à un module",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
   "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
@@ -5180,9 +5198,9 @@ var SetupDestination = class extends Component {
       <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
     `;
   }
-  own(isKnown) {
+  own(isKnown2) {
     return b2`
-      ${isKnown ? A : this.address()}
+      ${isKnown2 ? A : this.address()}
       <p>
         <label for="token">${text("alerts.token")}</label>
         <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
@@ -5902,6 +5920,12 @@ var ACTIONS = {
   "member.unlock_at_host": "audit.did.member.unlock_at_host",
   "member.find": "audit.did.member.find",
   "member.list": "audit.did.member.list",
+  "member.may_add_adult": "audit.did.member.may_add_adult",
+  "member.add_adult": "audit.did.member.add_adult",
+  "member.authorize_addition": "audit.did.member.authorize_addition",
+  "member.cancel_addition": "audit.did.member.cancel_addition",
+  "member.sign_added_out": "audit.did.member.sign_added_out",
+  "member.added_signed_in": "audit.did.member.added_signed_in",
   "member.lock": "audit.did.member.lock",
   "member.suspend": "audit.did.member.suspend",
   "member.unlock_ended": "audit.did.member.unlock_ended",
@@ -5950,6 +5974,7 @@ var ACTIONS = {
   "instance.name_private_destination": "audit.did.instance.name_private_destination",
   "instance.remove_private_destination": "audit.did.instance.remove_private_destination",
   "instance.listen": "audit.did.instance.listen",
+  "host.acknowledge_swap": "audit.did.host.acknowledge_swap",
   "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
   "clock.acknowledge": "audit.did.clock.acknowledge",
   "clock.state": "audit.did.clock.state",
@@ -5963,7 +5988,8 @@ var ACTIONS = {
   "egress.connect": "audit.did.egress.connect",
   "tool.list": "audit.did.tool.list",
   "tool.call": "audit.did.tool.call",
-  "tool.request": "audit.did.tool.request"
+  "tool.request": "audit.did.tool.request",
+  "events.replay": "audit.did.events.replay"
 };
 var PRINCIPALS = {
   Member: "audit.by.Member",
@@ -5984,12 +6010,18 @@ var TIERS = {
 };
 var isKnown = (known, key) => Object.hasOwn(known, key);
 function whoOf({ principal, whose }) {
-  if (principal === "Member" && whose.kind !== "nobody") {
-    return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+  switch (whose.kind) {
+    case "at_host":
+      return "audit.by.at_host";
+    case "own":
+    case "administrator":
+      if (principal === "Member") {
+        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+      }
   }
   return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
 }
-function reasonOf(outcome) {
+function reasonOf2(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6088,7 +6120,7 @@ var AuditLog = class extends Component {
       this.last = outcome.answer;
       this.error = null;
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   }
   readLatest = () => this.readPage(() => read(routes.auditLog, isAuditView), false);
@@ -6212,12 +6244,8 @@ var ConfirmRemoval2 = class extends Confirm {
       <p>${text("private.confirm.told")}</p>`;
   }
 };
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-25DZVZAQ.js
-customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval);
-========
 customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval2);
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-WXTZXTKM.js
-function reasonOf2(outcome) {
+function reasonOf3(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6288,7 +6316,7 @@ var AuditSink = class extends Component {
       this.sink = outcome.answer.sink;
       this.error = null;
     } else {
-      this.error = reasonOf2(outcome);
+      this.error = reasonOf3(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -6300,7 +6328,7 @@ var AuditSink = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf2(outcome);
+      this.error = reasonOf3(outcome);
     }
   }
   beginSetting = async (submit) => {
@@ -6446,254 +6474,6 @@ var PasskeyCheck = class extends Component {
 };
 customElements.define("vilicus-passkey-check", PasskeyCheck);
 
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-25DZVZAQ.js
-// src/private-destinations.ts
-function portOf(value) {
-  if (typeof value !== "bigint") {
-    throw new RangeError("no port");
-  }
-  return value.toString();
-}
-var PlaceOf = class extends Component {
-  static properties = {
-    place: { attribute: false }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-        margin-bottom: 0.75rem;
-      }
-      .part {
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-    `
-  ];
-  render() {
-    const { place } = this;
-    if (place === void 0) {
-      return b2``;
-    }
-    return b2`
-      <p class="part">${text("private.host")}</p>
-      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
-      <p>${text("private.port.is", { port: place.port })}</p>
-      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
-            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
-    `;
-  }
-};
-customElements.define("vilicus-private-place", PlaceOf);
-var ConfirmPlace = class extends Confirm {
-  static properties = {
-    ...Confirm.properties,
-    named: { attribute: false }
-  };
-  constructor() {
-    super();
-    this.named = void 0;
-  }
-  rangeNow({ host, port }) {
-    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
-    return now === void 0 ? void 0 : { foreign: now.range };
-  }
-};
-var ConfirmNaming = class extends ConfirmPlace {
-  actionName = "instance.name_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port", "range"]);
-    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
-  }
-  describe(what) {
-    const now = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.name")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
-      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
-            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
-var ConfirmRemoval2 = class extends ConfirmPlace {
-  actionName = "instance.remove_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port"]);
-    return { host: textOf(field("host")), port: portOf(field("port")) };
-  }
-  describe(what) {
-    const range = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval2);
-function reasonOf3(outcome) {
-  switch (outcome.kind) {
-    case "refused":
-      return errorTextKey(outcome.error);
-    case "unsigned":
-      return unsignedTextKey(outcome);
-    case "no_answer":
-      return "error.retryable";
-  }
-}
-var PrivateDestinations = class extends Component {
-  static properties = {
-    named: { state: true },
-    asked: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-      ul {
-        margin: 1.25rem 0;
-        padding: 0;
-        list-style: none;
-      }
-      li {
-        margin-bottom: 1.25rem;
-      }
-      label {
-        display: block;
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 2.75rem;
-        margin-top: 0.375rem;
-        padding: 0.5rem 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        color: var(--ink);
-        font: 1.0625rem / 1.5 ui-monospace, monospace;
-      }
-      input:focus-visible {
-        outline: 0.1875rem solid var(--focus);
-        outline-offset: 0.1875rem;
-      }
-      .wrong {
-        margin: 0.75rem 0 0;
-        color: var(--accent-text);
-      }
-    `
-  ];
-  constructor() {
-    super();
-    this.named = null;
-    this.asked = null;
-    this.error = null;
-    this.isTrying = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    void this.readThem();
-  }
-  readThem = async () => {
-    const outcome = await read(routes.privateDestinations, isNamedDestinations);
-    if (outcome.kind === "answered") {
-      this.named = outcome.answer.destinations;
-      this.error = null;
-    } else {
-      this.error = reasonOf3(outcome);
-    }
-  };
-  /** Shows what there is to confirm, once the Core says what that is. */
-  async begin(asking2, isRemoval) {
-    this.isTrying = true;
-    const outcome = await asking2;
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.error = null;
-      this.asked = { given: outcome.answer, isRemoval };
-    } else {
-      this.error = reasonOf3(outcome);
-    }
-  }
-  beginNaming = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
-    const port = typed("port");
-    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
-    if (destination.port > 65535) {
-      this.error = "error.private_destination.port";
-      return;
-    }
-    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
-  };
-  beginRemoval = async ({ host, port }) => {
-    if (!this.isTrying) {
-      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
-    }
-  };
-  /** Goes back to the list, which says what there is now. */
-  goBack = async () => {
-    this.asked = null;
-    await this.readThem();
-  };
-  render() {
-    if (this.asked !== null) {
-      const { given, isRemoval } = this.asked;
-      const named2 = this.named ?? void 0;
-      return b2`
-        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
-        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
-      `;
-    }
-    return b2`
-      <h1 tabindex="-1">${text("private.title")}</h1>
-      <p>${text("private.explanation")}</p>
-      ${this.named === null ? A : this.listed(this.named)}
-      <form @submit=${this.beginNaming}>
-        ${this.field("host", "private.host", "private.host.hint")}
-        ${this.field("port", "private.port", "private.port.hint")}
-        ${this.field("range", "private.range", "private.range.hint")}
-        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
-        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
-      </form>
-    `;
-  }
-  field(id, label, hint) {
-    return b2`
-      <label for=${id}>${text(label)}</label>
-      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
-      <p id="${id}-hint" class="quiet">${text(hint)}</p>
-    `;
-  }
-  listed(named2) {
-    if (named2.length === 0) {
-      return b2`<p>${text("private.none")}</p>`;
-    }
-    return b2`<ul>
-      ${named2.map(
-      (one) => b2`<li>
-          <vilicus-private-place
-            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
-          ></vilicus-private-place>
-          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
-          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
-        </li>`
-    )}
-    </ul>`;
-  }
-};
-customElements.define("vilicus-private-destinations", PrivateDestinations);
-
-========
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-WXTZXTKM.js
 // src/replace-code.ts
 var ConfirmReplacing = class extends Confirm {
   actionName = "administrator.replace_code";
@@ -7096,354 +6876,6 @@ var SetupCode = class extends Component {
 };
 customElements.define("vilicus-setup-code", SetupCode);
 
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-25DZVZAQ.js
-// src/setup-destination.ts
-var HOST = "ntfy.sh";
-var PORT = 443;
-var TOPICS = { administrator: "vilicus-topic", member: "vilicus-topic-member" };
-var SENT = { administrator: "vilicus-test-sent", member: "vilicus-test-sent-member" };
-var ELSEWHERE = "";
-var THERE = "there";
-function keptTopic(owner) {
-  const kept2 = sessionStorage.getItem(TOPICS[owner]);
-  if (kept2 !== null) {
-    return kept2;
-  }
-  const topic = newTopic();
-  sessionStorage.setItem(TOPICS[owner], topic);
-  return topic;
-}
-var ConfirmDestination = class extends Confirm {
-  actionName = "administrator.change_destination";
-  understand(parameters) {
-    const hasToken = parameters instanceof Map && parameters.has("token");
-    const field = fieldsOf(parameters, ["host", "port", "topic", "language", ...hasToken ? ["token"] : []]);
-    const port = field("port");
-    if (typeof port !== "bigint") {
-      throw new RangeError("no port");
-    }
-    textOf(field("language"));
-    return { host: textOf(field("host")), port: port.toString(), topic: textOf(field("topic")), hasToken };
-  }
-  describe({ host, port, topic, hasToken }) {
-    return b2`
-      <p>${text("alerts.confirm")}</p>
-      <p>${text("alerts.host")}</p>
-      <vilicus-foreign-text .foreign=${host}></vilicus-foreign-text>
-      <p>${text("private.port.is", { port })}</p>
-      <p>${text("alerts.topic")}</p>
-      <vilicus-foreign-text .foreign=${topic}></vilicus-foreign-text>
-      ${hasToken ? b2`<p>${text("alerts.confirm.token")}</p>` : A}
-    `;
-  }
-};
-customElements.define("vilicus-confirm-destination", ConfirmDestination);
-var SetupDestination = class extends Component {
-  static properties = {
-    isEnrolling: {},
-    offered: {},
-    isAgain: { attribute: false },
-    isElsewhere: { state: true },
-    isSent: { state: true },
-    asked: { state: true },
-    isNaming: { state: true },
-    server: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [controls, steps];
-  topic = "";
-  constructor() {
-    super();
-    this.isEnrolling = false;
-    this.isAgain = false;
-    this.isElsewhere = false;
-    this.isSent = false;
-    this.asked = null;
-    this.isNaming = false;
-    this.server = null;
-    this.error = null;
-    this.isTrying = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    this.topic = keptTopic(this.owner());
-    const sent = sessionStorage.getItem(SENT[this.owner()]);
-    this.isSent = sent !== null;
-    this.isElsewhere = sent === ELSEWHERE;
-  }
-  owner() {
-    return this.isEnrolling ? "member" : "administrator";
-  }
-  typed(id) {
-    return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
-  }
-  /** What is typed, or that of the app. A port that is none is refused as one that there is not. */
-  place() {
-    const common = { topic: this.topic, language: language() };
-    if (this.server === "app") {
-      return { host: HOST, port: PORT, ...common };
-    }
-    if (this.server === "offered" && this.offered !== void 0) {
-      return { host: this.offered.host, port: this.offered.port, ...common, ...this.token() };
-    }
-    const host = understood(this.typed("host"));
-    const port = Number(this.typed("port") || PORT);
-    return {
-      // What is no name goes as it is typed, and the Core says so.
-      host: host.kind === "name" ? host.host : this.typed("host"),
-      port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0,
-      ...common,
-      ...this.token()
-    };
-  }
-  token() {
-    const token = this.typed("token");
-    return token === "" ? {} : { token };
-  }
-  sendTest = async (submit) => {
-    submit.preventDefault();
-    const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
-    await this.test(() => change(route, this.place(), isDestinationNext));
-  };
-  sendThere = async () => {
-    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
-  };
-  async test(send) {
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const outcome = await send();
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      if (outcome.answer.kind === "confirmed") {
-        this.asked = outcome.answer.value;
-      } else {
-        await this.testWent();
-      }
-      return;
-    }
-    if (isInDoubt(outcome)) {
-      this.error = "alerts.sent_in_doubt";
-      await this.testWent();
-      return;
-    }
-    this.error = alertsErrorKey(outcome);
-  }
-  testWent = async () => {
-    sessionStorage.setItem(SENT[this.owner()], this.asksWhere() ? THERE : ELSEWHERE);
-    this.asked = null;
-    this.isSent = true;
-    await this.showFrom("input");
-  };
-  startAgain = async () => {
-    sessionStorage.removeItem(SENT[this.owner()]);
-    this.asked = null;
-    this.isNaming = false;
-    this.isSent = false;
-    this.error = null;
-    this.isElsewhere = false;
-    await this.showFrom("h2");
-  };
-  chooseAnother = async () => {
-    this.error = null;
-    this.isElsewhere = true;
-    await this.showFrom("h2");
-  };
-  nameServers = () => {
-    this.isNaming = true;
-  };
-  takeOffered = () => {
-    this.server = "offered";
-  };
-  takeHome = () => {
-    this.server = "home";
-  };
-  takeOwn = () => {
-    this.server = "own";
-  };
-  takeApp = () => {
-    this.server = "app";
-  };
-  async showFrom(selector) {
-    await this.updateComplete;
-    this.renderRoot.querySelector(selector)?.focus();
-  }
-  giveReference = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
-    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      sessionStorage.removeItem(TOPICS[this.owner()]);
-      sessionStorage.removeItem(SENT[this.owner()]);
-      this.dispatchEvent(new Event("kept"));
-      return;
-    }
-    if (outcome.kind === "refused" && outcome.error.code === "push.over") {
-      await this.startAgain();
-    }
-    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : alertsErrorKey(outcome);
-    await this.showFrom("input");
-  };
-  render() {
-    if (this.isNaming) {
-      return b2`
-        <vilicus-private-destinations></vilicus-private-destinations>
-        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
-      `;
-    }
-    if (this.asked !== null) {
-      return b2`
-        <vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>
-        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
-      `;
-    }
-    return b2`
-      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
-      <div class="said" role="status">${this.said()}</div>
-      ${this.isSent ? this.nothingCame() : A}
-    `;
-  }
-  asksWhere() {
-    return this.isAgain && !this.isElsewhere;
-  }
-  /** The place there is, for who came back. */
-  there() {
-    return b2`
-      <h2 tabindex="-1">${text("alerts.there")}</h2>
-      <p>${text("alerts.there.explanation")}</p>
-      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
-      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
-        ${text("alerts.there.other")}
-      </button>
-    `;
-  }
-  given() {
-    return b2`
-      <form @submit=${this.sendTest}>
-        <h2 tabindex="-1">${text("alerts.server")}</h2>
-        <fieldset>
-          <legend>${text("alerts.server.explanation")}</legend>
-          ${this.offered === void 0 || this.offered.host === HOST ? A : this.asAdministrator(this.offered)}
-          <label class="choice" for="home">
-            <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
-            <span>${text("alerts.server.home")}</span>
-          </label>
-          <label class="choice" for="own">
-            <input id="own" type="radio" name="server" ?checked=${this.server === "own"} @change=${this.takeOwn} />
-            <span>${text("alerts.server.own")}</span>
-          </label>
-          <p class="quiet">${text("alerts.server.own.explanation")}</p>
-          <label class="choice" for="app">
-            <input id="app" type="radio" name="server" ?checked=${this.server === "app"} @change=${this.takeApp} />
-            <span>${text("alerts.server.app")}</span>
-          </label>
-          <p class="quiet">${text("alerts.server.app.explanation")}</p>
-        </fieldset>
-        ${this.server === "home" ? this.isEnrolling ? this.namedByAdministrator() : this.home() : A}
-        ${this.server === null ? A : this.onPhone(this.server !== "app")}
-      </form>
-      ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
-    `;
-  }
-  onPhone(isOwn) {
-    return b2`
-      ${isOwn ? this.own(this.server === "offered") : A}
-      <h2>${text("alerts.app")}</h2>
-      <ol>
-        <li>${text("alerts.app.install")}</li>
-        <li>
-          ${text(isOwn ? "alerts.app.subscribe.own" : "alerts.app.subscribe")}
-          <code translate="no">${text("alerts.topic.words", { topic: this.topic })}</code>
-        </li>
-        <li>${text("alerts.app.allow")}</li>
-      </ol>
-      <p>${text("alerts.topic.secret")}</p>
-      <button ?disabled=${this.isTrying}>${text("alerts.send")}</button>
-    `;
-  }
-  /** The server that the administrator uses, which a new member need not type. */
-  asAdministrator({ host }) {
-    return b2`
-      <label class="choice" for="offered">
-        <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
-        <span>${text("alerts.server.offered")}</span>
-      </label>
-      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
-    `;
-  }
-  namedByAdministrator() {
-    return b2`<p>${text("alerts.home.by_administrator")}</p>`;
-  }
-  address() {
-    return b2`
-      <p>
-        <label for="host">${text("alerts.host")}</label>
-        <input id="host" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" />
-      </p>
-      <p>
-        <label for="port">${text("private.port")}</label>
-        <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
-      </p>
-      <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
-    `;
-  }
-  own(isKnown2) {
-    return b2`
-      ${isKnown2 ? A : this.address()}
-      <p>
-        <label for="token">${text("alerts.token")}</label>
-        <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
-      </p>
-    `;
-  }
-  /** What comes before all else for a server at home. */
-  home() {
-    return b2`
-      <h2>${text("alerts.home")}</h2>
-      <p>${text("alerts.home.explanation")}</p>
-      <button type="button" class="other" @click=${this.nameServers}>${text("alerts.home.name")}</button>
-    `;
-  }
-  received() {
-    return b2`
-      <form @submit=${this.giveReference}>
-        <h2>${text("alerts.arrived")}</h2>
-        <p>${text("alerts.arrived.explanation")}</p>
-        <p>
-          <label for="reference">${text("alerts.reference")}</label>
-          <input id="reference" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
-        </p>
-        <button ?disabled=${this.isTrying}>${text("alerts.check")}</button>
-      </form>
-    `;
-  }
-  nothingCame() {
-    return b2`
-      <h2>${text("alerts.nothing")}</h2>
-      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
-      <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
-    `;
-  }
-  said() {
-    if (this.isTrying) {
-      return b2`<p class="quiet">${text("alerts.trying")}</p>`;
-    }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
-  }
-};
-customElements.define("vilicus-setup-destination", SetupDestination);
-
-========
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-WXTZXTKM.js
 // src/setup-name.ts
 var SetupName = class extends Component {
   static properties = {

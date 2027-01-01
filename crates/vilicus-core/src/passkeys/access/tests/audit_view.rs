@@ -616,6 +616,33 @@ fn a_suspension_is_told_to_whom_it_was_about() {
     assert!(!json.as_str().contains(&noe().to_string()));
 }
 
+/// Whose passphrase was typed at the host is never told that they did it: it may have been somebody else there.
+#[test]
+fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
+    let log = Log::new("audit-view-at-host");
+    let at_host = [
+        "member.unlock_from_host",
+        "member.extend_unlock_from_host",
+        "member.authorize_addition",
+    ];
+    for action in at_host {
+        log.plant(action, Some(ella()));
+        log.home.core.writer.plant(AuditEntry {
+            outcome: AuditOutcome::Refused(ErrorCode::from_static("unlock.wrong_passphrase")),
+            ..entry(action, Some(ella()))
+        });
+    }
+    log.plant("member.unlock", Some(ella()));
+    let view = log.read(None).expect("read");
+    for action in at_host {
+        let told = view.entries.iter().filter(|one| one.name == action);
+        let whose: Vec<_> = told.map(|one| &one.whose).collect();
+        assert_eq!(whose, [&AuditedFor::AtHost; 2], "{action}");
+    }
+    let here = view.entries.iter().find(|one| one.name == "member.unlock");
+    assert_eq!(here.expect("there").whose, AuditedFor::Own);
+}
+
 /// AC3 and AC4: the server of a private destination is told, to every member; that of the audit sink is not, though its
 /// entries have it.
 #[test]

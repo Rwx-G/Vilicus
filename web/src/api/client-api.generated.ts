@@ -859,6 +859,11 @@ export type AuditedFor =
   /** The member who reads it did it, or it was done for them, or somebody tried it in their name. */
   | { readonly kind: "own" }
   /**
+   * Somebody at the host did it, or tried to, and typed a passphrase as that of the member who reads it. Whether it
+   * was them nobody knows.
+   */
+  | { readonly kind: "at_host" }
+  /**
    * Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
    * showed no account.
    */

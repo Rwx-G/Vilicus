@@ -333,6 +333,39 @@ impl Authentication {
         })
     }
 
+    /// Whether it is a passphrase typed at the host as that of the member. It may have been anybody there, so nobody is
+    /// told that they did it.
+    const fn is_typed_at_host(self) -> bool {
+        match self {
+            Self::UnlockAtHost | Self::ExtendedAtHost | Self::AuthorizedAddition => true,
+            Self::Unlock
+            | Self::Extended
+            | Self::Lock
+            | Self::WindowEnded
+            | Self::Recovery
+            | Self::Login
+            | Self::Logout
+            | Self::StepUp
+            | Self::PasskeyAdded
+            | Self::Setup
+            | Self::AdminRecovery
+            | Self::PasskeyCheck
+            | Self::Request
+            | Self::SessionProof
+            | Self::Enrolled
+            | Self::EnrolledFromHost
+            | Self::EnrollmentOpened
+            | Self::DeviceAdded
+            | Self::DeviceRemoved => false,
+        }
+    }
+
+    /// The same, of the action of an entry.
+    pub(crate) fn names_one_typed_at_host(action: &ActionName) -> bool {
+        let mut typed = Self::ALL.iter().filter(|how| how.is_typed_at_host());
+        typed.any(|how| how.action() == *action)
+    }
+
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
     /// for days, and it is what an attacker with a stolen secret would try unseen. A login is of the set because
     /// what the set names is reached through one, and a logout because it only takes access away. The same goes for

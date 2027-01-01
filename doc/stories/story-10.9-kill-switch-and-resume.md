@@ -67,6 +67,7 @@ So that I can stop every assistant and plugin activity at once when something lo
 
 - The kill switch is state of the tokens (`crates/vilicus-core/src/tokens.rs`): one lock bars new tokens and instances and ends those there are. `passkeys/access/kill_switch.rs` has the order, what is stored and the resume, and `core.db` a table for it. The instances hear of it and are cut off and stopped (`instances.rs`).
 - Three routes of the client API, `vilicus killswitch` on the administration socket, and two alerts to every adult. In the client, a button with one question at the top of the first page of every member and of the instance admin (`web/src/stop-everything.ts`), and a notice above the page of whoever is signed in while it holds, from which an adult resumes (`web/src/kill-switch.ts`).
+- The same button is below the member list of the instance admin (AC3 of Story 11.8). The list hears of the locks of the kill switch, since every page then reads everything again.
 - The request waits for nothing else: the browser sends it past the turn of its tabs (`atOnce` in `web/src/device.ts`), and the Gateway has places for it alone (`STOPS_AT_ONCE`).
 - A call that waited for its turn asks for its task again on the thread of the file (`pipeline.rs`), so nothing is written for a task that is over, also when its member unlocked again. A request of a plugin for its state (Story 10.13) asks twice as well (`plugin_state.rs`).
 - `Tokens::goes_on` says whether a task is still there, for the requests that wait (Story 10.6).

@@ -732,6 +732,7 @@ class Shell extends Component {
       case "members":
         return html`
           <vilicus-member-list></vilicus-member-list>
+          ${this.stopping()}
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "private_destinations":
@@ -784,12 +785,7 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
-      ${offer !== undefined && STOPPING.includes(offer)
-        ? html`<vilicus-stop-everything
-            .told=${this.isSignedIn ? this.told : undefined}
-            @locked=${this.hasStopped}
-          ></vilicus-stop-everything>`
-        : nothing}
+      ${offer !== undefined && STOPPING.includes(offer) ? this.stopping() : nothing}
       ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
@@ -798,6 +794,13 @@ class Shell extends Component {
             ${text("action.again")}
           </button>`}
     `;
+  }
+
+  private stopping(): TemplateResult {
+    return html`<vilicus-stop-everything
+      .told=${this.isSignedIn ? this.told : undefined}
+      @locked=${this.hasStopped}
+    ></vilicus-stop-everything>`;
   }
 
   private linksOfAdmin(): TemplateResult {

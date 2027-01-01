@@ -140,6 +140,7 @@ development_status:
   9-12-passkey-re-enrollment: ready-for-dev
   9-13-start-recovery-from-the-host-with-a-waiting-period: ready-for-dev
   9-14-complete-recovery-in-the-browser: ready-for-dev
+  9-16-alerts-on-the-page: done
   9-15-pair-from-a-paired-browser: ready-for-dev
   epic-9-retrospective: optional
 

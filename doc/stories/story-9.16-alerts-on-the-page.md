@@ -2,7 +2,7 @@
 title: 'The alerts on the page'
 epic: 9
 story: 16
-status: review
+status: done
 author: Rwx-G
 created: 2027-01-01
 implements: [FR-8, FR-56, FR-107, FR-110, AD-32, AD-56, D105, D135, D181, D187, D188, D189, D213]

@@ -455,6 +455,11 @@ impl Household {
         self.windows().of.get(&member)?.left(now)
     }
 
+    /// Whether `member` has a window, also one whose time is over and that nothing ended yet.
+    pub(crate) fn has_window(&self, member: Id) -> bool {
+        self.windows().of.contains_key(&member)
+    }
+
     /// Whether something may be done for `member` in `partition` now: while their own window lasts, whoever else is
     /// unlocked, and in the household only if their window came with its key. That of a member who waits to be admitted
     /// does not (Story 9.5), also while another one keeps the household open.

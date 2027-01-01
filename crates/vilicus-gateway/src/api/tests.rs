@@ -13,9 +13,9 @@ use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
     Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LockScope, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod,
-    NamedDestinations, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState,
-    ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
+    InstanceState, LockScope, LoggedIn, LoginChallenge, LogoutScope, Made, MemberList,
+    Method as RouteMethod, NamedDestinations, RecoveryStep, SessionId, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -661,6 +661,9 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::StepUp(StepUpResult::Done),
         GatewayReply::PrivateDestinations(NamedDestinations {
             destinations: Vec::new(),
+        }),
+        GatewayReply::Members(MemberList {
+            members: Vec::new(),
         }),
         GatewayReply::AuditSink(SinkStatus { sink: None }),
         // Of both routes of the audit log.

@@ -294,6 +294,8 @@ impl Access {
         state.sessions.end_all(|session| session.is_enrolling);
         state.enrolling = Enrolling::default();
         state.from_host.end();
+        // Whoever comes back has the same id, and may not read the list before root checked them.
+        state.streams.member_list_is_read_by_nobody();
     }
 
     /// Stores what the administrator comes back with, in the job of `core.db` that `tables` is of. Their sessions end

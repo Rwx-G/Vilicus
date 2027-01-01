@@ -873,9 +873,14 @@ test(`Story 11.10: a member reads what the audit log says of them, in ${browser?
   assert.deepEqual(faults, []);
 });
 
+test(`Story 11.8: the administrator sees how the account of each member stands, in ${browser?.name}`, async () => {
+  await listMembers();
+  assert.deepEqual(faults, []);
+});
+
 /**
- * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with, and the
- * passkey of the administrator.
+ * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with,
+ * and the passkeys of them and of the administrator.
  */
 const ella = {};
 
@@ -1098,6 +1103,7 @@ async function readTheAuditLog() {
   await page.getByRole("link", { name: said("audit.title"), exact: true }).click();
   await entries.filter({ hasText: "tasks.meanwhile" }).waitFor();
   await isSeen(false);
+  [ella.belongs] = await held.passkeys();
   await held.holds(ella.administrates);
   const beside = await page.context().newPage();
   const goOn = await held.shareWith(beside);
@@ -1113,6 +1119,62 @@ async function readTheAuditLog() {
   await entries.filter({ hasText: text("audit.did.instance.name_private_destination") }).first().waitFor();
   assert.equal(await entries.filter({ hasText: "tasks." }).count(), 0);
   await beside.close();
+}
+
+/**
+ * Story 11.8: {@link readTheAuditLog} left the administrator signed in, and the data of the member unlocked. It ends with
+ * the member suspended, so it is the last.
+ */
+async function listMembers() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const [administrates] = await held.passkeys();
+  // AC4: the page is not there for a member, and the Core refuses what it would show.
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(ella.belongs);
+  await button("action.sign_in").click();
+  await pressed("window.lock").waitFor();
+  await page.goto(`${ORIGIN}/members`);
+  await page.getByRole("heading", { level: 1, name: textIn(spoken, "page.not_found"), exact: true }).waitFor();
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+
+  // AC1: what is unlocked stays so without a session, and the administrator reads that.
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+  const reads = [];
+  page.on("request", (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (pathname === routes.members.path) {
+      reads.push(search);
+    }
+  });
+  await page.getByRole("link", { name: text("members.title"), exact: true }).click();
+  await title("members.title").waitFor();
+  assert.ok(await title("members.title").evaluate((shown) => shown.matches(":focus")), "a reader starts at the title");
+  const rows = page.getByRole("listitem");
+  const rowOf = (name) => rows.filter({ has: page.getByText(name, { exact: true }) });
+  const stands = (name, key) => rowOf(name).getByText(text(key), { exact: true });
+  await stands("Ella", "members.unlocked").waitFor();
+  await stands("Ella", "members.active").waitFor();
+  assert.equal(await stands("Ella", "members.waiting").count(), 0);
+  // Story 9.5 left Bob, who has no key of the household.
+  await stands("Bob", "members.waiting").waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.equal(reads[0], "", "the administrator opened the page");
+  await shoot("members");
+
+  // Root suspends them, and the page says so by itself.
+  assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
+  await stands("Ella", "members.suspended").waitFor(BY_ITSELF);
+  await stands("Ella", "members.locked").waitFor();
+  assert.equal(await stands("Bob", "members.active").count(), 1);
+  assert.ok(reads.slice(1).length > 0 && reads.slice(1).every((search) => search === "?by-itself"), String(reads));
+  await shoot("members-suspended");
 }
 
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */

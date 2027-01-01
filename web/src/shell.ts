@@ -29,6 +29,7 @@ import { administratorBack, administratorMade, firstSignInView, named, otherName
 import "./admin-recovery.ts";
 import "./audit-log.ts";
 import "./audit-sink.ts";
+import "./member-list.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
 import "./replace-code.ts";
@@ -67,7 +68,7 @@ function ownersOf({ administrator, member }: OwnDevices): ReadonlyArray<Owner> {
 }
 
 /** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
-const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
+const ADMIN_PAGES = { members: "members.title", private_destinations: "private.title", audit_sink: "sink.title" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -531,7 +532,8 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log");
+    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log";
+    const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -683,6 +685,11 @@ class Shell extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "members":
+        return html`
+          <vilicus-member-list></vilicus-member-list>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "private_destinations":
         return html`
           <vilicus-private-destinations></vilicus-private-destinations>
@@ -746,6 +753,7 @@ class Shell extends Component {
   private linksOfAdmin(): TemplateResult {
     return html`
       <ul>
+        <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
         <li>${this.linkTo("/audit-log", "audit.title")}</li>

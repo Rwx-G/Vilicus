@@ -2,7 +2,7 @@
 title: 'Unlock from the host'
 epic: 9
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-57, FR-3, D77, D121, D128]
@@ -94,17 +94,15 @@ Rust tests of the Core are in `passkeys/access/tests/unlocking/at_host.rs`, thos
 | AC3 | `every_run_at_the_host_is_recorded`, `another_end_says_where_it_was_chosen`, `a_member_unlocks_at_the_host_while_the_writer_is_away`, `failures_at_the_host_take_no_entry_from_the_browsers`; the change that the page gets in `a_member_unlocks_at_the_host`; the gate, which looks for the passphrase in the journal and the files |
 | AC4 | `the_host_takes_its_turn_with_the_browsers` (one for each member, two at once, refused as retryable), `a_wrong_passphrase_at_the_host_holds_the_host_alone_back`, `wrong_passphrases_in_a_row_at_the_host_are_told`, `tries_at_the_host_are_no_tries_of_a_session`, `the_host_opens_nothing_with_keys_that_were_put_back`, `a_lock_wins_over_the_host`. The order of arrival is held by the tests of the limiter (Story 4.4), which this unlock goes through |
 
-On the code of `38c88691`, in `rust:1.99-trixie`:
+The last round, with the base `1a38ac57` taken in, in `rust:1.99-trixie`:
 
 | What | Result |
 |---|---|
-| `cargo fmt --check`, and `clippy -D warnings` for the three crates that changed, with all targets and features | Clean |
-| The tests of `vilicus` and `vilicus-proto` | Pass |
-| The tests of the Core about the unlock, its sockets, the entries of its actions and the audit log | 291 pass, 4 are ignored |
-| `check_workspace.py`, `check_packaging.py`, `release_gates.py check` | Pass |
-| 14 mutations of the checks of this story, each alone | Each makes a test fail |
-| The five tests that depend on a wait or an order, beside three busy loops | 5 rounds each, all pass |
+| The tests of the workspace, on `42b74714` | 2864 pass, 9 are ignored, 1 failed: no fuzz target decoded `FoundMember`. It is added in `7ec2bbec`, where the tests of `vilicus-fuzz` pass |
+| Clippy of the workspace and `cargo fmt --check` | Clean |
+| The unit tests of `ci/` and its checks: workspace, supply chain with `vendor/`, SQLCipher, packaging, units, release gates, the wording on HPKE, web | Pass |
+| The release build | Done on `7ec2bbec`, but for the line breaks of one import |
 
-After the merge of 56ed835a and the repairs of the review (the entries that say where, the alert, the texts): 346 tests of the Core pass, 4 are ignored, and those of `vilicus` and `vilicus-proto` pass; the five new mutations, and three of those above again, each make a test fail.
+Before that, each mutation alone, and each makes a test fail: 14 on `38c88691`, and on the repairs of the review the five that are new with them and three of the 14 again.
 
-**Did not run yet:** the gate in the virtual machine, whose script was only read by `bash -n`; the 100 rounds of those five tests; the tests of the whole workspace; the other checks of `ci.yml`. They belong to the full round.
+**Left to the CI:** the other oracles, `key_memory.py`, the fuzzing, the other gates of the virtual machine. No page changed, so no browser test ran.

@@ -368,6 +368,6 @@ New open items are in `architecture.md`, section 20, `prd.md`, sections 8.2 and 
 | 2026-12-26 | Author, story 12.7 | Added threats T200 to T202 (the copy of the secret of the host read by others, a file in its place, a clone beside the host it was made from), D197 |
 | 2026-12-26 | Author, story 9.3 | Added threats T203 to T208 (guessing at an open session, holding a member up, a clock that is set back, keys that were put back, a window that is not seen, the passphrase on its way), changed T27, D198 |
 | 2026-12-26 | Author, story 9.2 | Added threats T215 to T218 (the first member from the host: root or the paper alone, a token in other hands, two enrollments at once, what the log and the alerts say), D200 |
+| 2026-12-31 | Author, story 10.2 | Added threats T250 to T253 (a token in other hands, a flood of refused requests, a call beside a revocation, a component that outlives a suspension), D210 |
 | 2026-12-31 | Author, story 9.4 | Added threats T227 and T228 (guessing at the host, the passphrase typed there), D203 |
 | 2026-12-31 | Author, story 9.10 | Added threats T245 to T247 (what is under way while a member is suspended, a suspension that does harm, guessing at the host), D208 |
-| 2026-12-31 | Author, story 10.2 | Added threats T250 to T253 (a token in other hands, a flood of refused requests, a call beside a revocation, a component that outlives a suspension), D210 |

@@ -556,7 +556,7 @@ impl Access {
             intended_at: self.0.clocks.read().wall,
         };
         let Some(NewKeys { from, to, .. }) = keys else {
-            let is_made = self.write_passphrase(intent, set_key, changes, None);
+            let is_made = self.write_passphrase(by, intent, set_key, changes, None);
             return made_or_not(is_made.await?);
         };
         self.has_room(member).await?;
@@ -572,7 +572,7 @@ impl Access {
         #[cfg(test)]
         self.between().await;
         let is_made = if is_copied {
-            self.write_passphrase(intent, set_key, changes, Some(&rekeying))
+            self.write_passphrase(by, intent, set_key, changes, Some(&rekeying))
                 .await
         } else {
             Err(ApiError::StorageUnavailable)
@@ -600,10 +600,12 @@ impl Access {
         }
     }
 
-    /// Writes `changes` under `intent`, with other keys only while `rekeying` has a copy of every file. Gives whether
-    /// `wrappers.db` has them, and `None` when that cannot be said now. An error is one from before the write.
+    /// Writes `changes` under `intent`, with other keys only while `rekeying` has a copy of every file, and for a member
+    /// whose session `by` goes on. Gives whether `wrappers.db` has them, and `None` when that cannot be said now. An
+    /// error is one from before the write.
     async fn write_passphrase(
         &self,
+        by: SessionHandle,
         intent: PassphraseIntentRow,
         set_key: Arc<WrapperSetKey>,
         changes: Vec<WrapperChange>,
@@ -618,8 +620,9 @@ impl Access {
             let are_copied = rekeying.are_copied().await;
             are_copied.map_err(|_| ApiError::StorageUnavailable)?;
         }
+        let access = self.clone();
         let stored = core_db.passkeys(move |tables| {
-            if tables.is_suspended(intent.member)? {
+            if !access.may_change(tables, intent.member, by)? {
                 return Ok(Err(ApiError::SessionEnded));
             }
             tables.insert_passphrase_intent(&intent).map(Ok)

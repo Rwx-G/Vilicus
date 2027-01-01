@@ -538,6 +538,24 @@ fn a_suspension_in_the_middle_keeps_the_keys() {
     assert!(!home.copies().exists());
 }
 
+/// Somebody who was thrown out of their session while the files were copied has nothing written either.
+#[test]
+fn a_session_that_ends_in_the_middle_keeps_the_keys() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-ended");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let before = home.wrappers();
+    let prompt = home.asks_for_other_keys();
+    let changed = home.confirms_while(&prompt, || {
+        assert_eq!(home.core().access.end_sessions_of(home.ella.member), 1);
+    });
+    changed.expect_err("ended");
+    assert_eq!(home.wrappers(), before);
+    assert_eq!((home.intents(), home.changes_told()), (0, vec![]));
+    assert!(!home.copies().exists());
+}
+
 /// The key of the files is given up only while each has its copy, and is as it was copied.
 #[test]
 fn a_file_without_its_copy_keeps_the_keys() {

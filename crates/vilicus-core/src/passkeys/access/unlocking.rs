@@ -46,7 +46,7 @@ use crate::unlock::{UnlockRefused, UnlockTicket, prepare};
 
 /// How often the household key is looked at while others write `wrappers.db`, which has it read again. `[ASSUMPTION]`:
 /// a write of that file is rare, and takes a moment.
-const LOOKS: usize = 4;
+pub(super) const LOOKS: usize = 4;
 
 /// What the client is told of an unlock that did not open the key.
 fn told_of(refused: &UnlockRefused) -> ApiError {
@@ -128,38 +128,7 @@ impl Access {
         length: UnlockWindowLength,
         since: Asked,
     ) -> Result<(), Failed> {
-        let now = self.now();
-        let factor = self.state().sessions.take_try(by.handle, now);
-        let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
-        let opened = self.open_dek(by.member, factor, passphrase).await;
-        let ended = match &opened {
-            Ok(_) => Tried::Right,
-            Err(refused) => tried(refused),
-        };
-        let is_last = {
-            let now = self.now();
-            let mut state = self.state();
-            let is_last = state.sessions.tried(by.handle, ended, now);
-            if is_last {
-                // The streams of the session end with its proof, and its pages ask for the passkey.
-                state.streams.wake();
-            }
-            is_last
-        };
-        let (wrappers, opened, _in_flight) = opened.map_err(|refused| {
-            if let Some(alert) = refused.alert() {
-                self.0.alerts.raise(alert);
-            }
-            Failed {
-                member: None,
-                told: if is_last {
-                    ApiError::PassphraseTriesUsed
-                } else {
-                    told_of(&refused)
-                },
-                outcome: outcome::of_unlock::<()>(&Err(refused)),
-            }
-        })?;
+        let (wrappers, opened, _in_flight) = self.open_with_a_try(by, passphrase).await?;
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
         let now = self.now();
         if self.state().sessions.look(by.handle, now).is_none() {
@@ -178,6 +147,46 @@ impl Access {
             self.open_in_the_background(by.member, openings);
         }
         Ok(())
+    }
+
+    /// Steps 1 to 3, up to the key of the member. Whatever asks for the passphrase spends one of the same tries.
+    pub(super) async fn open_with_a_try(
+        &self,
+        by: &Admitted,
+        passphrase: SecretText,
+    ) -> Result<(Wrappers, OpenedDek, UnlockTicket), Failed> {
+        let now = self.now();
+        let factor = self.state().sessions.take_try(by.handle, now);
+        let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
+        let opened = self.open_dek(by.member, factor, passphrase).await;
+        let ended = match &opened {
+            Ok(_) => Tried::Right,
+            Err(refused) => tried(refused),
+        };
+        let is_last = {
+            let now = self.now();
+            let mut state = self.state();
+            let is_last = state.sessions.tried(by.handle, ended, now);
+            if is_last {
+                // The streams of the session end with its proof, and its pages ask for the passkey.
+                state.streams.wake();
+            }
+            is_last
+        };
+        opened.map_err(|refused| {
+            if let Some(alert) = refused.alert() {
+                self.0.alerts.raise(alert);
+            }
+            Failed {
+                member: None,
+                told: if is_last {
+                    ApiError::PassphraseTriesUsed
+                } else {
+                    told_of(&refused)
+                },
+                outcome: outcome::of_unlock::<()>(&Err(refused)),
+            }
+        })
     }
 
     /// Steps 2 and 3: the key of the member, and the file it was in. The request is in flight while the ticket lives.
@@ -212,7 +221,7 @@ impl Access {
     }
 
     /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it.
-    async fn receive_household_key(
+    pub(super) async fn receive_household_key(
         &self,
         wrappers: Wrappers,
         opened: OpenedDek,
@@ -248,7 +257,7 @@ impl Access {
 
     /// What there is to say of a household key that was not received. Every adult is told of what only a change behind
     /// the back of the Core explains, a member without access to the household among it.
-    fn not_received(&self, member: Id, refused: MemberKeyRefused) -> Failed {
+    pub(super) fn not_received(&self, member: Id, refused: MemberKeyRefused) -> Failed {
         log::line(format_args!(
             "member {member} stays locked: the key of the household: {refused}"
         ));
@@ -290,6 +299,8 @@ impl Access {
 
     /// Tells the pages of a member who was just locked, and closes what they had open.
     pub(super) fn end_window(&self, closing: Closing, how: Authentication) {
+        // A passphrase that waits to be confirmed holds keys of the member.
+        self.state().changing.forget(closing.member());
         self.window_changed(closing.member());
         let (household, running) = (self.household().clone(), self.0.trail.begin());
         tokio::spawn(async move {
@@ -312,6 +323,11 @@ impl Access {
 
     /// The window of `member` is not what it was.
     fn window_changed(&self, member: Id) {
+        self.account_changed(member);
+    }
+
+    /// What the pages of `member` say of their account is not what it was: they ask again who they are.
+    pub(super) fn account_changed(&self, member: Id) {
         let own: Readers = Arc::new(move |reader| reader == member);
         self.announce(member, &own);
     }

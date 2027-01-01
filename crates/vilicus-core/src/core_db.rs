@@ -39,9 +39,9 @@ use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt}
 use vilicus_proto::health::{CounterFinding, KeptHealth, WrappersState};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
-    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying, Moment,
-    PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
-    WrapperCounterRow,
+    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
+    FormerDestinationRow, Moment, PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId,
+    SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
@@ -61,7 +61,7 @@ use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 use crate::push::destinations::Along;
-use crate::push::{self, Push, Reached, Sent};
+use crate::push::{self, Push, Reached, Sent, former};
 use crate::sockets::admin::health;
 use crate::suspension::Part;
 
@@ -1907,6 +1907,7 @@ impl CoreDb {
                 ..destination
             };
             let set = |tables: &CoreTables<'_>| {
+                former::replaced(tables, &confirmed, confirmed.confirmed_at)?;
                 tables.set_push_destination(&confirmed)?;
                 along(tables)
             };
@@ -1943,7 +1944,34 @@ impl CoreDb {
     pub(crate) async fn reach(
         &self,
     ) -> Result<(Vec<PushDestinationRow>, Vec<PrivateDestinationRow>), CoreDbError> {
-        self.read(|tables| Ok((tables.push_destinations()?, tables.private_destinations()?)))
+        self.read(|tables| {
+            let mut places = tables.push_destinations()?;
+            let former = tables.former_destinations()?;
+            places.extend(former.iter().map(former::as_destination));
+            Ok((places, tables.private_destinations()?))
+        })
+        .await
+    }
+
+    /// The destinations that others took the place of and that are to be told still.
+    pub(crate) async fn former_destinations(
+        &self,
+    ) -> Result<Vec<FormerDestinationRow>, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| former::still_told(tables, now))?)
+        })
+        .await
+    }
+
+    /// `former` was told.
+    pub(crate) async fn former_is_told(
+        &self,
+        former: FormerDestinationRow,
+    ) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.remove_former_destination(&former).map(drop))
             .await
     }
 

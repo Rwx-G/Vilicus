@@ -226,6 +226,9 @@ pub(crate) enum Authentication {
     EnrolledFromHost,
     /// An enrollment token was given, which lets a browser make the passkey of the first member. Nobody is a member yet.
     EnrollmentOpened,
+    /// They tried to have another passphrase, and were refused; or they have it, and the Core ended before it could say
+    /// what became of what they confirmed. Otherwise it is an [`Event::Confirmed`].
+    PassphraseChanged,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -252,6 +255,7 @@ impl Authentication {
         Self::Enrolled,
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
+        Self::PassphraseChanged,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -275,6 +279,7 @@ impl Authentication {
             Self::Enrolled => "member.enroll",
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
+            Self::PassphraseChanged => "member.change_passphrase",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -300,6 +305,7 @@ impl Authentication {
             | Self::Enrolled
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
+            | Self::PassphraseChanged
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck

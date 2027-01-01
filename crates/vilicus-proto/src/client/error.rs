@@ -169,6 +169,10 @@ client_errors! {
         PassphraseCharacter: "passphrase.character", NotRetryable;
         /// The passphrase would be guessed.
         PassphraseGuessable: "passphrase.too_guessable", NotRetryable;
+        /// It is the passphrase there is already. Nothing changed.
+        PassphraseUnchanged: "passphrase.unchanged", NotRetryable;
+        /// The data of the member has to be unlocked for this, and stays so until it is confirmed.
+        OwnDataLocked: "unlock.needed", NotRetryable;
         /// The passphrase did not open the data. The next try has to wait a moment, longer each time.
         PassphraseRefused: "unlock.passphrase", NotRetryable;
         /// It was the last wrong one that a passkey is good for: the member shows with a passkey that it is them.
@@ -205,6 +209,8 @@ client_errors! {
         /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:
         /// it is refused for good, and its member registers it again.
         PasskeyChanged: "passkey.changed", NotRetryable;
+        /// It is the only passkey there is. Another one is added first.
+        PasskeyLast: "passkey.last", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
         /// The passkey is that of the administrator, and no command at the host waits for its number.

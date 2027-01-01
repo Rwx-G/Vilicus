@@ -36,6 +36,12 @@
 //! | after the partition was locked, before that is stored | the same: the entry says that the Core ended it |
 //! | after that is stored | nothing is left to do |
 //!
+//! # Another key
+//!
+//! When a member gets another key (D207) their files are copied under it while they are locked
+//! ([`Household::copy_rekeyed`]), and `wrappers.db` decides which ones count. The copies take the place of the files right
+//! after, or at the next unlock ([`vilicus_storage::RekeyedCopies`]).
+//!
 //! A restart leaves everybody locked: no key is on a disk but wrapped, and [`Household::end_former_windows`] removes the
 //! windows of the process before.
 
@@ -46,7 +52,7 @@ use std::time::Duration;
 
 use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, os_random};
 use vilicus_proto::audit::AuditOutcome;
-use vilicus_storage::{DeadlineId, ModuleFile, Partition};
+use vilicus_storage::{DeadlineId, ModuleFile, Partition, RekeyedCopies};
 use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
 
 use crate::audit::{Authentication, Event, OwedEntry, Trail};
@@ -55,9 +61,10 @@ use crate::clock::{ClockReading, Clocks};
 use crate::core_db::{CoreDb, Opening, record_owed};
 use crate::deadlines::UnlockWindowLength;
 use crate::execution::{
-    Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening, ScopeFile,
+    ClosedFile, Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening,
+    ScopeFile,
 };
-use crate::keys::{HeldFileKey, KeyError, create_file, file_key};
+use crate::keys::{HeldFileKey, KeyError, create_file, epoch_of, file_key};
 use crate::log;
 use crate::process::CLOSE_BOUND;
 use crate::record::Stamper;
@@ -166,6 +173,9 @@ struct Shared {
     shared: tokio::sync::Mutex<()>,
     /// Held while the windows are looked at.
     looking: tokio::sync::Mutex<()>,
+    /// Copies are left where they are, as by a Core that ended.
+    #[cfg(test)]
+    leaves_copies: std::sync::atomic::AtomicBool,
 }
 
 /// The files of the partitions that an unlock opens, for [`Household::open`]. Dropped, nothing opens, and the window
@@ -191,6 +201,13 @@ impl Closing {
     /// Who is locked.
     pub(crate) const fn member(&self) -> Id {
         self.member
+    }
+}
+
+impl Asked {
+    /// Whether they were unlocked then.
+    pub(crate) const fn is_unlocked(self) -> bool {
+        self.opening.is_some()
     }
 }
 
@@ -288,6 +305,8 @@ impl Household {
             making: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
             looking: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            leaves_copies: std::sync::atomic::AtomicBool::default(),
         }))
     }
 
@@ -332,6 +351,12 @@ impl Household {
                 .filter(|one| one.left(now).is_some())
                 .map(|one| one.opening),
         }
+    }
+
+    /// Whether `member` was not locked since they `asked`, nor their window over.
+    pub(crate) fn is_as_asked(&self, member: Id, asked: Asked) -> bool {
+        let now = self.0.clocks.read();
+        self.windows().is_as_asked(member, asked, now)
     }
 
     /// Whether anybody is unlocked, or was at the last turn.
@@ -504,6 +529,14 @@ impl Household {
             .map(|module| ModuleName::from_static(module.name))
             .collect();
         let made = execution.pool().run(move || {
+            // Those that a new key of the member was made for, and that a crash kept from their place.
+            let copies = RekeyedCopies::of(&data, dek.member());
+            if copies.settle(dek.version())? > 0 {
+                log::line(format_args!(
+                    "the files of member {} have the key that was made for them",
+                    dek.member()
+                ));
+            }
             let (household, of_household) = files_of(&household_key, &data, &modules)?;
             let (own, of_own) = files_of(&*dek, &data, &modules)?;
             match of_household.or(of_own) {
@@ -627,28 +660,95 @@ impl Household {
     }
 
     /// Stores that `closing` ended, as `how` says, and returns once its files and those of the household are closed, if
-    /// nobody needs these any more.
-    pub(crate) async fn finish_locking(&self, closing: Closing, how: Authentication) {
+    /// nobody needs these any more. False when a file of the member was not closed in time, and may be written still.
+    pub(crate) async fn finish_locking(&self, closing: Closing, how: Authentication) -> bool {
         // A `core.db` that hangs keeps no file open.
         let (member, id) = (closing.member, closing.window.id);
         let household = self.clone();
         let closed = tokio::spawn(async move { household.close_files(closing).await });
         self.store_end(member, id, how).await;
         // It ends with the process alone.
-        let _ = closed.await;
+        closed.await.unwrap_or(false)
     }
 
-    /// Returns once the files of `closing` are closed, and those of the household if nobody needs these any more.
-    async fn close_files(&self, closing: Closing) {
+    /// Returns once the files of `closing` are closed, and those of the household if nobody needs these any more. False
+    /// when one of the first was given up.
+    async fn close_files(&self, closing: Closing) -> bool {
         let Closing {
             files,
             execution,
             needs_household,
             ..
         } = closing;
-        files.finished().await;
+        let closed = files.finished().await;
         drop(needs_household);
         self.close_unused(&execution).await;
+        let is_given_up =
+            |(_, file): &(ModuleName, ClosedFile)| matches!(file, ClosedFile::Abandoned);
+        closed.ended && !closed.files.iter().any(is_given_up)
+    }
+
+    /// Copies every file of the member of `from`, under the keys that `to` gives them. Their files are closed, and stay so
+    /// until the copies took their place or were discarded: the caller keeps every unlock of the member from beginning.
+    pub(crate) async fn copy_rekeyed(
+        &self,
+        from: Arc<MemberDek>,
+        to: Arc<MemberDek>,
+    ) -> Result<(), StaysLocked> {
+        self.with_copies(from.member(), move |copies| {
+            copies.begin()?;
+            for file in copies.files()? {
+                let old = HeldFileKey::for_file(file_key(&*from, &file)?, &file)?;
+                let new = to.file_key(file.module(), FIRST_GENERATION)?;
+                let epoch = epoch_of(&new);
+                copies.add(&file, &old, &HeldFileKey::for_file(new, &file)?, epoch)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Puts the copies in place when `version` is theirs, that of the key which `wrappers.db` has for `member`, and
+    /// discards them otherwise.
+    pub(crate) async fn settle_rekeyed(&self, member: Id, version: u32) -> Result<(), StaysLocked> {
+        #[cfg(test)]
+        if self
+            .0
+            .leaves_copies
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StaysLocked::Unavailable);
+        }
+        self.with_copies(member, move |copies| {
+            Ok(copies.settle(version).map(drop)?)
+        })
+        .await
+    }
+
+    /// Every copy stays until an unlock, as after a crash.
+    #[cfg(test)]
+    pub(crate) fn leave_copies_for_tests(&self) {
+        let leaves = &self.0.leaves_copies;
+        leaves.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn with_copies(
+        &self,
+        member: Id,
+        work: impl FnOnce(&RekeyedCopies) -> Result<(), KeyError> + Send + 'static,
+    ) -> Result<(), StaysLocked> {
+        let _alone = self.0.making.lock().await;
+        let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
+        let copies = RekeyedCopies::of(self.data().ok_or(StaysLocked::Unavailable)?, member);
+        let done = execution.pool().run(move || work(&copies)).await;
+        let not_done = |why: &dyn std::fmt::Display| {
+            log::line(format_args!(
+                "the files of member {member} under a new key: {why}"
+            ));
+            StaysLocked::Unavailable
+        };
+        done.map_err(|error| not_done(&error))?
+            .map_err(|error| not_done(&error))
     }
 
     /// Stores the end of the window `id` of `member`. When it cannot be stored now, the next unlock of the member or the

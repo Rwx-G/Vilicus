@@ -308,6 +308,11 @@ impl<P: AsRef<str>> CheckedPassphrase<P> {
         self.text.as_ref()
     }
 
+    /// Whether `other` is the same passphrase, however its characters are composed.
+    pub(crate) fn is_same_as<O: AsRef<str>>(&self, other: &CheckedPassphrase<O>) -> bool {
+        self.nfc().eq(other.nfc())
+    }
+
     /// The passphrase's characters in NFC, as the derivation takes them.
     fn nfc(&self) -> impl Iterator<Item = char> + '_ {
         nfc::nfc(self.text.as_ref())

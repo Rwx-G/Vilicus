@@ -30,15 +30,15 @@ fn asked(passphrase: &str, minutes: u16) -> UnlockRequest {
 }
 
 /// The one member of an instance.
-struct Home {
-    wizard: Wizard,
-    ella: Newcomer,
-    session: SessionSecret,
+pub(super) struct Home {
+    pub(super) wizard: Wizard,
+    pub(super) ella: Newcomer,
+    pub(super) session: SessionSecret,
 }
 
 impl Home {
     /// They were enrolled, and the Core started again: they are signed in and locked.
-    fn locked(label: &str) -> Self {
+    pub(super) fn locked(label: &str) -> Self {
         let mut home = Self::enrolled(label);
         home.starts_again();
         home
@@ -59,12 +59,12 @@ impl Home {
         }
     }
 
-    fn core(&self) -> &Core {
+    pub(super) fn core(&self) -> &Core {
         self.wizard.core()
     }
 
     /// The Core ends and starts again, on a host whose partitions are locked with it.
-    fn starts_again(&mut self) {
+    pub(super) fn starts_again(&mut self) {
         for partition in [Partition::Member(self.ella.member), Partition::Household] {
             let closing = self.wizard.rooms.execution.close_partition(partition, LONG);
             self.core().wait(closing.finished());
@@ -77,7 +77,7 @@ impl Home {
         self.sign_in_on(&self.ella.device)
     }
 
-    fn sign_in_on(&self, device: &SoftDevice) -> SessionSecret {
+    pub(super) fn sign_in_on(&self, device: &SoftDevice) -> SessionSecret {
         self.core().login_on(device, &self.ella.soft)
     }
 
@@ -93,7 +93,7 @@ impl Home {
         unlocked.map(|state| name_and_language(&state).2)
     }
 
-    fn unlock(&self, passphrase: &str, minutes: u16) -> Result<Option<u16>, ApiError> {
+    pub(super) fn unlock(&self, passphrase: &str, minutes: u16) -> Result<Option<u16>, ApiError> {
         self.unlock_in(&self.session, passphrase, minutes)
     }
 
@@ -120,7 +120,7 @@ impl Home {
         self.wizard.rooms.runtime.block_on(unlocked)
     }
 
-    fn lock_in(&self, session: &SessionSecret) -> Option<u16> {
+    pub(super) fn lock_in(&self, session: &SessionSecret) -> Option<u16> {
         let core = self.core();
         let by = core.admitted(session).expect("let in");
         core.wait(async { core.access.lock(&by, &LockScope::OwnData) });
@@ -129,12 +129,12 @@ impl Home {
     }
 
     /// How long the member stays unlocked, as a page is told.
-    fn minutes(&self) -> Option<u16> {
+    pub(super) fn minutes(&self) -> Option<u16> {
         name_and_language(&self.core().session(&self.session).expect("lasts")).2
     }
 
     /// The passkey again, in the same session.
-    fn proves(&self) {
+    pub(super) fn proves(&self) {
         let core = self.core();
         let by = core.access.admitted_for_tests(&self.session);
         let by = by.expect("lasts");

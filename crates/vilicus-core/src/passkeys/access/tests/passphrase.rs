@@ -1,0 +1,430 @@
+//! Story 9.9, AC2 to AC4: a member who is unlocked changes their passphrase, alone or with their keys, whole or not at all.
+
+use vilicus_proto::client::{PassphraseChange, PassphraseNext, RetypedGroups, ShownSecret};
+use vilicus_storage::{KekKind, PassphraseIntentRow};
+use vilicus_types::PASSPHRASE_BACKOFF_MAX;
+
+use super::enrolling::PASSPHRASE;
+use super::finishing::{alone, copied, misread};
+use super::unlocking::Home;
+use super::*;
+use crate::alert::AccountChange;
+use crate::keys::Wrappers;
+
+const NEXT: &str = "walnut harbor eleven feather";
+const HOUR: u16 = 60;
+const ACTION: &str = "member.change_passphrase";
+
+impl Home {
+    fn asks(
+        &self,
+        current: &str,
+        chosen: &str,
+        with_keys: bool,
+    ) -> Result<PassphraseNext, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&self.session)?;
+        let asked = PassphraseChange {
+            current: current.to_owned(),
+            chosen: chosen.to_owned(),
+            with_keys,
+        };
+        core.wait(core.access.begin_to_change_passphrase(&by, asked))
+    }
+
+    /// What is to be confirmed of a change of the passphrase alone.
+    fn asks_plainly(&self) -> StepUpPrompt {
+        match self.asks(PASSPHRASE, NEXT, false).expect("asked") {
+            PassphraseNext::Confirmed(prompt) => prompt,
+            PassphraseNext::RecoverySecret(_) => panic!("no key changes"),
+        }
+    }
+
+    fn asks_with_keys(&self) -> ShownSecret {
+        match self.asks(PASSPHRASE, NEXT, true).expect("asked") {
+            PassphraseNext::RecoverySecret(shown) => shown,
+            PassphraseNext::Confirmed(_) => panic!("the keys change"),
+        }
+    }
+
+    fn writes_down(&self, typed: &RetypedGroups) -> Result<StepUpPrompt, ApiError> {
+        let core = self.core();
+        let by = core.admitted(&self.session)?;
+        core.wait(core.access.keep_new_recovery_secret(&by, typed))
+    }
+
+    fn confirms(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
+        let confirmed = confirm(prompt, &self.ella.soft);
+        self.core().step_up(&self.session, &confirmed)
+    }
+
+    /// `passphrase` unlocks, or does not, whatever the tries before it.
+    fn opens(&self, passphrase: &str) -> bool {
+        let access = &self.core().access;
+        access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+        match self.unlock(passphrase, HOUR) {
+            Ok(_) => true,
+            Err(ApiError::PassphraseRefused) => false,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    /// The wrappers of the member: that of the passphrase and that of the recovery secret, and the version of their key.
+    fn wrappers(&self) -> ([(Id, u32); 2], u64) {
+        let wrappers = Wrappers::open(&self.core().data).expect("opened");
+        let own = [KekKind::Passphrase, KekKind::Recovery].map(|kind| {
+            let row = wrappers.own_dek_wrapper(self.ella.member, kind);
+            let row = row.expect("read").expect("there is one");
+            let wrapper = vilicus_crypto::Wrapper::from_bytes(&row.wrapper).expect("one");
+            (wrapper.id(), row.dek_version)
+        });
+        wrappers.close().expect("closed");
+        let counter = self.wizard.read(|tables| tables.wrapper_counter());
+        assert_eq!(counter.intended, None);
+        (own, counter.confirmed.expect("written"))
+    }
+
+    fn intents(&self) -> usize {
+        self.wizard.read(|tables| tables.passphrase_intents()).len()
+    }
+
+    fn changes_told(&self) -> Vec<AccountChange> {
+        let told = self.core().told_of_accounts().into_iter();
+        told.map(|(member, change, ..)| {
+            assert_eq!(member, Some(self.ella.member));
+            change
+        })
+        .collect()
+    }
+
+    fn entries_of_changes(&self, count: usize) -> usize {
+        let is_it = |action: &str| action == ACTION;
+        let entries = self.wizard.entries_like(self.ella.member, is_it, count);
+        entries.len()
+    }
+
+    /// The process ends, with nothing told to anybody, and another one starts.
+    fn crashes(&mut self) {
+        self.starts_again();
+    }
+}
+
+/// AC2 and AC3: the next passphrase unlocks and the former one does not; the paper, the other sessions and what is unlocked
+/// stay; every adult is told.
+#[test]
+fn a_member_chooses_another_passphrase() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-plain");
+    let core = home.core();
+    let elsewhere = home.sign_in_on(&core.pair(home.ella.member).expect("paired"));
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    let (before, writes) = home.wrappers();
+    let prompt = home.asks_plainly();
+    assert_eq!(Core::action_of(&prompt), ACTION);
+    assert_eq!(
+        home.wrappers(),
+        (before, writes),
+        "nothing before it is confirmed"
+    );
+    home.confirms(&prompt).expect("changed");
+
+    let (after, now) = home.wrappers();
+    assert_ne!(after[0].0, before[0].0);
+    assert_eq!((after[0].1, after[1]), (before[0].1, before[1]));
+    assert_eq!((now, home.intents()), (writes + 1, 0));
+    assert_eq!(home.minutes(), Some(HOUR));
+    assert!(home.core().session(&elsewhere).is_ok());
+    assert_eq!(home.changes_told(), [AccountChange::Passphrase]);
+    assert_eq!(home.entries_of_changes(1), 1);
+    assert!(!home.opens(PASSPHRASE));
+    assert!(home.opens(NEXT));
+    // It is good once.
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpUsed));
+
+    home.crashes();
+    assert!(!home.opens(PASSPHRASE));
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(home.ella.member, true);
+    assert_eq!(home.changes_told().len(), 1);
+}
+
+/// AC2, D121: with a suspected exposure the key of the member is another too, under the commitment of the same write. Their
+/// files open with it, their paper is the next one, and nobody else goes on in their name.
+#[test]
+fn a_member_who_fears_an_exposure_has_other_keys() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-keys");
+    let member = home.ella.member;
+    let elsewhere = home.sign_in_on(&home.core().pair(member).expect("paired"));
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    let (before, writes) = home.wrappers();
+    let shown = home.asks_with_keys();
+    let refused = home.writes_down(&misread(&shown)).map(drop);
+    assert_eq!(refused, Err(ApiError::SecretNotCopied));
+    let prompt = home.writes_down(&copied(&shown)).expect("kept");
+    assert_eq!(Core::action_of(&prompt), ACTION);
+    // The answer was lost: it is asked again.
+    let prompt = home.writes_down(&copied(&shown)).unwrap_or(prompt);
+    assert_eq!(home.wrappers(), (before, writes));
+    assert_eq!(home.minutes(), Some(HOUR));
+    home.confirms(&prompt).expect("changed");
+
+    let (after, now) = home.wrappers();
+    for (own, former) in after.iter().zip(before) {
+        assert_ne!(own.0, former.0);
+        assert_eq!(own.1, former.1 + 1);
+    }
+    assert_eq!((now, home.intents()), (writes + 1, 0));
+    assert_eq!(home.minutes(), None);
+    home.wizard.has_partitions(member, false);
+    let ended = home.core().session(&elsewhere).map(drop);
+    assert_eq!(ended, Err(ApiError::SessionEnded));
+    assert_eq!(home.changes_told(), [AccountChange::PassphraseAndKeys]);
+    assert!(!home.opens(PASSPHRASE));
+    // The household key is received with the next key, so the commitment is of it.
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(member, true);
+    home.crashes();
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(member, true);
+}
+
+/// AC2: what is no good passphrase, the one there is, and a wrong one are refused, each before anything waits.
+#[test]
+fn a_change_that_cannot_be_is_refused_at_once() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-refused");
+    let refused = |current: &str, chosen: &str| {
+        let access = &home.core().access;
+        access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+        let refused = home.asks(current, chosen, false).map(drop);
+        assert_eq!(access.state().changing.len(), 0);
+        refused.expect_err("refused")
+    };
+    assert_eq!(refused(PASSPHRASE, NEXT), ApiError::OwnDataLocked);
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    assert_eq!(refused(PASSPHRASE, "short"), ApiError::PassphraseTooShort);
+    assert_eq!(
+        refused(PASSPHRASE, "password password"),
+        ApiError::PassphraseGuessable
+    );
+    assert_eq!(
+        refused(PASSPHRASE, PASSPHRASE),
+        ApiError::PassphraseUnchanged
+    );
+    assert_eq!(
+        refused(NEXT, "ember violet cactus ninety"),
+        ApiError::PassphraseRefused
+    );
+    // It was a try as that of an unlock is.
+    let too_soon = home.asks(PASSPHRASE, NEXT, false).map(drop);
+    assert_eq!(too_soon, Err(ApiError::UnlockTooSoon));
+    assert_eq!(home.wrappers().0[0].1, 1);
+
+    let admin = home.wizard.made.login();
+    let by = home.core().admitted(&admin).expect("let in");
+    let asked = PassphraseChange {
+        current: PASSPHRASE.to_owned(),
+        chosen: NEXT.to_owned(),
+        with_keys: false,
+    };
+    let access = &home.core().access;
+    let refused = home
+        .core()
+        .wait(access.begin_to_change_passphrase(&by, asked));
+    assert_eq!(refused.map(drop), Err(ApiError::NotFound));
+}
+
+/// What waits to be confirmed goes with a lock, with the session, with its time and with another change.
+#[test]
+fn a_change_that_waits_does_not_outlive_its_reason() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-waits");
+    let waiting = |home: &Home| home.core().access.state().changing.len();
+    let unlock = |home: &mut Home| {
+        home.core()
+            .access
+            .pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+        home.session = home.sign_in_on(&home.ella.device);
+        home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    };
+
+    unlock(&mut home);
+    let prompt = home.asks_plainly();
+    home.lock_in(&home.session);
+    assert_eq!(waiting(&home), 0);
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpFailed));
+
+    unlock(&mut home);
+    let first = home.asks_plainly();
+    let second = home.asks_plainly();
+    assert_eq!(home.confirms(&first), Err(ApiError::StepUpFailed));
+    // Somebody else's session has no part in it.
+    assert_eq!(waiting(&home), 1);
+    home.core().logout(&home.session);
+    assert_eq!(waiting(&home), 0);
+    assert!(home.confirms(&second).is_err());
+
+    unlock(&mut home);
+    let shown = home.asks_with_keys();
+    // The session goes on meanwhile, as that of somebody who does something else in it.
+    home.core().clocks.pass(SESSION_IDLE / 2);
+    home.proves();
+    assert_eq!(waiting(&home), 1);
+    home.core().clocks.pass(SESSION_IDLE / 2);
+    let over = home.writes_down(&copied(&shown)).map(drop);
+    assert_eq!(over, Err(ApiError::SecretOver));
+    assert_eq!(home.changes_told(), []);
+    // What was tried is in the log, and none of it as done.
+    let entries = home.core().writer.entries();
+    let is_done =
+        |entry: &AuditEntry| entry.action.as_str() == ACTION && entry.outcome == AuditOutcome::Done;
+    assert!(!entries.iter().any(is_done));
+    assert!(home.opens(PASSPHRASE));
+}
+
+/// A change with keys is not confirmed before its paper is written: only that asks for it, and whoever is locked again
+/// meanwhile keeps the keys they had.
+#[test]
+fn keys_do_not_change_before_the_paper_is_written() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-paper");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    let plain = home.asks_plainly();
+    home.asks_with_keys();
+    // What was asked before is for a wrapper that is not there any more.
+    assert_eq!(home.confirms(&plain), Err(ApiError::StepUpFailed));
+    let shown = home.asks_with_keys();
+    // Nor is it done for a request that came before the paper, whatever made one.
+    let core = home.core();
+    let by = core.admitted(&home.session).expect("let in");
+    let wrapper = core
+        .access
+        .state()
+        .changing
+        .wrapper_for_tests(home.ella.member);
+    let early = core
+        .access
+        .confirm_change(&by, wrapper.expect("one waits"), true);
+    let early = core.wait(early).expect("asked");
+    assert_eq!(home.confirms(&early), Err(ApiError::StepUpFailed));
+    let prompt = home.writes_down(&copied(&shown)).expect("kept");
+    home.lock_in(&home.session);
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpFailed));
+    assert!(home.opens(PASSPHRASE));
+    home.wizard.has_partitions(home.ella.member, true);
+}
+
+/// The first row of what a crash leaves: an intent whose wrapper was never written goes, and nobody is told of a change.
+#[test]
+fn a_crash_before_the_write_leaves_the_former_passphrase() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-crash-before");
+    let intent = PassphraseIntentRow {
+        member: home.ella.member,
+        wrapper: new_id(),
+        with_keys: true,
+        intended_at: noon(),
+    };
+    let stored = home
+        .wizard
+        .read(move |tables| tables.insert_passphrase_intent(&intent));
+    assert!(stored);
+    home.crashes();
+    assert_eq!((home.intents(), home.changes_told()), (0, vec![]));
+    assert!(home.opens(PASSPHRASE));
+}
+
+/// The other one: the wrapper is written, and nobody was told. The next start does it, once.
+#[test]
+fn a_crash_after_the_write_is_told_of_at_the_next_start() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-crash-after");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.confirms(&home.asks_plainly()).expect("changed");
+    assert_eq!(home.entries_of_changes(1), 1);
+    // As it stands between the write and what comes after it.
+    let ([(wrapper, _), _], _) = home.wrappers();
+    let intent = PassphraseIntentRow {
+        member: home.ella.member,
+        wrapper,
+        with_keys: false,
+        intended_at: noon(),
+    };
+    home.wizard
+        .read(move |tables| tables.insert_passphrase_intent(&intent));
+    home.core().clocks.pass(Duration::from_secs(1));
+    for _ in 0..2 {
+        home.crashes();
+        assert_eq!(home.intents(), 0);
+        assert_eq!(home.changes_told(), [AccountChange::Passphrase; 2]);
+        assert_eq!(home.entries_of_changes(2), 2);
+    }
+    assert!(home.opens(NEXT));
+}
+
+/// A `wrappers.db` that cannot be read settles nothing: the intent waits, and nobody signs in on a guess.
+#[test]
+fn an_intent_waits_for_wrappers_that_can_be_read() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-unreadable");
+    let intent = PassphraseIntentRow {
+        member: home.ella.member,
+        wrapper: new_id(),
+        with_keys: false,
+        intended_at: noon(),
+    };
+    home.wizard
+        .read(move |tables| tables.insert_passphrase_intent(&intent));
+    let path = home.core().data.join("wrappers.db");
+    let whole = std::fs::read(&path).expect("read");
+    std::fs::write(&path, vec![0x5a; whole.len()]).expect("written");
+    home.crashes();
+    assert_eq!(home.intents(), 1);
+    std::fs::write(&path, whole).expect("written");
+    home.crashes();
+    assert_eq!(home.intents(), 0);
+}
+
+/// The copies of the files are whole and the Core ended before they took their place: the next unlock has them do it.
+#[test]
+fn copies_that_a_crash_left_take_their_place_at_the_next_unlock() {
+    let _alone = alone();
+    let mut home = Home::locked("passphrase-crash-copies");
+    let member = home.ella.member;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    let shown = home.asks_with_keys();
+    let prompt = home.writes_down(&copied(&shown)).expect("kept");
+    home.core().access.household().leave_copies_for_tests();
+    home.confirms(&prompt).expect("changed");
+    let copies = home.core().data.join(format!("{member}.rekeyed"));
+    assert!(copies.exists());
+    home.crashes();
+    assert!(home.opens(NEXT));
+    home.wizard.has_partitions(member, true);
+    assert!(!copies.exists());
+}
+
+/// Files that cannot be copied keep every key as it was, and the member is told that nothing changed.
+#[test]
+fn files_that_cannot_be_copied_keep_the_keys() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-no-copy");
+    let member = home.ella.member;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    let (before, writes) = home.wrappers();
+    let shown = home.asks_with_keys();
+    let prompt = home.writes_down(&copied(&shown)).expect("kept");
+    // A file where the directory of the copies is to be.
+    let copies = home.core().data.join(format!("{member}.rekeyed"));
+    std::fs::write(&copies, b"in the way").expect("written");
+    assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpFailed));
+    assert_eq!(home.wrappers(), (before, writes));
+    assert_eq!(home.changes_told(), []);
+    std::fs::remove_file(&copies).expect("removed");
+    assert!(home.opens(PASSPHRASE));
+    home.wizard.has_partitions(member, true);
+}

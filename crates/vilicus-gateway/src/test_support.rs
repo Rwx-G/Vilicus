@@ -23,8 +23,8 @@ use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     Account, ApiError, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
     InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewMember, NewPasskey,
-    PasskeyAlgorithm, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
-    SinkStatus, StepUpResult,
+    PasskeyAlgorithm, Profile, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark,
+    SetupState, SinkStatus, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -383,6 +383,7 @@ pub(crate) fn state() -> SessionState {
         proof_minutes: 15,
         setup: None,
         enrollment: None,
+        notices: Vec::new(),
     }
 }
 
@@ -492,7 +493,14 @@ impl FakeCore {
                     nonce: ByteString(vec![2; 32]),
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
-                    SessionRequest::State => GatewayReply::Session(self::state()),
+                    SessionRequest::State | SessionRequest::SetLanguage(_) => {
+                        GatewayReply::Session(self::state())
+                    }
+                    SessionRequest::Profile => GatewayReply::Profile(Profile {
+                        passkeys: Vec::new(),
+                        devices: 1,
+                        destination: None,
+                    }),
                     SessionRequest::BeginMemberPasskey => {
                         GatewayReply::EnrollmentBegun(new_passkey())
                     }
@@ -546,6 +554,11 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::BeginPasskey
+                    | SessionRequest::AddPasskey(_)
+                    | SessionRequest::RemovePasskey(_)
+                    | SessionRequest::ChangePassphrase(_)
+                    | SessionRequest::ConfirmNewRecoverySecret(_)
                     | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::BeginEnrollment(_)
                     | SessionRequest::NameDestination(_)

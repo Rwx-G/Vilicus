@@ -26,12 +26,14 @@ use crate::availability::Fault;
 use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
 
+pub(crate) mod account;
 pub mod acknowledge;
 mod codec;
 mod over;
 pub(crate) mod queue;
 mod waiting;
 
+pub use account::AccountChange;
 pub use codec::Alert;
 pub use over::Over;
 pub use waiting::Alerts;
@@ -284,6 +286,19 @@ pub enum AdultsAlert {
         /// When the code was stored.
         at: UtcMillis,
     },
+    /// Somebody changed their way in, or where they are alerted (FR-56; Story 9.9).
+    AccountChanged {
+        /// What.
+        change: AccountChange,
+        /// The member; `None` for the administrator, who is no member by that account.
+        member: Option<Id>,
+        /// How many passkeys they have now.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
 }
 
 impl fmt::Display for AdultsAlert {
@@ -417,6 +432,13 @@ impl fmt::Display for AdultsAlert {
                  the code there is, which ends what they had"
             ),
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::AccountChanged {
+                change,
+                member,
+                passkeys,
+                devices,
+                at,
+            } => account_changed(formatter, *member, *change, (*passkeys, *devices), *at),
         }
     }
 }
@@ -670,6 +692,18 @@ pub enum InstanceAdminAlert {
         /// When the code was stored.
         at: UtcMillis,
     },
+    /// The same as [`AdultsAlert::AccountChanged`] for the account of the instance admin, once there are adults: what is
+    /// for them is not for the instance admin then.
+    AccountChanged {
+        /// What.
+        change: AccountChange,
+        /// How many passkeys they have now.
+        passkeys: u32,
+        /// How many devices they are paired with.
+        devices: u32,
+        /// When.
+        at: UtcMillis,
+    },
     /// The alert queue was full: alerts to the instance admin were dropped, one for each time this
     /// one was raised. An alert about security never is.
     AlertsDropped,
@@ -754,6 +788,25 @@ impl InstanceAdminAlert {
             target_module: target.map(|target| ModuleName::from_static(target.name)),
         }
     }
+}
+
+/// What both audiences are told of a change of the account of `member`, or of the administrator.
+fn account_changed(
+    formatter: &mut fmt::Formatter<'_>,
+    member: Option<Id>,
+    change: AccountChange,
+    (passkeys, devices): (u32, u32),
+    at: UtcMillis,
+) -> fmt::Result {
+    match member {
+        Some(member) => write!(formatter, "member {member}")?,
+        None => formatter.write_str("the administrator of the instance")?,
+    }
+    write!(
+        formatter,
+        " {change}, at {at}, and has {passkeys} passkey(s) and {devices} paired device(s) now: if it was not them, \
+         somebody else is signed in as them"
+    )
 }
 
 impl fmt::Display for InstanceAdminAlert {
@@ -1020,6 +1073,12 @@ impl fmt::Display for InstanceAdminAlert {
                 )
             }
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::AccountChanged {
+                change,
+                passkeys,
+                devices,
+                at,
+            } => account_changed(formatter, None, *change, (*passkeys, *devices), *at),
             Self::AlertsDropped => formatter
                 .write_str("the alert queue was full: an alert to the instance admin was dropped"),
         }

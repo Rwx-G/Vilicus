@@ -91,6 +91,7 @@ kinds!(
     Enrolled,
     EnrolledFromHost,
     EnrollmentOpened,
+    PassphraseChanged,
     Confirmed,
     Intrusion,
     NotificationHeld,
@@ -155,6 +156,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
+            Authentication::PassphraseChanged => Kind::PassphraseChanged,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
@@ -408,6 +410,10 @@ impl Core {
                 self.wait(trail.authenticated(None, how, done));
                 "member.open_enrollment"
             }
+            Kind::PassphraseChanged => self.authenticate(
+                Authentication::PassphraseChanged,
+                "member.change_passphrase",
+            ),
             Kind::EnrolledFromHost => {
                 self.authenticate(Authentication::EnrolledFromHost, "member.enroll_from_host")
             }
@@ -566,6 +572,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Enrolled
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
+            | Kind::PassphraseChanged
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
             Kind::EgressRefusal => Principal::Plugin,

@@ -1065,6 +1065,102 @@ fn a_destination_is_kept_once_its_test_was_seen() {
     assert_eq!(confirm(reference), Err(NotConfirmed::NoTest));
 }
 
+fn topics(store: &mut CoreStore) -> Vec<String> {
+    let rows = within(store, |tables| former::still_told(tables, noon()));
+    rows.into_iter().map(|row| row.topic).collect()
+}
+
+/// D207: the places that were replaced wait to be told, as many as there is room for, the earliest first: whoever changes it
+/// again and again does not keep the place of its owner from hearing of it.
+#[test]
+fn a_place_that_was_replaced_is_told_of_it() {
+    let mut store = store("push-former");
+    let of = |topic: &str| PushDestinationRow {
+        topic: topic.to_owned(),
+        ..destination(ADMIN, false)
+    };
+    let change = |store: &mut CoreStore, new: PushDestinationRow| {
+        within(store, |tables| {
+            former::replaced(tables, &new, noon())?;
+            tables.set_push_destination(&new)
+        });
+    };
+    change(&mut store, of("own"));
+    assert!(topics(&mut store).is_empty(), "it replaces nothing");
+    let other_token = PushDestinationRow {
+        token: Some(WipedText::new("b-token".to_owned())),
+        ..of("own")
+    };
+    change(&mut store, other_token);
+    assert!(topics(&mut store).is_empty(), "it is the same place");
+    for number in 0..former::OF_ONE_RECIPIENT + 3 {
+        change(&mut store, of(&format!("other-{number}")));
+    }
+    let waiting = topics(&mut store);
+    assert_eq!(waiting.len(), former::OF_ONE_RECIPIENT);
+    assert_eq!(waiting[0], "own");
+
+    // Nobody waits longer than for a day, and somebody else has places of their own.
+    let member = destination(AlertRecipient::Member(ella()), false);
+    let next = PushDestinationRow {
+        topic: "of-ella".to_owned(),
+        ..member.clone()
+    };
+    change(&mut store, member);
+    change(&mut store, next);
+    assert_eq!(topics(&mut store).len(), waiting.len() + 1);
+    let day = i64::try_from(former::TOLD_WITHIN.as_millis()).expect("short");
+    let after = UtcMillis::from_millis(noon().as_millis() + day).expect("a time");
+    let left = within(&mut store, |tables| former::still_told(tables, after));
+    assert!(left.is_empty());
+}
+
+/// AC5: the place before gets the text of any alert about security, until its server takes it, and once. What is pushed to
+/// the next one waits for nothing.
+#[test]
+fn the_place_before_is_told_until_its_server_takes_it() {
+    let servers = Servers::default();
+    let old = destination(ADMIN, false);
+    let new = PushDestinationRow {
+        host: "three.example.org".to_owned(),
+        ..old.clone()
+    };
+    let core = Core::start(&files(std::slice::from_ref(&old)), &servers);
+    servers.set("one.example.org", Sent::Refused);
+    assert_eq!(core.runtime.block_on(core.stage.test(new)), Ok(()));
+    let asked = servers.asked("three.example.org");
+    let (_, rest) = asked[0].split_once('(').expect("a reference");
+    let typed = rest.trim_end_matches(')').to_owned();
+    assert!(servers.asked("one.example.org").is_empty());
+    let confirmed = core.stage.confirm(ADMIN, false, &typed);
+    assert_eq!(core.runtime.block_on(confirmed), Ok(()));
+
+    until(|| servers.asked("one.example.org").len() > 2);
+    for body in servers.asked("one.example.org") {
+        let (text, _) = body.split_once(" (").expect("a reference");
+        let expected = text::body(
+            Severity::Security,
+            Language::English,
+            reference().expect("one"),
+        );
+        assert_eq!(Some(text), expected.split_once(" (").map(|(text, _)| text));
+    }
+    servers.state().ill.clear();
+    let waiting = || {
+        let former = core.core_db.get().expect("open").former_destinations();
+        core.runtime.block_on(former).expect("read").len()
+    };
+    until(|| waiting() == 0);
+    servers.wait_looks();
+    let told = servers.asked("one.example.org").len();
+    servers.wait_looks();
+    assert_eq!(
+        servers.asked("one.example.org").len(),
+        told,
+        "once it was taken"
+    );
+}
+
 /// While a push is on its way, nothing else goes to its recipient: the next one tells of what came meanwhile.
 #[test]
 fn one_push_at_a_time_goes_to_a_recipient() {

@@ -5,6 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+mod account;
 mod audit_sink;
 mod checking;
 mod clock;
@@ -12,6 +13,7 @@ mod devices;
 mod enrolling;
 mod finishing;
 mod first;
+mod passphrase;
 mod private_destinations;
 pub(crate) mod recovery;
 mod requests;
@@ -21,7 +23,7 @@ mod unlocking;
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
 use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_proto::client::{Account, MemberAccount, SetupCode};
+use vilicus_proto::client::{Account, AccountNotice, MemberAccount, SetupCode};
 use vilicus_proto::signed::{possession_bytes, session_bytes};
 use vilicus_proto::{CanonicalBytes, wire};
 use vilicus_types::{ActionName, Language, Principal, SESSION_IDLE};
@@ -428,7 +430,7 @@ impl Core {
 }
 
 /// What [`Access::kept`] reads.
-pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 5], Option<u8>);
+pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 6], Option<u8>);
 
 impl Access {
     /// All that a request can change here but the entries of failures and the counter of its session, which each
@@ -454,6 +456,7 @@ impl Access {
             entries: _,
             counters_told: _,
             enrolling,
+            changing,
             // Nor is an enrollment token of these.
             from_host: _,
             clock_news: _,
@@ -466,6 +469,7 @@ impl Access {
                 requests.len(),
                 tickets.len(),
                 registering.len(),
+                changing.len(),
             ],
             enrolling.step_for_tests(),
         )
@@ -491,6 +495,8 @@ fn state_of(member: Id) -> SessionState {
         proof_minutes: super::finishing::proof_minutes(),
         setup: None,
         enrollment: None,
+        // Each has one passkey.
+        notices: vec![AccountNotice::OnePasskey],
     }
 }
 

@@ -11,13 +11,14 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    UnlockRequest, base64url, from_base64url,
+    AnotherPasskey, CertificateFinding, CheckNumber, ChosenLanguage, ClockStatus,
+    ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
+    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, Profile, PushDestination, ReachedName,
+    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
+    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -207,6 +208,20 @@ pub enum SessionRequest {
     SetAuditSink(SinkToSet),
     /// The removal of it, which waits in the same way.
     RemoveAuditSink(SinkToRemove),
+    /// What they see of their own account.
+    Profile,
+    /// The language they want to read.
+    SetLanguage(ChosenLanguage),
+    /// The beginning of another passkey.
+    BeginPasskey,
+    /// That passkey, which waits for its confirmation then.
+    AddPasskey(PasskeyToAdd),
+    /// The removal of one, which waits in the same way.
+    RemovePasskey(PasskeyToRemove),
+    /// Another passphrase in the place of the one there is.
+    ChangePassphrase(PassphraseChange),
+    /// That the recovery secret that comes with it was written down.
+    ConfirmNewRecoverySecret(RetypedGroups),
     /// Whether the clock is trusted, for an adult.
     Clock,
     /// Asks to confirm that a clock jump is acknowledged.
@@ -227,6 +242,8 @@ impl RequestBody for SessionRequest {
             | Self::TestDestinationAgain
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
+            | Self::Profile
+            | Self::BeginPasskey
             | Self::Clock
             | Self::AuditSink => false,
             Self::Prove(_)
@@ -247,6 +264,11 @@ impl RequestBody for SessionRequest {
             | Self::TestMemberDestination(_)
             | Self::FinishEnrollment(_)
             | Self::Unlock(_)
+            | Self::SetLanguage(_)
+            | Self::AddPasskey(_)
+            | Self::RemovePasskey(_)
+            | Self::ChangePassphrase(_)
+            | Self::ConfirmNewRecoverySecret(_)
             | Self::Lock(_) => true,
         }
     }
@@ -291,6 +313,15 @@ impl Wire for SessionRequest {
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
+            Self::Profile => Cbor::from("profile"),
+            Self::SetLanguage(chosen) => wire::tagged("set_language", chosen.to_cbor()),
+            Self::BeginPasskey => Cbor::from("begin_passkey"),
+            Self::AddPasskey(made) => wire::tagged("add_passkey", made.to_cbor()),
+            Self::RemovePasskey(asked) => wire::tagged("remove_passkey", asked.to_cbor()),
+            Self::ChangePassphrase(asked) => wire::tagged("change_passphrase", asked.to_cbor()),
+            Self::ConfirmNewRecoverySecret(typed) => {
+                wire::tagged("confirm_new_recovery_secret", typed.to_cbor())
+            }
             Self::Clock => Cbor::from("clock"),
             Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
         }
@@ -351,6 +382,19 @@ impl Wire for SessionRequest {
             }
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
+            "profile" => read.no_payload(TYPE).map(|()| Self::Profile),
+            "set_language" => ChosenLanguage::from_cbor(read.payload(TYPE)?).map(Self::SetLanguage),
+            "begin_passkey" => read.no_payload(TYPE).map(|()| Self::BeginPasskey),
+            "add_passkey" => PasskeyToAdd::from_cbor(read.payload(TYPE)?).map(Self::AddPasskey),
+            "remove_passkey" => {
+                PasskeyToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemovePasskey)
+            }
+            "change_passphrase" => {
+                PassphraseChange::from_cbor(read.payload(TYPE)?).map(Self::ChangePassphrase)
+            }
+            "confirm_new_recovery_secret" => {
+                RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmNewRecoverySecret)
+            }
             "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
             "acknowledge_clock" => {
                 ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
@@ -806,6 +850,12 @@ pub enum GatewayReply {
     DestinationTaken(DestinationNext),
     /// To [`SessionRequest::ConfirmDestination`]: it is kept, and this is how far the setup is.
     DestinationKept(SessionState),
+    /// To [`SessionRequest::Profile`].
+    Profile(Profile),
+    /// To [`SessionRequest::BeginPasskey`].
+    PasskeyBegun(AnotherPasskey),
+    /// To [`SessionRequest::ChangePassphrase`].
+    PassphraseTaken(PassphraseNext),
     /// To [`SessionRequest::ExternalContent`].
     TicketedContent(TicketedContent),
     /// To [`GatewayRequest::FramedContent`].
@@ -958,6 +1008,9 @@ impl GatewayReply {
             | Self::Locked(_)
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
+            | Self::Profile(_)
+            | Self::PasskeyBegun(_)
+            | Self::PassphraseTaken(_)
             | Self::PrivateDestinations(_)
             | Self::AuditSink(_)
             | Self::Clock(_)
@@ -1009,6 +1062,9 @@ impl Wire for GatewayReply {
             Self::Locked(scope) => wire::tagged("locked", scope.to_cbor()),
             Self::DestinationTaken(next) => wire::tagged("destination_taken", next.to_cbor()),
             Self::DestinationKept(state) => wire::tagged("destination_kept", state.to_cbor()),
+            Self::Profile(profile) => wire::tagged("profile", profile.to_cbor()),
+            Self::PasskeyBegun(begun) => wire::tagged("passkey_begun", begun.to_cbor()),
+            Self::PassphraseTaken(next) => wire::tagged("passphrase_taken", next.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
@@ -1062,6 +1118,9 @@ impl Wire for GatewayReply {
             "locked" => LockScope::from_cbor(payload).map(Self::Locked),
             "destination_taken" => DestinationNext::from_cbor(payload).map(Self::DestinationTaken),
             "destination_kept" => SessionState::from_cbor(payload).map(Self::DestinationKept),
+            "profile" => Profile::from_cbor(payload).map(Self::Profile),
+            "passkey_begun" => AnotherPasskey::from_cbor(payload).map(Self::PasskeyBegun),
+            "passphrase_taken" => PassphraseNext::from_cbor(payload).map(Self::PassphraseTaken),
             "external_content" => ExternalContent::from_cbor(payload).map(Self::ExternalContent),
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
@@ -1264,9 +1323,9 @@ mod tests {
     use vilicus_types::{DeadlineKind, SuspensionCause};
 
     use crate::client::{
-        Account, Changed, ChangedRecord, DelaysSuspended, DestinationStep, EnrollmentStep,
-        MemberAccount, NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce,
-        sample,
+        Account, AccountNotice, Changed, ChangedRecord, DelaysSuspended, DestinationStep,
+        EnrollmentStep, MemberAccount, NamedDestination, PushServer, ServerStep, SetupName,
+        SetupStep, SinkInForce, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1393,6 +1452,13 @@ mod tests {
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::AuditSink,
+            SessionRequest::Profile,
+            SessionRequest::SetLanguage(sample::chosen_language()),
+            SessionRequest::BeginPasskey,
+            SessionRequest::AddPasskey(sample::passkey_to_add()),
+            SessionRequest::RemovePasskey(sample::passkey_to_remove()),
+            SessionRequest::ChangePassphrase(sample::passphrase_change()),
+            SessionRequest::ConfirmNewRecoverySecret(sample::retyped_groups()),
             SessionRequest::Clock,
             SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
@@ -1443,6 +1509,8 @@ mod tests {
                     | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
+                    | SessionRequest::Profile
+                    | SessionRequest::BeginPasskey
                     | SessionRequest::Clock
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
@@ -1458,6 +1526,11 @@ mod tests {
                     | SessionRequest::FinishEnrollment(_)
                     | SessionRequest::Unlock(_)
                     | SessionRequest::Lock(_)
+                    | SessionRequest::SetLanguage(_)
+                    | SessionRequest::AddPasskey(_)
+                    | SessionRequest::RemovePasskey(_)
+                    | SessionRequest::ChangePassphrase(_)
+                    | SessionRequest::ConfirmNewRecoverySecret(_)
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
@@ -1588,6 +1661,7 @@ mod tests {
             proof_minutes: 15,
             setup: None,
             enrollment: None,
+            notices: Vec::new(),
         };
         let enrolling = |step| SessionState {
             account: Account::Member(MemberAccount {
@@ -1633,6 +1707,13 @@ mod tests {
                 server,
             }))),
             GatewayReply::DestinationTaken(DestinationNext::Typed),
+            GatewayReply::Profile(sample::profile()),
+            GatewayReply::Session(SessionState {
+                notices: vec![AccountNotice::OnePasskey, AccountNotice::NoDestination],
+                ..state.clone()
+            }),
+            GatewayReply::PasskeyBegun(sample::another_passkey()),
+            GatewayReply::PassphraseTaken(PassphraseNext::RecoverySecret(sample::shown_secret())),
             GatewayReply::DestinationTaken(DestinationNext::Confirmed(StepUpPrompt {
                 request_id: ByteString(vec![1; 16]),
                 request: ByteString(vec![2; 40]),

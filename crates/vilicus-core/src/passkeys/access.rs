@@ -24,6 +24,8 @@
 //!
 //! # A registration
 //!
+//! A member who is signed in adds a passkey to theirs in `account`.
+//!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
 //! to them.** Whoever calls them has settled that the member may have another passkey: by an enrollment token (Stories
 //! 9.1, 9.9), or a step-up. Nothing here can tell.
@@ -94,13 +96,16 @@ use crate::unlock::UnlockGate;
 use enrolling::Enrolling;
 use finishing::Finishing;
 use from_host::{FromHost, Word};
+use passphrase::{Changing, Settling};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
+mod account;
 mod checking;
 mod devices;
 pub(crate) mod enrolling;
 pub(crate) mod finishing;
 pub(crate) mod from_host;
+mod passphrase;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
@@ -340,6 +345,7 @@ struct State {
     wrong_codes: WrongInARow,
     enrolling: Enrolling,
     from_host: FromHost,
+    changing: Changing,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -369,6 +375,8 @@ impl State {
         self.tickets.keep_of(|session| lasting.contains(session));
         self.streams.keep_of(|session| lasting.contains(session));
         self.finishing.keep_of(|session| lasting.contains(session));
+        self.changing
+            .keep_of(|session| lasting.contains(session), now);
         let from_host = &mut self.from_host;
         let lasts = |by| match by {
             Word::InSession(session) => lasting.contains(&session),
@@ -504,6 +512,11 @@ fn passkey_of(row: &PasskeyRow) -> Option<Passkey> {
     })
 }
 
+/// Whether `held` and `row` are not of one member with one user handle, nor of two with two.
+fn is_apart(held: &PasskeyRow, row: &PasskeyRow) -> bool {
+    (held.member == row.member) != (held.user_handle == row.user_handle)
+}
+
 /// What the file and an assertion came to: whose passkey it is and that its use is stored, or why it is refused.
 type Verified<P> = Result<(Id, Stored<P>), (Option<Id>, Refusal)>;
 
@@ -586,6 +599,7 @@ impl Access {
                 wrong_codes: WrongInARow::default(),
                 enrolling: Enrolling::default(),
                 from_host: FromHost::default(),
+                changing: Changing::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -640,6 +654,7 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
+            self.settle_passphrases(core_db, Settling::LeftOver).await?;
             let read = core_db.passkeys(Known::read);
             let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
             if read.members.is_empty() && !read.is_unsettled {
@@ -1411,10 +1426,7 @@ impl Access {
                 }
                 let row = row(tables.moment(at)?);
                 // One handle for one member: two first registrations at once drew two.
-                let is_apart = |held: &PasskeyRow| {
-                    (held.member == row.member) != (held.user_handle == row.user_handle)
-                };
-                if tables.passkeys()?.iter().any(is_apart) {
+                if tables.passkeys()?.iter().any(|held| is_apart(held, &row)) {
                     return Ok(Ok(Kept::KnownBefore));
                 }
                 let Some(first) = &of_setup else {

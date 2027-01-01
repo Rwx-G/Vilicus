@@ -28,19 +28,24 @@ pub(crate) fn new_id(at: UtcMillis) -> Result<Id, ApiError> {
     Id::new_v7(at, random).map_err(|_| ApiError::StorageUnavailable)
 }
 
-/// What the browser of an administrator is asked for with `prompt`, which has the id `device` as a device once its
-/// passkey is stored.
-pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey {
+/// The algorithms that the key of a passkey may have, the preferred one first.
+pub(crate) fn passkey_algorithms() -> Vec<PasskeyAlgorithm> {
     let named = |algorithm: &Algorithm| match algorithm {
         Algorithm::Es256 => PasskeyAlgorithm::Es256,
         Algorithm::Rs256 => PasskeyAlgorithm::Rs256,
     };
+    Algorithm::ALL.iter().map(named).collect()
+}
+
+/// What the browser of an administrator is asked for with `prompt`, which has the id `device` as a device once its
+/// passkey is stored.
+pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey {
     NewPasskey {
         registration: ByteString(prompt.id.to_vec()),
         challenge: ByteString(prompt.challenge.as_bytes().to_vec()),
         rp_id: prompt.rp_id,
         user_handle: ByteString(prompt.user_handle.to_vec()),
-        algorithms: Algorithm::ALL.iter().map(named).collect(),
+        algorithms: passkey_algorithms(),
         device,
         name: None,
         timeout_seconds: u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX),

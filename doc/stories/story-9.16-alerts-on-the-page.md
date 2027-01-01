@@ -23,6 +23,7 @@ Story 8.1 left the list of the alerts to the story where a member first needs it
 **When** a member, or the instance admin, opens the page of the alerts
 **Then** they see those that are for their account, the one raised last first, each with what happened, when, how many times, since when it is over where the Core knows that, and what they can do
 **And** an alert that is for another account is neither listed nor counted for them, and a request that names it as seen changes nothing and does not say that it exists
+**And** a member who was added and waits to be admitted has the alerts about themselves alone, and is told that there can be others
 
 **AC2 (AD-32, D189)**
 **Given** an alert with parameters
@@ -43,7 +44,7 @@ Story 8.1 left the list of the alerts to the story where a member first needs it
 
 **AC5 (AD-56, D187)**
 **Given** an open page of somebody who is signed in
-**When** an alert for them is raised, raised again or over, or they mark one as seen in another browser
+**When** an alert for them is raised, raised again or over, or they mark one as seen in another browser, or a suspension or an admission changes which are for them
 **Then** the change stream has their pages read again, within seconds and without a push
 **And** the stream of an account that the alert is not for is told nothing
 
@@ -63,7 +64,7 @@ Story 8.1 left the list of the alerts to the story where a member first needs it
 **Given** more alerts than an answer has or the queue holds
 **When** the list is read, or room is made
 **Then** the answer has those that are not seen before the others, those about security first, and says how many it leaves out and how many of them are about security
-**And** an alert about security leaves the queue only once everybody it was for, and who still has an account, marked it as seen
+**And** an alert about security leaves the queue only once everybody it was for, and who can come in, marked it as seen, and one of them at least
 
 **AC9 (Story 8.1, AC8)**
 **Given** the page of the alerts
@@ -115,8 +116,9 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 - **The instance admin before their passkey was checked (D196)** gets no alert, as they get nothing else.
 - **The recovery code of the instance admin** is the recovery paper in the alerts, which have no word of codes (D213).
 - **Alerts that came with the base 8da4b33a** (an adult who is added, an addition that ended, a suspension, wrong tries at the host, a change of where Vilicus listens) have their fields and texts here. The `by` of the first three is `in_name_of` for a client: whose passphrase was typed, which does not say who typed it. Whoever was not added in the end has no row in `core.db`, so the page says "somebody who is not a member now"; the other adult is named. The veto comes with Story 9.6, which adds it to the text.
+- **New alerts wait for a button** while one on the page can be marked, so that none is marked by who did not read it (D213, point 6).
 - **While every adult is suspended** the instance admin has the alerts for the adults on their page too, as they have the pushes since Story 9.10.
-- **An alert whose count could not be read:** the header keeps the number it had, or has the link without a number, and reads it again at the next notice. The page says that it failed.
+- **An alert whose count could not be read:** the header keeps the number it had, or says that they are not read yet, and reads it again at the next notice. The page says that it failed.
 
 ## Open points
 

@@ -712,7 +712,10 @@ test(`Story 11.10: a member reads what the audit log says of them, in ${browser?
   assert.deepEqual(faults, []);
 });
 
-/** The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with. */
+/**
+ * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with, and the
+ * passkey of the administrator.
+ */
 const ella = {};
 
 /** Story 9.3: the member that {@link enrollFirstMember} left, whose data is unlocked and who is signed out. */
@@ -837,14 +840,17 @@ async function readTheAuditLog() {
   await shoot("audit-log-locked");
   await page.getByRole("link", { name: said("not_found.home"), exact: true }).click();
   await shown("member.locked").waitFor();
-  while (!(await shown("session.signed_in").isVisible())) {
-    const answer = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
-    await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(ella.passphrase);
-    await pressed("unlock.give").click();
-    if ((await (await answer).json()).code === undefined) {
-      await shown("session.signed_in").waitFor();
+  const unlock = async () => {
+    while (!(await shown("session.signed_in").isVisible())) {
+      const answer = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+      await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(ella.passphrase);
+      await pressed("unlock.give").click();
+      if ((await (await answer).json()).code === undefined) {
+        await shown("session.signed_in").waitFor();
+      }
     }
-  }
+  };
+  await unlock();
 
   // AC1, AC2 and AC3: their unlock, a command of root, a tool call that was refused, and a server of the household; and
   // nothing of somebody else.
@@ -912,6 +918,35 @@ async function readTheAuditLog() {
   await pressed("window.lock").click();
   await page.getByText(said("audit.locked"), { exact: true }).waitFor();
   assert.equal(await entries.count(), 0);
+
+  // Nor do they stay for another account of this browser. Another tab signs the member out and the administrator in while
+  // this one is not seen, which hears of neither: once it is seen again, the session is that of somebody else.
+  const isSeen = (seen) =>
+    page.evaluate((seen) => {
+      Object.defineProperty(document, "hidden", { value: !seen, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, seen);
+  await page.getByRole("link", { name: said("not_found.home"), exact: true }).click();
+  await shown("member.locked").waitFor();
+  await unlock();
+  await page.getByRole("link", { name: said("audit.title"), exact: true }).click();
+  await entries.filter({ hasText: "tasks.meanwhile" }).waitFor();
+  await isSeen(false);
+  await held.holds(ella.administrates);
+  const beside = await page.context().newPage();
+  const goOn = await held.shareWith(beside);
+  await beside.goto(`${ORIGIN}/`);
+  await beside.getByRole("button", { name: said("action.sign_out"), exact: true }).click();
+  await title("session.signed_out", beside).waitFor();
+  await beside.getByRole("button", { name: text("action.administer"), exact: true }).click();
+  await title("session.signed_in", beside).waitFor();
+  await goOn();
+  assert.ok(await entries.filter({ hasText: "tasks.meanwhile" }).count() > 0, "the page heard of it, and this shows nothing");
+  await isSeen(true);
+  await title("audit.title").waitFor();
+  await entries.filter({ hasText: text("audit.did.instance.name_private_destination") }).first().waitFor();
+  assert.equal(await entries.filter({ hasText: "tasks." }).count(), 0);
+  await beside.close();
 }
 
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
@@ -1116,6 +1151,8 @@ async function enrollFirstMember() {
   await button("action.administer").click();
   await title("session.signed_in").waitFor();
 
+  const [ofAdministrator] = await held.passkeys();
+
   // Whoever confirms with the other one is told which it was, and confirms again.
   await held.holds(ofMember);
   await button("replace.open").click();
@@ -1125,6 +1162,7 @@ async function enrollFirstMember() {
   await says("passkey.of_member");
   assert.equal(await button("action.confirm").count(), 1);
   ella.passphrase = chosen;
+  ella.administrates = ofAdministrator;
 }
 
 /**

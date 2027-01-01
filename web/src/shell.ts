@@ -689,7 +689,7 @@ class Shell extends Component {
     return html`
       ${this.instance.offer === "unlock"
         ? html`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>`
-        : html`<vilicus-audit-log></vilicus-audit-log>`}
+        : html`<vilicus-audit-log .member=${this.instance.own}></vilicus-audit-log>`}
       <p>${this.linkTo("/", "not_found.home")}</p>
     `;
   }

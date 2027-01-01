@@ -2201,7 +2201,7 @@ var en = {
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "audit.title": "What the audit log says about you",
-  "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you, and what concerns the whole instance. What concerns another member is not shown.",
+  "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
   "audit.reading": "Vilicus is reading the audit log.",
   "audit.none": "There is nothing about you in the audit log.",
@@ -2223,9 +2223,9 @@ var en = {
   "audit.action.unknown": "An action with this name:",
   "audit.range": "In this range of addresses:",
   "audit.parameters": "Fingerprint of the details",
-  "audit.parameters.explanation": "The log does not say what was typed or chosen. It keeps this fingerprint, which nobody can turn back into the details.",
+  "audit.parameters.explanation": "The log does not say what was typed or chosen. It keeps this fingerprint, which cannot be turned back into the details without a key that only Vilicus has.",
   "audit.head.title": "The fingerprint of the whole log",
-  "audit.head.explanation": "Each entry of the log is tied to the one before. This fingerprint stands for all of them, up to the last: had an old entry been changed, it would be another one. It changes with every new entry, also with those that you are not shown.",
+  "audit.head.explanation": "Each entry of the log is tied to the one before, and this fingerprint stands for all of them, up to the last. It changes with every new entry, also with those that you are not shown. So noting it down is of no use: a later one is different, and comparing the two proves nothing.",
   "audit.head.information": "It is here for information only. You have nothing to do with it, and this page does not check the log: Vilicus does that by itself, regularly.",
   "audit.sink.title": "A copy elsewhere",
   "audit.sink.absent": "No other server keeps a copy of the end of the log. If somebody who controls this server wrote the log again, it might not be noticed.",
@@ -2242,8 +2242,14 @@ var en = {
   "audit.by.Adapter": "A link to a device",
   "audit.by.Playbook": "A prepared procedure",
   "audit.did.member.unlock": "Unlock the data of a member",
+  "audit.did.member.unlock_from_host": "Unlock the data of a member at the server",
   "audit.did.member.extend_unlock": "Change until when the data stays unlocked",
+  "audit.did.member.extend_unlock_from_host": "Change at the server until when the data stays unlocked",
+  "audit.did.member.unlock_at_host": "Ask at the server to unlock the data of a member",
+  "audit.did.member.find": "Look for a member by name",
+  "audit.did.member.list": "List the members",
   "audit.did.member.lock": "Lock the data of a member",
+  "audit.did.member.suspend": "Suspend a member",
   "audit.did.member.unlock_ended": "The time was over, and the data locked by itself",
   "audit.did.member.recover": "Get back in with the recovery secret",
   "audit.did.member.login": "Sign in",
@@ -2254,13 +2260,13 @@ var en = {
   "audit.did.member.prove_session": "Show with a passkey who is there",
   "audit.did.member.enroll": "Add a member",
   "audit.did.member.enroll_from_host": "Add the first member from the server",
-  "audit.did.member.open_enrollment": "Begin to add a member",
-  "audit.did.member.add_device": "Add a browser or a device",
-  "audit.did.member.remove_device": "Remove a browser or a device",
   "audit.did.member.may_enroll_first": "Ask whether the first member can be added",
   "audit.did.member.enroll_first": "Have the first member added",
   "audit.did.member.sign_first_out": "Sign the first member out",
   "audit.did.member.first_signed_in": "Ask whether the first member has signed in",
+  "audit.did.member.open_enrollment": "Begin to add a member",
+  "audit.did.member.add_device": "Add a browser or a device",
+  "audit.did.member.remove_device": "Remove a browser or a device",
   "audit.did.bootstrap.open": "Open the setup with the setup code",
   "audit.did.bootstrap.name": "Choose a name for the instance",
   "audit.did.bootstrap.token": "Make a setup code",
@@ -2289,6 +2295,7 @@ var en = {
   "audit.did.instance.remove_audit_sink": "Remove the remote audit sink",
   "audit.did.instance.name_private_destination": "Name a server at home that Vilicus may reach",
   "audit.did.instance.remove_private_destination": "Remove a server at home from the list",
+  "audit.did.instance.listen": "Change where Vilicus can be reached",
   "audit.did.clock.acknowledge_jump": "Confirm the time of the server",
   "audit.did.clock.acknowledge": "Confirm the time from the server",
   "audit.did.clock.state": "Ask how the clock is doing",
@@ -2300,6 +2307,9 @@ var en = {
   "audit.did.notification.send": "A notification was held back, as there were too many",
   "audit.did.socket.connect": "Connect to the core of Vilicus",
   "audit.did.egress.connect": "Connect to a server outside",
+  "audit.did.tool.list": "Ask which tools there are",
+  "audit.did.tool.call": "Use a tool",
+  "audit.did.tool.request": "Ask for something that Vilicus did not understand",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
   "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
@@ -2953,7 +2963,7 @@ var fr = {
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
   "audit.title": "Ce que le journal d’audit dit de toi",
-  "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré.",
+  "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
   "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
   "audit.reading": "Vilicus lit le journal d’audit.",
   "audit.none": "Il n’y a rien sur toi dans le journal d’audit.",
@@ -2975,9 +2985,9 @@ var fr = {
   "audit.action.unknown": "Une action qui porte ce nom :",
   "audit.range": "Dans cette plage d’adresses :",
   "audit.parameters": "Empreinte des détails",
-  "audit.parameters.explanation": "Le journal ne dit pas ce qui a été tapé ou choisi. Il en garde cette empreinte, dont personne ne peut retrouver les détails.",
+  "audit.parameters.explanation": "Le journal ne dit pas ce qui a été tapé ou choisi. Il en garde cette empreinte, dont on ne peut pas retrouver les détails sans une clé que seul Vilicus possède.",
   "audit.head.title": "L’empreinte de tout le journal",
-  "audit.head.explanation": "Chaque ligne du journal est liée à la précédente. Cette empreinte les représente toutes, jusqu’à la dernière : si une ancienne ligne avait été changée, elle serait différente. Elle change à chaque nouvelle ligne, même à celles que tu ne vois pas.",
+  "audit.head.explanation": "Chaque ligne du journal est liée à la précédente, et cette empreinte les représente toutes, jusqu’à la dernière. Elle change à chaque nouvelle ligne, même avec celles que tu ne vois pas. La noter ne sert donc à rien : une empreinte plus récente est différente, et comparer les deux ne prouve rien.",
   "audit.head.information": "Elle est là pour information seulement. Tu n’as rien à en faire, et cette page ne vérifie pas le journal : Vilicus le fait tout seul, régulièrement.",
   "audit.sink.title": "Une copie ailleurs",
   "audit.sink.absent": "Aucun autre serveur ne garde une copie de la fin du journal. Si quelqu’un qui a la main sur ce serveur réécrivait le journal, cela pourrait passer inaperçu.",
@@ -2994,8 +3004,14 @@ var fr = {
   "audit.by.Adapter": "Un lien vers un appareil",
   "audit.by.Playbook": "Une procédure préparée",
   "audit.did.member.unlock": "Déverrouiller les données d’un membre",
+  "audit.did.member.unlock_from_host": "Déverrouiller les données d’un membre sur le serveur",
   "audit.did.member.extend_unlock": "Changer jusqu’à quand les données restent déverrouillées",
+  "audit.did.member.extend_unlock_from_host": "Changer sur le serveur jusqu’à quand les données restent déverrouillées",
+  "audit.did.member.unlock_at_host": "Demander sur le serveur à déverrouiller les données d’un membre",
+  "audit.did.member.find": "Chercher un membre par son nom",
+  "audit.did.member.list": "Lister les membres",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
+  "audit.did.member.suspend": "Suspendre un membre",
   "audit.did.member.unlock_ended": "Le temps était écoulé, et les données se sont verrouillées seules",
   "audit.did.member.recover": "Retrouver l’accès avec le secret de secours",
   "audit.did.member.login": "Se connecter",
@@ -3006,13 +3022,13 @@ var fr = {
   "audit.did.member.prove_session": "Montrer avec une clé d’accès qui est là",
   "audit.did.member.enroll": "Ajouter un membre",
   "audit.did.member.enroll_from_host": "Ajouter le premier membre depuis le serveur",
-  "audit.did.member.open_enrollment": "Commencer à ajouter un membre",
-  "audit.did.member.add_device": "Ajouter un navigateur ou un appareil",
-  "audit.did.member.remove_device": "Retirer un navigateur ou un appareil",
   "audit.did.member.may_enroll_first": "Demander si le premier membre peut être ajouté",
   "audit.did.member.enroll_first": "Faire ajouter le premier membre",
   "audit.did.member.sign_first_out": "Déconnecter le premier membre",
   "audit.did.member.first_signed_in": "Demander si le premier membre s’est connecté",
+  "audit.did.member.open_enrollment": "Commencer à ajouter un membre",
+  "audit.did.member.add_device": "Ajouter un navigateur ou un appareil",
+  "audit.did.member.remove_device": "Retirer un navigateur ou un appareil",
   "audit.did.bootstrap.open": "Ouvrir la configuration avec son code",
   "audit.did.bootstrap.name": "Choisir un nom pour l’instance",
   "audit.did.bootstrap.token": "Faire un code de configuration",
@@ -3041,6 +3057,7 @@ var fr = {
   "audit.did.instance.remove_audit_sink": "Retirer le puits d’audit distant",
   "audit.did.instance.name_private_destination": "Désigner un serveur de la maison que Vilicus peut joindre",
   "audit.did.instance.remove_private_destination": "Retirer un serveur de la maison de la liste",
+  "audit.did.instance.listen": "Changer où Vilicus est joignable",
   "audit.did.clock.acknowledge_jump": "Confirmer l’heure du serveur",
   "audit.did.clock.acknowledge": "Confirmer l’heure depuis le serveur",
   "audit.did.clock.state": "Demander l’état de l’horloge",
@@ -3052,6 +3069,9 @@ var fr = {
   "audit.did.notification.send": "Une notification a été retenue, car il y en avait trop",
   "audit.did.socket.connect": "Se connecter au cœur de Vilicus",
   "audit.did.egress.connect": "Se connecter à un serveur extérieur",
+  "audit.did.tool.list": "Demander quels outils existent",
+  "audit.did.tool.call": "Utiliser un outil",
+  "audit.did.tool.request": "Demander quelque chose que Vilicus n’a pas compris",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
   "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
@@ -5114,8 +5134,14 @@ customElements.define("vilicus-admin-recovery", AdminRecovery);
 // src/audit-log.ts
 var ACTIONS = {
   "member.unlock": "audit.did.member.unlock",
+  "member.unlock_from_host": "audit.did.member.unlock_from_host",
   "member.extend_unlock": "audit.did.member.extend_unlock",
+  "member.extend_unlock_from_host": "audit.did.member.extend_unlock_from_host",
+  "member.unlock_at_host": "audit.did.member.unlock_at_host",
+  "member.find": "audit.did.member.find",
+  "member.list": "audit.did.member.list",
   "member.lock": "audit.did.member.lock",
+  "member.suspend": "audit.did.member.suspend",
   "member.unlock_ended": "audit.did.member.unlock_ended",
   "member.recover": "audit.did.member.recover",
   "member.login": "audit.did.member.login",
@@ -5126,13 +5152,13 @@ var ACTIONS = {
   "member.prove_session": "audit.did.member.prove_session",
   "member.enroll": "audit.did.member.enroll",
   "member.enroll_from_host": "audit.did.member.enroll_from_host",
-  "member.open_enrollment": "audit.did.member.open_enrollment",
-  "member.add_device": "audit.did.member.add_device",
-  "member.remove_device": "audit.did.member.remove_device",
   "member.may_enroll_first": "audit.did.member.may_enroll_first",
   "member.enroll_first": "audit.did.member.enroll_first",
   "member.sign_first_out": "audit.did.member.sign_first_out",
   "member.first_signed_in": "audit.did.member.first_signed_in",
+  "member.open_enrollment": "audit.did.member.open_enrollment",
+  "member.add_device": "audit.did.member.add_device",
+  "member.remove_device": "audit.did.member.remove_device",
   "bootstrap.open": "audit.did.bootstrap.open",
   "bootstrap.name": "audit.did.bootstrap.name",
   "bootstrap.token": "audit.did.bootstrap.token",
@@ -5161,6 +5187,7 @@ var ACTIONS = {
   "instance.remove_audit_sink": "audit.did.instance.remove_audit_sink",
   "instance.name_private_destination": "audit.did.instance.name_private_destination",
   "instance.remove_private_destination": "audit.did.instance.remove_private_destination",
+  "instance.listen": "audit.did.instance.listen",
   "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
   "clock.acknowledge": "audit.did.clock.acknowledge",
   "clock.state": "audit.did.clock.state",
@@ -5171,7 +5198,10 @@ var ACTIONS = {
   "audit.compare_sink": "audit.did.audit.compare_sink",
   "notification.send": "audit.did.notification.send",
   "socket.connect": "audit.did.socket.connect",
-  "egress.connect": "audit.did.egress.connect"
+  "egress.connect": "audit.did.egress.connect",
+  "tool.list": "audit.did.tool.list",
+  "tool.call": "audit.did.tool.call",
+  "tool.request": "audit.did.tool.request"
 };
 var PRINCIPALS = {
   Member: "audit.by.Member",
@@ -5209,6 +5239,7 @@ function reasonOf(outcome) {
 }
 var AuditLog = class extends Component {
   static properties = {
+    member: { attribute: false },
     entries: { state: true },
     last: { state: true },
     error: { state: true },
@@ -5257,6 +5288,7 @@ var AuditLog = class extends Component {
   ];
   constructor() {
     super();
+    this.member = void 0;
     this.entries = [];
     this.last = null;
     this.error = null;
@@ -5266,14 +5298,28 @@ var AuditLog = class extends Component {
     super.connectedCallback();
     void this.readLatest();
   }
+  /** Nothing of one account stays for another, who may have signed in from another tab. */
+  willUpdate(changed) {
+    if (changed.has("member") && this.hasUpdated) {
+      this.entries = [];
+      this.last = null;
+      this.error = null;
+      void this.readLatest();
+    }
+  }
   /** Reads one page, after those there are or in their place. */
   async readPage(reading, isNext) {
     if (this.isReading) {
       return;
     }
+    const { member } = this;
     this.isReading = true;
     const outcome = await reading();
     this.isReading = false;
+    if (member !== this.member) {
+      await this.readLatest();
+      return;
+    }
     if (outcome.kind === "answered") {
       const { entries } = outcome.answer;
       this.entries = isNext ? [...this.entries, ...entries] : entries;
@@ -7721,7 +7767,7 @@ var Shell = class extends Component {
   /** What a member did is locked with their data, and leaves the page with it. */
   auditLog() {
     return b2`
-      ${this.instance.offer === "unlock" ? b2`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>` : b2`<vilicus-audit-log></vilicus-audit-log>`}
+      ${this.instance.offer === "unlock" ? b2`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>` : b2`<vilicus-audit-log .member=${this.instance.own}></vilicus-audit-log>`}
       <p>${this.linkTo("/", "not_found.home")}</p>
     `;
   }

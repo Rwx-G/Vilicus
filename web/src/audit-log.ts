@@ -1,10 +1,11 @@
-import { css, html, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import type { Foreign } from "./api/cbor.ts";
 import {
   type AuditedAction,
   type AuditedServer,
   type AuditView,
+  type Id,
   routes,
   type SinkTaking,
 } from "./api/client-api.generated.ts";
@@ -20,8 +21,14 @@ import { errorTextKey, type TextKey, text, unsignedTextKey } from "./text.ts";
  */
 const ACTIONS: Readonly<Record<string, TextKey>> = {
   "member.unlock": "audit.did.member.unlock",
+  "member.unlock_from_host": "audit.did.member.unlock_from_host",
   "member.extend_unlock": "audit.did.member.extend_unlock",
+  "member.extend_unlock_from_host": "audit.did.member.extend_unlock_from_host",
+  "member.unlock_at_host": "audit.did.member.unlock_at_host",
+  "member.find": "audit.did.member.find",
+  "member.list": "audit.did.member.list",
   "member.lock": "audit.did.member.lock",
+  "member.suspend": "audit.did.member.suspend",
   "member.unlock_ended": "audit.did.member.unlock_ended",
   "member.recover": "audit.did.member.recover",
   "member.login": "audit.did.member.login",
@@ -32,13 +39,13 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "member.prove_session": "audit.did.member.prove_session",
   "member.enroll": "audit.did.member.enroll",
   "member.enroll_from_host": "audit.did.member.enroll_from_host",
-  "member.open_enrollment": "audit.did.member.open_enrollment",
-  "member.add_device": "audit.did.member.add_device",
-  "member.remove_device": "audit.did.member.remove_device",
   "member.may_enroll_first": "audit.did.member.may_enroll_first",
   "member.enroll_first": "audit.did.member.enroll_first",
   "member.sign_first_out": "audit.did.member.sign_first_out",
   "member.first_signed_in": "audit.did.member.first_signed_in",
+  "member.open_enrollment": "audit.did.member.open_enrollment",
+  "member.add_device": "audit.did.member.add_device",
+  "member.remove_device": "audit.did.member.remove_device",
   "bootstrap.open": "audit.did.bootstrap.open",
   "bootstrap.name": "audit.did.bootstrap.name",
   "bootstrap.token": "audit.did.bootstrap.token",
@@ -67,6 +74,7 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "instance.remove_audit_sink": "audit.did.instance.remove_audit_sink",
   "instance.name_private_destination": "audit.did.instance.name_private_destination",
   "instance.remove_private_destination": "audit.did.instance.remove_private_destination",
+  "instance.listen": "audit.did.instance.listen",
   "clock.acknowledge_jump": "audit.did.clock.acknowledge_jump",
   "clock.acknowledge": "audit.did.clock.acknowledge",
   "clock.state": "audit.did.clock.state",
@@ -78,6 +86,9 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "notification.send": "audit.did.notification.send",
   "socket.connect": "audit.did.socket.connect",
   "egress.connect": "audit.did.egress.connect",
+  "tool.list": "audit.did.tool.list",
+  "tool.call": "audit.did.tool.call",
+  "tool.request": "audit.did.tool.request",
 };
 
 /** Who acted, where it was not the member who reads. */
@@ -128,6 +139,7 @@ function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextK
  */
 class AuditLog extends Component {
   static override properties = {
+    member: { attribute: false },
     entries: { state: true },
     last: { state: true },
     error: { state: true },
@@ -176,6 +188,8 @@ class AuditLog extends Component {
     `,
   ];
 
+  /** The member this is shown to; the administrator has none. */
+  declare member: Id | undefined;
   declare private entries: ReadonlyArray<AuditedAction>;
   /** The last page that came, or `null` before the first one. */
   declare private last: AuditView | null;
@@ -184,6 +198,7 @@ class AuditLog extends Component {
 
   constructor() {
     super();
+    this.member = undefined;
     this.entries = [];
     this.last = null;
     this.error = null;
@@ -195,14 +210,30 @@ class AuditLog extends Component {
     void this.readLatest();
   }
 
+  /** Nothing of one account stays for another, who may have signed in from another tab. */
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has("member") && this.hasUpdated) {
+      this.entries = [];
+      this.last = null;
+      this.error = null;
+      void this.readLatest();
+    }
+  }
+
   /** Reads one page, after those there are or in their place. */
   private async readPage(reading: () => Promise<Outcome<AuditView>>, isNext: boolean): Promise<void> {
     if (this.isReading) {
       return;
     }
+    const { member } = this;
     this.isReading = true;
     const outcome = await reading();
     this.isReading = false;
+    // It may be of the account before.
+    if (member !== this.member) {
+      await this.readLatest();
+      return;
+    }
     if (outcome.kind === "answered") {
       const { entries } = outcome.answer;
       this.entries = isNext ? [...this.entries, ...entries] : entries;

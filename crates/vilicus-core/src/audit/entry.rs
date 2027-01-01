@@ -8,6 +8,7 @@ use vilicus_proto::audit::{
     AuditDestination, AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash,
 };
 use vilicus_proto::canonical::CanonicalBytes;
+use vilicus_proto::client::AuditedFor;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::profile::Rejection;
 use vilicus_proto::swap::AcceptedSwap;
@@ -19,6 +20,7 @@ use vilicus_types::{
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
 use crate::instances::Instance;
+use crate::plugin_state::StateRefused;
 use crate::record::{Call, RecordChange, call_member};
 use crate::sockets::PeerUnit;
 use crate::tokens::{Ask, Caller, Scope, TokenRefused};
@@ -341,19 +343,19 @@ impl Authentication {
         })
     }
 
-    /// Whether it is a passphrase typed at the host as that of the member, or comes of one: a pairing code is given for it
-    /// there. It may have been anybody, so nobody is told that they did it.
-    const fn is_typed_at_host(self) -> bool {
+    /// Whose doing its member is told that it is. A passphrase typed at the host as theirs may have been typed by anybody
+    /// there, and so may what comes of one: a pairing code is given for it. What the Core locked is nobody's doing.
+    const fn told_as(self) -> AuditedFor {
         match self {
             Self::UnlockAtHost
             | Self::ExtendedAtHost
             | Self::AuthorizedAddition
             | Self::PairingOpened
-            | Self::DeviceAddedAtHost => true,
+            | Self::DeviceAddedAtHost => AuditedFor::AtHost,
+            Self::WindowEnded => AuditedFor::Itself,
             Self::Unlock
             | Self::Extended
             | Self::Lock
-            | Self::WindowEnded
             | Self::Recovery
             | Self::Login
             | Self::Logout
@@ -368,14 +370,14 @@ impl Authentication {
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
             | Self::DeviceAdded
-            | Self::DeviceRemoved => false,
+            | Self::DeviceRemoved => AuditedFor::Own,
         }
     }
 
-    /// The same, of the action of an entry.
-    pub(crate) fn names_one_typed_at_host(action: &ActionName) -> bool {
-        let mut typed = Self::ALL.iter().filter(|how| how.is_typed_at_host());
-        typed.any(|how| how.action() == *action)
+    /// The same, of an entry with `action`, if it is of one of these.
+    pub(crate) fn of_action_told_as(action: &ActionName) -> Option<AuditedFor> {
+        let how = Self::ALL.iter().find(|how| how.action() == *action)?;
+        Some(how.told_as())
     }
 
     /// Section 17 names the cancellation of a recovery, and not a recovery: it is not urgent, since it waits
@@ -412,7 +414,7 @@ impl Authentication {
     }
 }
 
-/// A request that was refused for its capability token.
+/// A request of an instance that was refused before it was a call: for its capability token first.
 pub(crate) struct RefusedCall {
     /// The instance that asked.
     pub(crate) by: Arc<Instance>,
@@ -486,8 +488,8 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
-    /// A request of an instance was refused for its capability token. What it asked for is not here: whoever has no
-    /// token could write in the log with it.
+    /// A request of an instance was refused before it was a call, or what it asked of its state failed. What it asked
+    /// for is not here: whoever has no token could write in the log with it.
     TokenRefused {
         refused: &'a RefusedCall,
         /// The instance.
@@ -644,6 +646,13 @@ impl Event<'_> {
             },
             Self::TokenRefused { refused, audited } => {
                 let RefusedCall { by, token, why, .. } = refused;
+                let outcome = match why {
+                    // Nobody knows whether it was done.
+                    TokenRefused::State(StateRefused::Unavailable) => {
+                        outcome::failed(why.audited())
+                    }
+                    _ => outcome::refused(why.audited()),
+                };
                 let process = by.process();
                 // The scope of a token that is somebody else's says nothing of who asks.
                 let own = token
@@ -657,11 +666,12 @@ impl Event<'_> {
                     },
                     member: process
                         .map(|process| process.member)
-                        .or(own.map(Scope::member)),
+                        .or(own.map(Scope::member))
+                        .or(by.owner()),
                     task: own.map(Scope::task),
                     capability_token: token.as_ref().map(Caller::token),
                     taint: Taint::External,
-                    ..plain(id, at, audited, outcome::refused(why.audited()), hashes)?
+                    ..plain(id, at, audited, outcome, hashes)?
                 }
             }
             Self::EgressRefused {

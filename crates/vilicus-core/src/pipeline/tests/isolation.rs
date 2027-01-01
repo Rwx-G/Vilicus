@@ -409,7 +409,9 @@ fn nothing_is_given_of_a_read_without_its_entry() {
     let home = Home::new("read-without-entry");
     home.note_by(ella(), "own", MARKER);
     let writer = &home.house.rooms.writer;
-    writer.set(Mode::Refuses(AuditError::NotRecorded));
+    // The opening of the partition may still send the entry of the note a second time. Refused, that one would close the
+    // log before the read, which then would not run.
+    writer.set(Mode::RefusesNew(AuditError::NotRecorded));
     let by = home.asker(planner(), every_tool(&home));
     let listed = home.call(&by, "notes.list", in_partition("own", ""), None);
     assert_eq!(listed, Err("call.done_not_recorded".to_owned()));

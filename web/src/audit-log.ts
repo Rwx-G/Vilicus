@@ -10,6 +10,7 @@ import {
   type SinkTaking,
 } from "./api/client-api.generated.ts";
 import { isAuditView, type Outcome, read } from "./api/request.ts";
+import { isKnown, whoOf } from "./audit-who.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import "./foreign.ts";
@@ -105,21 +106,9 @@ const ACTIONS: Readonly<Record<string, TextKey>> = {
   "tool.list": "audit.did.tool.list",
   "tool.call": "audit.did.tool.call",
   "tool.request": "audit.did.tool.request",
+  "plugin.state": "audit.did.plugin.state",
   "events.replay": "audit.did.events.replay",
 };
-
-/** Who acted, where it was not the member who reads. */
-const PRINCIPALS = {
-  Member: "audit.by.Member",
-  Cli: "audit.by.Cli",
-  AiTask: "audit.by.AiTask",
-  Plugin: "audit.by.Plugin",
-  Event: "audit.by.Event",
-  Rule: "audit.by.Rule",
-  Display: "audit.by.Display",
-  Adapter: "audit.by.Adapter",
-  Playbook: "audit.by.Playbook",
-} as const satisfies Record<AuditedAction["principal"], TextKey>;
 
 const TIERS = {
   "0": "audit.tier.0",
@@ -127,22 +116,6 @@ const TIERS = {
   "2": "audit.tier.2",
   H: "audit.tier.H",
 } as const satisfies Record<AuditedAction["tier"], TextKey>;
-
-/** Of a version that knows more than this one, the kind may be one that this one does not. */
-const isKnown = <Known extends object>(known: Known, key: PropertyKey): key is keyof Known => Object.hasOwn(known, key);
-
-function whoOf({ principal, whose }: AuditedAction): TextKey {
-  switch (whose.kind) {
-    case "at_host":
-      return "audit.by.at_host";
-    case "own":
-    case "administrator":
-      if (principal === "Member") {
-        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
-      }
-  }
-  return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
-}
 
 /** What a person is told of an answer that is not the one they wait for. */
 function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextKey {

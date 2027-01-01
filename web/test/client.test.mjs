@@ -23,6 +23,7 @@ import {
   readAtName,
   isAuditView,
 } from "../src/api/request.ts";
+import { whoOf } from "../src/audit-who.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
@@ -686,12 +687,34 @@ test("Story 11.10: a view of the audit log is one with all that the page shows o
   }
 });
 
+test("Story 11.10: an entry is said to be the doing of its reader only where it was", () => {
+  const who = (principal, kind) => whoOf({ principal, whose: { kind } });
+  assert.equal(who("Member", "own"), "audit.by.you");
+  assert.equal(who("Member", "itself"), "audit.by.itself");
+  for (const principal of ["Member", "Cli"]) {
+    assert.equal(who(principal, "at_host"), "audit.by.at_host");
+  }
+  assert.equal(who("Member", "administrator"), "audit.by.administrator");
+  // A suspension, for the one it was about, and a command of root about the one who reads.
+  for (const kind of ["nobody", "own"]) {
+    assert.equal(who("Cli", kind), "audit.by.Cli");
+  }
+  assert.equal(who("Member", "nobody"), "audit.by.Member");
+  assert.equal(who("newer", "nobody"), "audit.by.Member");
+});
+
 test("a path that no page has is that of none", () => {
   for (const path of Object.keys(pages)) {
     assert.notEqual(pageAt(path), "not_found");
   }
   for (const path of ["/nothing", "", "//", "toString", "/index.html"]) {
     assert.equal(pageAt(path), "not_found", path);
+  }
+});
+
+test("Story 10.13: no page is of plugins", () => {
+  for (const [path, page] of Object.entries(pages)) {
+    assert.doesNotMatch(`${path} ${page}`, /plugin|install/i);
   }
 });
 

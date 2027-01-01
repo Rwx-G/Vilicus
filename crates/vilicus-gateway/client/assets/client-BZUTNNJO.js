@@ -1351,7 +1351,7 @@ function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
 }
-var AUDITED_FOR = { own: null, at_host: null, nobody: null, administrator: null };
+var AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null };
 var OUTCOMES = { done: null, refused: null, failed: null, unknown: null };
 var TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null };
 var isOfKind = (kinds, withText, value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(kinds, value["kind"]) && (!withText.includes(value["kind"]) || typeof value["value"] === "string");
@@ -2297,6 +2297,7 @@ var en = {
   "audit.by": "By: {who:text}",
   "audit.by.you": "You",
   "audit.by.at_host": "Somebody at the server, with a passphrase typed as yours",
+  "audit.by.itself": "Vilicus itself",
   "audit.by.administrator": "The administrator, at the time",
   "audit.tier.0": "It only reads.",
   "audit.tier.1": "It can be undone.",
@@ -2342,7 +2343,7 @@ var en = {
   "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
   "audit.did.member.suspend": "Suspend a member",
-  "audit.did.member.unlock_ended": "The time was over, and the data locked by itself",
+  "audit.did.member.unlock_ended": "Lock the data again, as the time was over or Vilicus had to",
   "audit.did.member.recover": "Get back in with the recovery secret",
   "audit.did.member.login": "Sign in",
   "audit.did.member.logout": "Sign out",
@@ -2412,6 +2413,7 @@ var en = {
   "audit.did.tool.list": "Ask which tools there are",
   "audit.did.tool.call": "Use a tool",
   "audit.did.tool.request": "Ask for something that Vilicus did not understand",
+  "audit.did.plugin.state": "Use what a plugin keeps for itself",
   "audit.did.events.replay": "Give an event to a module again",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
@@ -3125,6 +3127,7 @@ var fr = {
   "audit.by": "Par : {who:text}",
   "audit.by.you": "Toi",
   "audit.by.at_host": "Quelqu’un sur le serveur, avec une phrase secrète tapée comme étant la tienne",
+  "audit.by.itself": "Vilicus lui-même",
   "audit.by.administrator": "L’administrateur d’alors",
   "audit.tier.0": "Cela ne fait que lire.",
   "audit.tier.1": "Cela peut être annulé.",
@@ -3170,7 +3173,7 @@ var fr = {
   "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
   "audit.did.member.suspend": "Suspendre un membre",
-  "audit.did.member.unlock_ended": "Le temps était écoulé, et les données se sont verrouillées seules",
+  "audit.did.member.unlock_ended": "Reverrouiller les données, car le temps était écoulé ou Vilicus devait le faire",
   "audit.did.member.recover": "Retrouver l’accès avec le secret de secours",
   "audit.did.member.login": "Se connecter",
   "audit.did.member.logout": "Se déconnecter",
@@ -3240,6 +3243,7 @@ var fr = {
   "audit.did.tool.list": "Demander quels outils existent",
   "audit.did.tool.call": "Utiliser un outil",
   "audit.did.tool.request": "Demander quelque chose que Vilicus n’a pas compris",
+  "audit.did.plugin.state": "Utiliser ce qu’un plugin garde pour lui",
   "audit.did.events.replay": "Redonner un événement à un module",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
@@ -6039,6 +6043,34 @@ var AdminRecovery = class extends ByToken {
 };
 customElements.define("vilicus-admin-recovery", AdminRecovery);
 
+// src/audit-who.ts
+var PRINCIPALS = {
+  Member: "audit.by.Member",
+  Cli: "audit.by.Cli",
+  AiTask: "audit.by.AiTask",
+  Plugin: "audit.by.Plugin",
+  Event: "audit.by.Event",
+  Rule: "audit.by.Rule",
+  Display: "audit.by.Display",
+  Adapter: "audit.by.Adapter",
+  Playbook: "audit.by.Playbook"
+};
+var isKnown = (known, key) => Object.hasOwn(known, key);
+function whoOf({ principal, whose }) {
+  switch (whose.kind) {
+    case "at_host":
+      return "audit.by.at_host";
+    case "itself":
+      return "audit.by.itself";
+    case "own":
+    case "administrator":
+      if (principal === "Member") {
+        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+      }
+  }
+  return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
+}
+
 // src/audit-log.ts
 var ACTIONS = {
   "member.unlock": "audit.did.member.unlock",
@@ -6126,18 +6158,8 @@ var ACTIONS = {
   "tool.list": "audit.did.tool.list",
   "tool.call": "audit.did.tool.call",
   "tool.request": "audit.did.tool.request",
+  "plugin.state": "audit.did.plugin.state",
   "events.replay": "audit.did.events.replay"
-};
-var PRINCIPALS = {
-  Member: "audit.by.Member",
-  Cli: "audit.by.Cli",
-  AiTask: "audit.by.AiTask",
-  Plugin: "audit.by.Plugin",
-  Event: "audit.by.Event",
-  Rule: "audit.by.Rule",
-  Display: "audit.by.Display",
-  Adapter: "audit.by.Adapter",
-  Playbook: "audit.by.Playbook"
 };
 var TIERS = {
   "0": "audit.tier.0",
@@ -6145,19 +6167,6 @@ var TIERS = {
   "2": "audit.tier.2",
   H: "audit.tier.H"
 };
-var isKnown = (known, key) => Object.hasOwn(known, key);
-function whoOf({ principal, whose }) {
-  switch (whose.kind) {
-    case "at_host":
-      return "audit.by.at_host";
-    case "own":
-    case "administrator":
-      if (principal === "Member") {
-        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
-      }
-  }
-  return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
-}
 function reasonOf2(outcome) {
   switch (outcome.kind) {
     case "refused":

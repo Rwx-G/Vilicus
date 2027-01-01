@@ -20,7 +20,8 @@
 //!
 //! Where the Core gives it a capability token, `stay` calls the tool it is for, another one and none with it, then the
 //! first without, and prints what it is answered (Stories 10.2 and 10.3). Before that it calls the tool until its member is
-//! unlocked.
+//! unlocked, and after it asks for what an earlier run of it stored, prints whether there is anything, and stores it again
+//! (Story 10.13).
 
 #![forbid(unsafe_code)]
 
@@ -37,7 +38,8 @@ use vilicus_proto::mcp::{Arguments, Object};
 use vilicus_proto::message::{
     ADMIN_PROTOCOL, FIRST_VERSION, Hello, HelloReply, PEER_PROTOCOL, Request,
 };
-use vilicus_proto::plugin::{CallTool, PluginMessage};
+use vilicus_proto::plugin::{CallTool, PluginMessage, PluginReply, PluginRequest};
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::{FrameError, SocketKind};
 use vilicus_types::{Id, UtcMillis};
 
@@ -53,6 +55,9 @@ const OTHER_TOOL: &str = "reference.add_item";
 
 /// How often it asks again, a second apart: well within the calls its token is good for.
 const CALLS_BEFORE_THE_UNLOCK: u32 = 30;
+
+/// What it keeps in its state, which the gate looks for on the disk.
+const KEPT: &[u8] = b"a-secret-of-the-double";
 
 /// What an MCP client says first, as JSON-RPC 2.0.
 const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
@@ -121,15 +126,52 @@ fn call(
         name: tool.to_owned(),
         arguments: Arguments::of(&given).expect("JSON"),
     };
-    let request = Request::write(id(1), id(2).into(), body).expect("a call writes");
+    let request = PluginRequest::Call(body);
+    let request = Request::write(id(1), id(2).into(), request).expect("a call writes");
+    Ok(match answer(stream, request)? {
+        Ok(PluginReply::Returned(returned)) => returned.as_json().to_owned(),
+        Ok(other) => panic!("{other:?}"),
+        Err(code) => code,
+    })
+}
+
+/// What the Core answers to `request`, or the code of its refusal.
+fn answer(
+    stream: &mut UnixStream,
+    request: Request<PluginRequest>,
+) -> Result<Result<PluginReply, String>, FrameError> {
     write_message(stream, KIND, &PluginMessage::Request(request))?;
     match read_message(stream, KIND)? {
-        PluginMessage::Response(response) => Ok(match response.result {
-            Ok(returned) => returned.as_json().to_owned(),
-            Err(error) => error.code.to_string(),
-        }),
+        PluginMessage::Response(response) => {
+            Ok(response.result.map_err(|error| error.code.to_string()))
+        }
         other => panic!("{other:?}"),
     }
+}
+
+/// Asks for what an earlier run stored, then stores it again. Gives a word on each.
+fn state(stream: &mut UnixStream) -> Result<[String; 2], FrameError> {
+    let id = |number| Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
+    let name = StateName::parse("kept").expect("a name");
+    let get = PluginRequest::State(StateRequest::Get(name.clone()));
+    let get = Request::read(id(3), get).expect("it reads");
+    let found = match answer(stream, get)? {
+        Ok(PluginReply::State(StateReply::Found(value))) if value.as_bytes() == KEPT => {
+            "kept".to_owned()
+        }
+        Ok(PluginReply::State(StateReply::Absent)) => "absent".to_owned(),
+        Ok(other) => panic!("{other:?}"),
+        Err(code) => code,
+    };
+    let value = StateValue::new(KEPT.to_vec()).expect("short");
+    let put = PluginRequest::State(StateRequest::Put { name, value });
+    let put = Request::write(id(4), id(5).into(), put).expect("it writes");
+    let stored = match answer(stream, put)? {
+        Ok(PluginReply::State(StateReply::Stored)) => "stored".to_owned(),
+        Ok(other) => panic!("{other:?}"),
+        Err(code) => code,
+    };
+    Ok([found, stored])
 }
 
 /// Connects as `unit` and has its `Hello` accepted.
@@ -224,6 +266,9 @@ fn stay(socket: &str, unit: &str) -> ! {
                     if let Ok(answer) = call(&mut stream, tool, token) {
                         println!("{what}: {answer}");
                     }
+                }
+                if let Ok([found, stored]) = state(&mut stream) {
+                    println!("state: {found}, then {stored}");
                 }
                 let _ = stream.read(&mut [0; 1]);
             }

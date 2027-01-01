@@ -74,8 +74,8 @@ mod tests;
 const PLANNED_ADULTS: usize = 8;
 
 /// The keys each unlocked adult holds for as long as they are unlocked: the DEK, the household
-/// key and the member private key.
-const KEYS_PER_ADULT: usize = 3;
+/// key, the member private key and the root of the state stores of their plugins.
+const KEYS_PER_ADULT: usize = 4;
 
 /// File keys each unlocked adult holds open at once.
 const FILE_KEYS_PER_ADULT: usize = 16;
@@ -93,6 +93,7 @@ const INSTANCE_KEYS: &[Role] = &[
     Role::AuditParametersKey,
     Role::AuditSpoolKey,
     Role::AuditSinkKey,
+    Role::PluginStateRoot,
     Role::SetupCertificateKey,
     Role::LoginChallengeKey,
 ];

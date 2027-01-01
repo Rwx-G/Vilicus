@@ -22,6 +22,7 @@
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
 //! - [`pairing`]: the code that pairs a further browser, and the number of its key.
 //! - [`plugin`]: what a plugin asks the Core.
+//! - [`plugin_state`]: what a plugin asks of its own state store.
 //! - [`capability_token`]: what either shows with each request.
 //! - [`session`]: the secret of a web session.
 //! - [`signed`]: what a paired device signs.
@@ -64,6 +65,7 @@ pub mod message;
 pub mod one_time_token;
 pub mod pairing;
 pub mod plugin;
+pub mod plugin_state;
 pub mod profile;
 pub mod secret;
 pub mod session;

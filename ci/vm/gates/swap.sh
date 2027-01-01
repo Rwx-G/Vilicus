@@ -71,7 +71,8 @@ sudo mount --bind "$states" /sys/power/state
 starts "a swap file on a host that cannot hibernate"
 sudo test ! -e $kept || failed "an acknowledgement that nobody gave"
 wait_for "the journal has it all the same" said $check 'The memory of Vilicus does not reach it'
-status_at_a_terminal "vilicus status, on a host that cannot hibernate" 5
+wait_for "vilicus status, on a host that cannot hibernate: nothing to see to" is_pending "There is nothing to see to."
+status_at_a_terminal "vilicus status, on a host that cannot hibernate" 0
 if echo "$shown" | grep -qF "does not start again"; then failed "it speaks of a refusal"; fi
 echo "$shown" | grep -qF "Not encrypted: $file" || failed "it does not name the file"
 # The unit of the check without its limit is as a kernel that does not enforce it.
@@ -143,7 +144,8 @@ echo "0 $(sudo blockdev --getsz "$loop") crypt aes-xts-plain64 $key 0 $loop 0" \
 sudo mkswap /dev/mapper/$crypt >/dev/null
 sudo swapon /dev/mapper/$crypt
 starts "swap that is encrypted"
-status_at_a_terminal "vilicus status, with encrypted swap" 5
+wait_for "vilicus status, with encrypted swap: nothing to see to" is_pending "There is nothing to see to."
+status_at_a_terminal "vilicus status, with encrypted swap" 0
 echo "$shown" | grep -qF "None that is not encrypted" || failed "it is taken for one that is not"
 sudo swapoff /dev/mapper/$crypt
 sudo dmsetup remove $crypt

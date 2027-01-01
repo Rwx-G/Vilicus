@@ -53,7 +53,7 @@ pub const ADD_COMMAND: &str = "vilicus member add";
 /// How often a write of `wrappers.db` is begun while others write it. `[ASSUMPTION]`: a write of that file is rare.
 const WRITES: usize = 4;
 
-/// Why no adult is added.
+/// Why no adult is added, or refused at the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CannotAdd {
     /// It could not be done, and the log says why.
@@ -70,6 +70,8 @@ pub(crate) enum CannotAdd {
     UnderWay,
     /// Nobody is being added.
     NotUnderWay,
+    /// Whoever is to be refused does not wait: they were admitted, or refused before.
+    NotWaiting,
     /// Whoever is to add them is no member.
     NotAMember,
     /// They have no key of the household yet.
@@ -244,9 +246,11 @@ impl State {
 }
 
 /// Why `wrappers.db` was not written.
-enum NotWritten {
+pub(super) enum NotWritten {
     /// The step was refused.
     Refused(MemberKeyRefused),
+    /// `core.db` says that it is not to be done any more.
+    NotDue,
     /// It was not begun, or nobody can say.
     Unavailable,
 }
@@ -332,7 +336,8 @@ impl Access {
         if self.state().adding.now.is_some() {
             return Err(CannotAdd::UnderWay);
         }
-        let household_key = self.authorized(by, passphrase).await?;
+        let how = Authentication::AuthorizedAddition;
+        let household_key = self.authorized(by, passphrase, how).await?;
         let at = self.0.clocks.read();
         let member = new_id(at.wall).map_err(|_| CannotAdd::NoToken)?;
         // Known here before it is stored anywhere: what nobody holds is taken away wherever it is found.
@@ -372,9 +377,13 @@ impl Access {
         })
     }
 
-    /// The key of the household, by the passphrase of `by`. The audit log has whose it was to be.
-    async fn authorized(&self, by: Id, passphrase: SecretText) -> Result<HouseholdKey, CannotAdd> {
-        let how = Authentication::AuthorizedAddition;
+    /// The key of the household, by the passphrase of `by`, for `how`. The audit log has whose it was to be.
+    pub(super) async fn authorized(
+        &self,
+        by: Id,
+        passphrase: SecretText,
+        how: Authentication,
+    ) -> Result<HouseholdKey, CannotAdd> {
         let failed = |why: CannotAdd, told: ApiError, outcome: AuditOutcome| {
             let failed = Failed {
                 member: Some(by),
@@ -456,12 +465,12 @@ impl Access {
         Err(why)
     }
 
-    fn log_not_written(&self, member: Id, why: &NotWritten) {
+    pub(super) fn log_not_written(&self, member: Id, why: &NotWritten) {
         let NotWritten::Refused(refused) = why else {
             return;
         };
         log::line(format_args!(
-            "member {member} is being added, and wrappers.db is not written: {refused}"
+            "member {member} was added, and wrappers.db is not written: {refused}"
         ));
         if let Some(alert) = refused.alert() {
             self.0.alerts.raise(alert.clone());
@@ -474,6 +483,19 @@ impl Access {
         &self,
         work: impl FnOnce(&mut Wrappers, Option<u64>) -> Result<T, MemberKeyRefused> + Send + 'static,
     ) -> Result<T, NotWritten> {
+        self.write_wrappers_if(|_: &CoreTables<'_>| Ok(true), work)
+            .await
+    }
+
+    /// The same, if `is_due` says so of `core.db` in the transaction that has the intent.
+    pub(super) async fn write_wrappers_if<T: Send + 'static>(
+        &self,
+        is_due: impl FnOnce(&CoreTables<'_>) -> Result<bool, vilicus_storage::Error>
+        + Clone
+        + Send
+        + 'static,
+        work: impl FnOnce(&mut Wrappers, Option<u64>) -> Result<T, MemberKeyRefused> + Send + 'static,
+    ) -> Result<T, NotWritten> {
         let unavailable = |_| NotWritten::Unavailable;
         let core_db = self.core_db().map_err(unavailable)?;
         let data = self.household().data().ok_or(NotWritten::Unavailable)?;
@@ -482,8 +504,11 @@ impl Access {
         for _ in 0..WRITES {
             let copy = core_db.wrapper_counter().await?;
             let counter = copy.counter().ok_or(NotWritten::Unavailable)?;
-            match core_db.intend_wrapper_write(counter).await {
-                Ok(intended) => {
+            let is_due = is_due.clone();
+            let also = move |tables: &CoreTables<'_>| Ok(is_due(tables)?.then_some(()).ok_or(()));
+            match core_db.intend_wrapper_write_with(counter, also).await {
+                Ok(Err(())) => return Err(NotWritten::NotDue),
+                Ok(Ok(intended)) => {
                     begun = Some((counter, intended));
                     break;
                 }

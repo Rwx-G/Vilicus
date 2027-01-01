@@ -201,6 +201,24 @@ words! {
 }
 
 words! {
+    /// How far the addition of an adult is who enrolled (D212).
+    AdditionStage {
+        /// The delay in which an adult may refuse them lasts.
+        Delay => "delay",
+        /// It goes on, since the alerts do not reach an adult.
+        Unreached => "unreached",
+        /// The adult who added them is suspended, and nobody took the addition over.
+        Orphaned => "orphaned",
+        /// It is over, and nobody checked who they are.
+        Unchecked => "unchecked",
+        /// They are admitted at the next unlock of an adult.
+        Due => "due",
+        /// An adult refused them, and their keys go at the next unlock of an adult.
+        KeysLeft => "keys_left",
+    }
+}
+
+words! {
     /// Whether the audit log still had its last entry when the Core last connected to its writer.
     LogEnd {
         /// The two were compared.
@@ -352,6 +370,8 @@ pub struct KeptHealth {
     pub unreached: Vec<Unreached>,
     /// The members.
     pub members: Vec<MemberHealth>,
+    /// The adults who were added and are not admitted.
+    pub additions: Vec<AdditionHealth>,
 }
 
 impl Wire for KeptHealth {
@@ -363,6 +383,7 @@ impl Wire for KeptHealth {
             ("counter_findings", self.counter_findings.to_cbor()),
             ("unreached", self.unreached.to_cbor()),
             ("members", self.members.to_cbor()),
+            ("additions", self.additions.to_cbor()),
         ];
         if let Some(suspension) = &self.suspension {
             fields.push(("suspension", suspension.to_cbor()));
@@ -392,6 +413,7 @@ impl Wire for KeptHealth {
             audit_sink: fields.optional("audit_sink")?,
             unreached: fields.required("unreached")?,
             members: fields.required("members")?,
+            additions: fields.required("additions")?,
         };
         fields.finish()?;
         Ok(read)
@@ -587,6 +609,47 @@ impl Wire for Unreached {
     }
 }
 
+/// An adult who was added and is not admitted to the household.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdditionHealth {
+    /// Their name, where names are shown.
+    pub name: Option<String>,
+    /// How far it is.
+    pub stage: AdditionStage,
+    /// When that ends, for a stage that does by itself.
+    pub ends_at: Option<UtcMillis>,
+    /// Whether root said that they are the person who was named.
+    pub is_checked: bool,
+}
+
+impl Wire for AdditionHealth {
+    fn to_cbor(&self) -> Cbor {
+        let mut fields = vec![
+            ("stage", self.stage.to_cbor()),
+            ("is_checked", self.is_checked.to_cbor()),
+        ];
+        if let Some(name) = &self.name {
+            fields.push(("name", name.to_cbor()));
+        }
+        if let Some(ends_at) = &self.ends_at {
+            fields.push(("ends_at", ends_at.to_cbor()));
+        }
+        wire::record(fields)
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdditionHealth")?;
+        let read = Self {
+            name: fields.optional("name")?,
+            stage: fields.required("stage")?,
+            ends_at: fields.optional("ends_at")?,
+            is_checked: fields.required("is_checked")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
 /// A member, by what says nothing of their data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberHealth {
@@ -752,6 +815,15 @@ pub(crate) mod tests {
                 is_unlocked: true,
                 is_suspended: false,
             }],
+            additions: AdditionStage::ALL
+                .iter()
+                .map(|stage| AdditionHealth {
+                    name: Some("No\u{e9}".to_owned()),
+                    stage: *stage,
+                    ends_at: matches!(stage, AdditionStage::Delay).then(|| at(9)),
+                    is_checked: false,
+                })
+                .collect(),
         }
     }
 

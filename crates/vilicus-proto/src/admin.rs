@@ -83,6 +83,15 @@ pub enum AdminRequest {
     AddedMemberSignOut,
     /// As [`Self::FirstMemberSignedIn`], for the adult who was added last.
     AddedMemberSignedIn,
+    /// Who was added and waits, and who may refuse them, asked before anything is asked of the operator (Story 9.6).
+    MayRefuseAdult,
+    /// Refuse an adult who was added, on the word of one of the household, whose passphrase comes with this as its secret.
+    RefuseAdult {
+        /// Whose passphrase it is.
+        by: Id,
+        /// Who is refused.
+        member: Id,
+    },
     /// Whether the security delays are suspended, and which are pending.
     ClockState,
     /// Ends one suspension of the security delays, as the instance admin.
@@ -146,6 +155,7 @@ impl RequestBody for AdminRequest {
             Self::Status
             | Self::MayEnrollFirst
             | Self::MayAddAdult
+            | Self::MayRefuseAdult
             | Self::Health { .. }
             | Self::ClockState
             | Self::AuditLossState
@@ -165,6 +175,7 @@ impl RequestBody for AdminRequest {
             | Self::FirstMemberSignedIn
             | Self::AddAdult { .. }
             | Self::CancelAddition
+            | Self::RefuseAdult { .. }
             | Self::AddedMemberSignOut
             | Self::AddedMemberSignedIn
             | Self::ClockAcknowledge { .. }
@@ -179,7 +190,7 @@ impl RequestBody for AdminRequest {
     fn carries_secret(&self) -> bool {
         matches!(
             self,
-            Self::Recover | Self::EnrollFirst(_) | Self::AddAdult { .. }
+            Self::Recover | Self::EnrollFirst(_) | Self::AddAdult { .. } | Self::RefuseAdult { .. }
         )
     }
 }
@@ -217,6 +228,11 @@ impl Wire for AdminRequest {
             Self::CancelAddition => Cbor::from("cancel_addition"),
             Self::AddedMemberSignOut => Cbor::from("added_member_sign_out"),
             Self::AddedMemberSignedIn => Cbor::from("added_member_signed_in"),
+            Self::MayRefuseAdult => Cbor::from("may_refuse_adult"),
+            Self::RefuseAdult { by, member } => wire::tagged(
+                "refuse_adult",
+                wire::record([("by", by.to_cbor()), ("member", member.to_cbor())]),
+            ),
             Self::ClockState => Cbor::from("clock_state"),
             Self::ClockAcknowledge {
                 suspension,
@@ -306,6 +322,16 @@ impl Wire for AdminRequest {
             "cancel_addition" => read.no_payload(TYPE).map(|()| Self::CancelAddition),
             "added_member_sign_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignOut),
             "added_member_signed_in" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedIn),
+            "may_refuse_adult" => read.no_payload(TYPE).map(|()| Self::MayRefuseAdult),
+            "refuse_adult" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::RefuseAdult {
+                    by: fields.required("by")?,
+                    member: fields.required("member")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
             "clock_state" => read.no_payload(TYPE).map(|()| Self::ClockState),
             "clock_acknowledge" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
@@ -403,6 +429,13 @@ pub enum AdminReply {
     AdditionCancelled,
     /// To [`AdminRequest::AddedMemberSignOut`]: they have no session.
     AddedMemberSignedOut,
+    /// To [`AdminRequest::MayRefuseAdult`].
+    AdultsWhoWait(AdultsWhoWait),
+    /// To [`AdminRequest::RefuseAdult`]: they are refused.
+    AdultRefused {
+        /// Whether their keys are gone. Otherwise they go at the next unlock of an adult.
+        are_keys_gone: bool,
+    },
     /// To [`AdminRequest::ClockState`].
     ClockState(ClockState),
     /// To [`AdminRequest::ClockAcknowledge`]: it is done.
@@ -465,6 +498,34 @@ impl Wire for AdultsWhoAdd {
         let read = Self {
             adults: fields.required("adults")?,
             stands: fields.required("stands")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// The adults who were added and wait.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdultsWhoWait {
+    /// Each of them, in the order they were added.
+    pub waiting: Vec<Adult>,
+    /// The adults of the household, each of whom may refuse one.
+    pub adults: Vec<Adult>,
+}
+
+impl Wire for AdultsWhoWait {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("waiting", self.waiting.to_cbor()),
+            ("adults", self.adults.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdultsWhoWait")?;
+        let read = Self {
+            waiting: fields.required("waiting")?,
+            adults: fields.required("adults")?,
         };
         fields.finish()?;
         Ok(read)
@@ -578,6 +639,10 @@ impl Wire for AdminReply {
             Self::AdultsWhoAdd(adults) => wire::tagged("adults_who_add", adults.to_cbor()),
             Self::AdditionCancelled => Cbor::from("addition_cancelled"),
             Self::AddedMemberSignedOut => Cbor::from("added_member_signed_out"),
+            Self::AdultsWhoWait(adults) => wire::tagged("adults_who_wait", adults.to_cbor()),
+            Self::AdultRefused { are_keys_gone } => {
+                wire::tagged("adult_refused", are_keys_gone.to_cbor())
+            }
             Self::ClockState(state) => wire::tagged("clock_state", state.to_cbor()),
             Self::ClockAcknowledged { delays } => {
                 let delays = delays.as_ref().map(|delays| ("delays", delays.to_cbor()));
@@ -650,6 +715,11 @@ impl Wire for AdminReply {
             }
             "addition_cancelled" => read.no_payload(TYPE).map(|()| Self::AdditionCancelled),
             "added_member_signed_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedOut),
+            "adults_who_wait" => {
+                AdultsWhoWait::from_cbor(read.payload(TYPE)?).map(Self::AdultsWhoWait)
+            }
+            "adult_refused" => bool::from_cbor(read.payload(TYPE)?)
+                .map(|are_keys_gone| Self::AdultRefused { are_keys_gone }),
             "clock_state" => ClockState::from_cbor(read.payload(TYPE)?).map(Self::ClockState),
             "audit_check_kept" => read.no_payload(TYPE).map(|()| Self::AuditCheckKept),
             "audit_loss_state" => {
@@ -1481,6 +1551,14 @@ mod tests {
                 true,
             ),
             (AdminRequest::CancelAddition, true),
+            (AdminRequest::MayRefuseAdult, false),
+            (
+                AdminRequest::RefuseAdult {
+                    by: sample::member(),
+                    member: sample::member(),
+                },
+                true,
+            ),
             (AdminRequest::AddedMemberSignOut, true),
             (AdminRequest::AddedMemberSignedIn, true),
             (AdminRequest::ClockState, false),
@@ -1536,6 +1614,7 @@ mod tests {
                 AdminRequest::Recover
                     | AdminRequest::EnrollFirst(_)
                     | AdminRequest::AddAdult { .. }
+                    | AdminRequest::RefuseAdult { .. }
             );
             assert_eq!(request.carries_secret(), takes_secret);
         }
@@ -1756,6 +1835,19 @@ mod tests {
                     stands: HostEnrollment::InUse,
                 }),
                 AdminReply::AdditionCancelled,
+                AdminReply::AdultsWhoWait(AdultsWhoWait {
+                    waiting: vec![Adult {
+                        id: sample::member(),
+                        name: "No\u{e9}".to_owned(),
+                    }],
+                    adults: Vec::new(),
+                }),
+                AdminReply::AdultRefused {
+                    are_keys_gone: true,
+                },
+                AdminReply::AdultRefused {
+                    are_keys_gone: false,
+                },
                 AdminReply::AddedMemberSignedOut,
                 AdminReply::AdminToken(AdminToken {
                     token: OneTimeToken::from_bytes([3; 16]),

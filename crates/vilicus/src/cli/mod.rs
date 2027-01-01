@@ -22,6 +22,7 @@ pub(crate) mod host;
 pub(crate) mod host_secret;
 mod instance;
 mod member_add;
+mod member_veto;
 mod program;
 mod sealer;
 mod status;
@@ -109,6 +110,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     admin_recover::RECOVER,
     enroll_first::ENROLL_FIRST,
     member_add::ADD,
+    member_veto::VETO,
     clock::ACKNOWLEDGE,
     instance::CREATE,
     host_secret::RESTORE,

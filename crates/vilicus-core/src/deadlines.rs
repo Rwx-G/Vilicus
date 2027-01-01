@@ -82,8 +82,9 @@ use vilicus_storage::{
     Result, SuspensionId,
 };
 use vilicus_types::{
-    ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
-    RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
+    ADULT_VETO_CAP, ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD,
+    DeadlineKind, Id, RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause,
+    UNLOCK_WINDOW_MAX, UtcMillis,
 };
 
 use crate::alert::{AdultsAlert, Alert, InstanceAdminAlert, queue};
@@ -535,6 +536,27 @@ impl Timekeeper {
         self.insert(tables, now, parts)
     }
 
+    /// Stores both deadlines of the addition of `member`, whom the adult `by` added, from `now`: the delay in which an
+    /// adult may refuse them, and the longest it goes on. False when one of them is kept, and the caller then commits
+    /// neither.
+    pub(crate) fn start_addition(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        member: Id,
+        by: Id,
+    ) -> Result<bool> {
+        let delay = StartDeadline::AdultVeto { change: member, by };
+        let cap = Parts {
+            kind: DeadlineKind::AdultVetoCap,
+            subject: member,
+            duration: ADULT_VETO_CAP,
+            gained_by: Some(by),
+        };
+        let delay = self.insert(tables, now, delay.parts())?;
+        Ok(delay.is_some() && self.insert(tables, now, cap)?.is_some())
+    }
+
     /// Stores both deadlines of the recovery of `member`, from `now`; `None` when one of them is kept, and
     /// the caller then commits neither.
     pub(crate) fn start_recovery(
@@ -614,6 +636,50 @@ impl Timekeeper {
         self.trusted = now;
         self.saved = now.monotonic;
     }
+}
+
+/// What starts the delay of an addition in a transaction that stores more.
+pub(crate) struct Delays<'a> {
+    pub(crate) time: &'a Timekeeper,
+    pub(crate) now: ClockReading,
+}
+
+impl Delays<'_> {
+    /// Starts that of `member`, whom the adult `by` added. Their id is new, so neither of its deadlines is there.
+    pub(crate) fn start_addition(&self, tables: &CoreTables<'_>, member: Id, by: Id) -> Result<()> {
+        let is_started = self.time.start_addition(tables, self.now, member, by)?;
+        let is_there = || std::io::Error::other("the delay of an addition is there already");
+        is_started
+            .then_some(())
+            .ok_or_else(|| vilicus_storage::Error::Io(is_there()))
+    }
+
+    /// Starts the delay of `member` anew, as at their enrollment, for the adult `by` who answers for their addition now:
+    /// whoever is told of it has all of it to refuse them.
+    pub(crate) fn restart_addition(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        by: Id,
+    ) -> Result<()> {
+        end_addition(tables, member)?;
+        self.start_addition(tables, member, by)
+    }
+}
+
+/// Forgets the delay of the addition of `member`, if it is there: a suspension may have ended it.
+pub(crate) fn end_addition(tables: &CoreTables<'_>, member: Id) -> Result<()> {
+    for row in tables.deadlines()? {
+        let DeadlineRow { deadline, .. } = &row;
+        let is_of_it = matches!(
+            deadline.kind,
+            DeadlineKind::AdultVeto | DeadlineKind::AdultVetoCap
+        );
+        if is_of_it && deadline.subject == member {
+            tables.remove_deadline(row.id)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

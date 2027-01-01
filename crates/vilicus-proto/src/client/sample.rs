@@ -5,9 +5,10 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
-    Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
-    DestinationToRemove, DeviceProof, Login, MadePasskey, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ReachedName,
+    AdditionDelay, AdditionState, AdditionToSettle, Call, CertificateFinding, ChosenName,
+    ClockToAcknowledge, DestinationToName, DestinationToRemove, DeviceProof, Login, MadePasskey,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
+    PasskeyCheck, PendingAddition, PendingAdditions, PushDestination, ReachedName,
     ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet,
     StepUp, TypedReference, UnlockRequest,
 };
@@ -324,6 +325,38 @@ pub fn destination_to_remove() -> DestinationToRemove {
         host: "push.home.arpa".to_owned(),
         port: 8443,
     }
+}
+
+/// Adults who were added, in each of their states.
+pub fn pending_additions() -> PendingAdditions {
+    let delay = || AdditionDelay {
+        ends_at: UtcMillis::UNIX_EPOCH,
+    };
+    let states = [
+        AdditionState::Delay(delay()),
+        AdditionState::Unreached(delay()),
+        AdditionState::Orphaned,
+        AdditionState::Unchecked,
+        AdditionState::Due,
+    ];
+    let one = |state| PendingAddition {
+        member: member(),
+        name: "No\u{e9}".to_owned(),
+        added_by: matches!(state, AdditionState::Due).then(|| "Ella".to_owned()),
+        is_own: false,
+        may_refuse: true,
+        enrolled_at: UtcMillis::UNIX_EPOCH,
+        is_checked: !matches!(state, AdditionState::Unchecked),
+        state,
+    };
+    PendingAdditions {
+        additions: states.map(one).to_vec(),
+    }
+}
+
+/// An adult of whom another one decides.
+pub fn addition_to_settle() -> AdditionToSettle {
+    AdditionToSettle { member: member() }
 }
 
 /// A remote audit sink, by its form alone.

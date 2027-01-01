@@ -9,8 +9,8 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, HostEnrollment, OpenStep,
-    OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
+    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, HostEnrollment,
+    OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
     SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 pub use vilicus_proto::audit::{
@@ -27,9 +27,10 @@ pub use vilicus_proto::client::{
 };
 pub use vilicus_proto::gateway::ListenerAddress;
 pub use vilicus_proto::health::{
-    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
+    CounterFinding, CounterFound, EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth,
+    InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays,
+    Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;

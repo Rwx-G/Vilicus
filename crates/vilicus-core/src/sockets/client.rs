@@ -363,27 +363,27 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "an adult is being added already. Nobody else is added before that is over. Nothing was changed."
         }
         "admin.no_addition" => {
-            "no adult is being added now, and none waits to be checked. Nothing was changed."
+            "no adult is being added now, and none waits to be checked or admitted. Nothing was changed."
         }
         "admin.not_a_member" => {
-            "whoever was to add the new adult is no member of this household. Nothing was changed."
+            "whoever was to add or refuse the new adult is no adult of this household. Nothing was changed."
         }
         "admin.not_admitted" => {
-            "whoever was to add the new adult was added themselves, and has no data of the household yet. Another adult \
+            "whoever was to do this was added themselves, and has no data of the household yet. Another adult \
              has to do it. Nothing was changed."
         }
         "admin.name_taken" => {
             "another member has that name, and the household could not tell the two apart. Nothing was changed."
         }
         "admin.passphrase_refused" => {
-            "that is not their passphrase. Nobody was added, and the audit log has the attempt."
+            "that is not their passphrase. Nothing was changed, and the audit log has the attempt."
         }
         "admin.passphrase_too_soon" => {
             "the passphrase was not looked at: a wrong one was typed too short a time ago, here or in a browser, or \
-             another one is looked at now. Nobody was added. Wait a while, and run the command again."
+             another one is looked at now. Nothing was changed. Wait a while, and run the command again."
         }
         "admin.keys_refused" => {
-            "the keys of the household are not what the Core wrote, so nobody is added. Every adult is told. The journal \
+            "the keys of the household are not what the Core wrote, so nobody is added or refused. Every adult is told. The journal \
              of the Core says more: `journalctl -u vilicus-core`."
         }
         "admin.adult_locked" => {

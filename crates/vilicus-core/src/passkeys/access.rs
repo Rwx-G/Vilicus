@@ -98,6 +98,7 @@ use from_host::{FromHost, Word};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
 
 pub(crate) mod adding;
+pub(crate) mod admitting;
 mod checking;
 mod devices;
 pub(crate) mod enrolling;

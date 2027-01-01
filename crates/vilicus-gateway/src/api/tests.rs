@@ -719,6 +719,9 @@ fn a_reply_to_another_request_is_none() {
                 records: Vec::new(),
             },
         }),
+        GatewayReply::PendingAdditions(vilicus_proto::client::PendingAdditions {
+            additions: Vec::new(),
+        }),
         // For the streams that are open, and no answer of a route.
         GatewayReply::Changes(Vec::new()),
         // What goes to the origin of external content alone.

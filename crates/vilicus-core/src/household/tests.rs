@@ -133,9 +133,12 @@ impl Home {
         time: Duration,
         asked: Asked,
     ) -> Result<Option<Openings>, StaysLocked> {
-        let unlocked =
-            self.household
-                .unlock(Arc::clone(dek), Some(self.key()), length(time), asked);
+        let unlocked = self.household.unlock(
+            Arc::clone(dek),
+            Some(Arc::new(self.key())),
+            length(time),
+            asked,
+        );
         self.core.wait(unlocked)
     }
 
@@ -495,7 +498,12 @@ pub(crate) async fn openings_that_fail(household: &Household, member: Id) -> Ope
     let founded = FoundedHousehold::create(1, &key_pairs, &dek, noon()).expect("founded");
     let key = key_of(&founded, &key_pairs, &dek);
     let asked = household.asked(member);
-    let unlocked = household.unlock(dek, Some(key), length(UNLOCK_WINDOW_DEFAULT), asked);
+    let unlocked = household.unlock(
+        dek,
+        Some(Arc::new(key)),
+        length(UNLOCK_WINDOW_DEFAULT),
+        asked,
+    );
     let mut openings = unlocked.await.expect("unlocked").expect("to open");
     openings.own = openings.household.clone().expect("with the household");
     openings
@@ -527,7 +535,7 @@ fn a_lock_that_comes_as_another_end_is_stored_wins() {
     let asked = home.household.asked(ella());
     let extended = begun(&home.rooms.runtime, async move {
         household
-            .unlock(dek, Some(key), length(60 * MINUTE), asked)
+            .unlock(dek, Some(Arc::new(key)), length(60 * MINUTE), asked)
             .await
     });
     let closing = home.household.begin_to_lock(ella()).expect("unlocked");
@@ -559,7 +567,7 @@ fn a_window_that_ends_as_another_end_is_stored_stays_ended() {
     let asked = home.household.asked(ella());
     let extended = begun(&home.rooms.runtime, async move {
         household
-            .unlock(dek, Some(key), length(60 * MINUTE), asked)
+            .unlock(dek, Some(Arc::new(key)), length(60 * MINUTE), asked)
             .await
     });
     home.core.clocks.pass(MINUTE);
@@ -581,7 +589,7 @@ fn a_lock_that_comes_as_an_unlock_is_stored_wins() {
     let asked = home.household.asked(ella());
     let unlocked = begun(&home.rooms.runtime, async move {
         household
-            .unlock(dek, Some(key), length(60 * MINUTE), asked)
+            .unlock(dek, Some(Arc::new(key)), length(60 * MINUTE), asked)
             .await
     });
     assert!(home.household.begin_to_lock(ella()).is_none());

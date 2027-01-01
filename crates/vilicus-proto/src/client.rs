@@ -855,6 +855,68 @@ client_type! {
 }
 
 client_type! {
+    /// Until when an addition waits.
+    AdditionDelay {
+        /// It, on the clock of the server. While that clock is not trusted it may last longer.
+        ends_at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// How far the addition of an adult is.
+    AdditionState [
+        /// The delay in which an adult may refuse them lasts.
+        Delay(AdditionDelay) => "delay",
+        /// The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest.
+        Unreached(AdditionDelay) => "unreached",
+        /// The adult who added them is suspended. They wait until another adult takes the addition over.
+        Orphaned => "orphaned",
+        /// The delay is over, and nobody said at the server that they are the person who was named.
+        Unchecked => "unchecked",
+        /// They are admitted at the next unlock of an adult.
+        Due => "due",
+    ]
+}
+
+client_type! {
+    /// An adult who was added, and has nothing of the household yet.
+    PendingAddition {
+        /// Who.
+        member: Id,
+        /// Their name, as it was given at the server.
+        name: String,
+        /// The name of the adult whose passphrase added them. Absent when they are no member any more.
+        added_by: Option<String>,
+        /// Whether the reader is that adult.
+        is_own: bool,
+        /// Whether the reader may refuse them.
+        may_refuse: bool,
+        /// When they enrolled.
+        enrolled_at: UtcMillis,
+        /// Whether somebody said at the server that they are the person who was named.
+        is_checked: bool,
+        /// How far it is.
+        state: AdditionState,
+    }
+}
+
+client_type! {
+    /// Every adult who was added and waits. An adult who waits sees themselves alone.
+    PendingAdditions {
+        /// They are in the order they were added.
+        additions: Vec<PendingAddition>,
+    }
+}
+
+client_type! {
+    /// An adult who was added, of whom another one decides.
+    AdditionToSettle {
+        /// Who.
+        member: Id,
+    }
+}
+
+client_type! {
     /// A remote audit sink that is to be set, in the place of the one there is.
     SinkToSet {
         /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.

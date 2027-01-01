@@ -14,12 +14,12 @@
 use std::fmt::Write as _;
 
 use vilicus_core::host_cli::{
-    AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, CertificateFinding,
-    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EntryState, FINISH_COMMAND, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, OpenStep, PartitionKind, RECOVER_COMMAND, Server, SetupStatus,
-    SinkDifference, SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState,
-    shown_at_terminal,
+    AdditionHealth, AdditionStage, AdminReply, AdminRequest, AdministratorStatus, AskError,
+    AvailabilityState, CertificateFinding, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
+    CounterFinding, CounterFound, EntryState, FINISH_COMMAND, FileHealth, FirstMember,
+    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, OpenStep, PartitionKind,
+    RECOVER_COMMAND, Server, SetupStatus, SinkDifference, SinkHealth, SuspensionCause, UNCHECKED,
+    Unreached, UtcMillis, WrappersState, shown_at_terminal,
 };
 
 use super::host::{Failure, Host};
@@ -301,6 +301,7 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
     files(&health.files, report);
     if let Some(kept) = &health.kept {
         members(&kept.members, health.entry, report);
+        additions(host, &kept.additions, report);
     }
     if let Some(first_member) = health.first_member {
         no_member(first_member, report);
@@ -792,6 +793,49 @@ fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {
         );
     }
     report.section("Members", &lines);
+}
+
+/// The adults who were added and are not admitted.
+fn additions(host: &mut dyn Host, additions: &[AdditionHealth], report: &mut Report) {
+    let mut lines = String::new();
+    for one in additions {
+        let who = one
+            .name
+            .as_deref()
+            .map_or_else(|| "One member".to_owned(), shown_at_terminal);
+        let until = one
+            .ends_at
+            .map_or_else(String::new, |at| host.local_time(at));
+        let stands = match one.stage {
+            AdditionStage::Delay => format!("any adult may refuse them until {until} at least"),
+            AdditionStage::Unreached => format!(
+                "the delay goes on, until {until} at most, since the alerts do not reach one of the adults"
+            ),
+            AdditionStage::Orphaned => "not admitted, since the adult who added them is suspended. Another adult takes the \
+                                         addition over on the page of the additions, or refuses them"
+                .to_owned(),
+            AdditionStage::Unchecked => "the delay is over, and nobody checked who they are".to_owned(),
+            AdditionStage::Due => "admitted at the next unlock of an adult".to_owned(),
+            AdditionStage::KeysLeft => {
+                "refused. Their keys are there still, and go at the next unlock of an adult".to_owned()
+            }
+        };
+        let _ = writeln!(lines, "  {who}: {stands}.");
+    }
+    if lines.is_empty() {
+        return;
+    }
+    if additions
+        .iter()
+        .any(|one| !one.is_checked && one.stage != AdditionStage::KeysLeft)
+    {
+        report.needs(
+            "Nobody checked who the adult is who was added: a false page could have used their token for somebody else. \
+             They get nothing of the household before. Run `sudo vilicus member add` with that person beside you, which \
+             goes straight to the check. If it is somebody else, `sudo vilicus member veto` refuses them.",
+        );
+    }
+    report.section("Waiting to be admitted to the household", &lines);
 }
 
 /// What is awaited of the first member.

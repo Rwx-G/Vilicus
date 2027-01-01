@@ -3,9 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use vilicus_proto::health::{
-    ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, EgressHealth, EntryState,
-    GatewayHealth, InstanceHealth, KeptHealth, MemberHealth, PartitionKind, SinkHealth, Unreached,
-    WrappersState,
+    AdditionHealth, AdditionStage, ChainCheck, ChainResult, CoreDbState, CounterFinding,
+    CounterFound, EgressHealth, EntryState, GatewayHealth, InstanceHealth, KeptHealth,
+    MemberHealth, PartitionKind, SinkHealth, Unreached, WrappersState,
 };
 use vilicus_storage::{
     AdministratorRow, AlertRecipient, AuditCheckRow, AuditDifferenceRow, AuditLossRow,
@@ -233,6 +233,7 @@ fn what_waits_in_core_db_is_told() {
         audit_sink: None,
         unreached: Vec::new(),
         members: Vec::new(),
+        additions: Vec::new(),
     };
     // Before the setup came to the destination, its absence is no failure.
     assert_eq!(told(&|_| Ok(())), nothing);
@@ -472,10 +473,21 @@ fn no_name_is_left_in_what_a_script_gets() {
         name: name(),
         since: Some(noon()),
     });
+    kept.additions.push(AdditionHealth {
+        name: name(),
+        stage: AdditionStage::Due,
+        ends_at: None,
+        is_checked: true,
+    });
     let bare = without_secrets(health);
     assert!(!format!("{bare:?}").contains("Ella"));
     let kept = bare.kept.expect("still there");
-    assert_eq!((kept.members.len(), kept.unreached.len()), (1, 1));
+    let left = (
+        kept.members.len(),
+        kept.unreached.len(),
+        kept.additions.len(),
+    );
+    assert_eq!(left, (1, 1, 1));
 }
 
 /// AC3: a file that is locked or in use is not told, and each other one is, without the member it is of.

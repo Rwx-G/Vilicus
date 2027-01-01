@@ -13,12 +13,12 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, Adult, AdultsWhoAdd, AuditLoss, ClockState, OpenedSinkRecord,
-    PendingDelay, PendingSetup, SinkDifference, Suspension,
+    AdminReply, AdminRequest, Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState,
+    OpenedSinkRecord, PendingDelay, PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditDifferenceRow, MemberRow, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
 };
@@ -192,7 +192,7 @@ impl From<CannotAdd> for AdminRefused {
             CannotAdd::FirstUnchecked => Self::FirstUnchecked,
             CannotAdd::AddedUnchecked => Self::AddedUnchecked,
             CannotAdd::UnderWay => Self::AdditionUnderWay,
-            CannotAdd::NotUnderWay => Self::NoAddition,
+            CannotAdd::NotUnderWay | CannotAdd::NotWaiting => Self::NoAddition,
             CannotAdd::NotAMember => Self::NotAMember,
             CannotAdd::NotAdmitted => Self::NotAdmitted,
             CannotAdd::Name => Self::NameRefused,
@@ -660,6 +660,33 @@ impl AdminService {
                 self.names.access.cancel_addition(owed.clone()).await?;
                 Ok((AdminReply::AdditionCancelled, Some(owed)))
             }
+            AdminRequest::MayRefuseAdult => {
+                let (waiting, adults) = self.names.access.may_refuse_adult().await?;
+                let named = |rows: Vec<MemberRow>| {
+                    let named = rows.into_iter().map(|row| Adult {
+                        id: row.id,
+                        name: row.name,
+                    });
+                    named.collect()
+                };
+                let reply = AdminReply::AdultsWhoWait(AdultsWhoWait {
+                    waiting: named(waiting),
+                    adults: named(adults),
+                });
+                Ok((reply, None))
+            }
+            AdminRequest::RefuseAdult { by, member } => {
+                let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let refused = access.refuse_at_host(by, member, passphrase, owed.clone());
+                let are_keys_gone = refused.await?;
+                Ok((AdminReply::AdultRefused { are_keys_gone }, Some(owed)))
+            }
             AdminRequest::AddedMemberSignOut => {
                 self.names.access.sign_added_member_out().await?;
                 Ok((AdminReply::AddedMemberSignedOut, None))
@@ -868,6 +895,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
         AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),
+        AdminRequest::MayRefuseAdult => ("member.may_refuse_adult", Tier::Read, Ordinary),
+        AdminRequest::RefuseAdult { .. } => ("member.refuse_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::AddedMemberSignOut => ("member.sign_added_out", Tier::HumanOnly, Ordinary),
         AdminRequest::AddedMemberSignedIn => ("member.added_signed_in", Tier::HumanOnly, Ordinary),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),

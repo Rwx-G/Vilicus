@@ -23,8 +23,8 @@ use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     Account, ApiError, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
     InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NamedMember, NewMember, NewPasskey,
-    PasskeyAlgorithm, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
-    SinkStatus, StepUpResult,
+    PasskeyAlgorithm, PendingAdditions, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark,
+    SetupState, SinkStatus, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -536,6 +536,11 @@ impl FakeCore {
                             destinations: Vec::new(),
                         })
                     }
+                    SessionRequest::PendingAdditions => {
+                        GatewayReply::PendingAdditions(PendingAdditions {
+                            additions: Vec::new(),
+                        })
+                    }
                     SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
                     SessionRequest::Clock => GatewayReply::Clock(ClockStatus {
                         now: UtcMillis::UNIX_EPOCH,
@@ -556,6 +561,8 @@ impl FakeCore {
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::RemoveAuditSink(_)
+                    | SessionRequest::RefuseAddition(_)
+                    | SessionRequest::TakeOverAddition(_)
                     | SessionRequest::AcknowledgeClock(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }

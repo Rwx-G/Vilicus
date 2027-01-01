@@ -11,13 +11,13 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NamedMember, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep,
-    RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
+    AdditionToSettle, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope,
+    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PendingAdditions, PushDestination,
+    ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode,
+    SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp,
+    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -202,6 +202,12 @@ pub enum SessionRequest {
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
     RemoveDestination(DestinationToRemove),
+    /// The adults who were added and wait.
+    PendingAdditions,
+    /// The refusal of one, which waits for its confirmation then.
+    RefuseAddition(AdditionToSettle),
+    /// Taking one over whose adult is suspended, which waits in the same way.
+    TakeOverAddition(AdditionToSettle),
     /// The remote audit sink, for the instance admin.
     AuditSink,
     /// The setting of one, which waits for its confirmation then.
@@ -228,6 +234,7 @@ impl RequestBody for SessionRequest {
             | Self::TestDestinationAgain
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
+            | Self::PendingAdditions
             | Self::Clock
             | Self::AuditSink => false,
             Self::Prove(_)
@@ -235,6 +242,8 @@ impl RequestBody for SessionRequest {
             | Self::StepUp(_)
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
+            | Self::RefuseAddition(_)
+            | Self::TakeOverAddition(_)
             | Self::SetAuditSink(_)
             | Self::AcknowledgeClock(_)
             | Self::RemoveAuditSink(_)
@@ -289,6 +298,9 @@ impl Wire for SessionRequest {
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
             Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
+            Self::PendingAdditions => Cbor::from("pending_additions"),
+            Self::RefuseAddition(asked) => wire::tagged("refuse_addition", asked.to_cbor()),
+            Self::TakeOverAddition(asked) => wire::tagged("take_over_addition", asked.to_cbor()),
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
@@ -349,6 +361,13 @@ impl Wire for SessionRequest {
             }
             "remove_destination" => {
                 DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
+            }
+            "pending_additions" => read.no_payload(TYPE).map(|()| Self::PendingAdditions),
+            "refuse_addition" => {
+                AdditionToSettle::from_cbor(read.payload(TYPE)?).map(Self::RefuseAddition)
+            }
+            "take_over_addition" => {
+                AdditionToSettle::from_cbor(read.payload(TYPE)?).map(Self::TakeOverAddition)
             }
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
@@ -813,6 +832,8 @@ pub enum GatewayReply {
     ExternalContent(ExternalContent),
     /// To [`SessionRequest::PrivateDestinations`].
     PrivateDestinations(NamedDestinations),
+    /// To [`SessionRequest::PendingAdditions`].
+    PendingAdditions(PendingAdditions),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
     /// To [`SessionRequest::Clock`].
@@ -960,6 +981,7 @@ impl GatewayReply {
             | Self::DestinationTaken(_)
             | Self::DestinationKept(_)
             | Self::PrivateDestinations(_)
+            | Self::PendingAdditions(_)
             | Self::AuditSink(_)
             | Self::Clock(_)
             | Self::ToConfirm(_)
@@ -1011,6 +1033,7 @@ impl Wire for GatewayReply {
             Self::DestinationTaken(next) => wire::tagged("destination_taken", next.to_cbor()),
             Self::DestinationKept(state) => wire::tagged("destination_kept", state.to_cbor()),
             Self::ExternalContent(content) => wire::tagged("external_content", content.to_cbor()),
+            Self::PendingAdditions(pending) => wire::tagged("pending_additions", pending.to_cbor()),
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
             }
@@ -1067,6 +1090,7 @@ impl Wire for GatewayReply {
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
+            "pending_additions" => PendingAdditions::from_cbor(payload).map(Self::PendingAdditions),
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
@@ -1393,6 +1417,9 @@ mod tests {
             SessionRequest::PrivateDestinations,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
+            SessionRequest::PendingAdditions,
+            SessionRequest::RefuseAddition(sample::addition_to_settle()),
+            SessionRequest::TakeOverAddition(sample::addition_to_settle()),
             SessionRequest::AuditSink,
             SessionRequest::Clock,
             SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
@@ -1444,6 +1471,7 @@ mod tests {
                     | SessionRequest::TestDestinationAgain
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
+                    | SessionRequest::PendingAdditions
                     | SessionRequest::Clock
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
@@ -1462,6 +1490,8 @@ mod tests {
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
+                    | SessionRequest::RefuseAddition(_)
+                    | SessionRequest::TakeOverAddition(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::AcknowledgeClock(_)
                     | SessionRequest::RemoveAuditSink(_) => true,
@@ -1737,6 +1767,7 @@ mod tests {
             }),
             GatewayReply::LoggedOut(LogoutScope::ThisSession),
             GatewayReply::StepUp(StepUpResult::Done),
+            GatewayReply::PendingAdditions(sample::pending_additions()),
             GatewayReply::PrivateDestinations(NamedDestinations {
                 destinations: vec![NamedDestination {
                     host: "push.home.arpa".to_owned(),

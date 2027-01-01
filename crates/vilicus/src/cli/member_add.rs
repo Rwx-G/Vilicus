@@ -89,7 +89,7 @@ fn add(host: &mut dyn Host) -> Result<(), Failure> {
         end_the_one_before(host, adults.stands)?;
     }
     let new = member(host, INTRODUCTION, "passphrase")?;
-    let by = who(host, &adults.adults)?;
+    let by = who(host, &adults.adults, "Who adds them?")?;
     let passphrase = host.secret(&format!(
         "\n{} is to be added as an adult, with their pages in {}. Every adult is told.\n\n\
          {} types their own passphrase now. It is not shown: ",
@@ -174,8 +174,12 @@ const fn how_far(stands: HostEnrollment) -> &'static str {
     }
 }
 
-/// Which of `adults` adds the new one.
-fn who<'a>(host: &mut dyn Host, adults: &'a [Adult]) -> Result<&'a Adult, Failure> {
+/// Which of `adults` it is, as `asks` has it.
+pub(super) fn who<'a>(
+    host: &mut dyn Host,
+    adults: &'a [Adult],
+    asks: &str,
+) -> Result<&'a Adult, Failure> {
     if let [only] = adults {
         return Ok(only);
     }
@@ -183,7 +187,7 @@ fn who<'a>(host: &mut dyn Host, adults: &'a [Adult]) -> Result<&'a Adult, Failur
     let list: String = lines
         .map(|(number, adult)| format!("  {number}  {}\n", adult.name))
         .collect();
-    let question = format!("\nWho adds them?\n{list}The number: ");
+    let question = format!("\n{asks}\n{list}The number: ");
     let again = format!("That is none of these numbers.\n{list}The number: ");
     asked(host, &question, &again, |typed| {
         let number: usize = typed.parse().ok()?;
@@ -255,13 +259,14 @@ fn check(host: &mut dyn Host, who: &str, name: &InstanceName) -> Result<(), Fail
             "THE MEMBER WHO WAS ADDED MAY BE SOMEBODY ELSE THAN {who}. They could not sign in with the passkey they made, in \
              the browser they made it with. Take it that a false page used the token for the passkey of somebody else. A \
              private window that was closed looks the same, and nobody can tell the two apart. That member has none of the \
-             data of the household, and gets none while nobody checked them. Take the host off the network, and find out what \
-             changed it: see \"Another adult\" in /usr/share/doc/vilicus/README.md."
+             data of the household, and gets none while nobody checked them. Take the host off the network, find out what \
+             changed it, and refuse them with `sudo vilicus member veto`: see \"Another adult\" in /usr/share/doc/vilicus/README.md."
         )));
     };
     host.say(&format!(
-        "{who} is a member of the household: they signed in with the passkey they made. Every adult is told. They have \
-         their own data, and none of the household's yet.\n{entry}"
+        "{who} enrolled: they signed in with the passkey they made. Every adult is told. They have their own \
+         data, and none of the household's yet: they get it once a day has passed since they enrolled and an adult unlocks \
+         after that. Until then any adult may refuse them, in the browser or with `sudo vilicus member veto`.\n{entry}"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the new adult is enrolled", error),

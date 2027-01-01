@@ -64,7 +64,7 @@ use super::*;
 use crate::alert::{InstanceAdminAlert, queue};
 use crate::bootstrap::administrator;
 use crate::core_db::record_owed;
-use crate::deadlines::UnlockWindowLength;
+use crate::deadlines::{Delays, UnlockWindowLength};
 use crate::keys::{KeyError, Wrappers};
 use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, MemberKeyRefused, found_household};
 use crate::passkeys::step_up::Done;
@@ -432,6 +432,7 @@ fn undo(tables: &CoreTables<'_>, intent: &EnrollmentIntentRow) -> vilicus_storag
 /// administrator are told.
 fn make_account(
     tables: &CoreTables<'_>,
+    delays: &Delays<'_>,
     intent: &EnrollmentIntentRow,
     owed: &[OwedEntry],
 ) -> vilicus_storage::Result<()> {
@@ -460,8 +461,9 @@ fn make_account(
     let devices = count(devices.iter().filter(|row| row.member == member).count());
     let additions = tables.additions()?;
     if let Some(addition) = additions.iter().find(|row| row.member == member) {
-        // The delay before they are admitted counts from here (Story 9.6).
         tables.set_addition_enrolled(member, intent.passkey().registered_at)?;
+        // The delay before they are admitted counts from here ([`admitting`]).
+        delays.start_addition(tables, member, addition.added_by)?;
         let added = AdultsAlert::AdultAdded {
             member,
             by: addition.added_by,
@@ -1049,7 +1051,7 @@ impl Access {
             Stage::Confirmed { .. } | Stage::Passkey { .. } => None,
         });
         let household_key = match stored {
-            StoredNow::Founded(household_key) => Some(Some(household_key)),
+            StoredNow::Founded(household_key) => Some(Some(Arc::new(household_key))),
             StoredNow::Added => Some(None),
             StoredNow::Before => None,
         };
@@ -1240,9 +1242,9 @@ impl Access {
             }
         }
         let kept = owed.clone();
-        let settled = core_db.passkeys(move |tables| {
+        let settled = core_db.with_delays(move |tables, delays| {
             if has_keys {
-                make_account(tables, &intent, &kept)
+                make_account(tables, delays, &intent, &kept)
             } else {
                 undo(tables, &intent)
             }

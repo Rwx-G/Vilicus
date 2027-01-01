@@ -12,6 +12,8 @@ use crate::execution::tests::begun;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::adding::CannotAdd;
 
+mod admitting;
+
 const WRONG: &str = "quartz umbrella ninety candle";
 
 /// The passphrase of the one who is added.

@@ -22,8 +22,8 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, HostEnrollment, OpenStep,
-    OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
+    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, HostEnrollment,
+    OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
     SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
@@ -35,15 +35,16 @@ use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
-    ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember,
-    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
-    PasskeyCheck, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
-    RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus,
+    Account, AdditionDelay, AdditionState, AdditionToSettle, Call, CertificateFinding, Changed,
+    ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus, ClockToAcknowledge,
+    DelaysSuspended, DestinationNext, DestinationStep, DestinationToName, DestinationToRemove,
+    DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks, InstanceState,
+    LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberAccount, Method,
+    NamedDestination, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PendingAddition,
+    PendingAdditions, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate,
+    RecoveryStep, RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode,
+    SetupEnd, SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus,
     SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
     from_json, read_signed, to_json,
 };
@@ -58,9 +59,10 @@ use vilicus_proto::gateway::{
     SessionRequest, TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::health::{
-    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
+    CounterFinding, CounterFound, EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth,
+    InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays,
+    Unreached, WrappersState,
 };
 use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -1126,6 +1128,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<AdditionToSettle>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
@@ -1330,6 +1333,7 @@ closed_types!(
     AdminTokenStatus,
     HostEnrollment,
     AdultsWhoAdd,
+    AdultsWhoWait,
     Adult,
     WrongCodes,
     OpenStep,
@@ -1350,6 +1354,8 @@ closed_types!(
     InstanceHealth,
     KeptHealth,
     SinkHealth,
+    AdditionHealth,
+    AdditionStage,
     MemberHealth,
     PartitionKind,
     SuspendedDelays,
@@ -1479,6 +1485,11 @@ closed_types!(
     SinkToRemove,
     SinkInForce,
     SinkStatus,
+    AdditionDelay,
+    AdditionState,
+    AdditionToSettle,
+    PendingAddition,
+    PendingAdditions,
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,
@@ -1618,6 +1629,7 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<AdditionToSettle>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),

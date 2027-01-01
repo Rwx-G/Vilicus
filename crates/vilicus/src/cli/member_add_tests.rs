@@ -126,10 +126,7 @@ fn the_right_passphrase_gives_a_token_for_the_page() {
     assert!(!questions.contains("Who adds them?"));
     let said = host.said();
     assert!(!said.contains(PASSPHRASE) && !said.contains(&token));
-    assert!(
-        said.starts_with("Noe is a member of the household"),
-        "{said}"
-    );
+    assert!(said.starts_with("Noe enrolled: they signed in"), "{said}");
     assert_eq!(ADD_COMMAND, format!("vilicus {ADD}"));
 }
 
@@ -327,5 +324,5 @@ fn a_member_whom_nobody_checked_is_checked_when_the_command_is_run_again() {
     let (ended, host) = again(&[Some("yes"), Some("yes")]);
     ended.expect("checked");
     assert!(host.has_restarted() && host.seen.contains(&Seen::Held));
-    assert!(host.said().contains("the person you named is a member"));
+    assert!(host.said().contains("the person you named enrolled"));
 }

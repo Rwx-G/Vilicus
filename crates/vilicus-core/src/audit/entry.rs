@@ -229,6 +229,10 @@ pub(crate) enum Authentication {
     EnrollmentOpened,
     /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
     AuthorizedAddition,
+    /// They typed their passphrase at the host, to refuse an adult who was added (Story 9.6), or whoever is there did.
+    AuthorizedRefusal,
+    /// They were added, and have the key of the household since an adult unlocked (Story 9.6).
+    Admitted,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -256,6 +260,8 @@ impl Authentication {
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
         Self::AuthorizedAddition,
+        Self::AuthorizedRefusal,
+        Self::Admitted,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -280,6 +286,8 @@ impl Authentication {
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
             Self::AuthorizedAddition => "member.authorize_addition",
+            Self::AuthorizedRefusal => "member.authorize_refusal",
+            Self::Admitted => "member.admitted",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -306,6 +314,8 @@ impl Authentication {
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
             | Self::AuthorizedAddition
+            | Self::AuthorizedRefusal
+            | Self::Admitted
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck

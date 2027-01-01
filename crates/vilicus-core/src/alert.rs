@@ -250,6 +250,29 @@ pub enum AdultsAlert {
         /// Who added them, and is to do it again.
         by: Id,
     },
+    /// An adult who was added has the key of the household since an adult unlocked, nobody having refused them (Story 9.6).
+    AdultAdmitted {
+        /// The new member.
+        member: Id,
+        /// Who added them.
+        by: Id,
+    },
+    /// An adult answers for the addition of one whom a suspended adult added.
+    AdditionTakenOver {
+        /// Who was added.
+        member: Id,
+        /// Who answers for it now.
+        by: Id,
+    },
+    /// An adult refused one who was added. They have nothing of the household, and cannot sign in any more.
+    AdultRefused {
+        /// Who was refused.
+        member: Id,
+        /// By whom.
+        by: Id,
+        /// Whether it was who added them.
+        is_own: bool,
+    },
     /// The instance admin took one back.
     PrivateDestinationRemoved {
         /// Its name.
@@ -394,15 +417,37 @@ impl fmt::Display for AdultsAlert {
             } => write!(
                 formatter,
                 "member {member} was added at the host with the passphrase of member {by}, and has {passkeys} \
-                 passkey(s) and {devices} paired device(s). They have no data of the household yet. If member {by} did \
-                 not add them, somebody has that passphrase and is root on the host: take the host off the network, and \
-                 see its log before it is used again"
+                 passkey(s) and {devices} paired device(s). They have no data of the household yet, and get it a day from \
+                 now at the earliest. Until then any adult may refuse them, on the page of who waits or with \
+                 `sudo vilicus member veto`. If member {by} did not add them, refuse them: somebody has that passphrase \
+                 and is root on the host. Take the host off the network then, and see its log before it is used again"
             ),
             Self::AdditionEnded { member, by } => write!(
                 formatter,
                 "member {member}, whom member {by} was adding at the host, was not enrolled: the time was over, member \
                  {by} was locked, or the Core ended. The token is good for nothing now. If they are still to be added, \
                  member {by} does it again at the host"
+            ),
+            Self::AdultAdmitted { member, by } => write!(
+                formatter,
+                "member {member}, whom member {by} added, is admitted to the household: nobody refused them in time, and \
+                 they have its data from their next unlock on"
+            ),
+            Self::AdditionTakenOver { member, by } => write!(
+                formatter,
+                "member {by} took over the addition of member {member}, since who added them is suspended. They are \
+                 admitted to the household after another day, unless an adult refuses them before"
+            ),
+            Self::AdultRefused { member, by, is_own } => write!(
+                formatter,
+                "member {by} {} member {member}, who cannot sign in any more and had none of the data of the \
+                 household. What they stored is lost: their keys are deleted as soon as an adult unlocks. Whoever is \
+                 still to be a member is added again at the host",
+                if *is_own {
+                    "took back the addition of"
+                } else {
+                    "refused"
+                }
             ),
             Self::PrivateDestinationRemoved {
                 host,

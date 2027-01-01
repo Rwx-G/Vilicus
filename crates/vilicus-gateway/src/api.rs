@@ -83,6 +83,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::NotFound
         | ApiError::StepUpUnknown
         | ApiError::DestinationUnknown
+        | ApiError::AdditionOver
         | ApiError::SinkUnknown => StatusCode::NOT_FOUND,
         ApiError::NoInstanceName
         | ApiError::SetupCodeExpired

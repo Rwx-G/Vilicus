@@ -13,7 +13,8 @@
 //!
 //! A member who was added and is not admitted yet has no key of the household (Story 9.5): `core.db` says so, and they
 //! unlock their own data alone. Of anybody else it is a change behind the back of the Core. The unlock of an adult who has
-//! that key takes away what additions left that enroll nobody any more.
+//! that key takes away what additions left that enroll nobody any more, and is the one at which a member who was added is
+//! admitted ([`admitting`]).
 //!
 //! The same with a member who is unlocked sets another end, which is no later than the longest window from now.
 //!
@@ -165,13 +166,14 @@ impl Access {
             }
         })?;
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
+        let household_key = household_key.map(Arc::new);
         let now = self.now();
         if self.state().sessions.look(by.handle, now).is_none() {
             return Err(Failed::new(ApiError::SessionEnded));
         }
         let unlocked = self
             .household()
-            .unlock(Arc::new(dek), household_key, length, since);
+            .unlock(Arc::new(dek), household_key.clone(), length, since);
         let openings = unlocked.await.map_err(|refused| {
             Failed::new(match refused {
                 StaysLocked::Unavailable => ApiError::StorageUnavailable,
@@ -180,6 +182,10 @@ impl Access {
         })?;
         if let Some(openings) = openings {
             self.open_in_the_background(by.member, openings);
+        }
+        // Another end for a window is an unlock too: the passphrase was typed for it.
+        if let Some(household_key) = household_key {
+            self.settle_additions_in_the_background(by.member, since, household_key);
         }
         Ok(())
     }
@@ -263,6 +269,9 @@ impl Access {
             }
             let version = household_key.version();
             core_db.raise_confirmed_version(member, version).await?;
+            if !self.admit_as_wrapped(member).await? {
+                return Err(Failed::new(ApiError::SessionEnded));
+            }
             let now = self.state().adding.member();
             let left = set.awaiting_enrollment().filter(|row| Some(*row) != now);
             let left: Vec<Id> = left.collect();

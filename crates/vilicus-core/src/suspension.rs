@@ -23,8 +23,8 @@ use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_storage::{CoreTables, SuspensionId};
 use vilicus_types::{ActionName, DeadlineKind, Id, UtcMillis};
 
-use crate::alert::queue;
 use crate::core_db::{CoreDbError, Opening};
+use crate::passkeys::access::admitting::admitted_adults;
 use crate::passkeys::access::{Access, Admitted};
 use crate::passkeys::step_up::{Done, NotDone, StepUpAction};
 
@@ -38,12 +38,15 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    /// Somebody who was added acknowledges nothing before they are admitted: the household is what they gain by a delay
+    /// (D212).
     pub(crate) fn of(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Self> {
         let deadlines = tables.deadlines()?;
         let is_recovered = deadlines.iter().any(|row| {
             let is_recovery = match row.deadline.kind {
                 DeadlineKind::RecoveryWait | DeadlineKind::RecoveryCap => true,
                 DeadlineKind::AdultVeto
+                | DeadlineKind::AdultVetoCap
                 | DeadlineKind::RequestExpiry
                 | DeadlineKind::UnlockWindow => false,
             };
@@ -53,7 +56,7 @@ impl Part {
             .iter()
             .any(|row| !row.is_over && row.deadline.gained_by == Some(member));
         Ok(Self {
-            may_acknowledge: !is_recovered && queue::adults(tables)?.contains(&member),
+            may_acknowledge: !is_recovered && admitted_adults(tables)?.contains(&member),
             is_own,
         })
     }

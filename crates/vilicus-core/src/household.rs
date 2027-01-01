@@ -378,11 +378,11 @@ impl Household {
 
     /// Unlocks the member of `dek`, whose household is that of `household_key` if they were admitted to it, for `length`
     /// from now on, unless they were locked since they `asked` for it. The keys go as this returns, but for those of the
-    /// files. Of a member who is unlocked it sets the end alone, and gives nothing to open.
+    /// files and for what the caller keeps. Of a member who is unlocked it sets the end alone, and gives nothing to open.
     pub(crate) async fn unlock(
         &self,
         dek: Arc<MemberDek>,
-        household_key: Option<HouseholdKey>,
+        household_key: Option<Arc<HouseholdKey>>,
         length: UnlockWindowLength,
         asked: Asked,
     ) -> Result<Option<Openings>, StaysLocked> {
@@ -506,7 +506,7 @@ impl Household {
     async fn files(
         &self,
         dek: Arc<MemberDek>,
-        household_key: Option<HouseholdKey>,
+        household_key: Option<Arc<HouseholdKey>>,
     ) -> Result<(Option<Vec<ScopeFile>>, Vec<ScopeFile>), StaysLocked> {
         let _alone = self.0.making.lock().await;
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
@@ -518,7 +518,7 @@ impl Household {
             .map(|module| ModuleName::from_static(module.name))
             .collect();
         let made = execution.pool().run(move || {
-            let household = household_key.map(|key| files_of(&key, &data, &modules));
+            let household = household_key.map(|key| files_of(&*key, &data, &modules));
             let (household, of_household) = household.transpose()?.unzip();
             let (own, of_own) = files_of(&*dek, &data, &modules)?;
             let has_none = household.as_ref().is_none_or(Vec::is_empty) && own.is_empty();

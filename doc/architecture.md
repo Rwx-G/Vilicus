@@ -414,6 +414,15 @@ Reading follows the caller's partition scope: a member's assistant can read that
 
 The kill switch revokes all outstanding capability tokens, cancels pending elevated requests from AI and plugin principals, suspends the AI processes, home rules, playbooks and scheduled tasks of assistant origin (D62, D65) and plugins whose manifest declares a network effect, stops queued tasks and ends unlock windows (D36). It never stops the house: rules of human origin, device adapters and the plugin that mails home alerts keep running (D58, D59). It can be triggered by the human (any authenticated session), and by root at the host with `vilicus killswitch`, which needs no passphrase (D101). A Core detector (cap breach, loop detection, repeated denials) suspends only the offending task or AI session and never triggers the kill switch (D86). It cannot be triggered by a tainted session, because an attacker could use it as a denial of service. Resuming requires a passkey step-up.
 
+How it is built (Story 10.9, D218):
+
+- **The order.** Under one lock, no new token and no new instance is given out and every token and task ends; then every member is locked and every instance is cut off from its socket; only then does `core.db` store it, with the alert and the audit entry, and systemd stop the processes. The first two steps wait for nothing that can hang, so they work without `core.db` and without the audit log. An instance whose start is under way ends with it.
+- **It lasts** over a restart of the Core, until an adult resumes. Nothing is given out after a start before the Core knows whether it holds. When it could not be stored, whoever triggered it is told that it ends with the Core.
+- **Members go on.** They stay signed in and may unlock again; it locks what was unlocked when it was triggered.
+- **Every plugin is stopped** for as long as no manifest says which has a network effect. The exemption of the plugin that mails home alerts comes with that plugin.
+- **The resume** is a step-up that names the one time it was triggered: a confirmation for an earlier one lifts nothing. It is for an adult who is not suspended and whose account is not being recovered. Root and the instance admin cannot resume. It brings back no token, no task and no instance.
+- **Not built yet**, and each to be stopped by its own story: pending elevated requests (Story 10.6), and the rules, playbooks, scheduled tasks and connector units of later versions.
+
 ## 10. Tier 2 confirmation
 
 This section describes the flow once the native app exists; until then no tier 2 action is registered (D46).
@@ -906,6 +915,10 @@ Two read-only reviews (one on failures and coherence, one adversarial) were run 
 | R269 | SQLCipher 4 may get no more releases once SQLCipher 5 is out, and 5 writes another file format. The weekly check fails on a release of series 4 alone, so a fix that came in 5 only would be printed there and turn nothing red | Open (D215). The move to 5 is a decision with a migration of every file; until then the SQLite release notes and the advisories on `libsqlite3-sys` are the signs of a fix that series 4 lacks |
 | R272 | The consumer of an event reads the household's partition beside that of the member, also when the event comes from a call whose token was not good for the household. What it read can be in a record of the member's partition, which the next call of the same token may read | Proposed as accepted until the first consumer that reads through a typed API (D217): the event then has to say what its call could read. Both partitions are those of the same member, whom the token acts for, and the copy keeps its taint, its data types and its inputs (AD-7) |
 | R273 | Until Story 10.5, an assistant that may have tools is given `external` free text as it is, and its task is tainted by it, where the final rule withholds it from a planner (D104) | Proposed as accepted until then (D217). Story 10.5 is merged before any module of the product has a tool. None has one yet, and a tainted task writes nothing that a human does not approve (D211) |
+| R274 | A kill switch that `core.db` could not store ends with the Core: after a restart the assistants may act again | Proposed as accepted (D218). Whoever triggered it is told, each page says so and offers to store it again, and the audit log has the failure. A file beside `core.db` would be a second place that says what holds |
+| R275 | A household in which no adult can sign in cannot resume: neither root nor the instance admin can | Proposed as accepted (D218). The members go on by themselves. An adult who gets a passkey again can resume; a command of the host would let whoever has the host undo what the household stopped |
+| R276 | Whoever has a session of any member can stop every assistant and lock every member, and do so again after each resume | Proposed as accepted (D218). Nothing is lost and every adult is told who it was, the first time until a resume; the audit log has each time. The member can be suspended. A passkey before it would hold up whoever is in a hurry |
+| R277 | The kill switch stops every plugin, also one that reaches no network, and starts none again after a resume | Proposed as accepted (D218). No manifest says yet what a plugin reaches. Whoever needs an instance starts it again |
 
 ## 21. Out of scope for v1
 

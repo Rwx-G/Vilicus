@@ -63,6 +63,16 @@ pub enum Reach {
     Household,
 }
 
+impl Reach {
+    /// Every one there is: a new one has to be given its place here.
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(Self::Own), |reach| match reach {
+            Self::Own => Some(Self::Household),
+            Self::Household => None,
+        })
+    }
+}
+
 /// What a token is asked for: a task of one member, and the least it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
@@ -230,7 +240,7 @@ impl Caller {
 /// Whether an instance may have a tool, by what it does (`doc/ai-safety.md` section 2): the reader gives a typed answer
 /// and asks nothing. The drafter reads what it answers to, and the researcher asks for pages. Which tools an instance
 /// has is for its token to say.
-fn may_have_tools(instance: &Instance) -> bool {
+pub(crate) fn may_have_tools(instance: &Instance) -> bool {
     match instance.process().map(|process| process.role) {
         Some(AiRole::Reader) => false,
         Some(AiRole::Planner | AiRole::Drafter | AiRole::Researcher { .. }) | None => true,

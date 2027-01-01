@@ -56,6 +56,16 @@ mod tests {
         }
     }
 
+    /// Story 10.4 (I5): that no tool reads what is another member's is shown over every tool of a registry of tests
+    /// (`pipeline::tests::isolation` of the Core). The first module with a tool has to bring that test over this registry,
+    /// and then takes this one away.
+    #[test]
+    fn no_shipped_tool_is_without_a_test_of_its_isolation() {
+        for module in REGISTRY.modules() {
+            assert!(module.tools.is_empty(), "{}", module.name);
+        }
+    }
+
     /// The write path fuzz test of Story 3.4 (D98, I40) on the shipped modules: every insert and
     /// update of every table refuses values outside their declarations and leaves the file
     /// unchanged.

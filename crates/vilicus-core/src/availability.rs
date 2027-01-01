@@ -579,6 +579,14 @@ impl ModuleStates {
         })
     }
 
+    /// How many connections the calls of other modules read `module`'s file in `partition` through.
+    #[cfg(test)]
+    pub(crate) fn readers(&self, module: &ModuleName, partition: Partition) -> usize {
+        let files = self.files();
+        let entry = files.entries.get(&(module.clone(), partition));
+        entry.map_or(0, |entry| entry.readers)
+    }
+
     /// The Core opened `connection` of `module`'s file in `partition`: until
     /// [`connections_closed`](Self::connections_closed), the file is neither re-keyed nor
     /// migrated ([`StageRefused::ConnectionsOpen`], [`StageRefused::ReadersOpen`]).

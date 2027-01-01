@@ -28,7 +28,7 @@ pub struct Query {
     pub fields: &'static [&'static str],
     /// The modules allowed to call it, by name: its access list (AD-5, as a topic's for its
     /// consumers, D20). The module itself is never one: it reads its own file in its call's
-    /// transaction.
+    /// transaction ([`Records::find`](crate::Records::find)).
     pub callers: &'static [&'static str],
 }
 

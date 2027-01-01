@@ -80,7 +80,7 @@ is "the tokens of the AI process" "$(journal_of $ai | sed -n '/^a token: /p; /^w
   'a token: 32 digits
 without a token: "token.missing"
 another token: "token.unknown"'
-wait_for "the plugin calls a tool" said $plugin '^call: {"records":\[\]}$'
+wait_for "the plugin calls a tool" said $plugin '^call: {"more":false,"read":\[\],"records":\[\]}$'
 wait_for "and none its token is not for" said $plugin '^another tool: scope.action$'
 wait_for "nor one there is not" said $plugin '^no tool: call.invalid$'
 wait_for "and none without its token" said $plugin '^without a token: token.missing$'

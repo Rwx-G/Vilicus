@@ -75,8 +75,9 @@ of an enrollment. Whatever adds a member, or changes what the list says of one, 
 
 ## Known limits
 
-- A window that is over by the clock, and that an unlock which then fails found before the main loop did, is told to nobody. The list
-  says "unlocked" until it is read again: with the next change, or with the next stream, after 10 minutes at most.
+- A page that the shell takes away while the instance does not answer, and puts back after, reads the list as if somebody opened
+  it, which is a use of the session. The other pages of the instance admin do the same.
+- A change that the page shows by itself is not said to whoever has the page read aloud.
 - Two members with the same name look the same in the list (D214, point 1).
 
 ## Open points

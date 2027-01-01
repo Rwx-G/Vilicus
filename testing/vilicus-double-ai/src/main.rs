@@ -6,7 +6,8 @@
 //!
 //! `stay <socket>` runs as an instance of `vilicus-ai@.service` does: it connects to the socket of its unit, asks
 //! the Core over MCP what it speaks and for its tools, and calls one, well and in each way that must be refused
-//! (Story 10.1, AC3), with the capability token it is given first (Story 10.2). It prints a line for each, then `served`, and stays connected until systemd stops it.
+//! (Story 10.1, AC3), with the capability token it is given first (Story 10.2). Before all
+//! that it calls the tool until its member is unlocked (Story 10.3). It prints a line for each, then `served`, and stays connected until systemd stops it.
 //! `once <socket>` asks for the tools alone, and prints `served` or `refused`.
 
 #![forbid(unsafe_code)]
@@ -17,6 +18,16 @@ use std::time::Duration;
 
 use serde_json::Value;
 use vilicus_proto::{SocketKind, frame};
+
+/// The tool the testbed lets it call.
+const TOOL: &str = "reference.list_items";
+
+/// Where the answer to a call has what the tool gives, and where it has the code of a refusal.
+const RECORDS: &str = "/result/structuredContent/records";
+const CODE: &str = "/result/structuredContent/code";
+
+/// How often it asks again, a second apart: well within the calls its token is good for.
+const CALLS_BEFORE_THE_UNLOCK: u32 = 30;
 
 /// What each request says of its client.
 const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"vilicus-double-ai","version":"0"}}"#;
@@ -42,10 +53,12 @@ fn request(method: &str, params: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":"a","method":"{method}","params":{{{META}{params}}}}}"#)
 }
 
-fn call(arguments: &str) -> String {
+/// A call of `tool` in the shared partition, with the arguments `more` besides.
+fn call(tool: &str, more: &str) -> String {
+    let arguments = format!(r#"{{"partition":"household"{more}}}"#);
     request(
         "tools/call",
-        &format!(r#","name":"repeat","arguments":{arguments}"#),
+        &format!(r#","name":"{tool}","arguments":{arguments}"#),
     )
 }
 
@@ -74,6 +87,18 @@ fn stay(socket: &str) -> ! {
         .and_then(|given| given.pointer("/params/token"));
     let token = token.and_then(Value::as_str).unwrap_or_default().to_owned();
     println!("a token: {} digits", token.len());
+    let good = call(TOOL, "");
+    let called = |stream: &mut UnixStream| ask(stream, &with_token(&good, &token));
+    let first = called(&mut stream);
+    tell("before the unlock", first, RECORDS);
+    for _ in 0..CALLS_BEFORE_THE_UNLOCK {
+        let answer = called(&mut stream);
+        let code = answer.as_ref().and_then(|answer| answer.pointer(CODE));
+        if code.and_then(Value::as_str) != Some("module_unavailable") {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
     let version = request("server/discover", "");
     for (what, message, pointer) in [
         ("discover", version.clone(), "/result/supportedVersions/0"),
@@ -83,24 +108,26 @@ fn stay(socket: &str) -> ! {
             "/error/code",
         ),
         ("tools", request("tools/list", ""), "/result/tools/0/name"),
+        ("call", good.clone(), RECORDS),
         (
-            "call",
-            call(r#"{"text":"milk"}"#),
-            "/result/structuredContent/text",
+            "another tool",
+            call("reference.add_item", r#","title":"milk","quantity":1"#),
+            CODE,
         ),
+        ("no tool", call("reference.none", ""), "/error/code"),
         (
             "an unknown argument",
-            call(r#"{"text":"milk","x":1}"#),
+            call(TOOL, r#","x":1"#),
             "/error/code",
         ),
         (
             "an argument twice",
-            call(r#"{"text":"milk","text":"bread"}"#),
+            call(TOOL, r#","partition":"household""#),
             "/error/code",
         ),
         (
             "an unknown parameter",
-            call(r#"{"text":"milk"},"x":1"#),
+            call(TOOL, "").replacen(r#""name""#, r#""x":1,"name""#, 1),
             "/error/code",
         ),
         (
@@ -115,10 +142,9 @@ fn stay(socket: &str) -> ! {
             pointer,
         );
     }
-    let milk = call(r#"{"text":"milk"}"#);
     for (what, message) in [
-        ("without a token", milk.clone()),
-        ("another token", with_token(&milk, &"0".repeat(32))),
+        ("without a token", good.clone()),
+        ("another token", with_token(&good, &"0".repeat(32))),
     ] {
         tell(what, ask(&mut stream, &message), "/error/data/code");
     }
@@ -128,9 +154,10 @@ fn stay(socket: &str) -> ! {
     }
 }
 
-/// Prints what `answer` has at `pointer`.
+/// Prints what `answer` has at `pointer`, or the code of the refusal that it is instead.
 fn tell(what: &str, answer: Option<Value>, pointer: &str) {
-    let found = answer.as_ref().and_then(|answer| answer.pointer(pointer));
+    let at = |pointer| answer.as_ref().and_then(|answer| answer.pointer(pointer));
+    let found = at(pointer).or_else(|| at(CODE));
     println!("{what}: {}", found.unwrap_or(&Value::Null));
 }
 

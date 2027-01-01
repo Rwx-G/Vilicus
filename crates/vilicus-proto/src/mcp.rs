@@ -11,13 +11,14 @@
 //! for want of an id, is an [`InvalidRequest`]; the rest is a [`Fault`], which is answered.
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::de::{DeserializeOwned, Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use vilicus_types::ClientError;
+use vilicus_types::{CallId, ClientError, Id};
 
 use crate::capability_token::CapabilityToken;
 use crate::value::Cbor;
@@ -88,6 +89,9 @@ pub enum McpRequest {
     ListTools,
     /// `tools/call`: to run a tool.
     CallTool {
+        /// What the client calls this call, and gives again when it asks for the same one again (AD-28). The Core
+        /// refuses a write without one.
+        call_id: Option<CallId>,
         /// Its name.
         name: String,
         /// What it is asked with, which the tool reads.
@@ -286,7 +290,7 @@ impl Fault {
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
     /// Its name, which a call gives.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// What it does, for the model.
     pub description: &'static str,
     /// The JSON Schema of its arguments.
@@ -321,8 +325,151 @@ impl fmt::Debug for McpAnswer {
     }
 }
 
+/// A JSON value, as a schema is one.
+pub type Json = Value;
+
 /// A JSON object, as a tool gives it.
 pub type Object = Map<String, Value>;
+
+/// What a tool takes under one name.
+#[derive(Clone, Copy, Debug)]
+pub enum Property<'a> {
+    /// A text of at most `max_len` characters.
+    Text {
+        /// The most characters.
+        max_len: u32,
+    },
+    /// One of these names.
+    OneOf(&'a [&'a str]),
+    /// A whole number.
+    Integer {
+        /// The smallest.
+        min: i64,
+        /// The largest.
+        max: i64,
+    },
+    /// A calendar date.
+    Date,
+    /// Milliseconds since 1970 in UTC.
+    Timestamp,
+    /// The id of a record.
+    Uuid,
+    /// A label of the vocabulary of this name.
+    Label(&'a str),
+}
+
+impl Property<'_> {
+    fn schema(self) -> Value {
+        match self {
+            Self::Text { max_len } => json!({ "type": "string", "maxLength": max_len }),
+            Self::OneOf(names) => json!({ "enum": names }),
+            Self::Integer { min, max } => {
+                json!({ "type": "integer", "minimum": min, "maximum": max })
+            }
+            Self::Date => json!({ "type": "string", "format": "date" }),
+            Self::Timestamp => json!({
+                "type": "integer",
+                "description": "Milliseconds since 1970-01-01T00:00:00Z",
+            }),
+            Self::Uuid => json!({ "type": "string", "format": "uuid" }),
+            Self::Label(vocabulary) => {
+                json!({ "type": "string", "description": format!("A label of {vocabulary}") })
+            }
+        }
+    }
+}
+
+/// The JSON Schema of an object with `properties` and no others, each with its name and whether it must be there.
+pub fn closed_schema<'a>(
+    properties: impl IntoIterator<Item = (&'a str, Property<'a>, bool)>,
+) -> Value {
+    let (mut schemas, mut required) = (Map::new(), Vec::new());
+    for (name, property, is_required) in properties {
+        schemas.insert(name.to_owned(), property.schema());
+        if is_required {
+            required.push(name);
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": schemas,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// What a call gives back: the records it changed, each with the revision it has since, or `null` for one that is deleted.
+/// The object is open: what a tool read comes beside them ([`has_read`]).
+pub fn changed(records: impl IntoIterator<Item = (Id, Option<i64>)>) -> Object {
+    let records = records.into_iter();
+    let records =
+        records.map(|(id, revision)| json!({ "id": id.to_string(), "revision": revision }));
+    [("records".to_owned(), records.collect())]
+        .into_iter()
+        .collect()
+}
+
+/// A record that a tool read, as its caller is given it.
+pub struct Shown<'a> {
+    /// What it is, `<module>.<table>`.
+    pub kind: String,
+    /// Its id.
+    pub id: Id,
+    /// Its revision, if the tool was told.
+    pub revision: Option<i64>,
+    /// Each field that was read, with its value; `None` for one that holds none.
+    pub fields: Vec<(&'a str, Option<Scalar>)>,
+    /// The fields that were read and do not fit in an answer.
+    pub left_out: Vec<&'a str>,
+}
+
+/// The bytes that `text` takes in the answer of a call, which has it twice: as JSON, and as JSON in a text.
+pub fn written_len(text: &str) -> usize {
+    let lens = text.chars().map(|character| match character {
+        '"' | '\\' => r#"\""#.len() + r#"\\\""#.len(),
+        '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => r"\n".len() + r"\\n".len(),
+        '\0'..='\u{1f}' => r"\u0000".len() + r"\\u0000".len(),
+        other => 2 * other.len_utf8(),
+    });
+    lens.sum()
+}
+
+/// What a call that read gives back: that it changed nothing, what it read, and whether there is more. `after` is the
+/// record to go on after, if there is more and one is known. A record names the fields that it is given without, if there
+/// are any.
+pub fn has_read<'a>(
+    shown: impl IntoIterator<Item = Shown<'a>>,
+    has_more: bool,
+    after: Option<Id>,
+) -> Object {
+    let shown = shown.into_iter().map(|one| {
+        let fields = one.fields.into_iter().map(|(name, value)| {
+            let value = match value {
+                Some(Scalar::Integer(number)) => json!(number),
+                Some(Scalar::Text(text)) => Value::String(text),
+                None => Value::Null,
+            };
+            (name.to_owned(), value)
+        });
+        let mut record = json!({
+            "kind": one.kind,
+            "id": one.id.to_string(),
+            "revision": one.revision,
+            "fields": Value::Object(fields.collect()),
+        });
+        if !one.left_out.is_empty() {
+            record["left_out"] = json!(one.left_out);
+        }
+        record
+    });
+    let mut given = changed([]);
+    given.insert("read".to_owned(), shown.collect());
+    given.insert("more".to_owned(), has_more.into());
+    if let Some(after) = after {
+        given.insert("after".to_owned(), after.to_string().into());
+    }
+    given
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,6 +522,15 @@ struct Meta<'a> {
         deserialize_with = "present"
     )]
     token: Option<CapabilityToken>,
+    /// Of a call alone.
+    #[serde(default, rename = "vilicus/callId", deserialize_with = "present")]
+    call_id: Option<String>,
+}
+
+/// What the Core takes from the metadata of a request.
+struct Given {
+    token: Option<CapabilityToken>,
+    call_id: Option<CallId>,
 }
 
 /// A field that may be left out, and is no `null` when it is there.
@@ -435,26 +591,33 @@ fn params<'a, T: Deserialize<'a>>(params: Option<&'a RawValue>) -> Result<T, Fau
 }
 
 fn bare(raw: Option<&RawValue>) -> Result<Option<CapabilityToken>, Fault> {
-    check(params::<MetaOnly>(raw)?.meta)
+    match check(params::<MetaOnly>(raw)?.meta)? {
+        Given {
+            token,
+            call_id: None,
+        } => Ok(token),
+        Given { .. } => Err(Fault::InvalidParams),
+    }
 }
 
 fn call(raw: Option<&RawValue>) -> Result<(McpRequest, Option<CapabilityToken>), Fault> {
     let call: Call = params(raw)?;
-    let token = check(call.meta)?;
+    let Given { token, call_id } = check(call.meta)?;
     let arguments = match call.arguments {
         Some(arguments) if arguments.get().starts_with('{') => arguments.to_owned(),
         Some(_) => return Err(Fault::InvalidParams),
         None => RawValue::from_string("{}".to_owned()).map_err(|_| Fault::InvalidParams)?,
     };
     let request = McpRequest::CallTool {
+        call_id,
         name: call.name,
         arguments: Arguments(arguments),
     };
     Ok((request, token))
 }
 
-/// The capability token of a request whose metadata is as it must be.
-fn check(meta: &RawValue) -> Result<Option<CapabilityToken>, Fault> {
+/// What a request gives in its metadata, which is as it must be.
+fn check(meta: &RawValue) -> Result<Given, Fault> {
     let meta: Meta = object(meta).ok_or(Fault::InvalidParams)?;
     if meta.version.len() > MAX_REPEATED_LEN {
         return Err(Fault::InvalidParams);
@@ -468,7 +631,11 @@ fn check(meta: &RawValue) -> Result<Option<CapabilityToken>, Fault> {
     if let Some(client) = meta.client {
         object::<ClientInfo>(client).ok_or(Fault::InvalidParams)?;
     }
-    Ok(meta.token)
+    let call_id = meta.call_id.map(|id| CallId::parse(&id));
+    Ok(Given {
+        token: meta.token,
+        call_id: call_id.transpose().map_err(|_| Fault::InvalidParams)?,
+    })
 }
 
 /// The message that answers the request `id`.

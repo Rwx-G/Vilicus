@@ -4,15 +4,23 @@
 # network once the packages and the browsers are installed. Then the sign-in and the confirmation of an action, with
 # virtual authenticators and before a Core of the testbed (Story 7.6), and the whole setup of an instance (Story 8.4).
 #
-# Usage: bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed> [<directory for screenshots and for
-#        what the authenticators signed> [<one file of tests> [<one browser>]]], both built for Debian 13
-#        (from any directory, Docker required)
+# Usage: bash web/browser/run.sh [--only pages|setup] <path of vilicus> <path of vilicus-testbed>
+#        [<directory for screenshots and for what the authenticators signed> [<one file of tests> [<one browser>]]],
+#        both built for Debian 13 (from any directory, Docker required). With --only, the setup of an instance alone, or
+#        all but that.
 set -euo pipefail
+
+only=""
+if [ "${1:-}" = --only ]; then
+    only="${2:?pages or setup}"
+    shift 2
+    case "${only}" in pages | setup) ;; *) echo "--only pages or --only setup" >&2; exit 2 ;; esac
+fi
 
 vilicus="${1:?the path of vilicus}"
 testbed="${2:?the path of vilicus-testbed}"
 shots="${3:-}"
-only="${4:-}"
+chosen="${4:-}"
 one="${5:-}"
 NAME=vilicus.test
 
@@ -53,7 +61,7 @@ docker run --rm "${sandbox[@]}" -v "${web}:/repo/web:ro" -v "${work}:/work" -w /
 tests_of() {
     local file="$1" testbed="$2" status=0
     shift 2
-    [ -z "${only}" ] || [ "${only}" = "${file}" ] || return 0
+    [ -z "${chosen}" ] || [ "${chosen}" = "${file}" ] || return 0
     ran=1
     gateway="$(docker create "${sandbox[@]}" "$@" --ulimit "memlock=${memlock}:${memlock}" --network none --add-host "${NAME}:127.0.0.1" -v "${tls}:/run/tls" \
         -v "${web}/browser/gateway.py:/gateway.py:ro" "${rust}" python3 /gateway.py /vilicus "${NAME}" /run/tls \
@@ -93,13 +101,16 @@ stage=""
 browser="${one}"
 failed=0
 ran=""
-tests_of client.test.mjs "" || failed=1
-# The Core finds the unit of its client in this directory.
-tests_of passkeys.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
+if [ "${only}" != setup ]; then
+    tests_of client.test.mjs "" || failed=1
+    # The Core finds the unit of its client in this directory.
+    tests_of passkeys.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
+fi
 # An instance is set up once (Story 8.4).
 stage=setup
 for browser in ${one:-${names}}; do
+    [ "${only}" != pages ] || break
     tests_of setup.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
 done
-[ -n "${ran}" ] || { echo "no file of tests is called ${only}" >&2; failed=1; }
+[ -n "${ran}" ] || { echo "no file of tests is called ${chosen}" >&2; failed=1; }
 exit "${failed}"

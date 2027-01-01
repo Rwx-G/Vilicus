@@ -10,7 +10,7 @@ use crate::client::{
     ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
     DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
     InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
+    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
     PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
     SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
     SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
@@ -680,15 +680,16 @@ client_routes! {
         answer: Recovered(RecoveryStep),
     }
 
-    /// Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
-    /// passkey of the first member. It is told whom root named.
+    /// Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+    /// lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+    /// named. The token is looked at before anything is asked of that person.
     openHostEnrollment {
         method: Post,
         path: "enrollment/host/open",
         scope: by_token,
         changes: SetupCode => TokenRequest::OpenEnrollment,
         sample: crate::client::sample::setup_code(),
-        answer: HostEnrollmentOpened(NewMember) of |opened: &NewHostEnrollment| &opened.member,
+        answer: HostEnrollmentOpened(NamedMember) of |opened: &NewHostEnrollment| &opened.named,
     }
 
     /// Has this browser make that passkey. It can be asked again when none was made.

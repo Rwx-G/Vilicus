@@ -91,7 +91,7 @@ let markGiven;
 /** What it answers to each step of the first administrator, by the path. */
 let ofAdministrator = {};
 /** A member who is signed in. */
-const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720 } };
+const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720, has_household: true } };
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
@@ -537,6 +537,13 @@ for (const browser of CHOSEN) {
         setup = json(200, { kind: "named", value: { name: NAME } });
         await page.goto(`${GATEWAY}/`);
         await title("setup.admin_needed").waitFor();
+        // Story 11.4, AC4: what was accepted of the swap of the host is told.
+        const swap = page.getByText(text("setup.swap_accepted"), { exact: true });
+        assert.equal(await swap.count(), 0);
+        setup = json(200, { kind: "named", value: { name: NAME, is_swap_accepted: true } });
+        await page.reload();
+        await swap.waitFor();
+        await assertClean();
         const make = page.getByRole("button", { name: text("setup.admin.make"), exact: true });
         const said = page.getByRole("status").nth(1);
         const { path } = routes.beginAdministrator;
@@ -1216,7 +1223,8 @@ for (const browser of CHOSEN) {
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
         answer = json(200, { bootstrap_complete: true });
         const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
-        const account = { kind: "member", value: { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720 } };
+        const value = { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720, has_household: true };
+        const account = { kind: "member", value };
         session = json(200, { member: "a", account, proof_minutes: 240 });
         try {
           await page.evaluate(() => {
@@ -1295,10 +1303,11 @@ for (const browser of CHOSEN) {
         const server = { host: "push.example.org", port: 443 };
         const ofMember = new Map(
           [
-            { enrollment: { kind: "passphrase" } },
-            { enrollment: { kind: "recovery_secret" } },
+            { enrollment: { kind: "passphrase" }, enrollment_seconds_left: 840 },
+            { enrollment: { kind: "recovery_secret" }, enrollment_seconds_left: 0 },
             { enrollment: { kind: "destination", value: { server } } },
             { unlocked_minutes: 720 },
+            { unlocked_minutes: 720, has_household: false },
             {},
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );
@@ -1326,9 +1335,10 @@ for (const browser of CHOSEN) {
               const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: ofSession.get(state) };
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
               if (ofMember.has(state)) {
-                const { enrollment, ...unlocked } = ofMember.get(state);
-                const account = { kind: "member", value: { name: "Ella", language, window_minutes: 720, ...unlocked } };
-                session = json(200, { member: "a", account, proof_minutes: 240, enrollment });
+                const { enrollment, enrollment_seconds_left, ...more } = ofMember.get(state);
+                const value = { name: "Ella", language, window_minutes: 720, has_household: true, ...more };
+                const account = { kind: "member", value };
+                session = json(200, { member: "a", account, proof_minutes: 240, enrollment, enrollment_seconds_left });
               }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");

@@ -875,12 +875,12 @@ impl Handle<Write> {
     /// as a re-key does (D151): another connection would still read the pages under the old key.
     ///
     /// Before the pending sidecar is renamed, the file is read back on a fresh connection keyed
-    /// with `key`, and its `_meta` must hold `epoch`: SQLCipher installs the new key whether or not
-    /// its re-key's commit succeeded, so the call's success alone proves nothing (story 4.3
-    /// review, L4).
+    /// with `key`, and its `_meta` must hold `epoch`, so that no epoch rests on what the re-key's call
+    /// returns: SQLCipher before 4.22.0 reported a failed commit as a success (story 4.3 review, L4).
     ///
-    /// A failure before the pages are re-encrypted removes the pending sidecar, and the file stays
-    /// under its key and epoch; a failure after it, the read-back's included, or a crash anywhere,
+    /// A failure to re-encrypt the pages, its commit included, empties the WAL and removes the
+    /// pending sidecar, and the file stays under its key and epoch; a WAL that cannot be emptied, a
+    /// failure after the re-encryption, the read-back's included, or a crash anywhere,
     /// leaves the pending sidecar, and every later open fails with
     /// [`Error::EpochTransitionPending`] naming both epochs, which the Core resolves by the key
     /// that opens the file, rewriting `_meta` to that key's epoch when the pages were re-encrypted
@@ -896,6 +896,12 @@ impl Handle<Write> {
             Ok(ffi::rekey(connection, text)?)
         });
         if let Err(error) = rekeyed {
+            // A commit that fails as its last frame is synced leaves every page under the new key in
+            // the WAL, which a later recovery would take for committed: the old epoch holds only once
+            // the WAL is empty.
+            if checkpoint_until_empty(&self.file, self.connection(), None).is_err() {
+                return Err(error);
+            }
             return Err(remove_if_present(&pending).err().unwrap_or(error));
         }
         self.update_meta(epoch)?;

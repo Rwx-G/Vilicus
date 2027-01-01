@@ -22,9 +22,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment, HostMember, MemberToSuspend,
-    OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
-    SinkDifference, Suspension, TokenStatus, WrongCodes,
+    Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment,
+    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
+    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -37,17 +37,7 @@ use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call,
-    CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus,
-    ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks,
-    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer,
-    ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
-    ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
-    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
+    Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json, NamedMember,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -62,8 +52,9 @@ use vilicus_proto::gateway::{
 };
 use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
+    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
+    SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_proto::mcp::{self, Arguments, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -76,6 +67,7 @@ use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::{RequestSignature, SignedRequest, read_counter};
 use vilicus_proto::step_up::StepUpRequest;
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
@@ -1008,7 +1000,12 @@ fn mcp_request(data: &[u8]) {
         let shown = meta.get("vilicus/capabilityToken");
         let shown = shown.map(|token| serde_json::from_str::<String>(token.get()).expect("text"));
         assert_eq!(shown, incoming.token.as_ref().map(CapabilityToken::to_text));
-        let McpRequest::CallTool { name, arguments } = request else {
+        let McpRequest::CallTool {
+            call_id,
+            name,
+            arguments,
+        } = request
+        else {
             assert!(params.keys().eq(["_meta"]));
             return match request {
                 McpRequest::Discover => McpAnswer::Discovered { build: "0.0.0" },
@@ -1020,6 +1017,9 @@ fn mcp_request(data: &[u8]) {
                 .keys()
                 .all(|key| ["_meta", "arguments", "name"].contains(&key.as_str()))
         );
+        let shown = meta.get("vilicus/callId");
+        let shown = shown.map(|id| serde_json::from_str::<String>(id.get()).expect("text"));
+        assert_eq!(shown, call_id.map(|id| id.to_string()));
         let named: String = serde_json::from_str(params["name"].get()).expect("text");
         assert_eq!(named, name);
         if let Ok(add) = arguments.read::<Add>() {
@@ -1346,6 +1346,7 @@ closed_types!(
     SuspensionCause,
     AdminRequest,
     AdminReply,
+    AcceptedSwap,
     Exposure,
     OverlayAddress,
     ListenEnd,
@@ -1355,6 +1356,8 @@ closed_types!(
     AdminTokenState,
     AdminTokenStatus,
     HostEnrollment,
+    AdultsWhoAdd,
+    Adult,
     FoundMember,
     HostMember,
     MemberToSuspend,
@@ -1374,6 +1377,8 @@ closed_types!(
     EgressHealth,
     EntryState,
     FileHealth,
+    DeadLetters,
+    DeadLetterHealth,
     InstanceHealth,
     KeptHealth,
     SinkHealth,
@@ -1472,6 +1477,7 @@ closed_types!(
     DestinationStep,
     PushServer,
     NewMember,
+    NamedMember,
     NewPassphrase,
     UnlockRequest,
     LockScope,

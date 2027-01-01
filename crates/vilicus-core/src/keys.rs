@@ -483,6 +483,16 @@ impl Verified {
             .map(|row| row.member)
     }
 
+    /// The members whose enrollment was prepared and not made. Unless the Core holds it, such a row enrolls nobody
+    /// ([`member_keys::remove_unused_enrollment`](crate::member_keys::remove_unused_enrollment)).
+    pub(crate) fn awaiting_enrollment(&self) -> impl Iterator<Item = Id> {
+        self.snapshot
+            .household_access
+            .iter()
+            .filter(|row| matches!(row.access, HouseholdAccess::AwaitingEnrollment { .. }))
+            .map(|row| row.member)
+    }
+
     /// The wrapped private keys of `member`.
     pub(crate) fn private_keys(&self, member: Id) -> Vec<PrivateKeyRow> {
         self.snapshot

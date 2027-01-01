@@ -54,6 +54,7 @@ fn entry(action: &str, member: Option<Id>) -> AuditEntry {
         parameters: ParametersHash([7; 32]),
         destination: None,
         own_delay: None,
+        accepted_swap: None,
         taint: Taint::Trusted,
         outcome: AuditOutcome::Done,
     }

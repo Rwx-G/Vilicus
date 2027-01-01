@@ -83,8 +83,8 @@ profile = "service"
 lines = '''
 [Unit]
 Wants=vilicus-audit.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service
-Requires=vilicus-filter-probe.service vilicus-host-secret.service
-After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service vilicus-host-secret.service time-sync.target
+Requires=vilicus-filter-probe.service vilicus-host-secret.service vilicus-swap.service
+After=vilicus.target vilicus-audit.service vilicus-egress.service vilicus-units.socket vilicus-clock-wait.service run-vilicus-peer.mount vilicus-gateway-directory.service vilicus-filter-probe.service vilicus-host-secret.service vilicus-swap.service time-sync.target
 PartOf=vilicus.target
 StartLimitIntervalSec=0
 [Service]
@@ -641,6 +641,59 @@ InaccessiblePaths=-/var/lib/vilicus
 BindReadOnlyPaths=-/run/credstore.encrypted
 PrivateUsers=yes
 ExecPaths=/usr/bin/vilicus /usr/bin/systemd-creds /usr/bin/systemd-id128 /usr/lib
+MemoryMax=64M
+TasksMax=8
+'''
+
+[unit."vilicus-swap-look.service"]
+profile = "service"
+lines = '''
+[Unit]
+After=swap.target
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus swap-look
+TimeoutStartSec=30
+SyslogLevel=4
+LogLevelMax=5
+RuntimeDirectory=vilicus/swap
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+InaccessiblePaths=-/var/lib/vilicus -/var/lib/vilicus-host
+BindPaths=/run/vilicus/swap
+PrivateUsers=yes
+ProtectHome=read-only
+ProcSubset=all
+ExecPaths=/usr/bin/vilicus /usr/lib
+MemoryMax=64M
+TasksMax=8
+'''
+
+[unit."vilicus-swap-look.service".replaces]
+ProtectHome = "a swap file may be there, and it asks which file system that is on"
+ProcSubset = "/proc/swaps is what it is for, and no process has it"
+
+[unit."vilicus-swap.service"]
+profile = "service"
+lines = '''
+[Unit]
+Requires=vilicus-swap-look.service
+After=vilicus-swap-look.service
+PartOf=vilicus.target
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/vilicus swap-check
+TimeoutStartSec=30
+InaccessiblePaths=-/var/lib/vilicus
+BindReadOnlyPaths=/run/vilicus/swap
+RuntimeDirectory=vilicus/swap-accepted
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+BindPaths=/run/vilicus/swap-accepted
+PrivateUsers=yes
+ExecPaths=/usr/bin/vilicus /usr/lib
 MemoryMax=64M
 TasksMax=8
 '''

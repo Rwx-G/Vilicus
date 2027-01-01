@@ -269,6 +269,9 @@ client_type! {
     SetupName {
         /// It, as a browser has it in an address.
         name: String,
+        /// Whether root acknowledged that the memory of Vilicus can reach swap that is not known to be encrypted, and
+        /// the Core started with that (Story 11.4).
+        is_swap_accepted: Option<bool>,
     }
 }
 
@@ -378,6 +381,8 @@ client_type! {
         device: Id,
         /// What the new member is called, as it was confirmed. The administrator has no name.
         name: Option<String>,
+        /// How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`].
+        seconds_left: Option<u16>,
         /// How long the browser may ask the person, in seconds.
         timeout_seconds: u16,
     }
@@ -523,6 +528,9 @@ client_type! {
         setup: Option<SetupStep>,
         /// What the enrollment waits for that this session is of. Absent in any other.
         enrollment: Option<EnrollmentStep>,
+        /// How many seconds are left to end it, for a member whom another one adds: it is stored within them or not at
+        /// all. Absent when the times of the session alone count.
+        enrollment_seconds_left: Option<u16>,
     }
 }
 
@@ -547,6 +555,9 @@ client_type! {
         unlocked_minutes: Option<u16>,
         /// The window that is proposed to them as they unlock, in minutes.
         window_minutes: u16,
+        /// Whether they have what the household shares. A member who was added has their own data alone until an adult lets
+        /// them in.
+        has_household: bool,
     }
 }
 
@@ -605,6 +616,16 @@ client_type! {
         name: String,
         /// The language of their pages and of their alerts.
         language: Language,
+    }
+}
+
+client_type! {
+    /// Whom an enrollment token is for.
+    NamedMember {
+        /// As they were named at the host.
+        member: NewMember,
+        /// How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`].
+        seconds_left: Option<u16>,
     }
 }
 

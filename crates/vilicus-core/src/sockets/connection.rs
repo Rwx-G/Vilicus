@@ -121,7 +121,7 @@ pub trait Service: Send + Sync + 'static {
     /// It runs on the runtime, so it does not block, beside the other requests of the connection. It is
     /// dropped, wherever it waits, when the peer cancels the request or the connection ends. What must
     /// not stop halfway therefore runs in a task that does not depend on it: a write to a module's file
-    /// goes through [`Execution::act`](crate::execution::Execution::act), which goes on to its audit
+    /// goes through `Execution::act`, which goes on to its audit
     /// entry.
     fn handle(
         &self,

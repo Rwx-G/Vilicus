@@ -21,8 +21,7 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewMember, NewPasskey,
+    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NewMember, NewPasskey, NamedMember,
     PasskeyAlgorithm, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
     SinkStatus, SinkTaking, StepUpResult,
 };
@@ -383,6 +382,7 @@ pub(crate) fn state() -> SessionState {
         proof_minutes: 15,
         setup: None,
         enrollment: None,
+        enrollment_seconds_left: None,
     }
 }
 
@@ -410,6 +410,7 @@ pub(crate) fn new_passkey() -> NewPasskey {
         algorithms: vec![PasskeyAlgorithm::Es256],
         device: member(),
         name: None,
+        seconds_left: None,
         timeout_seconds: 300,
     }
 }
@@ -477,9 +478,12 @@ impl FakeCore {
                 GatewayRequest::OpenHostEnrollment(_) => {
                     GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
                         secret: secret(),
-                        member: NewMember {
-                            name: "Ella".to_owned(),
-                            language: Language::French,
+                        named: NamedMember {
+                            member: NewMember {
+                                name: "Ella".to_owned(),
+                                language: Language::French,
+                            },
+                            seconds_left: None,
                         },
                     })
                 }

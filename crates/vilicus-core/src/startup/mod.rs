@@ -4,11 +4,12 @@
 //! Unlock completes when the keys are derived and the session is usable:
 //! [`ModuleStates::unlock_partition`] puts every module file of the partition in `opening` at
 //! once, and a typed call to any of them is answered `module_unavailable`, `retryable`, until its
-//! file is ready. [`bring_up`] then runs in the background and moves
+//! file is ready. The bring-up then runs in the background and moves
 //! the files on in this order: each file is re-keyed if it must be, then migrated forward on a
-//! copy, then opened and checked, and only once every file of the partition stands where it can,
-//! the outbox of each ready file is delivered, so a consumer is ready before the events due to it
-//! are. In V0.1 no inbox is ingested between migration and delivery (AD-37 starts with the home
+//! copy, then opened and checked. Only once every file of the partition stands where it can are the outboxes
+//! delivered, so a consumer is ready before the events due to it
+//! are: by the [`Execution`](crate::execution::Execution), beside the calls that the partition serves by then.
+//! In V0.1 no inbox is ingested between migration and delivery (AD-37 starts with the home
 //! milestone), and household key wraps, which run last (AD-54), are the unlock path's.
 //!
 //! A file is put to re-keying or migrating only when no call of module code runs on it, and the
@@ -29,7 +30,7 @@ use vilicus_types::ModuleName;
 
 use crate::alert::InstanceAdminAlert;
 use crate::api::{ApiFiles, Apis, Layered, NoApiFiles};
-use crate::availability::{Generation, ModuleStates, Stage, StageRefused};
+use crate::availability::{Connection, Generation, ModuleStates, Stage, StageRefused};
 use crate::boundary::Boundary;
 use crate::bus::{
     ConsumerCode, ConsumerFiles, DeliveryError, DeliveryReport, LinkTable, deliver_outbox,
@@ -131,7 +132,7 @@ impl PartitionFiles {
             }
         }
         for file in files {
-            states.connections_closed(file.module(), file.partition());
+            states.connections_closed(file.module(), file.partition(), Connection::Write);
         }
         first
     }
@@ -185,7 +186,8 @@ pub struct BringUpReport {
     /// Where each file of each registered module stopped: the files given, in their order, then
     /// the modules no file was given for.
     pub files: Vec<(ModuleName, FileOutcome)>,
-    /// The delivery pass of each ready file's outbox, in the order given.
+    /// The delivery pass of each ready file's outbox, in the order given; none when an
+    /// [`Execution`](crate::execution::Execution) opened the partition, which delivers later.
     pub deliveries: Vec<(ModuleName, Result<DeliveryReport, DeliveryError>)>,
     /// The alerts to the instance admin: failed migrations, files newer than the code or not
     /// served, and those of the delivery passes. The [`Execution`](crate::execution::Execution) that
@@ -237,8 +239,8 @@ pub struct Delivery<'a> {
 }
 
 /// Brings up `files`, the module files of the partition `generation` unlocked, with their keys
-/// (AD-54), in the two steps the Core runs on threads of their own ([`open_files`], then
-/// [`deliver_outboxes`]), here on one: for the gates that hold the files themselves.
+/// (AD-54), then delivers their outboxes, all on this thread: for the gates that hold the files themselves. The Core
+/// opens the files the same way ([`Execution`](crate::execution::Execution)), and delivers once they serve.
 pub fn bring_up(
     registry: &Registry,
     boundary: &Boundary<'_>,
@@ -355,11 +357,11 @@ pub(crate) fn open_files_with_space(
     Ok((open, report))
 }
 
-/// The second step of a bring-up: the outbox of each file of `open` is delivered through `delivery`,
+/// The second step of a bring-up on one thread: the outbox of each file of `open` is delivered through `delivery`,
 /// its consumers' code run inside `boundary`, their typed API reads served from the partition's
 /// ready files, then from the files `boundary` serves (the household's, for a member's partition).
 /// Once the partition `generation` unlocked is locked again, no further outbox is delivered.
-pub(crate) fn deliver_outboxes(
+fn deliver_outboxes(
     registry: &Registry,
     boundary: &Boundary<'_>,
     generation: Generation,
@@ -466,6 +468,19 @@ impl Mover<'_> {
         }
     }
 
+    /// Whether calls of other modules read the file of `target` still, those of an unlock before, and it is at the code's
+    /// versions: then it needs no migration, which they would keep from running, and is opened beside them.
+    fn is_current_beside_readers(&self, registry: &Registry, target: &FileToMigrate<'_>) -> bool {
+        let module = target.file.module();
+        if !(self.states.is_read_only_by_others(self.generation, module)) {
+            return false;
+        }
+        // It refuses a file that is not what the code expects.
+        registry
+            .open::<Read>(target.file, target.key)
+            .is_ok_and(|reader| reader.close().is_ok())
+    }
+
     /// Migrates `target`, `migrating` meanwhile: `opening` after when the file is at the code's
     /// versions, otherwise `failed migration` or `newer than code`, with the runner's alert.
     fn migrated(
@@ -476,6 +491,9 @@ impl Mover<'_> {
         alerts: &mut Vec<InstanceAdminAlert>,
     ) -> Result<(), FileOutcome> {
         let file = target.file;
+        if self.is_current_beside_readers(registry, target) {
+            return Ok(());
+        }
         self.hold_writer(file, Stage::Migrating, alerts)?;
         let migration = match registry.migrate_file_with_space(target, available_space) {
             Ok(migration) => migration,
@@ -540,7 +558,7 @@ impl Mover<'_> {
         match opened {
             Ok(handles) if self.put(file, Stage::Ready) => {
                 self.states
-                    .connections_opened(file.module(), file.partition());
+                    .connections_opened(file.module(), file.partition(), Connection::Write);
                 Ok(handles)
             }
             Ok((handle, reader)) => {

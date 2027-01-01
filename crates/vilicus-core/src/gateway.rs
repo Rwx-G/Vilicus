@@ -441,6 +441,7 @@ impl GatewayService {
             bootstrap,
             access,
             setup: page,
+            ..
         } = &self.names;
         let naming = match access.instance_name().await {
             Ok(Some(name)) => Naming::Named(name),

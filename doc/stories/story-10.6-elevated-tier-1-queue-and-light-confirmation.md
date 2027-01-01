@@ -68,6 +68,7 @@ So that the assistant cannot write on my behalf from tainted context without me 
 
 **Dependencies:**
 - Story 10.5 (taint)
+- Story 10.3: what this queue takes is refused with `approval.needed` at two places of `pipeline`, `check_rules` (a tool with a light confirmation) and `check_taint`. An approved call is `Pipeline::run` with the authority of the approval, under the `call_id` and the hash of the call that was refused; the exempt record kinds pass `check_taint` from here on. An approved call that is asked again is to be told its first outcome: `check_rules` refuses it before the earlier call is looked for, which the pipeline does for a tainted task alone
 - Story 7.8 (change stream for the pending list: the first records that the product announces on it, so this story proves AC2 of Story 7.8 on the product, with rights that are looked at as a notice is told, D187)
 - Story 7.7 (device key)
 - Story 2.5 (canonical encoding and vectors)

@@ -89,7 +89,10 @@ export function setupView(outcome: Outcome<SetupState>): InstanceView {
         chosen: answer.value,
       };
     case "named":
-      return isAtName() ? adminNeeded : named(answer.value.name);
+      if (!isAtName()) {
+        return named(answer.value.name);
+      }
+      return answer.value.is_swap_accepted === true ? { ...adminNeeded, warning: "setup.swap_accepted" } : adminNeeded;
   }
 }
 
@@ -156,8 +159,19 @@ export type AdministratorFailure = Failure | NoAssertion;
 /** What the administrator is told when a step of the secret was refused. */
 export const secretErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
 
-/** What a new member is told when their passphrase was refused. */
-export const passphraseErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+/**
+ * What a new member is told when a step of their enrollment was refused. They have no account to sign in to yet, and no
+ * command gives them the code of a setup. A session that is over does not say that they are no member: the last step may
+ * be done in another tab, and root ends the sessions of a member who is checked.
+ */
+export function enrollStepErrorKey(outcome: Failure): TextKey {
+  const isRefused = (code: string): boolean => outcome.kind === "refused" && outcome.error.code === code;
+  if (isRefused("setup.code_expired")) {
+    return "enroll.too_late";
+  }
+  const isElsewhere = isRefused("session.ended") || (outcome.kind === "unsigned" && outcome.why === "no_session");
+  return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
+}
 
 /** What a member is told when their data was not unlocked, or not locked. */
 export const unlockErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);

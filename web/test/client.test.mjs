@@ -12,6 +12,7 @@ import {
   isLogoutScope,
   isMemberList,
   isNamedDestinations,
+  isPendingAdditions,
   isRecoveryStep,
   isSessionState,
   isSetupMark,
@@ -119,6 +120,23 @@ test("a member list is taken for one only when each member is whole", () => {
   for (const field of Object.keys(whole)) {
     assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
   }
+});
+
+test("the additions are taken for ones only when each is whole, in a state that is known", () => {
+  const whole = { member: "a", name: "a", is_own: false, may_refuse: true, enrolled_at: "a", is_checked: true, state: { kind: "due" } };
+  const areTaken = (one) => isPendingAdditions({ additions: [whole, { ...whole, ...one }] });
+  for (const field of Object.keys(whole)) {
+    assert.ok(!areTaken({ [field]: undefined }), field);
+  }
+  for (const kind of ["suspended", "orphaned", "unchecked", "due"]) {
+    assert.ok(areTaken({ state: { kind } }), kind);
+  }
+  for (const kind of ["delay", "unreached", "adult_suspended"]) {
+    assert.ok(areTaken({ state: { kind, value: { ends_at: "a" } } }), kind);
+    assert.ok(!areTaken({ state: { kind } }), kind);
+    assert.ok(!areTaken({ state: { kind, value: {} } }), kind);
+  }
+  assert.ok(!areTaken({ state: { kind: "newer" } }));
 });
 
 test("a change is sent once, as a call in JSON, and its id is another each time", async (context) => {

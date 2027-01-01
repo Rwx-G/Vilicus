@@ -1295,7 +1295,9 @@ async function listMembers() {
   await pressed("action.sign_out").click();
   await title("session.signed_out").waitFor();
 
-  // AC1: what is unlocked stays so without a session, and the administrator reads that.
+  // AC1: what is unlocked stays so without a session, and the administrator reads that. A passkey counts its uses, so it
+  // is taken from the authenticator after each.
+  [ella.belongs] = await held.passkeys();
   await held.holds(administrates);
   await button("action.administer").click();
   await title("session.signed_in").waitFor();
@@ -1325,6 +1327,7 @@ async function listMembers() {
   await page.goto(`${ORIGIN}/`);
   await button("action.sign_out").click();
   await title("session.signed_out").waitFor();
+  const [administers] = await held.passkeys();
   await held.holds(ella.belongs);
   await button("action.sign_in").click();
   await pressed("window.lock").waitFor();
@@ -1332,7 +1335,7 @@ async function listMembers() {
   await page.goto(`${ORIGIN}/`);
   await pressed("action.sign_out").click();
   await title("session.signed_out").waitFor();
-  await held.holds(administrates);
+  await held.holds(administers);
   await button("action.administer").click();
   await title("session.signed_in").waitFor();
   await page.goto(`${ORIGIN}/members`);

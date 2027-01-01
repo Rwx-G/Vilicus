@@ -1,5 +1,6 @@
 import type {
   Account,
+  AdditionState,
   ApiError,
   AuditedAction,
   AuditedFor,
@@ -599,16 +600,25 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
 
+/** Each state of an addition, and whether it has an end. */
+const ADDITION_ENDS: Readonly<Record<AdditionState["kind"], boolean>> = {
+  delay: true,
+  unreached: true,
+  adult_suspended: true,
+  suspended: false,
+  orphaned: false,
+  unchecked: false,
+  due: false,
+};
+
 export function isPendingAdditions(value: unknown): value is PendingAdditions {
   const isState = (state: unknown): boolean =>
     hasFields(state) &&
-    (state["kind"] === "unchecked" ||
-      state["kind"] === "due" ||
-      state["kind"] === "suspended" ||
-      state["kind"] === "orphaned" ||
-      ((state["kind"] === "delay" || state["kind"] === "unreached") &&
-        hasFields(state["value"]) &&
-        typeof state["value"]["ends_at"] === "string"));
+    Object.entries(ADDITION_ENDS).some(
+      ([kind, hasEnd]) =>
+        state["kind"] === kind &&
+        (!hasEnd || (hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string")),
+    );
   const isOne = (one: unknown): boolean =>
     hasFields(one) &&
     typeof one["member"] === "string" &&

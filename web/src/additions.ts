@@ -402,6 +402,14 @@ class AdditionsNotice extends WaitingAdditions {
         line-height: 1.3;
         overflow-wrap: anywhere;
       }
+      a {
+        color: var(--accent-text);
+        overflow-wrap: anywhere;
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
       .part {
         margin: 0.75rem 0 0;
         font-weight: 600;

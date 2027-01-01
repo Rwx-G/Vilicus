@@ -1355,8 +1355,19 @@ function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
+var ADDITION_ENDS = {
+  delay: true,
+  unreached: true,
+  adult_suspended: true,
+  suspended: false,
+  orphaned: false,
+  unchecked: false,
+  due: false
+};
 function isPendingAdditions(value) {
-  const isState = (state) => hasFields(state) && (state["kind"] === "unchecked" || state["kind"] === "due" || state["kind"] === "suspended" || state["kind"] === "orphaned" || (state["kind"] === "delay" || state["kind"] === "unreached") && hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string");
+  const isState = (state) => hasFields(state) && Object.entries(ADDITION_ENDS).some(
+    ([kind, hasEnd]) => state["kind"] === kind && (!hasEnd || hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string")
+  );
   const isOne = (one) => hasFields(one) && typeof one["member"] === "string" && typeof one["name"] === "string" && ["undefined", "string"].includes(typeof one["added_by"]) && typeof one["is_own"] === "boolean" && typeof one["may_refuse"] === "boolean" && typeof one["enrolled_at"] === "string" && typeof one["is_checked"] === "boolean" && isState(one["state"]);
   return hasFields(value) && Array.isArray(value["additions"]) && value["additions"].every(isOne);
 }
@@ -6439,6 +6450,14 @@ var AdditionsNotice = class extends WaitingAdditions {
         font-size: 1.25rem;
         line-height: 1.3;
         overflow-wrap: anywhere;
+      }
+      a {
+        color: var(--accent-text);
+        overflow-wrap: anywhere;
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
       }
       .part {
         margin: 0.75rem 0 0;

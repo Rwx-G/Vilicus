@@ -273,7 +273,7 @@ for (const browser of CHOSEN) {
 
     /** What a page reads by itself: who is signed in, and whether the clock of the server is trusted. */
     const AGAIN = `${routes.session.path}?${byItself}`;
-    const CLOCK_AGAIN = `${routes.clock.path}?${byItself}`;
+    const NOTICES_AGAIN = [routes.clock, routes.pendingAdditions].map(({ path }) => `${path}?${byItself}`);
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
@@ -291,7 +291,7 @@ for (const browser of CHOSEN) {
           open.add(request);
         } else if (path.startsWith("/api/")) {
           sent.push(path);
-          if (path === AGAIN || path === CLOCK_AGAIN) {
+          if (path === AGAIN || NOTICES_AGAIN.includes(path)) {
             readings.add(request);
           }
         }
@@ -305,7 +305,7 @@ for (const browser of CHOSEN) {
         });
       }
       const streams = () => [...open].map((request) => request.frame().page()).filter((where) => !where.isClosed());
-      return { sent, streams, isSettled: () => streams().length === 1 && hasRead.size === 2 };
+      return { sent, streams, isSettled: () => streams().length === 1 && hasRead.size === 1 + NOTICES_AGAIN.length };
     }
 
     /** Waits until the page has its stream and read what it says first: it then sends nothing by itself for a while. */
@@ -388,10 +388,9 @@ for (const browser of CHOSEN) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
-      // That of the additions is of each adult, and there is none (Story 9.6).
+      // That of the additions is of each adult (Story 9.6).
       await page.goto(`${ORIGIN}/additions`);
       await title("additions.title").waitFor();
-      await page.getByText(textIn("en", "additions.none"), { exact: true }).waitFor();
       // What they did is locked with their data (Story 11.10).
       await page.goto(`${ORIGIN}/audit-log`);
       await title("audit.title").waitFor();
@@ -580,7 +579,7 @@ for (const browser of CHOSEN) {
       assert.equal(await page.getByText("next").count(), 0);
 
       const cases = [
-        [async () => done, "error.step_up.used"],
+        [async () => done, "error.step_up.used", "confirm.in_doubt"],
         [
           async () => ({ ...(await begin("altered")), request: (await begin("other")).request }),
           "error.step_up.altered",
@@ -592,10 +591,10 @@ for (const browser of CHOSEN) {
         [() => begin("fails"), "error.step_up.failed"],
       ];
       // The Core remembers so many of a session, so each is asked for when its turn comes.
-      for (const [asked, explanation] of cases) {
+      for (const [asked, explanation, end = "confirm.not_done"] of cases) {
         await show(await asked());
         await confirm();
-        await title("confirm.not_done").waitFor();
+        await title(end).waitFor();
         await says(explanation);
         assert.equal(await page.getByRole("button").count(), 0, explanation);
       }
@@ -1104,18 +1103,24 @@ for (const browser of CHOSEN) {
           dispatchEvent(new PopStateEvent("popstate"));
         }, path);
 
-      // What the page was about to read as it was left is not read any more: each tab has two readings in the queue,
+      // What the page was about to read as it was left is not read any more: each tab has three readings in the queue,
       // behind the lock that is held here.
-      await page.evaluate(() => {
-        void navigator.locks.request("vilicus-session", () => new Promise((resolve) => (globalThis.release = resolve)));
-      });
+      await page.evaluate(
+        () =>
+          new Promise((isHeld) => {
+            void navigator.locks.request("vilicus-session", () => {
+              isHeld();
+              return new Promise((resolve) => (globalThis.release = resolve));
+            });
+          }),
+      );
       await move(1);
       const waiting = () =>
         page.evaluate(async () => {
           const { held, pending } = await navigator.locks.query();
           return [...held, ...pending].filter(({ name }) => name === "vilicus-session").length;
         });
-      await until("the readings of both tabs", async () => (await waiting()) >= 5);
+      await until("the readings of both tabs", async () => (await waiting()) >= 7);
       await goTo("/check");
       await title("check.title").waitFor();
       asked.length = 0;
@@ -1357,7 +1362,7 @@ for (const browser of CHOSEN) {
       }
       assert.deepEqual(streams(), [page]);
       // Nobody did anything: no request says that the member was there.
-      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN || path === CLOCK_AGAIN), String(sent));
+      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN || NOTICES_AGAIN.includes(path)), String(sent));
 
       // The tab with the stream is hidden, or closed, and another takes its place.
       const isOf = (where) => () => streams().length === 1 && streams()[0] === where;

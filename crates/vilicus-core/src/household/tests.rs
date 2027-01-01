@@ -877,6 +877,28 @@ fn the_windows_of_an_earlier_process_are_ended_once() {
     }
 }
 
+/// A job at the state of a plugin that runs as its member is locked has their key until it ends. The lock waits for it.
+#[test]
+fn a_lock_waits_for_the_key_of_the_state_of_plugins() {
+    let home = Home::new("state-root-lent");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let lent = home.household.plugin_state_root(Some(ella()));
+    let lent = lent.expect("unlocked");
+    let closing = home.household.begin_to_lock(ella()).expect("unlocked");
+    assert!(home.household.plugin_state_root(Some(ella())).is_none());
+    let household = home.household.clone();
+    home.core.wait(async move {
+        let locking = tokio::spawn(async move {
+            let how = Authentication::Lock;
+            household.finish_locking(closing, how).await;
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!locking.is_finished(), "nobody waited for the key");
+        drop(lent);
+        locking.await.expect("locked");
+    });
+}
+
 /// What runs for a member ends with the opening it began in: a lock is told once the member is locked, and a quick unlock
 /// after it is another opening. A window that is chosen anew goes on with the same one.
 #[test]

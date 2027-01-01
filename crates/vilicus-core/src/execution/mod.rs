@@ -13,7 +13,7 @@
 //! - One **delivery thread** per partition being opened runs the event consumers due at its unlock,
 //!   before the writers start, and ends then.
 //!
-//! An action ([`Execution::act`]) runs in a task of its own, from its write to its audit entry.
+//! An action (`Execution::act`) runs in a task of its own, from its write to its audit entry.
 //!
 //! `spikes/core-execution` (Story 1.15, E32) measured this model; the code here is the product's.
 //!
@@ -45,6 +45,7 @@ pub(crate) mod commit_clock;
 mod latency;
 mod partition;
 mod pool;
+mod postman;
 mod progress;
 #[cfg(test)]
 pub(crate) mod tests;

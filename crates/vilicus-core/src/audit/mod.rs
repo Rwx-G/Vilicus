@@ -78,7 +78,7 @@ pub(crate) mod tests;
 pub(crate) mod watch;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};
-pub(crate) use entry::{Authentication, Event, Said, Share, Standing};
+pub(crate) use entry::{Authentication, Event, RefusedCall, Said, Share, Standing};
 use held::{Held, Losses, Ticket};
 use link::{Ask, Asked, Fate, Link, Need, NotKept, Room};
 
@@ -448,6 +448,32 @@ impl Trail {
                 })
                 .await;
         }
+    }
+
+    /// Records that a request was refused before any tool saw it, and returns once its entry is where it will stay. It
+    /// goes on when its caller goes away: the peer may leave as it is refused. The caller sees to it that nobody makes
+    /// the log grow by asking again.
+    pub(crate) async fn token_refused(&self, refused: RefusedCall) {
+        const LIST: ActionName = ActionName::from_static("tool.list");
+        const CALL: ActionName = ActionName::from_static("tool.call");
+        const MALFORMED: ActionName = ActionName::from_static("tool.request");
+        let action = match refused.ask {
+            crate::tokens::Ask::List => LIST,
+            crate::tokens::Ask::Call => CALL,
+            crate::tokens::Ask::Malformed => MALFORMED,
+        };
+        // The tier is that of a read, since nothing was looked at, not even which tool it is. Short text has an encoding.
+        let Ok(audited) = Audited::new(action, Tier::Read, &refused.by.to_string()) else {
+            return;
+        };
+        let (trail, running) = (self.clone(), self.begin());
+        let recording = self.0.runtime.spawn(async move {
+            let (refused, audited) = (&refused, &audited);
+            // Said by the log when it fails.
+            let _ = trail.record(Event::TokenRefused { refused, audited }).await;
+            drop(running);
+        });
+        let _ = recording.await;
     }
 
     /// Records that a notification to `member`, or to the instance admin, was held back by the cap on them.

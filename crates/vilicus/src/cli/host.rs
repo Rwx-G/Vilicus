@@ -1,6 +1,7 @@
 //! What a command of the CLI works with: the operator at the terminal, and the Core and the audit writer that
 //! run.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, IsTerminal as _, Write};
@@ -16,7 +17,9 @@ use vilicus_core::host_cli::{
 
 use vilicus_core::instance::{InstanceError, RestoreError};
 
+use super::listen::{HostSockets, Sockets};
 use super::status::{self, Observed, Service};
+use super::swap::{self, HostSwap, Swap};
 use super::systemctl::{self, Systemctl};
 use super::{date, host_secret};
 
@@ -102,6 +105,14 @@ pub(crate) enum Failure {
     Process(KeyMemoryError),
     /// Only root is told how the instance is.
     NotRoot,
+    /// Only root says where Vilicus listens.
+    NotRootToListen,
+    /// Vilicus does not listen as root said; why, and what holds now, is said.
+    NotListening(String),
+    /// Only root acknowledges the swap of the host.
+    NotRootToAcknowledge,
+    /// The swap of the host is not acknowledged, or not all came of it; what, is said.
+    NotAcknowledged(String),
     /// The report has this many things to see to.
     ToSeeTo(usize),
     /// The chain of the audit log was found broken by its last check, as the report says.
@@ -155,8 +166,10 @@ impl fmt::Display for Failure {
             Self::NoInstance(why)
             | Self::NotYours(why)
             | Self::NotRecovered(why)
+            | Self::NoAdministrator(why)
             | Self::NotEnrolled(why)
-            | Self::NoAdministrator(why) => formatter.write_str(why),
+            | Self::NotListening(why)
+            | Self::NotAcknowledged(why) => formatter.write_str(why),
             Self::CodeIsVoid(why) => write!(
                 formatter,
                 "THE CODE ON YOUR PAPER OPENS NOTHING: it was not stored. Destroy that paper, and clear this terminal. \
@@ -171,7 +184,7 @@ impl fmt::Display for Failure {
             ),
             Self::Lock(error) => write!(
                 formatter,
-                "the lock {FINISH_LOCK} could not be taken: {error}. Nothing was changed. Only root may do this."
+                "the lock of this command in /run could not be taken: {error}. Nothing was changed. Only root may do this."
             ),
             Self::Gateway => formatter.write_str(
                 "the Gateway could not be started again. Nothing was made. `systemctl status vilicus-gateway` says why. \
@@ -183,6 +196,11 @@ impl fmt::Display for Failure {
             }
             Self::Process(error) => write!(formatter, "this process could not be protected: {error}."),
             Self::NotRoot => formatter.write_str("only root may ask how the instance is. Nothing was asked."),
+            Self::NotRootToListen => {
+                formatter.write_str("only root may say where Vilicus listens. Nothing was changed.")
+            }
+            Self::NotRootToAcknowledge => formatter
+                .write_str("only root may acknowledge the swap of this host. Nothing was changed."),
             Self::ToSeeTo(count) => {
                 let things = if *count == 1 { "thing" } else { "things" };
                 write!(formatter, "{count} {things} to see to: the report begins with them.")
@@ -263,7 +281,7 @@ impl Failure {
             | Self::NotAsSent { .. }
             | Self::ChainNotWhole
             | Self::LogNotAsSent => 3,
-            Self::NotRoot => NOT_ROOT,
+            Self::NotRoot | Self::NotRootToListen | Self::NotRootToAcknowledge => NOT_ROOT,
             Self::Unexplained { .. } | Self::ToSeeTo(_) => TO_SEE_TO,
             Self::Asked(_, AskError::Path(error))
                 if error.kind() == io::ErrorKind::PermissionDenied =>
@@ -340,6 +358,21 @@ pub(crate) trait Host {
     /// Starts the Gateway again, which is another process then.
     fn restart_gateway(&mut self) -> Result<(), Failure>;
 
+    /// What stands on the command line after the name of the command, for a command that takes something there.
+    fn words(&self) -> &[OsString] {
+        &[]
+    }
+
+    /// The socket units of this host, for the one command that writes them. No other host has them.
+    fn sockets(&mut self) -> Result<&mut dyn Sockets, Failure> {
+        Err(Failure::Nothing("this command changes no socket."))
+    }
+
+    /// The swap of this host, for the one command that acknowledges it.
+    fn swap(&mut self) -> Result<&mut dyn Swap, Failure> {
+        Err(Failure::Nothing("this command acknowledges no swap."))
+    }
+
     /// `at` as the clock of the host shows it, with its zone.
     fn local_time(&mut self, at: UtcMillis) -> String;
 
@@ -375,7 +408,7 @@ fn within<T: Send + 'static>(
 
 /// Whether this process acts as root. The owner of `/proc/self` does not say it: that is root for any process that is
 /// protected as this one is.
-fn is_root() -> bool {
+pub(super) fn is_root() -> bool {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     has_uid_of_root(&status)
 }
@@ -389,8 +422,12 @@ fn has_uid_of_root(status: &str) -> bool {
 /// Where nobody but root makes a file, and none outlives the run of the host.
 const FINISH_LOCK: &str = "/run/vilicus-finish.lock";
 
-/// The lock `path`, held.
-fn only_one(path: &Path) -> Result<File, Failure> {
+/// What is said when somebody has [`FINISH_LOCK`].
+const FINISHING: &str = "the setup is being finished, the administrator brought back, or the first member enrolled, at another \
+                         terminal. Go on there, or end the command there with Ctrl-C and run this one again.";
+
+/// The lock `path`, held; `busy` when another process has it.
+pub(super) fn only_one(path: &Path, busy: &'static str) -> Result<File, Failure> {
     let opened = OpenOptions::new()
         .write(true)
         .create(true)
@@ -400,10 +437,7 @@ fn only_one(path: &Path) -> Result<File, Failure> {
         .map_err(Failure::Lock)?;
     match opened.try_lock() {
         Ok(()) => Ok(opened),
-        Err(TryLockError::WouldBlock) => Err(Failure::Nothing(
-            "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal. Go on there, or end the command there with Ctrl-C and run \
-             this one again.",
-        )),
+        Err(TryLockError::WouldBlock) => Err(Failure::Nothing(busy)),
         Err(TryLockError::Error(error)) => Err(Failure::Lock(error)),
     }
 }
@@ -414,14 +448,21 @@ pub(crate) struct Session {
     audit_writer: AdminClient,
     /// The lock of [`Host::hold_finish`], which the kernel lets go with the process.
     finish: Option<File>,
+    words: Vec<OsString>,
+    sockets: HostSockets,
+    swap: HostSwap,
 }
 
 impl Session {
-    pub(crate) fn installed() -> Self {
+    /// That of a command with `words` after its name.
+    pub(crate) fn installed(words: Vec<OsString>) -> Self {
         Self {
             core: AdminClient::installed(Server::Core, Arc::new(Systemctl)),
             audit_writer: AdminClient::installed(Server::AuditWriter, Arc::new(Systemctl)),
             finish: None,
+            words,
+            sockets: HostSockets::default(),
+            swap: HostSwap,
         }
     }
 }
@@ -471,12 +512,27 @@ impl Host for Session {
     }
 
     fn hold_finish(&mut self) -> Result<(), Failure> {
-        self.finish = Some(only_one(Path::new(FINISH_LOCK))?);
+        self.finish = Some(only_one(Path::new(FINISH_LOCK), FINISHING)?);
         Ok(())
     }
 
     fn restart_gateway(&mut self) -> Result<(), Failure> {
         systemctl::restart_gateway().map_err(|_| Failure::Gateway)
+    }
+
+    fn words(&self) -> &[OsString] {
+        &self.words
+    }
+
+    fn sockets(&mut self) -> Result<&mut dyn Sockets, Failure> {
+        Ok(&mut self.sockets)
+    }
+
+    fn swap(&mut self) -> Result<&mut dyn Swap, Failure> {
+        if !is_root() {
+            return Err(Failure::NotRootToAcknowledge);
+        }
+        Ok(&mut self.swap)
     }
 
     fn local_time(&mut self, at: UtcMillis) -> String {
@@ -491,20 +547,24 @@ impl Host for Session {
         let audit_writer = self.audit_writer.clone();
         let audit_writer = audit_writer.within(STATUS_PLACE, STATUS_ANSWER);
         let host_secret = within(STATUS_PLACE + STATUS_ANSWER, host_secret::told);
+        let swap = within(STATUS_PLACE + STATUS_ANSWER, swap::told);
         let question = status::question(io::stdout().is_terminal());
         Ok(std::thread::scope(|scope| {
             let units = scope.spawn(|| systemctl::states(&Service::ALL.map(Service::unit)));
+            let listening = scope.spawn(status::Listening::look);
             let log = scope.spawn(|| audit_writer.ask(AuditAdminRequest::Status));
             let core = core.ask(question);
             let ended = "a panic aborts the process";
             Observed {
                 units: units.join().expect(ended).ok(),
+                listening: listening.join().expect(ended),
                 core,
                 audit_writer: log.join().expect(ended).map(|reply| match reply {
                     AuditAdminReply::Status { head, .. } => Some(head.sequence),
                     _ => None,
                 }),
                 host_secret: host_secret(),
+                swap: swap(),
             }
         }))
     }
@@ -539,6 +599,7 @@ mod tests {
     fn one_command_at_a_time_finishes_the_setup() {
         let name = format!("vilicus-finish-{}.lock", std::process::id());
         let path = std::env::temp_dir().join(name);
+        let only_one = |path: &Path| only_one(path, FINISHING);
         let first = only_one(&path).expect("held");
         assert!(matches!(only_one(&path), Err(Failure::Nothing(_))));
         drop(first);

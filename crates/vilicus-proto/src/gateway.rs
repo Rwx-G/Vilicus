@@ -715,7 +715,7 @@ impl Wire for ListenerAddress {
 }
 
 /// An address as its octets: 4, or 16.
-struct Octets(IpAddr);
+pub(crate) struct Octets(pub(crate) IpAddr);
 
 impl Wire for Octets {
     fn to_cbor(&self) -> Cbor {
@@ -1666,6 +1666,7 @@ mod tests {
             GatewayReply::Setup(SetupState::NameChosen(sample::chosen_name())),
             GatewayReply::Setup(SetupState::Named(SetupName {
                 name: sample::new_name().name,
+                is_swap_accepted: Some(true),
             })),
             GatewayReply::SetupMark(SetupMark {
                 mark: sample::reached_name().mark,

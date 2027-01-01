@@ -30,7 +30,11 @@ struct Add {
 
 fn arguments(text: &str) -> Result<Add, Fault> {
     match read(&call(text))? {
-        McpRequest::CallTool { name, arguments } => {
+        McpRequest::CallTool {
+            call_id: None,
+            name,
+            arguments,
+        } => {
             assert_eq!(name, "add");
             arguments.read()
         }
@@ -275,7 +279,7 @@ fn each_answer_is_written() {
         message
     };
     let tool = Tool {
-        name: "add",
+        name: "add".into(),
         description: "Adds an item.",
         input_schema: json!({ "type": "object" }),
     };
@@ -317,4 +321,212 @@ fn each_answer_is_written() {
         assert_eq!(error["code"], code);
         assert!(error["message"].is_string());
     }
+}
+
+/// Story 10.3, AC4: a call has the id its client gave it, and no other request has one.
+#[test]
+fn a_call_alone_has_an_id_of_its_client() {
+    const ID: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+    let with = |method: &str, params: &str, call_id: &str| {
+        let meta = META.replace("{},", &format!(r#"{{}},"vilicus/callId":{call_id},"#));
+        read(&message(method, &format!("{meta}{params}")))
+    };
+    let add = r#","name":"add""#;
+    let text = format!("\"{ID}\"");
+    match with("tools/call", add, &text) {
+        Ok(McpRequest::CallTool { call_id, .. }) => {
+            assert_eq!(call_id, Some(CallId::parse(ID).expect("an id")));
+        }
+        other => panic!("{other:?}"),
+    }
+    for method in ["server/discover", "tools/list"] {
+        let refused = with(method, "", &text);
+        assert_eq!(refused.err(), Some(Fault::InvalidParams), "{method}");
+    }
+    for other in [
+        "null",
+        "1",
+        r#""""#,
+        r#""1""#,
+        &format!("\"{ID}0\""),
+        &format!("[{text}]"),
+        &format!("{text},\"vilicus/callId\":{text}"),
+    ] {
+        let refused = with("tools/call", add, other);
+        assert_eq!(refused.err(), Some(Fault::InvalidParams), "{other}");
+    }
+}
+
+/// Each kind has its bounds, and nothing else is taken.
+#[test]
+fn a_schema_is_closed_and_has_the_bounds_of_each_property() {
+    let schema = closed_schema([
+        ("text", Property::Text { max_len: 7 }, true),
+        ("name", Property::OneOf(&["a", "b"]), false),
+        ("number", Property::Integer { min: -1, max: 2 }, true),
+        ("date", Property::Date, false),
+        ("time", Property::Timestamp, false),
+        ("id", Property::Uuid, false),
+        ("label", Property::Label("rooms"), false),
+    ]);
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["text", "number"]));
+    let of = |name: &str| schema["properties"][name].clone();
+    assert_eq!(of("text"), json!({ "type": "string", "maxLength": 7 }));
+    assert_eq!(of("name"), json!({ "enum": ["a", "b"] }));
+    let number = json!({ "type": "integer", "minimum": -1, "maximum": 2 });
+    assert_eq!(of("number"), number);
+    assert_eq!(of("date"), json!({ "type": "string", "format": "date" }));
+    assert_eq!(of("time")["type"], "integer");
+    assert_eq!(of("id"), json!({ "type": "string", "format": "uuid" }));
+    assert_eq!(of("label")["description"], "A label of rooms");
+}
+
+#[test]
+fn what_a_call_changed_is_given_back() {
+    let id = Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id");
+    let given = Value::Object(changed([(id, Some(2)), (id, None)]));
+    let id = id.to_string();
+    let expected = json!([{ "id": id, "revision": 2 }, { "id": id, "revision": null }]);
+    assert_eq!(given, json!({ "records": expected }));
+}
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+/// Story 10.2, AC3: the token goes with every request.
+#[test]
+fn each_request_has_the_token_it_came_with() {
+    let with = |method: &str, params: &str, token: &str| {
+        let meta = META.replace(
+            "{},",
+            &format!(r#"{{}},"vilicus/capabilityToken":{token},"#),
+        );
+        let message = message(method, &format!("{meta}{params}"));
+        read_request(message.as_bytes()).expect("a request")
+    };
+    let token = CapabilityToken::from_text(TOKEN);
+    assert!(token.is_some());
+    for (method, params) in [
+        ("server/discover", ""),
+        ("tools/list", ""),
+        ("tools/call", r#","name":"add""#),
+    ] {
+        let incoming = with(method, params, &format!("\"{TOKEN}\""));
+        assert!(incoming.request.is_ok(), "{method}");
+        assert_eq!(incoming.token, token, "{method}");
+        let without = message(method, &format!("{META}{params}"));
+        let without = read_request(without.as_bytes()).expect("a request");
+        assert!(without.request.is_ok(), "{method}");
+        assert_eq!(without.token, None, "{method}");
+        for other in [
+            "null".to_owned(),
+            "1".to_owned(),
+            r#""""#.to_owned(),
+            format!("\"{}\"", TOKEN.to_uppercase()),
+            format!("\"{TOKEN}0\""),
+            format!("[\"{TOKEN}\"]"),
+            format!("\"{TOKEN}\",\"vilicus/capabilityToken\":\"{TOKEN}\""),
+        ] {
+            let incoming = with(method, params, &other);
+            assert_eq!(
+                incoming.request.err(),
+                Some(Fault::InvalidParams),
+                "{other}"
+            );
+            assert_eq!(incoming.token, None);
+        }
+    }
+}
+
+#[test]
+fn a_token_is_given_in_a_notification() {
+    let token = CapabilityToken::from_text(TOKEN).expect("a token");
+    let given: Value = serde_json::from_slice(&write_token(&token)).expect("JSON");
+    assert_eq!(
+        given,
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/vilicus/capabilityToken",
+            "params": { "token": TOKEN },
+        })
+    );
+}
+
+#[test]
+fn a_refused_token_is_told_why() {
+    let why = ClientError {
+        code: ErrorCode::from_static("token.expired"),
+        message_key: MessageKey::from_static("error.token.expired"),
+        retry_class: RetryClass::NotRetryable,
+    };
+    let answer = write_answer(&RequestId::Number(7), &Err(Fault::Token(why)));
+    assert_eq!(
+        String::from_utf8(answer).expect("text"),
+        r#"{"error":{"code":-32050,"data":{"code":"token.expired","message_key":"error.token.expired","retry_class":"not_retryable"},"message":"capability token refused"},"id":7,"jsonrpc":"2.0"}"#
+    );
+}
+
+/// What the Core holds to the declaration of a module's tool: whole numbers and texts, each name once.
+#[test]
+fn the_fields_of_arguments_are_scalars_that_are_there_once() {
+    let fields = |text: &str| match read(&call(text)) {
+        Ok(McpRequest::CallTool { arguments, .. }) => arguments.fields(),
+        other => panic!("{other:?}"),
+    };
+    let read = fields(r#"{"label":"milk","l\u0061st":-3}"#).expect("fields");
+    let expected = [
+        ("label".to_owned(), Scalar::Text("milk".to_owned())),
+        ("last".to_owned(), Scalar::Integer(-3)),
+    ];
+    assert!(read.into_iter().eq(expected));
+    assert_eq!(fields("{}").map(|fields| fields.len()), Ok(0));
+    for text in [
+        r#"{"label":"milk","l\u0061bel":"bread"}"#,
+        r#"{"label":null}"#,
+        r#"{"label":true}"#,
+        r#"{"label":1.0}"#,
+        r#"{"label":9223372036854775808}"#,
+        r#"{"label":["milk"]}"#,
+        r#"{"label":{"label":"milk"}}"#,
+    ] {
+        assert_eq!(fields(text), Err(Fault::InvalidParams), "{text}");
+    }
+}
+
+/// What a member said, or a tool read, is in no line that shows a request or an answer.
+#[test]
+fn debug_shows_the_names_and_the_sizes_alone() {
+    let given: Object = [
+        ("label".to_owned(), "secret words".into()),
+        ("count".to_owned(), 4711.into()),
+    ]
+    .into_iter()
+    .collect();
+    let arguments = Arguments::of(&given).expect("JSON");
+    let call = crate::plugin::CallTool {
+        token: None,
+        name: "add".to_owned(),
+        arguments: arguments.clone(),
+    };
+    let request = McpRequest::CallTool {
+        call_id: None,
+        name: "add".to_owned(),
+        arguments: arguments.clone(),
+    };
+    for shown in [
+        format!("{arguments:?}"),
+        format!("{call:?}"),
+        format!("{request:?}"),
+        format!("{:?}", crate::plugin::Returned::of(&given)),
+        format!("{:?}", McpAnswer::Called(Ok(given.clone()))),
+    ] {
+        assert!(shown.contains(r#"{"count": 4, "label": 14}"#), "{shown}");
+        assert!(
+            !shown.contains("secret") && !shown.contains("4711"),
+            "{shown}"
+        );
+    }
+    let read = format!("{:?}", arguments.fields());
+    assert!(!read.contains("secret") && !read.contains("4711"), "{read}");
 }

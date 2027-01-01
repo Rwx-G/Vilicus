@@ -15,7 +15,8 @@
 //!    [`Service`].
 //!
 //! An AI process speaks MCP instead, on its own socket alone (I24). Its requests are complete in
-//! themselves, so nothing greets first, and the socket's [`Tools`] answer (`mcp`).
+//! themselves, so nothing greets first. The [`Tools`] answer it, and a plugin, once the capability token of a request
+//! was admitted (`mcp`, `plugin`, [`tokens`](crate::tokens)).
 //!
 //! A peer connection also ends when the process verified exits, whoever still holds the socket. No
 //! process is watched on the administration socket, so a silent client there is closed in time. What was
@@ -51,6 +52,7 @@ mod directory;
 mod frames;
 mod mcp;
 pub(crate) mod peer;
+mod plugin;
 pub(crate) mod race;
 mod refusal;
 mod stuck;
@@ -62,6 +64,7 @@ pub use client::{AdminClient, AskError, Server, explain};
 pub(crate) use connection::not_served_errors;
 pub use connection::{Connection, Peer, Service};
 pub use directory::{PEERS_DIRECTORY, Peers, RUNTIME_DIRECTORY, SocketError};
+pub(crate) use mcp::Sealed;
 pub use mcp::Tools;
 pub use peer::PeerGreeting;
 pub use race::Stop;
@@ -76,12 +79,14 @@ use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread};
 use crate::alert::{Alerts, SocketName};
 use crate::audit::Trail;
 use crate::execution::Progress;
-use crate::instances::AiProcess;
+use crate::instances::Instance;
 use crate::log;
+use crate::tokens::Tokens;
 
 use connection::{Greeted, Protocol};
 use directory::Directory;
 use mcp::Mcp;
+use plugin::PluginCalls;
 use race::{First, first};
 use refusal::{Refusals, Refused};
 use stuck::StuckWatch;
@@ -307,16 +312,31 @@ impl Sockets {
         self.listen_unit(unit, cgroups, Greeted(service))
     }
 
-    /// Makes the socket of `unit`, which is the AI process `process`, as [`listen_peer`](Self::listen_peer) does, and
-    /// serves MCP with `tools` there.
-    pub fn listen_ai<T: Tools>(
+    /// Makes the socket of `instance`, as [`listen_peer`](Self::listen_peer) does, and serves `tools` there to requests
+    /// with a token of `tokens`: over MCP for an AI process, and over CBOR for a plugin.
+    pub fn listen_instance<T: Tools>(
         &self,
-        unit: PeerUnit,
-        process: AiProcess,
+        instance: Instance,
         cgroups: Arc<dyn UnitCgroups>,
         tools: Arc<T>,
+        tokens: Tokens,
     ) -> Result<(), SocketError> {
-        self.listen_unit(unit, cgroups, Mcp { process, tools })
+        let instance = Arc::new(instance);
+        let unit = instance.unit().clone();
+        if instance.process().is_some() {
+            let mcp = Mcp {
+                instance,
+                tools,
+                tokens,
+            };
+            return self.listen_unit(unit, cgroups, mcp);
+        }
+        let calls = PluginCalls {
+            instance,
+            tools,
+            tokens,
+        };
+        self.listen_peer(unit, cgroups, Arc::new(calls))
     }
 
     /// Whether `unit` has a socket, where it looks for it: systemd makes another directory for a unit that it

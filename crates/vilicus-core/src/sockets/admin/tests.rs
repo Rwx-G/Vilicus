@@ -14,13 +14,14 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::audit_sink::SinkNote;
 use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, SetupCode, sample};
+use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::wire::ByteString;
 use vilicus_storage::{AdministratorRow, AuditCheckResult};
 use vilicus_types::{
-    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
-    UtcMillis,
+    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, InterfaceName, ONE_TIME_TOKEN_LIFETIME, Principal,
+    SuspensionCause, UtcMillis,
 };
 
 use super::*;
@@ -278,6 +279,13 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             AdminRequest::Status,
             AdminRequest::BootstrapToken,
             AdminRequest::BootstrapRestart,
+            AdminRequest::FindMember {
+                name: "Ella".to_owned(),
+            },
+            AdminRequest::Unlock {
+                member: ella(),
+                minutes: 60,
+            },
             AdminRequest::ClockState,
             AdminRequest::ClockAcknowledge {
                 suspension: 1,
@@ -492,9 +500,12 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-                AuditOutcome::Failed(refused.code())
-            }
+            AdminRefused::CoreDbFailed
+            | AdminRefused::NoAdminCode
+            | AdminRefused::EventMalformed
+            | AdminRefused::ReplayFailed
+            | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(refused.code()),
+            AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);
@@ -775,6 +786,176 @@ fn a_difference_with_the_sink_is_acknowledged_with_its_entry() {
         (entry.tier, entry.outcome),
         (Tier::HumanOnly, AuditOutcome::Done)
     );
+}
+
+/// That the Gateway is to listen at `addresses`, and on an overlay network if it `has_overlay`.
+fn listen(addresses: &[&str], has_overlay: bool, is_acknowledged: bool) -> AdminRequest {
+    let addresses = addresses.iter().map(|one| one.parse().expect("an address"));
+    let interface = InterfaceName::new("tailscale0").expect("a name");
+    let overlay = OverlayAddress::new(interface, [100, 64, 0, 7].into());
+    AdminRequest::Listen {
+        exposure: Exposure {
+            addresses: addresses.collect(),
+            overlay: overlay.filter(|_| has_overlay),
+        },
+        is_acknowledged,
+    }
+}
+
+impl Core {
+    /// What every adult was told of where Vilicus listens.
+    fn told_of_exposure(&self) -> Vec<Alert> {
+        let alerts = self.runtime.block_on(self.db().alerts()).expect("read");
+        let alerts = alerts.into_iter().map(|queued| queued.alert);
+        let is_of_exposure = |alert: &Alert| {
+            matches!(
+                alert,
+                Alert::EveryAdult(
+                    AdultsAlert::ExposureChanging { .. }
+                        | AdultsAlert::ExposureChanged { .. }
+                        | AdultsAlert::ExposureUnknown { .. }
+                )
+            )
+        };
+        alerts.filter(is_of_exposure).collect()
+    }
+
+    /// How each command of its writer ended, all of them `instance.listen`.
+    fn outcomes_of_listen(&self) -> Vec<AuditOutcome> {
+        let entries = self.writer.entries();
+        for entry in &entries {
+            assert_eq!(entry.action.as_str(), "instance.listen");
+            assert_eq!((entry.principal, entry.member), (Principal::Cli, None));
+            assert_eq!(entry.tier, Tier::HumanOnly);
+        }
+        entries.into_iter().map(|entry| entry.outcome).collect()
+    }
+}
+
+/// Story 11.2, AC2, AC4 and AC5: the Core looks at each address itself, whatever the CLI made of it. A refusal has its
+/// entry and tells nobody.
+#[test]
+fn a_public_address_is_refused_until_it_is_acknowledged() {
+    let core = Core::new("admin-listen-public");
+    let public = [
+        "198.51.100.7",
+        "2001:db8::10",
+        "::ffff:198.51.100.7",
+        "0.0.0.0",
+        "::",
+        // Without its interface, and beside it: it is private on that one alone.
+        "100.64.0.7",
+    ];
+    for address in public {
+        for has_overlay in [false, true] {
+            let refused = core.answer(listen(&["10.0.0.10", address], has_overlay, false));
+            assert_eq!(refused, Err(AdminRefused::PublicAddress), "{address}");
+        }
+    }
+    assert_eq!(core.told_of_exposure(), []);
+    let refused = AuditOutcome::Refused(AdminRefused::PublicAddress.code());
+    assert_eq!(core.outcomes_of_listen(), vec![refused; 2 * public.len()]);
+    for address in public {
+        core.clocks.pass(Duration::from_secs(1));
+        let done = core.answer(listen(&["10.0.0.10", address], false, true));
+        assert_eq!(done, Ok(AdminReply::MayListen), "{address}");
+    }
+    let told = core.told_of_exposure();
+    assert_eq!(told.len(), public.len());
+    for alert in told {
+        let public = matches!(
+            alert,
+            Alert::EveryAdult(AdultsAlert::ExposureChanging {
+                is_public: true,
+                has_overlay: false,
+                ..
+            })
+        );
+        assert!(public, "{alert}");
+    }
+}
+
+/// Story 11.2, AC1, AC4 and AC5: private addresses need no acknowledgement, nor does an interface. Every adult is told of
+/// what opens before it does, and never that Vilicus is private from what was asked. An acknowledgement makes nothing
+/// public.
+#[test]
+fn what_opens_is_told_before_it_does() {
+    let core = Core::new("admin-listen-before");
+    let private = ["127.0.0.1", "192.168.1.10", "169.254.7.7", "fd00::10"];
+    let changes = [
+        (&private[..], false, false),
+        (&[], true, false),
+        (&private[..1], true, true),
+        (&[], false, false),
+    ];
+    let mut expected = Vec::new();
+    for (addresses, has_overlay, is_acknowledged) in changes {
+        core.clocks.pass(Duration::from_secs(1));
+        let done = core.answer(listen(addresses, has_overlay, is_acknowledged));
+        assert_eq!(done, Ok(AdminReply::MayListen));
+        let changing = has_overlay.then(|| {
+            Alert::from(AdultsAlert::ExposureChanging {
+                is_public: false,
+                has_overlay,
+                at: core.clocks.read().wall,
+            })
+        });
+        expected.extend(changing);
+    }
+    assert_eq!(core.told_of_exposure(), expected);
+    assert_eq!(core.outcomes_of_listen(), vec![AuditOutcome::Done; 4]);
+    assert_eq!(core.owed(), 0);
+}
+
+/// Story 11.2, AC4: every adult is told where Vilicus listens after each change, whether it held or not, and that nobody
+/// knows it when that is so. What was refused on the host has its entry and tells nobody.
+#[test]
+fn every_adult_is_told_where_vilicus_listens_after_each_change() {
+    let core = Core::new("admin-listen-after");
+    let of = |is_public, has_overlay| {
+        Some(Listening {
+            is_public,
+            has_overlay,
+        })
+    };
+    let mut expected = Vec::new();
+    for end in ListenEnd::ALL {
+        for listening in [None, of(false, false), of(true, false), of(false, true)] {
+            core.clocks.pass(Duration::from_secs(1));
+            let kept = core.answer(AdminRequest::ListenEnded { end, listening });
+            assert_eq!(kept, Ok(AdminReply::ListenEndKept));
+            let outcome = core.outcomes_of_listen().pop().expect("one");
+            let is_as_asked = end == ListenEnd::Held;
+            assert_eq!(
+                outcome == AuditOutcome::Done,
+                is_as_asked && listening.is_some()
+            );
+            if end == ListenEnd::Refused {
+                assert!(matches!(outcome, AuditOutcome::Refused(_)));
+                continue;
+            }
+            let at = core.clocks.read().wall;
+            let alert = listening.map_or(AdultsAlert::ExposureUnknown { at }, |listening| {
+                AdultsAlert::ExposureChanged {
+                    is_as_asked,
+                    is_public: listening.is_public,
+                    has_overlay: listening.has_overlay,
+                    at,
+                }
+            });
+            // Nobody reads "private" of an instance that is public, or that nobody could look at.
+            let said = alert.to_string();
+            let is_private = listening.is_some_and(|listening| !listening.is_public);
+            assert_eq!(
+                said.contains("private addresses alone"),
+                is_private,
+                "{said}"
+            );
+            expected.push(Alert::from(alert));
+        }
+    }
+    assert_eq!(core.told_of_exposure(), expected);
+    assert_eq!(core.owed(), 0);
 }
 
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool

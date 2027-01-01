@@ -86,7 +86,10 @@ pub use call::{
     Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, Invocation,
     MAX_WRITE_INPUTS, RecordChange, RequestedEffect, Stamper, run_call,
 };
-pub(crate) use call::{EntryOf, call_member, leave_refusal, read_record, run_call_reading};
+pub(crate) use call::{
+    EntryOf, call_member, leave_refusal, read_record, record_replayed, repeated_call,
+    run_call_reading,
+};
 pub use effect::{
     ReportTo, UnknownEffect, effects_to_perform, record_effect_outcome, retry_failed_effect,
 };
@@ -229,6 +232,8 @@ pub enum RecordError {
     /// A call whose principal, `source` and `call_id` name an earlier call of the file that
     /// carried another request hash: the call id is reused for another request.
     CallIdReused,
+    /// A write of a tainted task, which a human has to approve, and which was not done before.
+    NeedsApproval,
     /// An event of a topic the module does not declare (AD-29).
     UnknownTopic,
     /// An event of a topic of another module: the Core stamps the real emitter, and a claim of
@@ -341,6 +346,7 @@ impl fmt::Display for RecordError {
                 formatter.write_str("an effect of that name and key exists for another request")
             }
             Self::CallIdReused => formatter.write_str("the call id names another request"),
+            Self::NeedsApproval => formatter.write_str("a human has to approve the call"),
             Self::UnknownTopic => formatter.write_str("the module declares no such topic"),
             Self::PayloadTooLong => formatter.write_str("an event payload longer than the bound"),
             Self::ForeignTopic => formatter.write_str("a topic of another module"),

@@ -1169,6 +1169,20 @@ fn matrix_sections_and_rows_are_checked() {
     }
 }
 
+/// Story 10.3: the partition of a call is the Core's to read, so no tool has an argument that passes for it.
+#[test]
+fn a_tool_with_an_argument_for_the_partition_is_refused() {
+    let outcome = write_tool_outcome(|tool| {
+        let partition = Field {
+            name: PARTITION_ARGUMENT,
+            ..tool.arguments[0]
+        };
+        tool.arguments = vec![tool.arguments[0], partition].leak();
+    });
+    let refused = DeclarationError::PartitionArgument { tool: "add_item" };
+    assert_eq!(outcome, Err(refused));
+}
+
 #[test]
 fn every_tool_error_names_its_rule_and_its_tool() {
     assert_eq!(

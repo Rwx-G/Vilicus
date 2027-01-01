@@ -4,10 +4,17 @@
 # network once the packages and the browsers are installed. Then the sign-in and the confirmation of an action, with
 # virtual authenticators and before a Core of the testbed (Story 7.6), and the whole setup of an instance (Story 8.4).
 #
-# Usage: bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed> [<directory for screenshots and for
-#        what the authenticators signed>], both built for Debian 13
-#        (from any directory, Docker required)
+# Usage: bash web/browser/run.sh [--only pages|setup] <path of vilicus> <path of vilicus-testbed>
+#        [<directory for screenshots and for what the authenticators signed>], both built for Debian 13
+#        (from any directory, Docker required). With --only, the setup of an instance alone, or all but that.
 set -euo pipefail
+
+only=""
+if [ "${1:-}" = --only ]; then
+    only="${2:?pages or setup}"
+    shift 2
+    case "${only}" in pages | setup) ;; *) echo "--only pages or --only setup" >&2; exit 2 ;; esac
+fi
 
 vilicus="${1:?the path of vilicus}"
 testbed="${2:?the path of vilicus-testbed}"
@@ -84,9 +91,12 @@ tests_of() {
 stage=""
 browser=""
 failed=0
-tests_of client.test.mjs "" || failed=1
-# The Core finds the unit of its client in this directory.
-tests_of passkeys.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
+if [ "${only}" != setup ]; then
+    tests_of client.test.mjs "" || failed=1
+    # The Core finds the unit of its client in this directory.
+    tests_of passkeys.test.mjs "${testbed}" --mount type=tmpfs,destination=/sys/fs/cgroup,tmpfs-mode=0755 || failed=1
+fi
+[ "${only}" != pages ] || exit "${failed}"
 # An instance is set up once (Story 8.4).
 stage=setup
 for browser in $(sed -n 's/^  { name: "\([a-z-]*\)", engine: .*/\1/p' "${here}/browsers.mjs"); do

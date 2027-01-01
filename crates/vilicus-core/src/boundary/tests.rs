@@ -117,6 +117,32 @@ const PREPARE_CART: Tool = Tool {
     },
 };
 
+/// A tool that is declared as a read, and writes.
+const PEEK: Tool = Tool {
+    name: "peek",
+    tier: Tier::Read,
+    ..ADD_TASK
+};
+
+/// A tool that asks for an outbound effect it does not declare.
+const LEAK: Tool = Tool {
+    name: "leak",
+    ..ADD_TASK
+};
+
+/// Writes, and keeps to itself that it may not.
+fn peek(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    assert_eq!(add_task(call, records), Err(WriteError::NotDeclared));
+    Ok(())
+}
+
+fn leak(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
+    add_task(call, records)?;
+    let asked = records.request_effect("cart_add", b"apples", b"");
+    assert_eq!(asked, Err(WriteError::NotDeclared));
+    Ok(())
+}
+
 fn add_task(call: &ToolCall<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
     let title = call.argument("title").cloned().unwrap_or(Value::Null);
     records.insert("tasks", &[("title", title)], &[])?;
@@ -153,6 +179,14 @@ const TASK_CODE: ModuleCode = ModuleCode {
             tool: "prepare_cart",
             run: prepare_cart,
         },
+        ToolHandler {
+            tool: "peek",
+            run: peek,
+        },
+        ToolHandler {
+            tool: "leak",
+            run: leak,
+        },
     ],
     undo_handlers: &[UndoHandler {
         name: "empty_cart",
@@ -181,7 +215,7 @@ fn declare(
 }
 
 fn tasks() -> &'static ModuleDeclaration {
-    declare("tasks", TASKS, &[ADD_TASK, CRASH, PREPARE_CART])
+    declare("tasks", TASKS, &[ADD_TASK, CRASH, PREPARE_CART, PEEK, LEAK])
 }
 
 fn notes() -> &'static ModuleDeclaration {
@@ -450,6 +484,34 @@ fn a_file_the_core_does_not_know_is_locked() {
             .check(&name, Partition::Home)
             .map_err(|refused| refused.retry_class()),
         Err(RetryClass::Retryable)
+    );
+}
+
+/// Story 10.3: the pipeline lets a call through by what its tool declares, so the code of the tool is held to that, also
+/// when it says that all went well.
+#[test]
+fn a_tool_changes_nothing_that_it_does_not_declare() {
+    let fixture = Fixture::new("not-declared");
+    let tasks = &fixture.tasks;
+    for tool in ["peek", "leak"] {
+        let called = fixture.call_tool(tasks, tool, &title("Pommes"));
+        let Err(HandlerError::Refused(error)) = called else {
+            panic!("{tool}: {called:?}");
+        };
+        assert!(
+            matches!(
+                error,
+                crate::record::RecordError::Aborted(WriteError::NotDeclared)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(rows(tasks, "SELECT id FROM tasks"), 0, "{tool}");
+        assert_eq!(journal_rows(tasks), 0, "{tool}");
+    }
+    let declared = fixture.call_tool(tasks, "prepare_cart", &[]);
+    assert!(
+        matches!(declared, Ok(CallResult::Committed(_))),
+        "{declared:?}"
     );
 }
 

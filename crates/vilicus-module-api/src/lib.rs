@@ -56,7 +56,7 @@ pub use handler::{
 };
 pub use query::{Query, ReadRecord};
 pub use records::{Records, WriteError, Written};
-pub use tool::{Confirmation, MatrixRow, Tool};
+pub use tool::{Confirmation, MatrixRow, PARTITION_ARGUMENT, Tool};
 pub use value::{Value, ValueError, check_vocabulary_label, is_free_text_character};
 pub use vilicus_types::{
     CallId, DataType, ExceptionClass, Id, Rev, Tier, VOCABULARY_LABEL_MAX_LEN,

@@ -1738,6 +1738,7 @@ var en = {
   "setup.proxy_silent": "Your reverse proxy does not say where a visitor comes from, so Vilicus cannot turn away those from the internet. Keep the proxy closed to the internet until Vilicus has its administrator.",
   "setup.admin_needed": "Create your passkey",
   "setup.admin_needed.explanation": "You become the administrator with it. This browser alone can go on with the setup. Your device now makes a passkey, which you sign in with from now on. There is no password.",
+  "setup.swap_accepted": "This host has swap that is not encrypted, or not known to be. Somebody accepted at the server that Vilicus starts with it, so keys and open data can end up readable on its disk. At the server, “sudo vilicus status” says what was accepted.",
   "setup.admin.before": "Before you go on",
   "setup.admin.browser": "Use the browser you will administer Vilicus with, and no private window. Vilicus will know this browser, and no other yet.",
   "setup.admin.device": "Your device asks for your fingerprint, your face or its PIN.",
@@ -2371,6 +2372,7 @@ var fr = {
   "setup.proxy_silent": "Ton proxy inverse ne dit pas d’où viennent les visiteurs, donc Vilicus ne peut pas refuser ceux d’internet. Garde le proxy fermé à internet tant que Vilicus n’a pas d’administrateur.",
   "setup.admin_needed": "Crée ta clé d’accès",
   "setup.admin_needed.explanation": "Avec elle, tu deviens l’administrateur. Seul ce navigateur peut continuer la configuration. Ton appareil crée maintenant une clé d’accès, avec laquelle tu te connecteras désormais. Il n’y a pas de mot de passe.",
+  "setup.swap_accepted": "Cette machine a un swap qui n’est pas chiffré, ou dont on ne le sait pas. Quelqu’un a accepté sur le serveur que Vilicus démarre avec : des clés et des données ouvertes peuvent donc se retrouver en clair sur son disque. Sur le serveur, « sudo vilicus status » dit ce qui a été accepté.",
   "setup.admin.before": "Avant de continuer",
   "setup.admin.browser": "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée. Vilicus connaîtra ce navigateur, et aucun autre pour l’instant.",
   "setup.admin.device": "Ton appareil te demande ton empreinte, ton visage ou son code.",
@@ -4137,7 +4139,10 @@ function setupView(outcome) {
         chosen: answer.value
       };
     case "named":
-      return isAtName() ? adminNeeded : named(answer.value.name);
+      if (!isAtName()) {
+        return named(answer.value.name);
+      }
+      return answer.value.is_swap_accepted === true ? { ...adminNeeded, warning: "setup.swap_accepted" } : adminNeeded;
   }
 }
 function named(host) {
@@ -7254,6 +7259,7 @@ var Shell = class extends Component {
         ${number === void 0 ? A : b2`<p class="number">${text("setup.number.words", { number })}</p>`}
         ${unlockedUntil === void 0 ? A : b2`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === void 0 ? A : b2`<p>${text(advice)}</p>`}
+        ${this.instance.warning === void 0 ? A : b2`<p>${text(this.instance.warning)}</p>`}
         ${proofMinutes === void 0 ? A : b2`<p class="quiet">${proofMinutes % 60 === 0 ? text("session.proof_every.hours", { hours: proofMinutes / 60 }) : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>

@@ -30,6 +30,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use filter::Witnessed;
 use request::Question;
 
 const USAGE: &str = "started by its systemd units only: vilicus-units answer <instance> \
@@ -135,11 +136,14 @@ fn main() -> ExitCode {
             }
         }
         [Some("filter-witness")] => checked(filter::witness(Path::new(filter::SOCKET))),
-        [Some("filter-probe")] => checked(filter::probe(
-            Path::new(filter::SOCKET),
-            filter::on_loopback,
-            |mouth, datagram, to| mouth.send_to(datagram, to),
-        )),
+        [Some("filter-probe")] => {
+            let probed = filter::probe(
+                Path::new(filter::SOCKET),
+                filter::on_loopback,
+                |mouth, datagram, to| mouth.send_to(datagram, to),
+            );
+            checked(probed.map(|()| Witnessed::Enforced))
+        }
         [
             Some(command @ ("answer" | "answer-egress" | "answer-audit")),
             Some(instance),
@@ -161,11 +165,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// Says what a part of the check of the address filter found. The Core does not start after a failure.
-fn checked(found: Result<(), filter::Unproven>) -> ExitCode {
+/// Says what a part of the check of the address filter found. The Core does not start after a failure of the
+/// probe.
+fn checked(found: Result<Witnessed, filter::Unproven>) -> ExitCode {
     match found {
-        Ok(()) => {
+        Ok(Witnessed::Enforced) => {
             log("the address filter of systemd works");
+            ExitCode::SUCCESS
+        }
+        Ok(Witnessed::ProbeLeft) => {
+            log("the check of the address filter ended without a verdict: the probe left");
             ExitCode::SUCCESS
         }
         Err(filter::Unproven(why)) => {

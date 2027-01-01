@@ -90,7 +90,7 @@ jobs:
   build-and-test:
     name: Build - compile and test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,10 +107,38 @@ jobs:
         run: cargo build --workspace --frozen --config ci/cargo-vendored.toml
       # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
       # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
+      # Most tests of the Core wait instead of computing, so twice as many run at once as the runner has processors.
+      - name: Test
+        env:
+          RUST_TEST_THREADS: 8
+        run: |
+          sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
+          cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking::
+
+  # The tests of the unlock derive a key at its real cost one after the other, since a process has one limiter
+  # (D128): half the time of all tests. This job runs what build-and-test leaves out, by the same words.
+  unlock-tests:
+    name: Build - tests of the unlock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # D143: vilicus-storage compiles SQLCipher against the system OpenSSL headers and links its
+      # libcrypto; the runner image provides them, and this step makes that dependency explicit.
+      - name: Check the system OpenSSL that SQLCipher builds against (D143)
+        run: |
+          dpkg -s libssl-dev | grep -E '^(Status|Version):'
+          pkg-config --modversion openssl
+      # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
+      # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
       - name: Test
         run: |
           sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
-          cargo test --workspace --frozen --config ci/cargo-vendored.toml
+          cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking::
 
   # Story 4.2 (AC2, AC6, AC7, AC9, AC10; D131, E16): the key memory regression harness of
   # crates/vilicus-crypto/examples/key_memory on the release build, each group in a container of
@@ -302,7 +330,21 @@ jobs:
       - name: Build vilicus
         run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml
       - name: Test the client in browsers
-        run: bash web/browser/run.sh target/debug/vilicus target/debug/vilicus-testbed
+        run: bash web/browser/run.sh --only pages target/debug/vilicus target/debug/vilicus-testbed
+
+  # Story 8.4: the setup of an instance in the same browsers, each with an instance of its own.
+  web-setup:
+    name: Web - setup in browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build vilicus
+        run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml
+      - name: Set instances up in browsers
+        run: bash web/browser/run.sh --only setup target/debug/vilicus target/debug/vilicus-testbed
 
   # Story 7.5 (AD-19, D139, D182): hostile content of the testbed's records in the same browsers, from the shipped
   # executable, directly and behind Caddy and nginx, with what a browser does to content that is not sanitized.

@@ -862,7 +862,7 @@ for (const browser of CHOSEN) {
           // As long as `core.db` says nothing, the server cannot tell who may lift it.
           [ELLA, undefined, { since: undefined, is_kept: false, may_lift: false }, ["stopped.not_kept", "stopped.again"], ["stopped.not_yours", "stopped.resume"]],
         ]) {
-          session = json(200, { member: "a", account, proof_minutes: 240, setup });
+          session = json(200, { member: "a", account, proof_minutes: 240, notices: [], setup });
           ofAdministrator[held] = json(200, { in_force: { ...inForce, ...more } });
           await page.goto(`${ANSWERED}/`);
           for (const key of ["stop.title", "stopped.people", ...shown]) {
@@ -882,8 +882,8 @@ for (const browser of CHOSEN) {
         const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
         const says = (key) => page.getByText(text(key), { exact: true }).waitFor();
         for (const given of [
-          json(200, { member: "a", account: ELLA, proof_minutes: 240 }),
-          json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: { kind: "first_member" } }),
+          json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] }),
+          json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup: { kind: "first_member" } }),
           refusal("session.unproven", "not_retryable"),
         ]) {
           session = given;
@@ -924,7 +924,7 @@ for (const browser of CHOSEN) {
       test("Story 10.9: stopping waits for no other request of the browser, and is at the top of the page", async () => {
         answer = json(200, { bootstrap_complete: true });
         const trigger = routes.triggerKillSwitch.path;
-        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] });
         ofAdministrator[trigger] = json(200, { kind: "everything" });
         const open = page.getByRole("button", { name: text("stop.open"), exact: true });
         for (const overtaken of [false, true]) {
@@ -966,7 +966,7 @@ for (const browser of CHOSEN) {
 
       test("Story 10.9: a resume is confirmed for the time that was shown, and each end says what holds", async () => {
         answer = json(200, { bootstrap_complete: true });
-        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240, notices: [] });
         const [shown, later] = ["017f22e2-79b0-7cc3-98c4-dc0c0c07398f", "017f22e2-79b0-7cc3-98c4-dc0c0c073990"];
         const bytesOfId = (id) => Buffer.from(id.replaceAll("-", ""), "hex");
         const ofLength = (major, length) => Buffer.from(length < 24 ? [(major << 5) | length] : [(major << 5) | 24, length]);
@@ -1540,7 +1540,7 @@ for (const browser of CHOSEN) {
         for (const language of languages) {
           const said = (key, ...given) => page.getByText(textIn(language, key, ...given), { exact: true });
           await open({ locale: language, viewport: { width: 320, height: 568 } });
-          session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+          session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] });
           ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = json(200, unseen);
           ofAdministrator[routes.alerts.path] = list;
           await page.goto(`${ANSWERED}/alerts`);
@@ -1587,9 +1587,9 @@ for (const browser of CHOSEN) {
       });
       const listOf = (...alerts) =>
         json(200, { alerts, left_out: { all: "0", security: "0" }, left_out_seen: "0", is_waiting: false, passkeys: "1", devices: "1" });
-      const asAdministrator = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+      const asAdministrator = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] });
       const asMember = json(200, {
-        member: "b", account: { kind: "member", value: { name: "Ella", language: "en", window_minutes: 240, has_household: true } }, proof_minutes: 240,
+        member: "b", account: { kind: "member", value: { name: "Ella", language: "en", window_minutes: 240, has_household: true } }, proof_minutes: 240, notices: [],
       });
       /** The page is seen again, and asks again. */
       const seeAgain = () => page.evaluate(() => {

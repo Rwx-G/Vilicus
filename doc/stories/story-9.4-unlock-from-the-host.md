@@ -79,3 +79,27 @@ So that my passphrase never transits through the Gateway.
 
 - Two members of one name cannot unlock at the host: the command refuses to guess.
 - While a passphrase is looked at on one side, the other side is refused, and may be tried again at once.
+
+## Result
+
+Rust tests of the Core are in `passkeys/access/tests/unlocking/at_host.rs`, those of the command in `cli/unlock_tests.rs`. The gate is the part "Story 9.4" of `ci/vm/gates/administrator.sh`.
+
+| Criterion | Tests |
+|---|---|
+| AC1 | `a_member_unlocks_at_the_host`, `the_window_of_the_host_is_that_of_the_browser`, `only_the_name_of_a_member_finds_them`; `the_member_types_their_passphrase_once_they_were_found`, `the_length_that_the_household_proposes_is_taken_by_enter`, `only_a_whole_number_of_hours_is_a_length`; the gate |
+| AC2 | `the_passphrase_of_another_adult_opens_nothing`, `no_unlock_without_a_passphrase`; `without_a_passphrase_nothing_is_sent`; `a_member_is_named_by_one_word`; the tests of the prompt in `tests/host_cli.rs`; the gate |
+| AC3 | `every_run_at_the_host_is_recorded`, `a_member_unlocks_at_the_host_while_the_writer_is_away`, `failures_at_the_host_take_no_entry_from_the_browsers`; the change that the page gets in `a_member_unlocks_at_the_host`; the gate, which looks for the passphrase in the journal and the files |
+| AC4 | `the_host_takes_its_turn_with_the_browsers` (one for each member, two at once, refused as retryable), `a_wrong_passphrase_at_the_host_holds_the_host_alone_back`, `tries_at_the_host_are_no_tries_of_a_session`, `the_host_opens_nothing_with_keys_that_were_put_back`, `a_lock_wins_over_the_host`. The order of arrival is held by the tests of the limiter (Story 4.4), which this unlock goes through |
+
+On the code of `38c88691`, in `rust:1.99-trixie`:
+
+| What | Result |
+|---|---|
+| `cargo fmt --check`, and `clippy -D warnings` for the three crates that changed, with all targets and features | Clean |
+| The tests of `vilicus` and `vilicus-proto` | Pass |
+| The tests of the Core about the unlock, its sockets, the entries of its actions and the audit log | 291 pass, 4 are ignored |
+| `check_workspace.py`, `check_packaging.py`, `release_gates.py check` | Pass |
+| 14 mutations of the checks of this story, each alone | Each makes a test fail |
+| The five tests that depend on a wait or an order, beside three busy loops | 5 rounds each, all pass |
+
+**Did not run yet:** the gate in the virtual machine, whose script was only read by `bash -n`; the 100 rounds of those five tests; the tests of the whole workspace; the other checks of `ci.yml`. They belong to the full round.

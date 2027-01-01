@@ -38,8 +38,8 @@ pub use vilicus_proto::wire::ByteString;
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
     AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
-    InterfaceName, Language, MessageKey, ModuleName, RetryClass, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
-    is_private_address, is_shared_address,
+    InterfaceName, Language, MessageKey, ModuleName, RetryClass, SuspensionCause,
+    UNLOCK_WINDOW_MAX, UtcMillis, is_private_address, is_shared_address,
 };
 
 pub use crate::audit::watch::UNCHECKED;

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import { AGAIN_MS } from "../src/instance.ts";
@@ -42,6 +42,8 @@ const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
 const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
+/** The requests that have no answer yet. */
+const underWay = new Set();
 
 before(async () => {
   launched = await launchForPasskeys(browser);
@@ -56,6 +58,10 @@ before(async () => {
       faults.push(...[message.text()].filter(isFault));
     }
   });
+  page.on("request", (request) => underWay.add(request));
+  for (const over of ["requestfinished", "requestfailed"]) {
+    page.on(over, (request) => underWay.delete(request));
+  }
   page.on("response", async (response) => {
     if (new URL(response.url()).pathname.startsWith("/api/")) {
       answers.push(await response.text().catch(() => ""));
@@ -63,6 +69,15 @@ before(async () => {
   });
   held = await authenticators(browser.engine, page);
   await held.plug();
+});
+/** What the page showed as a test failed. */
+afterEach(async (ended) => {
+  if (!ended.passed) {
+    const asked = [...underWay].map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
+    const shown = await page.locator("main").innerText({ timeout: 5_000 }).catch(String);
+    console.error(`${ended.name}: at ${page.url()}, with ${asked.join(", ") || "no request"} under way, the page shows:\n${shown}`);
+    await shoot("failed").catch(() => {});
+  }
 });
 after(async () => {
   await launched.close();
@@ -1529,9 +1544,11 @@ async function enrollFirstMember() {
 
 /**
  * Runs in the page before anything of it: `inKept` acts on what the browser keeps, and `theyWentOn` makes the session, which
- * is of `owner` then, and the key of a member those of another tab.
+ * is of `owner` then, and the key of a member those of another tab. That tab takes its turn for it with `inTheirTurn`, as
+ * each does: a request that the page makes by itself writes the session back that it read before.
  */
 function withAnotherTab() {
+  globalThis.inTheirTurn = (act) => navigator.locks.request("vilicus-session", act);
   globalThis.inKept = async (act) => {
     const done = (asked) => new Promise((resolve) => asked.addEventListener("success", () => resolve(asked.result)));
     const database = await done(indexedDB.open("vilicus"));
@@ -1554,14 +1571,14 @@ function anotherTabGoesOn(owner) {
     CredentialsContainer.prototype.create = create;
     const made = await create.call(this, options);
     globalThis.label = options.publicKey.user.name;
-    await globalThis.theyWentOn(owner);
+    await globalThis.inTheirTurn(() => globalThis.theyWentOn(owner));
     return made;
   };
 }
 
 /**
- * Runs in the page: the same, once the next answer of `path` is there and before the page has it. `turnAfter` is over when
- * the page did what it does with that answer.
+ * Runs in the page: the same, once the next answer of `path` is there and before the page has it, which is in the turn of
+ * the page. `turnAfter` is over when the page did what it does with that answer.
  */
 function anotherTabGoesOnFirst(path) {
   const { fetch } = globalThis;
@@ -1572,6 +1589,10 @@ function anotherTabGoesOnFirst(path) {
       globalThis.fetch = fetch;
       await globalThis.theyWentOn();
       LockManager.prototype.request = function next(...given) {
+        // Not the turn of the tab that holds the stream, which lasts.
+        if (given[0] !== "vilicus-session") {
+          return request.apply(this, given);
+        }
         LockManager.prototype.request = request;
         const turn = request.apply(this, given);
         globalThis.turnAfter = turn.then(() => null);
@@ -1608,11 +1629,12 @@ const memberKey = () =>
 function mineAgain() {
   const { label } = globalThis;
   delete globalThis.label;
-  return globalThis.inKept(async (store, done) => {
+  const putBack = async (store, done) => {
     const [{ owner }, device] = [await done(store.get("session")), await done(store.get("device_member"))];
     await done(store.put(globalThis.mine, "session"));
     return { owner, isTheirs: device?.id === "theirs", ...(label && { label }) };
-  });
+  };
+  return globalThis.inTheirTurn(() => globalThis.inKept(putBack));
 }
 
 /** Runs in the page: the next key is not kept, as by a browser that runs short of space. */

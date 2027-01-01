@@ -5,54 +5,38 @@
 //! partition are changes of that table, so none of them acts on a later life than its own, and a
 //! partition has one life at a time. An unlock during a life is refused.
 //!
-//! An opening has two steps, neither of them the caller's, who may leave:
-//!
-//! 1. on the blocking pool, the files are re-keyed, migrated and opened: the Core's own work;
-//! 2. on a thread of the opening's own, the outbox of each file is delivered, then each file is
-//!    handed to its writer, and the partition is `Open` if it was not locked meanwhile.
-//!
-//! The second step runs event consumers, which are module code and may never return, so it holds no
-//! permit of the pool: another member's unlock goes on. A partition has one life, so there is at
-//! most one such thread per partition. A consumer past its budget is reported with its partition;
-//! the partition is locked, since that thread holds its files, and is refused until it returns.
-//! The thread keeps the keys of its files, and a household file the consumer read stays open on it:
-//! once the household's partition closed, that file is not served again before the consumer returns.
-//!
-//! A delivery needs the write connections of several files on one thread, which no thread has once
-//! the writers are started: what delivers the events of a call committed later is not built (Story
-//! 5.1, Open points).
+//! An opening is the Core's own work, on the blocking pool, and none of its caller's, who may leave: the files are
+//! re-keyed, migrated and opened, each file is handed to its writer, and the partition is `Open` if it was not
+//! locked meanwhile. No module code runs before that. The events in the outboxes are delivered then, by a task for each
+//! file ([`Postman`]), while the partition serves: each consumer runs on the writer of its own module's file, as every
+//! call does, so one that never returns holds back that file alone.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::runtime::Handle;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout_at};
-use vilicus_module_api::{Consumer, Event, ModuleDeclaration, Records, WriteError};
 use vilicus_proto::audit::AuditError;
 use vilicus_storage::Partition;
-use vilicus_types::{HANDLER_TIME_BUDGET, ModuleName};
+use vilicus_types::ModuleName;
 
+use super::action::Actions;
+use super::postman::{Pauses, Postman};
 use super::progress::InProgress;
-use super::writer::Readers;
 use super::{Execution, FileWriter, PoolError, ScopeFile, Threads, WriterError};
-use crate::alert::{Alerts, DeclaredName, InstanceAdminAlert};
-use crate::api::Apis;
+use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::audit::{OwedEntry, Trail, Unrecorded};
-use crate::availability::{Fault, Generation, ModuleStates};
-use crate::boundary::Boundary;
-use crate::bus::{ConsumerCode, LinkTable};
+use crate::availability::{Connection, Fault, Generation, ModuleStates};
+use crate::bus::LinkTable;
 use crate::handlers::Handlers;
 use crate::log;
 use crate::record::Stamper;
 use crate::registry::{FileToMigrate, Registry};
-use crate::sockets::race::first;
-use crate::startup::{
-    BringUpError, BringUpReport, Delivery, PartitionFiles, Rekey, deliver_outboxes, open_files,
-};
+use crate::sockets::race::{Stop, first};
+use crate::startup::{BringUpError, BringUpReport, PartitionFiles, Rekey, open_files};
 
 /// How long [`Execution::do_last`] has. `[ASSUMPTION]`.
 const LAST_BOUND: Duration = Duration::from_secs(3);
@@ -89,14 +73,6 @@ pub enum OpenPartitionError {
     Pool(PoolError),
     /// The partition was locked while it opened.
     Locked,
-    /// An event consumer still ran past its time budget, and its module is faulted. The partition is
-    /// locked, and refused as [`InUse`](Self::InUse) until the consumer returns.
-    StuckConsumer {
-        /// The partition.
-        partition: Partition,
-        /// The consumer, `<module>.<consumer>`.
-        consumer: String,
-    },
 }
 
 impl fmt::Display for OpenPartitionError {
@@ -107,14 +83,6 @@ impl fmt::Display for OpenPartitionError {
             Self::Thread(error) => write!(formatter, "a thread did not start: {error}"),
             Self::Pool(error) => write!(formatter, "{error}"),
             Self::Locked => formatter.write_str("the partition was locked while it opened"),
-            Self::StuckConsumer {
-                partition,
-                consumer,
-            } => write!(
-                formatter,
-                "{partition}: the consumer {consumer} still runs past its time budget; the \
-                 partition is locked until it returns, and a restart of the Core runs it again"
-            ),
         }
     }
 }
@@ -128,6 +96,10 @@ pub struct PartitionWriters {
     writers: Vec<FileWriter>,
     /// Told when a file holds an audit entry that could not be sent, and when the writers stop.
     owed: Notify,
+    /// Said when the writers stop.
+    closing: Stop,
+    /// Told each time code of a module of the partition ran past its budget.
+    overran: watch::Sender<()>,
 }
 
 impl PartitionWriters {
@@ -148,7 +120,23 @@ impl PartitionWriters {
         self.writers.iter()
     }
 
+    /// Whether the partition closes, or did.
+    pub(super) fn is_closing(&self) -> bool {
+        self.closing.has_begun()
+    }
+
+    /// Returns once the writers stop.
+    pub(super) async fn closing(&self) {
+        self.closing.begun().await;
+    }
+
+    /// Told each time code of a module of the partition ran past its budget, from now on.
+    pub(super) fn overran(&self) -> watch::Receiver<()> {
+        self.overran.subscribe()
+    }
+
     fn stop(&self) {
+        self.closing.begin();
         for writer in &self.writers {
             writer.stop();
         }
@@ -160,7 +148,7 @@ impl PartitionWriters {
         self.owed.notify_one();
     }
 
-    /// Sends the audit entries the files hold: those of the event consumers of the opening, and of the
+    /// Sends the audit entries the files hold: those of the
     /// writes an earlier process committed and did not live to have recorded (Story 6.2, AC6). It then waits
     /// for those of an action that could not be sent, until the partition closes. Nothing waits for it.
     async fn send_owed_entries(self: Arc<Self>, trail: Trail, alerts: Arc<Alerts>) {
@@ -257,7 +245,7 @@ type Opened = Result<(Arc<PartitionWriters>, BringUpReport), OpenPartitionError>
 
 /// Where a partition's life stands.
 enum Stage {
-    /// Its files are brought up, or its events delivered.
+    /// Its files are brought up.
     Opening {
         /// Whoever asked for it, answered once.
         reply: oneshot::Sender<Opened>,
@@ -271,7 +259,6 @@ enum Stage {
 struct Life {
     generation: Generation,
     stage: Stage,
-    consumer: RunningConsumer,
 }
 
 #[derive(Default)]
@@ -322,19 +309,16 @@ impl Partitions {
             return Err(OpenPartitionError::InUse);
         }
         let generation = self.states.unlock_partition(registry, partition);
-        let consumer = RunningConsumer::default();
         table.lives.insert(
             partition,
             Life {
                 generation,
                 stage: Stage::Opening { reply },
-                consumer: consumer.clone(),
             },
         );
         Ok(Opening {
             owner: Arc::clone(self),
             generation,
-            consumer,
             failure: None,
             serves: false,
         })
@@ -443,29 +427,12 @@ impl Partitions {
         (self.trail.begin(), table.stopping)
     }
 
-    /// `module` ran past its budget in `partition`: when that was a consumer of an opening, the
-    /// opening is given up. Its thread ends the life once the consumer returns.
-    fn overdue(&self, module: &ModuleName, partition: Partition) {
-        let mut table = self.table();
-        let Some(life) = table.lives.get_mut(&partition) else {
-            return;
-        };
-        let Some((module, consumer)) = life.consumer.of(module) else {
-            return;
-        };
-        let consumer = DeclaredName::consumer(module, consumer);
-        self.states.lock_if_current(life.generation);
-        let stuck = OpenPartitionError::StuckConsumer {
-            partition,
-            consumer: consumer.to_string(),
-        };
-        self.alerts.raise(InstanceAdminAlert::ConsumerStuck {
-            module: ModuleName::from_static(module.name),
-            partition,
-            consumer,
-        });
-        if let Stage::Opening { reply } = std::mem::replace(&mut life.stage, Stage::Closing) {
-            let _ = reply.send(Err(stuck));
+    /// Code of a module ran past its budget in `partition`: an event may wait for it.
+    fn overdue(&self, partition: Partition) {
+        if let Some(Stage::Open(writers)) =
+            self.table().lives.get(&partition).map(|life| &life.stage)
+        {
+            writers.overran.send_replace(());
         }
     }
 }
@@ -475,7 +442,6 @@ impl Partitions {
 struct Opening {
     owner: Arc<Partitions>,
     generation: Generation,
-    consumer: RunningConsumer,
     failure: Option<OpenPartitionError>,
     serves: bool,
 }
@@ -498,45 +464,6 @@ impl Drop for Opening {
             ));
             self.owner.end(self.generation, failure);
         }
-    }
-}
-
-/// The consumer an opening runs now, which its thread writes and the main loop reads.
-#[derive(Clone, Default)]
-struct RunningConsumer(Arc<Mutex<Option<DeclaredConsumer>>>);
-
-type DeclaredConsumer = (&'static ModuleDeclaration, &'static Consumer);
-
-impl RunningConsumer {
-    fn set(&self, running: Option<DeclaredConsumer>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = running;
-    }
-
-    /// The running consumer and its module, when that is `module`.
-    fn of(&self, module: &ModuleName) -> Option<DeclaredConsumer> {
-        let running = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        running.filter(|(running, _)| running.name == module.as_str())
-    }
-}
-
-/// The consumers' code, which tells which one runs.
-struct Watched {
-    code: Handlers,
-    running: RunningConsumer,
-}
-
-impl ConsumerCode for Watched {
-    fn consume(
-        &mut self,
-        module: &'static ModuleDeclaration,
-        consumer: &'static Consumer,
-        event: &Event<'_>,
-        records: &mut dyn Records,
-    ) -> Result<(), WriteError> {
-        self.running.set(Some((module, consumer)));
-        let consumed = self.code.consume(module, consumer, event, records);
-        self.running.set(None);
-        consumed
     }
 }
 
@@ -590,11 +517,11 @@ impl Execution {
             .partitions
             .begin(&handlers.registry(), opening.partition, reply)?;
         let (pool, threads) = (self.pool.clone(), self.threads.clone());
-        let runtime = self.runtime.clone();
+        let actions = self.actions();
         self.runtime.spawn(async move {
             // The job answers for itself. One that does not run drops `life`, which answers.
             let _ = pool
-                .run(move || open(life, opening, handlers, &threads, runtime))
+                .run(move || open(life, opening, handlers, &threads, actions))
                 .await;
         });
         Ok(PartitionBringUp(opened))
@@ -644,18 +571,17 @@ impl Execution {
         }
     }
 
-    /// Faults every module whose code runs past its budget (D151), gives up an opening whose
-    /// consumer is one of them, and raises the alerts. The main loop calls it at each turn.
+    /// Faults every module whose code runs past its budget (D151), has no event wait for one of them any longer, and
+    /// raises the alerts. The main loop calls it at each turn.
     pub fn expire_overdue(&self) {
         for alert in self.states.expire_overdue() {
             if let InstanceAdminAlert::ModuleFaulted {
-                module,
                 partition,
                 fault: Fault::TimeBudget,
                 ..
             } = &alert
             {
-                self.partitions.overdue(module, *partition);
+                self.partitions.overdue(*partition);
             }
             self.alerts.raise(alert);
         }
@@ -731,45 +657,24 @@ async fn closed(writers: &PartitionWriters, deadline: Instant) -> Vec<(ModuleNam
     report
 }
 
-/// What the second step of an opening works on.
-struct Delivering {
-    life: Opening,
-    open: PartitionFiles,
-    report: BringUpReport,
-    scope: Vec<ScopeFile>,
-    household: Vec<ScopeFile>,
-    links: Box<dyn LinkTable + Send>,
-    stamper: Box<dyn Stamper + Send>,
-}
-
-/// The first step of an opening, on a thread of the pool: no module code runs in it. The thread of
-/// the second step is started first, so that one the host refuses leaves no file open.
+/// Opens a partition, on a thread of the pool: no module code runs in it. Starts the writers and has the partition
+/// serve, then the delivery of its events, or closes everything when it was locked meanwhile.
 fn open(
-    life: Opening,
+    mut life: Opening,
     opening: PartitionOpening,
     handlers: Handlers,
     threads: &Threads,
-    runtime: Handle,
+    actions: Actions,
 ) {
     let PartitionOpening {
         partition: _,
-        files,
+        files: mut scope,
         household,
         mut rekey,
         links,
         stamper,
     } = opening;
-    let (next, given) = mpsc::channel::<Delivering>();
-    let of_writers = threads.clone();
-    let started = threads.spawn("delivery".to_owned(), move || {
-        if let Ok(delivering) = given.recv() {
-            deliver(delivering, handlers, &of_writers, &runtime);
-        }
-    });
-    if let Err(error) = started {
-        return life.fail(OpenPartitionError::Thread(error));
-    }
-    let targets: Vec<FileToMigrate<'_>> = files
+    let targets: Vec<FileToMigrate<'_>> = scope
         .iter()
         .map(|scope| FileToMigrate {
             file: &scope.file,
@@ -777,117 +682,36 @@ fn open(
             verified_backup: None,
         })
         .collect();
-    match open_files(
-        &handlers.registry(),
-        &life.owner.states,
-        life.generation,
-        &targets,
-        &mut *rekey,
-    ) {
-        Err(error) => life.fail(OpenPartitionError::BringUp(error)),
-        Ok((open, report)) => {
-            let delivering = Delivering {
-                life,
-                open,
-                report,
-                scope: files,
-                household,
-                links,
-                stamper,
-            };
-            // The thread waits for it; it could only have ended by a panic, which aborts (D131).
-            let _ = next.send(delivering);
-        }
-    }
-}
-
-/// The second step of an opening, on its own thread: delivers the outboxes, starts the writers and
-/// has the partition serve, or closes everything when it was locked meanwhile.
-fn deliver(delivering: Delivering, handlers: Handlers, threads: &Threads, runtime: &Handle) {
-    let Delivering {
-        mut life,
-        open,
-        mut report,
-        mut scope,
-        household,
-        mut links,
-        mut stamper,
-    } = delivering;
-    let states = Arc::clone(&life.owner.states);
-    let hashes = life.owner.trail.parameter_hashes().clone();
     let registry = handlers.registry();
-    let household_readers = Readers::new(household.clone(), registry, Arc::clone(&states));
-    let mut code = Watched {
-        code: handlers,
-        running: life.consumer.clone(),
+    let states = Arc::clone(&life.owner.states);
+    let opened = open_files(&registry, &states, life.generation, &targets, &mut *rekey);
+    let (open, report) = match opened {
+        Ok(opened) => opened,
+        Err(error) => return life.fail(OpenPartitionError::BringUp(error)),
     };
-    deliver_outboxes(
-        &registry,
-        &Boundary {
-            states: &states,
-            budget: HANDLER_TIME_BUDGET,
-            apis: Some(Apis {
-                registry,
-                files: &household_readers,
-            }),
-            hashes: &hashes,
-        },
-        life.generation,
-        &open,
-        Delivery {
-            code: &mut code,
-            links: &mut *links,
-            stamper: &mut *stamper,
-        },
-        &mut report,
-    );
     for alert in &report.alerts {
         life.owner.alerts.raise(alert.clone());
     }
-    if let Err(error) = household_readers.close() {
-        log::line(format_args!(
-            "a household file read by a bring-up closed with a failure: {error}"
-        ));
-    }
     scope.extend(household);
-    let mut writers = PartitionWriters {
-        partition: life.generation.partition(),
-        writers: Vec::new(),
-        owed: Notify::new(),
-    };
-    let mut handles = open.into_write_handles().into_iter();
-    let mut failure = None;
-    for handle in handles.by_ref() {
-        let file = handle.file().clone();
-        match FileWriter::spawn(
-            handle,
-            scope.clone(),
-            registry,
-            Arc::clone(&states),
-            hashes.clone(),
-            threads,
-        ) {
-            Ok(writer) => writers.writers.push(writer),
-            Err(error) => {
-                // The thread that did not start gave its handle up.
-                states.connections_closed(file.module(), file.partition());
-                failure = Some(error);
-                break;
-            }
-        }
-    }
-    for handle in handles {
-        let file = handle.file().clone();
-        // The opening failed: the handle goes, whatever its close reports.
-        let _ = handle.close();
-        states.connections_closed(file.module(), file.partition());
-    }
+    let (writers, failure) = start_writers(open, &scope, registry, &life, threads);
     let writers = Arc::new(writers);
     if failure.is_none() && life.owner.serve(life.generation, &writers, report) {
         life.serves = true;
+        let alerts = &life.owner.alerts;
         let sending =
-            writers.send_owed_entries(life.owner.trail.clone(), Arc::clone(&life.owner.alerts));
-        runtime.spawn(sending);
+            Arc::clone(&writers).send_owed_entries(life.owner.trail.clone(), Arc::clone(alerts));
+        actions.runtime.spawn(sending);
+        for postman in Postman::of_each(
+            &actions,
+            handlers,
+            &writers,
+            alerts,
+            links,
+            stamper,
+            Pauses::CORE,
+        ) {
+            actions.runtime.spawn(postman.run());
+        }
         return;
     }
     writers.stop();
@@ -898,4 +722,52 @@ fn deliver(delivering: Delivering, handlers: Handlers, threads: &Threads, runtim
         }
     }
     life.fail(failure.map_or(OpenPartitionError::Locked, OpenPartitionError::Thread));
+}
+
+/// Starts the writer of each file of `open`, whose calls read those of `scope`. When a thread does not start, the files
+/// that have none are closed.
+fn start_writers(
+    open: PartitionFiles,
+    scope: &[ScopeFile],
+    registry: Registry,
+    life: &Opening,
+    threads: &Threads,
+) -> (PartitionWriters, Option<io::Error>) {
+    let states = &life.owner.states;
+    let hashes = life.owner.trail.parameter_hashes();
+    let mut writers = PartitionWriters {
+        partition: life.generation.partition(),
+        writers: Vec::new(),
+        owed: Notify::new(),
+        closing: Stop::default(),
+        overran: watch::Sender::new(()),
+    };
+    let mut handles = open.into_write_handles().into_iter();
+    let mut failure = None;
+    for handle in handles.by_ref() {
+        let file = handle.file().clone();
+        match FileWriter::spawn(
+            handle,
+            scope.to_vec(),
+            registry,
+            Arc::clone(states),
+            hashes.clone(),
+            threads,
+        ) {
+            Ok(writer) => writers.writers.push(writer),
+            Err(error) => {
+                // The thread that did not start gave its handle up.
+                states.connections_closed(file.module(), file.partition(), Connection::Write);
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    for handle in handles {
+        let file = handle.file().clone();
+        // The opening failed: the handle goes, whatever its close reports.
+        let _ = handle.close();
+        states.connections_closed(file.module(), file.partition(), Connection::Write);
+    }
+    (writers, failure)
 }

@@ -1,6 +1,7 @@
 //! The outcome an entry states, from the closed errors of the Core: a code for each, never their text,
 //! which may name what a client sent. The compiler refuses an error that has no code here.
 
+use vilicus_module_api::WriteError;
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::exposure::{ListenEnd, Listening};
@@ -152,6 +153,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::InvalidEffect => "record.invalid_effect",
         RecordError::EffectConflict => "record.effect_conflict",
         RecordError::CallIdReused => "call.id_reused",
+        RecordError::NeedsApproval => "approval.needed",
         RecordError::UnknownTopic => "event.unknown_topic",
         RecordError::ForeignTopic => "event.foreign_topic",
         RecordError::UnchangedRecord => "record.unchanged",
@@ -161,6 +163,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::UnknownQuery => "query.unknown",
         RecordError::QueryNotAllowed { .. } => "query.not_allowed",
         RecordError::Unavailable(unavailable) => return AuditOutcome::Refused(unavailable.code()),
+        RecordError::Aborted(WriteError::NotDeclared) => "tool.not_declared",
         RecordError::Aborted(_) => "module.aborted",
         RecordError::InvalidJournal => return failed("storage.invalid_journal"),
         RecordError::InvalidEvent => return failed("storage.invalid_event"),

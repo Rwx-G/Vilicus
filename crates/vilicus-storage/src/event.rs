@@ -214,6 +214,8 @@ pub enum OutboxRow {
 /// Where the delivery of one event to one consumer stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeliveryState {
+    /// An attempt began and nothing says how it ended: it runs, or the process ended in it. It counts.
+    Started,
     /// At least one attempt failed, and attempts are left.
     Failing,
     /// The consumer recorded the event.
@@ -224,14 +226,29 @@ pub enum DeliveryState {
 
 impl DeliveryState {
     /// Every state, in declaration order.
-    pub const ALL: [Self; 3] = [Self::Failing, Self::Delivered, Self::DeadLetter];
+    pub const ALL: [Self; 4] = [
+        Self::Started,
+        Self::Failing,
+        Self::Delivered,
+        Self::DeadLetter,
+    ];
 
     /// The stored form.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Started => "started",
             Self::Failing => "failing",
             Self::Delivered => "delivered",
             Self::DeadLetter => "dead_letter",
+        }
+    }
+
+    /// Whether the event is still to be delivered in its turn. One that is not is delivered, or is a dead letter,
+    /// which only its replay delivers: this alone tells the two apart, so no event is of both.
+    pub const fn is_due(self) -> bool {
+        match self {
+            Self::Started | Self::Failing => true,
+            Self::Delivered | Self::DeadLetter => false,
         }
     }
 
@@ -247,7 +264,7 @@ pub struct DeliveryRow {
     pub event: Id,
     /// The consumer, as the Core names it.
     pub consumer: String,
-    /// The failed attempts.
+    /// The attempts that failed, and the one that began last if it did not end.
     pub attempts: u32,
     /// Where it stands.
     pub state: DeliveryState,
@@ -427,6 +444,17 @@ fn delivery_of(connection: &Connection, event: Id, consumer: &str) -> Result<Opt
     )?
     .into_iter()
     .next())
+}
+
+/// The delivery of `event` to `consumer`, if any attempt was recorded, held to one that is
+/// [due](DeliveryState::is_due), of an event the file has.
+fn due_delivery(connection: &Connection, event: Id, consumer: &str) -> Result<Option<DeliveryRow>> {
+    outbox_state(connection, event, EVENT_KIND)?.ok_or(Error::OutboxRowNotFound)?;
+    let delivery = delivery_of(connection, event, consumer)?;
+    match delivery {
+        Some(delivery) if !delivery.state.is_due() => Err(Error::OutboxRowNotPending),
+        delivery => Ok(delivery),
+    }
 }
 
 fn write_delivery(connection: &Connection, delivery: &DeliveryRow) -> Result<()> {
@@ -675,10 +703,77 @@ impl Handle<Write> {
         })
     }
 
+    /// Records, at `at` and in a transaction of its own, that an attempt to deliver `event` to `consumer` begins, before
+    /// anything of the consumer runs: so an attempt that ends the process counts. One that a process ended in
+    /// counted already, and this is the next one. With `max_attempts` counted there is none left: nothing changes, and
+    /// `false` is returned with the delivery. One that is not [due](DeliveryState::is_due) is refused with
+    /// [`Error::OutboxRowNotPending`], and an event the file does not hold with [`Error::OutboxRowNotFound`].
+    pub fn start_delivery(
+        &self,
+        event: Id,
+        consumer: &str,
+        at: UtcMillis,
+        max_attempts: u32,
+    ) -> Result<(DeliveryRow, bool)> {
+        self.under_core_policy(|connection| {
+            let mut recorded = None;
+            handle::in_transaction(connection, || {
+                let earlier = due_delivery(connection, event, consumer)?;
+                recorded = Some(match earlier {
+                    Some(spent) if spent.attempts >= max_attempts => (spent, false),
+                    earlier => {
+                        let delivery = DeliveryRow {
+                            event,
+                            consumer: consumer.to_owned(),
+                            attempts: earlier.map_or(0, |delivery| delivery.attempts) + 1,
+                            state: DeliveryState::Started,
+                            updated_at: at,
+                        };
+                        write_delivery(connection, &delivery)?;
+                        (delivery, true)
+                    }
+                });
+                Ok(())
+            })?;
+            recorded.ok_or(Error::OutboxRowNotFound)
+        })
+    }
+
+    /// Takes back, at `at` and in a transaction of its own, the attempt to deliver `event` to `consumer` that
+    /// [`start_delivery`](Self::start_delivery) began: the consumer did not run to an end of its own, for a reason that is
+    /// not its. A delivery with no attempt left to it has no row any more. One that did not begin is refused with
+    /// [`Error::OutboxRowNotPending`].
+    pub fn give_delivery_back(&self, event: Id, consumer: &str, at: UtcMillis) -> Result<()> {
+        self.under_core_policy(|connection| {
+            handle::in_transaction(connection, || {
+                let delivery = due_delivery(connection, event, consumer)?
+                    .filter(|delivery| delivery.state == DeliveryState::Started)
+                    .ok_or(Error::OutboxRowNotPending)?;
+                let attempts = delivery.attempts.saturating_sub(1);
+                if attempts > 0 {
+                    return write_delivery(
+                        connection,
+                        &DeliveryRow {
+                            attempts,
+                            state: DeliveryState::Failing,
+                            updated_at: at,
+                            ..delivery
+                        },
+                    );
+                }
+                connection.execute(
+                    "DELETE FROM _deliveries WHERE event_id = ?1 AND consumer = ?2",
+                    rusqlite::params![event.to_bytes(), consumer],
+                )?;
+                Ok(())
+            })
+        })
+    }
+
     /// Records, at `at` and in a transaction of its own, one failed attempt to deliver `event`
-    /// to `consumer`. The attempt that reaches `max_attempts` moves the event to the dead letters
+    /// to `consumer`: the one that began, or else one more. The attempt that reaches `max_attempts` moves the event to the dead letters
     /// in the same transaction, as `_dead_letter` row `dead_letter` (AD-29), and the delivery is
-    /// then [`DeliveryState::DeadLetter`]. A delivery that is no longer failing is refused with
+    /// then [`DeliveryState::DeadLetter`]. A delivery that is not [due](DeliveryState::is_due) is refused with
     /// [`Error::OutboxRowNotPending`], and an event the file does not hold with
     /// [`Error::OutboxRowNotFound`].
     pub fn record_failed_delivery(
@@ -692,15 +787,11 @@ impl Handle<Write> {
         self.under_core_policy(|connection| {
             let mut recorded = None;
             handle::in_transaction(connection, || {
-                outbox_state(connection, event, EVENT_KIND)?.ok_or(Error::OutboxRowNotFound)?;
-                let earlier = delivery_of(connection, event, consumer)?;
-                if earlier
-                    .as_ref()
-                    .is_some_and(|delivery| delivery.state != DeliveryState::Failing)
-                {
-                    return Err(Error::OutboxRowNotPending);
-                }
-                let attempts = earlier.map_or(0, |delivery| delivery.attempts) + 1;
+                let earlier = due_delivery(connection, event, consumer)?;
+                let attempts = match earlier {
+                    Some(begun) if begun.state == DeliveryState::Started => begun.attempts,
+                    earlier => earlier.map_or(0, |delivery| delivery.attempts) + 1,
+                };
                 let spent = attempts >= max_attempts;
                 let delivery = DeliveryRow {
                     event,
@@ -750,14 +841,7 @@ impl Handle<Write> {
         self.under_core_policy(|connection| {
             let mut recorded = None;
             handle::in_transaction(connection, || {
-                outbox_state(connection, event, EVENT_KIND)?.ok_or(Error::OutboxRowNotFound)?;
-                let earlier = delivery_of(connection, event, consumer)?;
-                if earlier
-                    .as_ref()
-                    .is_some_and(|delivery| delivery.state != DeliveryState::Failing)
-                {
-                    return Err(Error::OutboxRowNotPending);
-                }
+                let earlier = due_delivery(connection, event, consumer)?;
                 let delivery = DeliveryRow {
                     event,
                     consumer: consumer.to_owned(),

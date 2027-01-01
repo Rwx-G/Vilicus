@@ -92,6 +92,7 @@ fn runner<A: StepUpAction>(context: A::Context) -> Runner {
                     destination: action.destination(),
                     own_delay: action.own_delay(),
                     named: None,
+                    token: None,
                 },
             )
         },

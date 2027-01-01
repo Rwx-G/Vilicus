@@ -63,8 +63,10 @@ wait_for "the AI process is served" said $ai '^served$'
 # The numbers are those the protocol gives.
 is "what the AI process is answered" "$(journal_of $ai | sed -n '/^discover: /,/^an unknown method: /p')" 'discover: "2026-07-28"
 another version: -32022
-tools: "repeat"
-call: "milk"
+tools: "reference.list_items"
+call: []
+another tool: "scope.action"
+no tool: -32602
 an unknown argument: -32602
 an argument twice: -32602
 an unknown parameter: -32602
@@ -74,7 +76,9 @@ is "the tokens of the AI process" "$(journal_of $ai | sed -n '/^a token: /p; /^w
   'a token: 32 digits
 without a token: "token.missing"
 another token: "token.unknown"'
-wait_for "the plugin calls a tool" said $plugin '^call: {"text":"milk"}$'
+wait_for "the plugin calls a tool" said $plugin '^call: {"records":\[\]}$'
+wait_for "and none its token is not for" said $plugin '^another tool: scope.action$'
+wait_for "nor one there is not" said $plugin '^no tool: call.invalid$'
 wait_for "and none without its token" said $plugin '^without a token: token.missing$'
 group=$(systemctl show --property=ControlGroup --value $plugin)
 is "the plugin is in the slice" "$group" "/vilicus.slice/$slice/$plugin"

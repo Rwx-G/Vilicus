@@ -38,9 +38,18 @@ const LONG: Duration = Duration::from_secs(30);
 
 static IS_MENDED: AtomicBool = AtomicBool::new(false);
 
+/// Whether the consumer ends the process on the event of the first item, instead of failing on each.
+static ENDS_THE_PROCESS: AtomicBool = AtomicBool::new(false);
+
+const FIRST_QUANTITY: i64 = 3;
+
 /// The consumer of the reference module, once it is mended.
 fn faulty(event: &Event<'_>, records: &mut dyn Records) -> Result<(), WriteError> {
-    if !IS_MENDED.load(Ordering::SeqCst) {
+    if ENDS_THE_PROCESS.load(Ordering::SeqCst) {
+        if event.payload == FIRST_QUANTITY.to_be_bytes() {
+            std::process::abort();
+        }
+    } else if !IS_MENDED.load(Ordering::SeqCst) {
         return Err(WriteError::Failed);
     }
     (REFERENCE_CODE.consumers[0].consume)(event, records)
@@ -89,21 +98,15 @@ pub(crate) fn run(directory: &str, audit: &str) -> Result<(), StartError> {
 }
 
 async fn replay(host: &Host, execution: &Execution, directory: &Path) {
-    let files: Vec<ScopeFile> = modules()
-        .map(|module| {
-            let file = ModuleFile::new(directory, module, Partition::Household);
-            create_module_file(&file, &KEY, EPOCH).expect("created");
-            let key = Arc::new(KEY);
-            ScopeFile { file, key }
-        })
-        .collect();
+    let files = new_files(directory);
     open(execution, &files).await;
-    for quantity in [3, 4] {
-        add_item(execution, quantity).await;
-    }
-    for _ in 0..EVENT_DELIVERY_ATTEMPTS {
+    add_item(execution, FIRST_QUANTITY).await;
+    wait_for_attempts(execution, 1).await;
+    add_item(execution, 4).await;
+    for attempt in 2..=EVENT_DELIVERY_ATTEMPTS {
         lock(execution).await;
         open(execution, &files).await;
+        wait_for_attempts(execution, attempt).await;
     }
     // The first event has every attempt behind it, and the second one begins with them.
     let letters = waiting(host).await;
@@ -118,6 +121,7 @@ async fn replay(host: &Host, execution: &Execution, directory: &Path) {
     IS_MENDED.store(true, Ordering::SeqCst);
     lock(execution).await;
     open(execution, &files).await;
+    wait_for_tallies(execution, 1).await;
     println!("the later one: {}", tallies(execution).await);
     println!("replay: {}", answer(host, first).await);
     println!("replay: {}", answer(host, first).await);
@@ -131,7 +135,62 @@ async fn replay(host: &Host, execution: &Execution, directory: &Path) {
     );
 }
 
-async fn open(execution: &Execution, files: &[ScopeFile]) {
+/// Runs the Core over the files in `directory`, which the first run makes, with an event whose consumer ends the process,
+/// until SIGTERM (Story 10.3). Once the event is a dead letter another item is added, whose event is delivered.
+pub(crate) fn run_ending(directory: &str, audit: &str) -> Result<(), StartError> {
+    ENDS_THE_PROCESS.store(true, Ordering::SeqCst);
+    let directory = PathBuf::from(directory);
+    let paths = core_paths(&directory);
+    let audit = Some(PathBuf::from(audit));
+    run_with(
+        HANDLERS,
+        paths.clone(),
+        audit,
+        move |execution| async move {
+            let _ends = EndsWithAPanic;
+            let host = root_at(&execution, &paths);
+            let is_first = files_in(&directory).all(|file| !file.path().exists());
+            if is_first {
+                open(&execution, &new_files(&directory)).await;
+                add_item(&execution, FIRST_QUANTITY).await;
+            } else {
+                open(&execution, &files_there(&directory)).await;
+            }
+            while waiting(&host).await.count == 0 {
+                std::thread::sleep(LOOK_AGAIN);
+            }
+            add_item(&execution, 4).await;
+            wait_for_tallies(&execution, 1).await;
+            println!("the later one is delivered");
+        },
+    )
+}
+
+/// It holds a worker of the runtime: the testbed has nowhere else to wait.
+const LOOK_AGAIN: Duration = Duration::from_millis(10);
+
+fn files_in(directory: &Path) -> impl Iterator<Item = ModuleFile> {
+    modules().map(move |module| ModuleFile::new(directory, module, Partition::Household))
+}
+
+/// The files that [`new_files`] made in `directory`.
+fn files_there(directory: &Path) -> Vec<ScopeFile> {
+    let of = |file| ScopeFile {
+        file,
+        key: Arc::new(KEY),
+    };
+    files_in(directory).map(of).collect()
+}
+
+/// An empty file of each module in the shared partition, in `directory`.
+pub(crate) fn new_files(directory: &Path) -> Vec<ScopeFile> {
+    for file in files_in(directory) {
+        create_module_file(&file, &KEY, EPOCH).expect("created");
+    }
+    files_there(directory)
+}
+
+pub(crate) async fn open(execution: &Execution, files: &[ScopeFile]) {
     let opening = PartitionOpening {
         partition: Partition::Household,
         files: files.to_vec(),
@@ -149,7 +208,38 @@ async fn lock(execution: &Execution) {
     assert!(closing.finished().await.ended);
 }
 
-/// Has a member add an item of `quantity`, whose event waits for the next opening.
+/// Waits until `attempts` to deliver the first event to the consumer have failed.
+async fn wait_for_attempts(execution: &Execution, attempts: u32) {
+    let consumer = format!(
+        "{}.{}",
+        REFERENCE.name, REFERENCE_CODE.consumers[0].consumer
+    );
+    let has_failed = |attempts_of: Option<(u32, bool)>| {
+        attempts_of.is_some_and(|(made, runs)| made >= attempts && !runs)
+    };
+    loop {
+        let consumer = consumer.clone();
+        let found = on_file(execution, move |file| {
+            let events = file.handle.outbox_events().expect("read");
+            let delivery = file.handle.delivery(events[0].id, &consumer);
+            let delivery = delivery.expect("read");
+            delivery.map(|one| (one.attempts, one.state.as_str() == "started"))
+        });
+        if has_failed(found.await) {
+            return;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// Waits until the consumer counted `count` items.
+async fn wait_for_tallies(execution: &Execution, count: usize) {
+    while tallies(execution).await < count {
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// Has a member add an item of `quantity`, whose event is delivered at once.
 async fn add_item(execution: &Execution, quantity: i64) {
     let add = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
         let arguments = [
@@ -171,11 +261,21 @@ async fn add_item(execution: &Execution, quantity: i64) {
 
 /// How many items the consumer counted, each once.
 async fn tallies(execution: &Execution) -> usize {
-    let (given, taken) = std::sync::mpsc::channel();
-    let count = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+    on_file(execution, |file| {
         let sql = format!("SELECT item FROM {}", TALLIES.name);
-        let rows = file.handle.query_values(&sql, &[]).expect("read");
-        given.send(rows.len()).expect("it is waited for");
+        file.handle.query_values(&sql, &[]).expect("read").len()
+    })
+    .await
+}
+
+/// What `read` finds in the file of the reference module.
+async fn on_file<T: Send + 'static>(
+    execution: &Execution,
+    read: impl FnOnce(&OpenFile<'_>) -> T + Send + 'static,
+) -> T {
+    let (given, taken) = std::sync::mpsc::channel();
+    let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+        given.send(read(file)).expect("it is waited for");
         let nothing = |_: &mut dyn Records| Ok(());
         file.boundary.run(
             file.handle,
@@ -186,8 +286,8 @@ async fn tallies(execution: &Execution) -> usize {
             nothing,
         )
     };
-    act(execution, Tier::Read, count).await;
-    taken.recv().expect("counted")
+    act(execution, Tier::Read, job).await;
+    taken.recv().expect("read")
 }
 
 /// Runs `job` as the action of a member of its own.

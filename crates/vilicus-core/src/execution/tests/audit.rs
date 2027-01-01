@@ -589,7 +589,10 @@ impl Core {
                 "egress.connect"
             }
             Kind::TokenRefusal => {
-                let instance = Arc::new(crate::instances::Instance::plugin("a").expect("a plugin"));
+                let instance = Arc::new(
+                    crate::instances::Instance::plugin("a", crate::tokens::tests::id(90))
+                        .expect("a plugin"),
+                );
                 let peer = Peer::Unit(instance.unit().clone());
                 let connection = Arc::new(Connection::new(peer));
                 let on = Arc::<SetClocks>::clone(&self.clocks);

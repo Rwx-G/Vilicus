@@ -30,7 +30,11 @@ struct Add {
 
 fn arguments(text: &str) -> Result<Add, Fault> {
     match read(&call(text))? {
-        McpRequest::CallTool { name, arguments } => {
+        McpRequest::CallTool {
+            call_id: None,
+            name,
+            arguments,
+        } => {
             assert_eq!(name, "add");
             arguments.read()
         }
@@ -275,7 +279,7 @@ fn each_answer_is_written() {
         message
     };
     let tool = Tool {
-        name: "add",
+        name: "add".into(),
         description: "Adds an item.",
         input_schema: json!({ "type": "object" }),
     };
@@ -317,6 +321,75 @@ fn each_answer_is_written() {
         assert_eq!(error["code"], code);
         assert!(error["message"].is_string());
     }
+}
+
+/// Story 10.3, AC4: a call has the id its client gave it, and no other request has one.
+#[test]
+fn a_call_alone_has_an_id_of_its_client() {
+    const ID: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+    let with = |method: &str, params: &str, call_id: &str| {
+        let meta = META.replace("{},", &format!(r#"{{}},"vilicus/callId":{call_id},"#));
+        read(&message(method, &format!("{meta}{params}")))
+    };
+    let add = r#","name":"add""#;
+    let text = format!("\"{ID}\"");
+    match with("tools/call", add, &text) {
+        Ok(McpRequest::CallTool { call_id, .. }) => {
+            assert_eq!(call_id, Some(CallId::parse(ID).expect("an id")));
+        }
+        other => panic!("{other:?}"),
+    }
+    for method in ["server/discover", "tools/list"] {
+        let refused = with(method, "", &text);
+        assert_eq!(refused.err(), Some(Fault::InvalidParams), "{method}");
+    }
+    for other in [
+        "null",
+        "1",
+        r#""""#,
+        r#""1""#,
+        &format!("\"{ID}0\""),
+        &format!("[{text}]"),
+        &format!("{text},\"vilicus/callId\":{text}"),
+    ] {
+        let refused = with("tools/call", add, other);
+        assert_eq!(refused.err(), Some(Fault::InvalidParams), "{other}");
+    }
+}
+
+/// Each kind has its bounds, and nothing else is taken.
+#[test]
+fn a_schema_is_closed_and_has_the_bounds_of_each_property() {
+    let schema = closed_schema([
+        ("text", Property::Text { max_len: 7 }, true),
+        ("name", Property::OneOf(&["a", "b"]), false),
+        ("number", Property::Integer { min: -1, max: 2 }, true),
+        ("date", Property::Date, false),
+        ("time", Property::Timestamp, false),
+        ("id", Property::Uuid, false),
+        ("label", Property::Label("rooms"), false),
+    ]);
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["text", "number"]));
+    let of = |name: &str| schema["properties"][name].clone();
+    assert_eq!(of("text"), json!({ "type": "string", "maxLength": 7 }));
+    assert_eq!(of("name"), json!({ "enum": ["a", "b"] }));
+    let number = json!({ "type": "integer", "minimum": -1, "maximum": 2 });
+    assert_eq!(of("number"), number);
+    assert_eq!(of("date"), json!({ "type": "string", "format": "date" }));
+    assert_eq!(of("time")["type"], "integer");
+    assert_eq!(of("id"), json!({ "type": "string", "format": "uuid" }));
+    assert_eq!(of("label")["description"], "A label of rooms");
+}
+
+#[test]
+fn what_a_call_changed_is_given_back() {
+    let id = Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id");
+    let given = Value::Object(changed([(id, Some(2)), (id, None)]));
+    let id = id.to_string();
+    let expected = json!([{ "id": id, "revision": 2 }, { "id": id, "revision": null }]);
+    assert_eq!(given, json!({ "records": expected }));
 }
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -437,6 +510,7 @@ fn debug_shows_the_names_and_the_sizes_alone() {
         arguments: arguments.clone(),
     };
     let request = McpRequest::CallTool {
+        call_id: None,
         name: "add".to_owned(),
         arguments: arguments.clone(),
     };

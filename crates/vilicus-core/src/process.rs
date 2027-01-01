@@ -468,7 +468,7 @@ pub fn run_with_peers(
     units: Vec<crate::sockets::PeerUnit>,
     cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets, _| async move {
+    run_with_sockets(handlers, |_, sockets, _| async move {
         let has_directory = |unit: &crate::sockets::PeerUnit| {
             Path::new(crate::sockets::PEERS_DIRECTORY)
                 .join(unit.as_str())
@@ -492,36 +492,43 @@ pub fn run_with_peers(
     })
 }
 
-/// [`run`], which starts `instances` with `tools`, and stops them once the file `until` exists,
-/// for the release gate of Story 10.1. The log says how each went.
+/// [`run`], which starts `instances` once what `prepare` does is done, has `issuer` give them their tokens, and stops them
+/// once the file `until` exists, for the release gate of Story 10.1. The log says how each went.
 #[cfg(feature = "testing")]
-pub fn run_with_instances<T: crate::sockets::Tools>(
+pub fn run_with_instances<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
     instances: Vec<crate::instances::Instance>,
-    tools: Arc<T>,
+    issuer: impl crate::pipeline::Issuer,
+    prepare: impl FnOnce(Arc<Execution>) -> F,
     until: PathBuf,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets, tokens| async move {
-        let helper = Arc::new(crate::sockets::units_helper());
-        let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
-        // Each outcome is in the log.
-        for one in &instances {
-            let _ = running.start(one).await;
-        }
-        while !until.exists() {
-            tokio::time::sleep(LOOK_AGAIN).await;
-        }
-        for one in &instances {
-            let _ = running.stop(one).await;
+    run_with_sockets(handlers, |execution, sockets, access| {
+        let prepared = prepare(execution);
+        async move {
+            prepared.await;
+            let helper = Arc::new(crate::sockets::units_helper());
+            let tools = Arc::new(crate::pipeline::Pipeline::new(&access, issuer));
+            let tokens = access.tokens().clone();
+            let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
+            // Each outcome is in the log.
+            for one in &instances {
+                let _ = running.start(one).await;
+            }
+            while !until.exists() {
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            for one in &instances {
+                let _ = running.stop(one).await;
+            }
         }
     })
 }
 
-/// [`run`], with the task `work` makes of its sockets and its capability tokens run beside the loop.
+/// [`run`], with the task `work` makes of its execution model, its sockets and its logins run beside the loop.
 #[cfg(feature = "testing")]
 fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
-    work: impl FnOnce(Arc<Sockets>, crate::tokens::Tokens) -> F,
+    work: impl FnOnce(Arc<Execution>, Arc<Sockets>, crate::passkeys::access::Access) -> F,
 ) -> Result<(), StartError> {
     let (given, taken) = mpsc::channel();
     let mut work = Some(work);
@@ -531,13 +538,13 @@ fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
         None,
         vilicus_storage::initialise,
         move |_, _, names| {
-            let _ = given.send(names.access.tokens().clone());
+            let _ = given.send(names.access.clone());
         },
-        move |_, _, sockets| {
-            if let (Some(work), Some(sockets), Ok(tokens)) =
+        move |_, execution, sockets| {
+            if let (Some(work), Some(sockets), Ok(access)) =
                 (work.take(), sockets, taken.try_recv())
             {
-                tokio::spawn(work(Arc::clone(sockets), tokens));
+                tokio::spawn(work(Arc::clone(execution), Arc::clone(sockets), access));
             }
         },
     )

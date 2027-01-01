@@ -6,7 +6,7 @@ use vilicus_types::{Id, SuspensionCause, UtcMillis};
 client_type! {
     /// A member, as an alert names them.
     ShownMember {
-        /// The name they chose. Absent for somebody who is no member any more.
+        /// The name they chose. Absent for somebody who is no member now.
         name: Option<String>,
         /// Whether it is whoever reads the alert.
         is_you: bool,
@@ -106,6 +106,72 @@ client_type! {
         member: ShownMember,
         /// Whether root had it begun at the host, and not the administrator in a browser.
         from_host: bool,
+    }
+}
+
+client_type! {
+    /// An alert about an adult who was added at the host and waits to be admitted.
+    AboutAddedAdult {
+        /// The new member.
+        member: ShownMember,
+        /// The adult who authorised it there.
+        in_name_of: ShownMember,
+        /// How many passkeys the new member had then.
+        passkeys: u64,
+        /// How many devices they were paired with then.
+        devices: u64,
+    }
+}
+
+client_type! {
+    /// An alert about an addition that ended before its time.
+    AboutEndedAddition {
+        /// Who was to be added.
+        member: ShownMember,
+        /// The adult who authorised it at the host.
+        in_name_of: ShownMember,
+    }
+}
+
+client_type! {
+    /// An alert about a member who was suspended at the host.
+    AboutSuspension {
+        /// The member.
+        member: ShownMember,
+        /// The adult who authorised it there, who can be the member.
+        in_name_of: ShownMember,
+        /// How many passkeys they keep, which open nothing until the suspension is lifted.
+        kept_passkeys: u64,
+        /// How many devices they were paired with, none of which is any more.
+        unpaired_devices: u64,
+        /// When it was done.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// An alert about where root asked that Vilicus listen.
+    AboutExposureAsked {
+        /// Whether one of the addresses is public, or stands for every address of the host.
+        is_public: bool,
+        /// Whether there is an overlay network.
+        has_overlay: bool,
+        /// When it was asked.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// An alert about where Vilicus listens since a change at the host.
+    AboutExposure {
+        /// Whether it is what was asked for, and nothing else.
+        is_as_asked: bool,
+        /// Whether one of the addresses is public, or stands for every address of the host.
+        is_public: bool,
+        /// Whether it is reached through an overlay network too.
+        has_overlay: bool,
+        /// When the change ended.
+        at: UtcMillis,
     }
 }
 
@@ -272,6 +338,20 @@ client_type! {
         AdminCodeReplacing(AboutMoment) => "admin_code_replacing",
         /// The passkey of the instance admin was not checked.
         AdministratorUnchecked(AboutMoment) => "administrator_unchecked",
+        /// Somebody failed several times in a row to authorise something for a member at the host.
+        WrongPassphrasesAtHost(AboutMember) => "wrong_passphrases_at_host",
+        /// Another adult was added at the host.
+        AdultAdded(AboutAddedAdult) => "adult_added",
+        /// An adult was being added, and is not.
+        AdditionEnded(AboutEndedAddition) => "addition_ended",
+        /// A member was suspended.
+        MemberSuspended(AboutSuspension) => "member_suspended",
+        /// Root is about to change where Vilicus listens.
+        ExposureChanging(AboutExposureAsked) => "exposure_changing",
+        /// Root changed it.
+        ExposureChanged(AboutExposure) => "exposure_changed",
+        /// Root changed it, and nobody knows to what.
+        ExposureUnknown(AboutMoment) => "exposure_unknown",
     ]
 }
 
@@ -397,6 +477,8 @@ client_type! {
         left_out: UnseenAlerts,
         /// How many are left out that were marked as seen.
         left_out_seen: u64,
+        /// Whether the account waits to be admitted to the household, and has the alerts about itself alone.
+        is_waiting: bool,
         /// How many passkeys the account has now.
         passkeys: u64,
         /// How many devices it is paired with now.

@@ -74,7 +74,7 @@ export function keptShut<First extends AdministratorFailure, Second extends Admi
   return second.kind === "refused" && second.error.code === "setup.session_ended" ? first : second;
 }
 
-/** What the first member is told of a step that failed, whom the token of the server enrolls. */
+/** What a new member is told of a step that failed, whom the token of the server enrolls. */
 export function hostErrorKey(failure: AdministratorFailure): TextKey {
   if (failure.kind === "refused") {
     switch (failure.error.code) {

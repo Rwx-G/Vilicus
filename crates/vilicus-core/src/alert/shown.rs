@@ -9,11 +9,12 @@
 use std::collections::HashMap;
 
 use vilicus_proto::client::{
-    AboutAcknowledgement, AboutClocks, AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd,
-    AboutEnrollment, AboutFile, AboutMember, AboutMoment, AboutNamedServer, AboutNewMember,
+    AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer, AboutCutLog,
+    AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
+    AboutExposureAsked, AboutFile, AboutMember, AboutMoment, AboutNamedServer, AboutNewMember,
     AboutRecipient, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
-    AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, ApiError, SeenAlerts, ShownActor,
-    ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+    AboutSuspension, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, ApiError,
+    SeenAlerts, ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
 };
 use vilicus_storage::{Acknowledger, CoreTables, Partition, Result};
 use vilicus_types::{Id, ModuleName, UtcMillis};
@@ -99,6 +100,7 @@ pub(crate) fn of_account(tables: &CoreTables<'_>, member: Id) -> Result<AlertLis
         alerts: alerts.iter().map(|one| names.shown(one)).collect(),
         left_out: count(left_out.iter()),
         left_out_seen: size(left_out.iter().filter(|one| one.is_seen).count()),
+        is_waiting: queue::is_waiting(tables, member)?,
         passkeys: size(passkeys.iter().filter(|one| one.member == member).count()),
         devices: size(devices.iter().filter(|one| one.member == member).count()),
     })
@@ -273,6 +275,62 @@ impl Names {
             }
             AdultsAlert::AdministratorUnchecked { at } => {
                 AlertToAdults::AdministratorUnchecked(AboutMoment { at: *at })
+            }
+            AdultsAlert::WrongPassphrasesAtHost { member } => {
+                AlertToAdults::WrongPassphrasesAtHost(self.about(*member))
+            }
+            AdultsAlert::AdultAdded {
+                member,
+                by,
+                passkeys,
+                devices,
+            } => AlertToAdults::AdultAdded(AboutAddedAdult {
+                member: self.member(*member),
+                in_name_of: self.member(*by),
+                passkeys: (*passkeys).into(),
+                devices: (*devices).into(),
+            }),
+            AdultsAlert::AdditionEnded { member, by } => {
+                AlertToAdults::AdditionEnded(AboutEndedAddition {
+                    member: self.member(*member),
+                    in_name_of: self.member(*by),
+                })
+            }
+            AdultsAlert::MemberSuspended {
+                member,
+                by,
+                passkeys,
+                devices,
+                at,
+            } => AlertToAdults::MemberSuspended(AboutSuspension {
+                member: self.member(*member),
+                in_name_of: self.member(*by),
+                kept_passkeys: (*passkeys).into(),
+                unpaired_devices: (*devices).into(),
+                at: *at,
+            }),
+            AdultsAlert::ExposureChanging {
+                is_public,
+                has_overlay,
+                at,
+            } => AlertToAdults::ExposureChanging(AboutExposureAsked {
+                is_public: *is_public,
+                has_overlay: *has_overlay,
+                at: *at,
+            }),
+            AdultsAlert::ExposureChanged {
+                is_as_asked,
+                is_public,
+                has_overlay,
+                at,
+            } => AlertToAdults::ExposureChanged(AboutExposure {
+                is_as_asked: *is_as_asked,
+                is_public: *is_public,
+                has_overlay: *has_overlay,
+                at: *at,
+            }),
+            AdultsAlert::ExposureUnknown { at } => {
+                AlertToAdults::ExposureUnknown(AboutMoment { at: *at })
             }
         }
     }

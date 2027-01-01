@@ -1,4 +1,4 @@
-import { css, html, nothing, type TemplateResult } from "lit";
+import { css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import { leadOf, wordsOf } from "./alert-words.ts";
 import { type AlertList, routes, type ShownAlert, type UnseenAlerts } from "./api/client-api.generated.ts";
@@ -28,11 +28,16 @@ function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextK
   }
 }
 
+/** An alert as it was drawn: another one once it is raised again. */
+const isSame = (one: ShownAlert, other: ShownAlert): boolean => one.id === other.id && one.times === other.times;
+
 class Alerts extends Component {
   static override properties = {
+    account: { attribute: false },
     isAdmin: { attribute: false },
     follow: { attribute: false },
     alertList: { state: true },
+    drawn: { state: true },
     error: { state: true },
     isOld: { state: true },
     isTrying: { state: true },
@@ -90,12 +95,19 @@ class Alerts extends Component {
     `,
   ];
 
+  /** Whose alerts they are. Those of one account are gone from the screen before the next one sees it. */
+  declare account: string | undefined;
   /** Whether it is for the instance admin, who has pages of their own to go to. */
   declare isAdmin: boolean;
   /** Follows a link inside the client. */
   declare follow: ((click: MouseEvent) => void) | undefined;
   /** `null` until they were told. */
   declare private alertList: AlertList | null;
+  /**
+   * Those on the screen. While one of them can be marked, what comes meanwhile waits for a button: it would move the
+   * others under a finger, or be marked by who did not read it.
+   */
+  declare private drawn: ReadonlyArray<ShownAlert>;
   declare private error: TextKey | null;
   /** The last reading failed, and what is shown is from before it. */
   declare private isOld: boolean;
@@ -107,12 +119,24 @@ class Alerts extends Component {
 
   constructor() {
     super();
+    this.account = undefined;
     this.isAdmin = false;
     this.follow = undefined;
     this.alertList = null;
+    this.drawn = [];
     this.error = null;
     this.isOld = false;
     this.isTrying = false;
+  }
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.get("account") !== undefined) {
+      this.alertList = null;
+      this.drawn = [];
+      this.error = null;
+      this.isOld = false;
+      void this.receive(read(routes.alerts, isAlertList));
+    }
   }
 
   override connectedCallback(): void {
@@ -132,7 +156,7 @@ class Alerts extends Component {
     this.gone.abort();
   }
 
-  private async receive(asking: Promise<Outcome<AlertList>>): Promise<void> {
+  private async receive(asking: Promise<Outcome<AlertList>>, marked: ReadonlyArray<ShownAlert> = []): Promise<void> {
     this.asked += 1;
     const { asked } = this;
     const outcome = await asking;
@@ -140,7 +164,7 @@ class Alerts extends Component {
       return;
     }
     if (outcome.kind === "answered") {
-      this.alertList = outcome.answer;
+      this.showList(outcome.answer, marked);
       this.error = null;
       this.isOld = false;
     } else {
@@ -148,6 +172,34 @@ class Alerts extends Component {
       this.isOld = true;
     }
   }
+
+  /** Shows `list`, and lets what is new wait while something on the screen can be marked. `marked` was just now. */
+  private showList(list: AlertList, marked: ReadonlyArray<ShownAlert>): void {
+    const isHeld = this.drawn.some((one) => !one.is_seen);
+    this.alertList = list;
+    this.drawn = isHeld
+      ? this.drawn.flatMap((old) => {
+          const now = list.alerts.find((one) => one.id === old.id);
+          if (now === undefined) {
+            return [];
+          }
+          const isSeen = marked.some((one) => isSame(one, old));
+          return [isSame(now, old) ? now : { ...old, is_seen: old.is_seen || isSeen }];
+        })
+      : list.alerts;
+  }
+
+  /** How many new ones are not on the screen yet. */
+  private get late(): number {
+    const isNew = (one: ShownAlert) => !one.is_seen && !this.drawn.some((old) => isSame(one, old));
+    return this.alertList?.alerts.filter(isNew).length ?? 0;
+  }
+
+  private readonly drawAll = async (): Promise<void> => {
+    this.drawn = this.alertList?.alerts ?? [];
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>("h1")?.focus();
+  };
 
   private readonly again = (): void => {
     void this.receive(read(routes.alerts, isAlertList));
@@ -160,7 +212,7 @@ class Alerts extends Component {
     }
     this.isTrying = true;
     const alerts = seen.map(({ id, times }) => ({ id, times }));
-    await this.receive(change(routes.markAlertsSeen, { alerts }, isAlertList));
+    await this.receive(change(routes.markAlertsSeen, { alerts }, isAlertList), seen);
     this.isTrying = false;
     await this.updateComplete;
     // The button is gone, and the focus with it.
@@ -169,13 +221,17 @@ class Alerts extends Component {
   }
 
   protected override render(): TemplateResult {
-    const { alertList: list } = this;
-    const unseen = list?.alerts.filter((one) => !one.is_seen) ?? [];
+    const { alertList: list, drawn, late } = this;
+    const unseen = drawn.filter((one) => !one.is_seen);
     return html`
       <h1 tabindex="-1">${text("alerts.list.title")}</h1>
       <p>${text("alerts.list.explanation")}</p>
       <div role="status">${this.standing()}</div>
       ${this.isOld ? html`<button type="button" @click=${this.again}>${text("action.again")}</button>` : nothing}
+      ${list?.is_waiting ? html`<p>${text("alerts.waiting")}</p>` : nothing}
+      ${late === 0
+        ? nothing
+        : html`<button type="button" @click=${this.drawAll}>${text("alerts.show_new", { all: late })}</button>`}
       ${list === null ? nothing : this.leftOut(list)}
       ${unseen.length === 0
         ? nothing
@@ -185,12 +241,12 @@ class Alerts extends Component {
               : html`<button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.mark(unseen)}>
                   ${text("alerts.mark_all")}
                 </button>`}`}
-      ${list === null || list.alerts.length === 0
+      ${drawn.length === 0
         ? nothing
         : html`<ul>
-            ${list.alerts.map((one) => this.shown(one))}
+            ${drawn.map((one) => this.shown(one))}
           </ul>`}
-      ${list === null ? nothing : this.account(list)}
+      ${list === null ? nothing : this.waysIn(list)}
     `;
   }
 
@@ -248,7 +304,7 @@ class Alerts extends Component {
   }
 
   /** What there is now, beside the alerts of a way in that is new. */
-  private account({ passkeys, devices }: AlertList): TemplateResult {
+  private waysIn({ passkeys, devices }: AlertList): TemplateResult {
     return html`
       <h2>${text("alerts.own")}</h2>
       <p>${text("alerts.passkeys", { count: Number(passkeys) })}</p>
@@ -262,8 +318,10 @@ customElements.define("vilicus-alerts", Alerts);
 /** How many alerts are new, on every page of somebody who is signed in. It leads to them. */
 class AlertCount extends Component {
   static override properties = {
+    account: { attribute: false },
     follow: { attribute: false },
     unseen: { state: true },
+    isUnread: { state: true },
   };
 
   static override styles = css`
@@ -284,17 +342,31 @@ class AlertCount extends Component {
     }
   `;
 
+  /** Whose alerts are counted. */
+  declare account: string | undefined;
   declare follow: ((click: MouseEvent) => void) | undefined;
   /** `null` while it is not known: the link is there all the same. */
   declare private unseen: UnseenAlerts | null;
+  /** It could not be read, and nothing is known of it: that is not the same as none. */
+  declare private isUnread: boolean;
   private stopListening: (() => void) | undefined;
   private gone = new AbortController();
   private asked = 0;
 
   constructor() {
     super();
+    this.account = undefined;
     this.follow = undefined;
     this.unseen = null;
+    this.isUnread = false;
+  }
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.get("account") !== undefined) {
+      this.unseen = null;
+      this.isUnread = false;
+      void this.readIt();
+    }
   }
 
   override connectedCallback(): void {
@@ -319,12 +391,19 @@ class AlertCount extends Component {
     this.asked += 1;
     const { asked } = this;
     const outcome = await readAgain(this.gone.signal, routes.unseenAlerts, isUnseenAlerts);
-    if (outcome.kind === "answered" && asked === this.asked) {
+    if (asked !== this.asked || !this.isConnected) {
+      return;
+    }
+    if (outcome.kind === "answered") {
       this.unseen = outcome.answer;
     }
+    this.isUnread = this.unseen === null;
   }
 
   private words(all: number): TemplateResult {
+    if (this.isUnread) {
+      return html`${text("alerts.unread")}`;
+    }
     if (all === 0) {
       return html`${text("alerts.list.title")}`;
     }

@@ -346,6 +346,8 @@ pub enum CoreDbError {
     Panicked,
     /// A deadline of that kind already runs for that subject, or is over and not settled.
     DeadlineExists,
+    /// The member whose unlock window it is was suspended (D208).
+    MemberSuspended,
     /// No such deadline.
     UnknownDeadline,
     /// The deadline is over: it is too late to cancel it.
@@ -381,6 +383,7 @@ impl fmt::Display for CoreDbError {
             Self::Busy => "the writer of core.db has too many jobs waiting",
             Self::Panicked => "a job of the writer of core.db panicked",
             Self::DeadlineExists => "such a deadline is already kept for this subject",
+            Self::MemberSuspended => "its member is suspended",
             Self::UnknownDeadline => "no such deadline",
             Self::DeadlineOver => "the deadline is over",
             Self::DeadlinePending => "the deadline still runs",
@@ -785,7 +788,7 @@ struct Keeper {
     alert_news: AlertNews,
     /// What the file had of the alerts when [`AlertNews`] was last told: how many rows were written, and the numbers of
     /// [`CoreTables::alerts_mark`].
-    told_alerts: Option<(u64, [i64; 5])>,
+    told_alerts: Option<(u64, [i64; 8])>,
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
     spool: Spool,
@@ -1372,6 +1375,25 @@ impl CoreDb {
         self.read(|tables| tables.suspensions()).await
     }
 
+    /// Has every adult told what `alert` gives for the time it is, with `owed`, the audit entry of what they are told.
+    pub(crate) async fn tell_adults(
+        &self,
+        alert: impl FnOnce(UtcMillis) -> AdultsAlert + Send + 'static,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let alert = Alert::from(alert(now));
+            keeper.store.transaction(|tables| {
+                queue::raise(tables, &alert, 1, now)?;
+                keep_entry(tables, &owed)
+            })?;
+            log::line(format_args!("{alert}"));
+            Ok(())
+        })
+        .await
+    }
+
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
     /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt, or the Core was restarted, since. The caller has
     /// checked who that is: root on the administration socket (Story 5.6). No delay ends earlier for it
@@ -1780,7 +1802,8 @@ impl CoreDb {
         self.run(move |keeper| keeper.start_deadline(start)).await
     }
 
-    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither. The
+    /// Starts the unlock window of `member`, in place of the one they have, with the entry `owed` of it, or neither: none
+    /// of a member who is suspended. The
     /// one before may be a `former` window whose end was not stored: its entry is kept in the same commit if it is there
     /// still, and the answer says whether it was.
     pub(crate) async fn start_unlock_window(
@@ -1796,6 +1819,10 @@ impl CoreDb {
             let now = keeper.clocks.read();
             let Keeper { store, time, .. } = keeper;
             store.transaction(|tables| {
+                // Whoever suspends them has this wait before it, or finds the window there.
+                if tables.is_suspended(member)? {
+                    return Err(CoreDbError::MemberSuspended);
+                }
                 let kept = tables.deadlines()?;
                 let former = former.filter(|(id, _)| kept.iter().any(|row| row.id == *id));
                 if let Some((_, ended)) = &former {
@@ -2109,6 +2136,20 @@ impl CoreDb {
         &self,
         counter: u64,
     ) -> Result<IntendedWrapperWrite, CoreDbError> {
+        let nothing = |_: &CoreTables<'_>| Ok(Ok::<(), core::convert::Infallible>(()));
+        let Ok(intended) = self.intend_wrapper_write_with(counter, nothing).await?;
+        Ok(intended)
+    }
+
+    /// The same, with what `also` stores of that write in one transaction with the intent. What `also` refuses is not
+    /// intended either: it stores nothing then.
+    pub(crate) async fn intend_wrapper_write_with<E: Send + 'static>(
+        &self,
+        counter: u64,
+        also: impl FnOnce(&CoreTables<'_>) -> Result<Result<(), E>, vilicus_storage::Error>
+        + Send
+        + 'static,
+    ) -> Result<Result<IntendedWrapperWrite, E>, CoreDbError> {
         let alone = self.alone_on_wrappers().await?;
         self.run(move |keeper| {
             keeper.store.transaction(|tables| {
@@ -2117,14 +2158,17 @@ impl CoreDb {
                     .checked_add(1)
                     .filter(|_| row.confirmed == Some(counter) && row.intended.is_none())
                     .ok_or(CoreDbError::WrapperCounter)?;
+                if let Err(refused) = also(tables)? {
+                    return Ok(Err(refused));
+                }
                 tables.set_wrapper_counter(WrapperCounterRow {
                     intended: Some(next),
                     ..row
                 })?;
-                Ok(IntendedWrapperWrite {
+                Ok(Ok(IntendedWrapperWrite {
                     counter: next,
                     alone: Some(alone),
-                })
+                }))
             })
         })
         .await

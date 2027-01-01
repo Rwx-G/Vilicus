@@ -15,13 +15,13 @@ export const signedOut: InstanceView = {
 };
 
 /** Whoever is signed in, in their language. */
-function signedIn({ member: own, account, proof_minutes, setup, enrollment }: SessionState): InstanceView {
+function signedIn({ member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left }: SessionState): InstanceView {
   if (account.kind === "member") {
     const member = account.value;
     // A newer Vilicus may have a language that this page has not.
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view, member, own, language: spoken };
+    return { ...view, member, own, language: spoken, ...(left !== undefined && { overAt: Date.now() + left * 1000 }) };
   }
   const view: InstanceView = setup
     ? stepView(setup, proof_minutes)
@@ -29,9 +29,10 @@ function signedIn({ member: own, account, proof_minutes, setup, enrollment }: Se
   return { ...view, language: "of_browser" };
 }
 
-/** A member who is signed in, and whether their data is unlocked. */
-function memberView({ unlocked_minutes }: MemberAccount, proofMinutes: number): InstanceView {
-  const view = { again: "when_seen", proofMinutes } as const;
+/** A member who is signed in, whether their data is unlocked, and whether they have that of the household. */
+function memberView({ unlocked_minutes, has_household }: MemberAccount, proofMinutes: number): InstanceView {
+  const advice = has_household ? {} : ({ advice: "member.no_household" } as const);
+  const view = { again: "when_seen", proofMinutes, ...advice } as const;
   return unlocked_minutes === undefined
     ? { ...view, title: "member.locked", explanation: "member.locked.explanation", offer: "unlock" }
     : {

@@ -11,6 +11,10 @@
 //! browser keeps what works for them in the background, and says so with "lock now" (FR-12). The household's partition
 //! is open for as long as that of one member is, since the writers of a member's partition read it, and closes after it.
 //!
+//! A member who was added and whom no adult admitted yet has no key of the household (Story 9.5). Their unlock opens their
+//! own partition alone: its writers are given no file of the household, and it keeps the household's partition open for
+//! nobody. An unlock that sets another end to such a window leaves it as it is, whatever keys it brings.
+//!
 //! What decides is the durable deadline in `core.db` (AD-30), which [`Household::take_ended`] reads: it is over by the wall
 //! clock or by the uptime, whichever comes first, and as soon as the clocks are in doubt. Between two turns, and when
 //! `core.db` cannot be read, the same two clocks count from the unlock ([`Window::left`]): a clock that is set back
@@ -52,7 +56,7 @@ use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
 use crate::audit::{Authentication, Event, OwedEntry, Trail};
 use crate::bus::{Link, LinkTable};
 use crate::clock::{ClockReading, Clocks};
-use crate::core_db::{CoreDb, Opening, record_owed};
+use crate::core_db::{CoreDb, CoreDbError, Opening, record_owed};
 use crate::deadlines::UnlockWindowLength;
 use crate::execution::{
     Execution, OpenPartitionError, PartitionBringUp, PartitionClose, PartitionOpening, ScopeFile,
@@ -73,6 +77,8 @@ pub(crate) enum StaysLocked {
     Unavailable,
     /// The member was locked since they asked for it.
     LockedMeanwhile,
+    /// The member is suspended (D208).
+    Suspended,
 }
 
 /// Where the partitions are, and what opens them.
@@ -92,6 +98,8 @@ struct Window {
     /// The clocks as it began.
     from: ClockReading,
     length: UnlockWindowLength,
+    /// Whether the partition of the household is open for it.
+    has_household: bool,
 }
 
 impl Window {
@@ -143,6 +151,32 @@ pub(crate) struct Asked {
     locks: u64,
     /// Which opening they had, if they were unlocked.
     opening: Option<u64>,
+    /// Whether they ask at the terminal of root, and not in a browser.
+    is_at_host: bool,
+}
+
+impl Asked {
+    /// The same, asked at the terminal of root, which the entry says.
+    pub(crate) fn at_host(self) -> Self {
+        Self {
+            is_at_host: true,
+            ..self
+        }
+    }
+
+    const fn unlocked(self) -> Authentication {
+        match self.is_at_host {
+            true => Authentication::UnlockAtHost,
+            false => Authentication::Unlock,
+        }
+    }
+
+    const fn extended(self) -> Authentication {
+        match self.is_at_host {
+            true => Authentication::ExtendedAtHost,
+            false => Authentication::Extended,
+        }
+    }
 }
 
 /// Counts a member whose files close, until it is dropped.
@@ -162,6 +196,9 @@ struct Shared {
     windows: Mutex<Windows>,
     /// Held while the files of a partition are looked for and made.
     making: tokio::sync::Mutex<()>,
+    /// Held while a window is begun: a browser of a member and the host may both have the key at once, and the window that
+    /// is stored last has to be the one that is in memory.
+    beginning: tokio::sync::Mutex<()>,
     /// Held while the partition of the household opens or closes.
     shared: tokio::sync::Mutex<()>,
     /// Held while the windows are looked at.
@@ -174,7 +211,8 @@ struct Shared {
 pub(crate) struct Openings {
     member: Id,
     opening: u64,
-    household: Vec<ScopeFile>,
+    /// `None` for a member without the key of the household.
+    household: Option<Vec<ScopeFile>>,
     own: Vec<ScopeFile>,
 }
 
@@ -286,6 +324,7 @@ impl Household {
             trail,
             windows: Mutex::default(),
             making: tokio::sync::Mutex::default(),
+            beginning: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
             looking: tokio::sync::Mutex::default(),
         }))
@@ -299,13 +338,19 @@ impl Household {
         });
     }
 
+    /// The execution model whose partitions these are, once it is known and while the Core runs.
+    pub(crate) fn execution(&self) -> Option<Arc<Execution>> {
+        self.0.place.get()?.execution.upgrade()
+    }
+
+    /// The time and the random bits of what the Core does in these partitions.
+    pub(crate) fn stamper(&self) -> Box<dyn Stamper + Send> {
+        Box::new(Stamps(Arc::clone(&self.0.clocks)))
+    }
+
     /// The data directory, once it is known.
     pub(crate) fn data(&self) -> Option<&Path> {
         self.0.place.get().map(|place| place.data.as_path())
-    }
-
-    fn execution(&self) -> Option<Arc<Execution>> {
-        self.0.place.get()?.execution.upgrade()
     }
 
     fn windows(&self) -> MutexGuard<'_, Windows> {
@@ -321,6 +366,24 @@ impl Household {
         self.windows().of.get(&member)?.left(now)
     }
 
+    /// Whether something may be done for `member` in `partition` now: while their own window lasts, whoever else is
+    /// unlocked, and in the household only if their window came with its key. That of a member who waits to be admitted
+    /// does not (Story 9.5), also while another one keeps the household open.
+    pub(crate) fn serves(&self, member: Id, partition: Partition) -> bool {
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        let window = windows.of.get(&member);
+        window.is_some_and(|window| {
+            let is_open = match partition {
+                Partition::Member(own) => own == member,
+                Partition::Household => window.has_household,
+                // It is open with every member locked, and no call names it.
+                Partition::Home => false,
+            };
+            is_open && window.left(now).is_some()
+        })
+    }
+
     /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
     pub(crate) fn asked(&self, member: Id) -> Asked {
         let now = self.0.clocks.read();
@@ -331,7 +394,14 @@ impl Household {
             opening: window
                 .filter(|one| one.left(now).is_some())
                 .map(|one| one.opening),
+            is_at_host: false,
         }
+    }
+
+    /// Whether `member` was not locked since they `asked`, and is still unlocked if they were then.
+    pub(crate) fn is_as_asked(&self, member: Id, asked: Asked) -> bool {
+        let now = self.0.clocks.read();
+        self.windows().is_as_asked(member, asked, now)
     }
 
     /// Whether anybody is unlocked, or was at the last turn.
@@ -363,18 +433,19 @@ impl Household {
         });
     }
 
-    /// Unlocks the member of `dek`, whose household is that of `household_key`, for `length` from now on, unless they
-    /// were locked since they `asked` for it. The keys go as this returns, but for those of the files. Of a member who
-    /// is unlocked it sets the end alone, and gives nothing to open.
+    /// Unlocks the member of `dek`, whose household is that of `household_key` if they were admitted to it, for `length`
+    /// from now on, unless they were locked since they `asked` for it. The keys go as this returns, but for those of the
+    /// files. Of a member who is unlocked it sets the end alone, and gives nothing to open.
     pub(crate) async fn unlock(
         &self,
         dek: Arc<MemberDek>,
-        household_key: HouseholdKey,
+        household_key: Option<HouseholdKey>,
         length: UnlockWindowLength,
         asked: Asked,
     ) -> Result<Option<Openings>, StaysLocked> {
         let member = dek.member();
         let core_db = self.0.core_db.get().ok_or(StaysLocked::Unavailable)?;
+        let _alone = self.0.beginning.lock().await;
         let now = self.0.clocks.read();
         if !self.windows().is_as_asked(member, asked, now) {
             return Err(StaysLocked::LockedMeanwhile);
@@ -392,7 +463,7 @@ impl Household {
             tokio::spawn(async move { household.close_files(former).await });
         }
         let (household, own) = self.files(dek, household_key).await?;
-        let owed = self.entry(member, Authentication::Unlock)?;
+        let owed = self.entry(member, asked.unlocked())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
         self.record(owed);
@@ -407,6 +478,7 @@ impl Household {
                     opening,
                     from,
                     length,
+                    has_household: household.is_some(),
                 };
                 windows.of.insert(member, window);
                 opening
@@ -446,7 +518,10 @@ impl Household {
                 if let Some(former) = former {
                     self.windows().not_stored.entry(member).or_insert(former);
                 }
-                Err(not_stored(&error))
+                Err(match error {
+                    CoreDbError::MemberSuspended => StaysLocked::Suspended,
+                    error => not_stored(&error),
+                })
             }
         }
     }
@@ -460,7 +535,7 @@ impl Household {
         length: UnlockWindowLength,
         asked: Asked,
     ) -> Result<(), StaysLocked> {
-        let owed = self.entry(member, Authentication::Extended)?;
+        let owed = self.entry(member, asked.extended())?;
         let from = self.0.clocks.read();
         let id = self.start_window(core_db, member, length, &owed).await?;
         self.record(owed);
@@ -487,13 +562,13 @@ impl Household {
         Ok(())
     }
 
-    /// The files of the household and those of the member of `dek`, each with its key. Those that are not there are made,
-    /// and the damaged ones are left out ([`files_of`]).
+    /// The files of the household, if its key is there, and those of the member of `dek`, each with its key. Those that are
+    /// not there are made, and the damaged ones are left out ([`files_of`]).
     async fn files(
         &self,
         dek: Arc<MemberDek>,
-        household_key: HouseholdKey,
-    ) -> Result<(Vec<ScopeFile>, Vec<ScopeFile>), StaysLocked> {
+        household_key: Option<HouseholdKey>,
+    ) -> Result<(Option<Vec<ScopeFile>>, Vec<ScopeFile>), StaysLocked> {
         let _alone = self.0.making.lock().await;
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
         let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
@@ -504,11 +579,13 @@ impl Household {
             .map(|module| ModuleName::from_static(module.name))
             .collect();
         let made = execution.pool().run(move || {
-            let (household, of_household) = files_of(&household_key, &data, &modules)?;
+            let household = household_key.map(|key| files_of(&key, &data, &modules));
+            let (household, of_household) = household.transpose()?.unzip();
             let (own, of_own) = files_of(&*dek, &data, &modules)?;
-            match of_household.or(of_own) {
+            let has_none = household.as_ref().is_none_or(Vec::is_empty) && own.is_empty();
+            match of_household.flatten().or(of_own) {
                 // It is no fault of a module when there is not one file.
-                Some(error) if household.is_empty() && own.is_empty() => Err(error),
+                Some(error) if has_none => Err(error),
                 _ => Ok((household, own)),
             }
         });
@@ -551,10 +628,10 @@ impl Household {
         execution: &Execution,
         member: Id,
         opening: u64,
-        household: Vec<ScopeFile>,
+        household: Option<Vec<ScopeFile>>,
         own: Vec<ScopeFile>,
     ) -> Result<(), StaysLocked> {
-        {
+        if let Some(household) = &household {
             // One that another member unlocked is open already.
             let _alone = self.0.shared.lock().await;
             if execution.writers(Partition::Household).is_none() {
@@ -577,7 +654,7 @@ impl Household {
             execution.close_partition(partition, CLOSE_BOUND)
         };
         former.finished().await;
-        let files = self.opening(partition, own, household);
+        let files = self.opening(partition, own, household.unwrap_or_default());
         let begun = {
             let _ours = ours()?;
             execution.open_partition(files)
@@ -597,7 +674,7 @@ impl Household {
             household,
             rekey: Box::new(NothingToRekey),
             links: Box::new(NoLinks),
-            stamper: Box::new(Stamps(Arc::clone(&self.0.clocks))),
+            stamper: self.stamper(),
         }
     }
 
@@ -717,12 +794,12 @@ impl Household {
         unlocked.into_iter().filter_map(take).collect()
     }
 
-    /// Closes the household's partition when nobody is unlocked, and nobody's files close still.
+    /// Closes the household's partition when nobody is unlocked who has it, and nobody's files close still.
     async fn close_unused(&self, execution: &Execution) {
         let _alone = self.0.shared.lock().await;
         let is_unused = {
             let windows = self.windows();
-            windows.of.is_empty() && windows.closing == 0
+            !windows.of.values().any(|window| window.has_household) && windows.closing == 0
         };
         if is_unused && execution.writers(Partition::Household).is_some() {
             let closing = execution.close_partition(Partition::Household, CLOSE_BOUND);

@@ -91,13 +91,15 @@ let markGiven;
 /** What it answers to each step of the first administrator, by the path. */
 let ofAdministrator = {};
 /** A member who is signed in. */
-const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720 } };
+const ELLA = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720, has_household: true } };
 /** The name that the Gateway lets its page ask, as it learnt it from the Core. */
 let nameAllowed;
 /** Whether the script of the client does not come. */
 let isScriptGone = false;
 /** Whether somebody else has the origin of `TAKEN`: a page of theirs, a worker, and a script at the client's address. */
 let isTaken = false;
+/** What was asked to be marked as seen. Firefox does not tell a test the body of a request that is sent as bytes. */
+const marksGiven = [];
 /** How often a browser asked the honest origin of `TAKEN` for the script of the worker that the HTTP cache keeps. */
 let keptAsked = 0;
 /** What the answer of the Core waits for. */
@@ -146,7 +148,10 @@ before(async () => {
       return confirmAnswered;
     }
     if (Object.hasOwn(ofAdministrator, path)) {
-      await request.toArray();
+      const given = Buffer.concat(await request.toArray());
+      if (path === routes.markAlertsSeen.path) {
+        marksGiven.push(JSON.parse(given).body);
+      }
       return ofAdministrator[path];
     }
     if (path === "/" && nameAllowed !== undefined) {
@@ -537,6 +542,13 @@ for (const browser of BROWSERS) {
         setup = json(200, { kind: "named", value: { name: NAME } });
         await page.goto(`${GATEWAY}/`);
         await title("setup.admin_needed").waitFor();
+        // Story 11.4, AC4: what was accepted of the swap of the host is told.
+        const swap = page.getByText(text("setup.swap_accepted"), { exact: true });
+        assert.equal(await swap.count(), 0);
+        setup = json(200, { kind: "named", value: { name: NAME, is_swap_accepted: true } });
+        await page.reload();
+        await swap.waitFor();
+        await assertClean();
         const make = page.getByRole("button", { name: text("setup.admin.make"), exact: true });
         const said = page.getByRole("status").nth(1);
         const { path } = routes.beginAdministrator;
@@ -1216,7 +1228,8 @@ for (const browser of BROWSERS) {
       test("Story 7.4: a member whose setting is another language never sees that of the browser", async () => {
         answer = json(200, { bootstrap_complete: true });
         const release = await openHeld(`${ANSWERED}/`, { locale: "en-GB" });
-        const account = { kind: "member", value: { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720 } };
+        const value = { name: "Ella", language: "fr", unlocked_minutes: 720, window_minutes: 720, has_household: true };
+        const account = { kind: "member", value };
         session = json(200, { member: "a", account, proof_minutes: 240 });
         try {
           await page.evaluate(() => {
@@ -1314,12 +1327,13 @@ for (const browser of BROWSERS) {
         const TYPED = "<img src=x onerror=alert(1)>\u202E every word of it typed by somebody";
         const who = { kind: "member", value: { name: TYPED, is_you: false } };
         const when = "2026-12-25T13:00:00.000Z";
-        // More than any one alert has: each field is shown for whichever kind carries it.
+        // More than any one alert has: each kind shows the fields that are its own.
         const everything = {
           member: who.value, by: who, recipient: { kind: "administrator" }, host: `${"long-name".repeat(6)}.example.org`, port: 443,
           range: "192.0.2.0/24", replaced: "2001:db8:ffff:ffff:ffff:ffff:ffff:0/112", has_sink: true, cause: "clock_jump", is_own: true,
           from_host: true, passkeys: "1", devices: "0", module: "familydocs", partition: who, consumer: "familydocs.on_note_added",
           dead_letter: "01a15e55-2200-7000-8000-000000000001", socket: "gateway", available: "1000000", required: "20000000", logs: "2",
+          in_name_of: who.value, kept_passkeys: "1", unpaired_devices: "2", is_as_asked: false, is_public: true, has_overlay: true,
           entries_before: "1000000", entries_now: "1", at: when, ends_at: when,
         };
         const kinds = alertsOfApi().filter((key) => !key.endsWith(".do")).map((key) => key.split("."));
@@ -1329,7 +1343,7 @@ for (const browser of BROWSERS) {
         });
         const alerts = [["alert", "adults", "of_a_newer_server"], ...kinds].map(([, audience, kind], index) => alert(kind, audience, index));
         const unseen = { all: "1234", security: "1" };
-        const list = json(200, { alerts, left_out: unseen, left_out_seen: "7", passkeys: "1", devices: "2" });
+        const list = json(200, { alerts, left_out: unseen, left_out_seen: "7", is_waiting: false, passkeys: "1", devices: "2" });
         answer = json(200, { bootstrap_complete: true });
         for (const language of languages) {
           const said = (key, ...given) => page.getByText(textIn(language, key, ...given), { exact: true });
@@ -1350,7 +1364,16 @@ for (const browser of BROWSERS) {
           // What was typed is text, each time in a block of its own, and its hidden character is seen.
           assert.equal(await page.locator("vilicus-alerts img").count(), 0);
           const blocks = page.locator("vilicus-foreign-text").filter({ hasText: "<img src=x onerror=alert(1)>" });
-          assert.equal(await blocks.count(), 3 * kinds.length);
+          const ofKind = (kind) => page.getByRole("listitem").filter({ has: said(`alert.adults.${kind}`) });
+          // Whose name it was done in is not who did it, and what a suspension leaves is not what one joined with.
+          for (const kind of ["adult_added", "addition_ended", "member_suspended"]) {
+            assert.equal(await ofKind(kind).locator("vilicus-foreign-text").count(), 2, kind);
+            await ofKind(kind).getByText(textIn(language, "alert.field.in_name_of"), { exact: true }).waitFor();
+            assert.equal(await ofKind(kind).getByText(textIn(language, "alert.field.by"), { exact: true }).count(), 0, kind);
+          }
+          const joinedWith = textIn(language, "alert.field.passkeys", { count: 1 });
+          assert.equal(await ofKind("adult_added").getByText(joinedWith, { exact: true }).count(), 1);
+          assert.equal(await ofKind("member_suspended").getByText(joinedWith, { exact: true }).count(), 0);
           assert.ok(!(await blocks.first().locator("bdi").innerText()).includes("\u202E"));
           // Every link leads inside the client.
           const links = await page.locator("a").evaluateAll((all) => all.map(({ origin }) => origin));
@@ -1359,6 +1382,82 @@ for (const browser of BROWSERS) {
           await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-alerts.png` });
           assert.deepEqual(await page.evaluate(withLargeLetters), [], language);
         }
+      });
+
+      /** An alert as the Core gives it. */
+      const alertOf = (id, times = 1, isSeen = false) => ({
+        id: `${id}`, subject: { kind: "adults", value: { kind: "wrappers_missing" } }, is_security: true, raised_at: "2026-12-25T13:00:00.000Z",
+        last_raised_at: "2026-12-25T13:00:00.000Z", times: `${times}`, is_seen: isSeen,
+      });
+      const listOf = (...alerts) =>
+        json(200, { alerts, left_out: { all: "0", security: "0" }, left_out_seen: "0", is_waiting: false, passkeys: "1", devices: "1" });
+      const asAdministrator = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+      const asMember = json(200, {
+        member: "b", account: { kind: "member", value: { name: "Ella", language: "en", window_minutes: 240, has_household: true } }, proof_minutes: 240,
+      });
+      /** The page is seen again, and asks again. */
+      const seeAgain = () => page.evaluate(() => {
+        for (const isHidden of [true, false]) {
+          Object.defineProperty(document, "hidden", { configurable: true, value: isHidden });
+          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+        }
+      });
+      /** What a page that asks by itself and one that is asked are both answered. */
+      const answerAlerts = (list, all) => {
+        for (const path of [routes.alerts.path, `${routes.alerts.path}?${byItself}`]) {
+          ofAdministrator[path] = list;
+        }
+        ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = json(200, { all: `${all}`, security: `${all}` });
+        const body = `data: ${JSON.stringify({ everything: true, records: [] })}\n\n`;
+        ofAdministrator[routes.changes.path] = { status: 200, headers: { "content-type": "text/event-stream" }, body };
+      };
+
+      test("Story 9.16: an alert that comes while others can be marked waits for a button, and is not marked with them", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "en-GB" });
+        session = asAdministrator;
+        answerAlerts(listOf(alertOf(2), alertOf(1)), 2);
+        await page.goto(`${ANSWERED}/alerts`);
+        const items = page.getByRole("listitem");
+        const button = (key, ...given) => page.getByRole("button", { name: textIn("en", key, ...given), exact: true });
+        await button("alerts.mark_all").waitFor();
+        assert.equal(await items.count(), 2);
+
+        // One is new, and one that is on the screen came again.
+        answerAlerts(listOf(alertOf(3), alertOf(2, 2), alertOf(1)), 3);
+        await seeAgain();
+        await button("alerts.show_new", { all: 2 }).waitFor();
+        assert.equal(await items.count(), 2);
+        ofAdministrator[routes.markAlertsSeen.path] = listOf(alertOf(3), alertOf(2, 2), alertOf(1, 1, true));
+        await button("alerts.mark_all").click();
+        await button("alerts.mark_all").waitFor({ state: "detached" });
+        assert.deepEqual(marksGiven.splice(0), [{ alerts: [{ id: "2", times: "1" }, { id: "1", times: "1" }] }]);
+        assert.equal(await items.count(), 2);
+
+        await button("alerts.show_new", { all: 2 }).click();
+        await items.nth(2).waitFor();
+        assert.equal(await page.getByText(textIn("en", "alerts.new"), { exact: true }).count(), 2);
+        assert.equal(await button("alerts.show_new", { all: 2 }).count(), 0);
+      });
+
+      test("Story 9.16: the alerts of one account are gone before the next one is shown anything, and a count that was not read is no zero", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "en-GB" });
+        session = asAdministrator;
+        answerAlerts(listOf(alertOf(1)), 1);
+        await page.goto(`${ANSWERED}/alerts`);
+        await page.getByRole("listitem").waitFor();
+        const counts = (words) => page.locator("vilicus-alert-count").getByRole("link", { name: words, exact: true }).waitFor();
+        await counts(textIn("en", "alerts.unseen.security", { all: 1 }));
+
+        // The same tab is the one of a member now, whose alerts cannot be read.
+        session = asMember;
+        answerAlerts(refusal("core.storage_unavailable", "retryable"), 0);
+        ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = refusal("core.storage_unavailable", "retryable");
+        await seeAgain();
+        await page.getByText(textIn("en", "alerts.list.failed"), { exact: true }).waitFor();
+        assert.equal(await page.getByRole("listitem").count(), 0);
+        await counts(textIn("en", "alerts.unread"));
       });
 
       test("Story 7.4: every state fits a small phone with letters twice as large, in each language", async () => {
@@ -1390,10 +1489,11 @@ for (const browser of BROWSERS) {
         const server = { host: "push.example.org", port: 443 };
         const ofMember = new Map(
           [
-            { enrollment: { kind: "passphrase" } },
-            { enrollment: { kind: "recovery_secret" } },
+            { enrollment: { kind: "passphrase" }, enrollment_seconds_left: 840 },
+            { enrollment: { kind: "recovery_secret" }, enrollment_seconds_left: 0 },
             { enrollment: { kind: "destination", value: { server } } },
             { unlocked_minutes: 720 },
+            { unlocked_minutes: 720, has_household: false },
             {},
           ].map((step) => [json(200, { bootstrap_complete: true }), step]),
         );
@@ -1421,9 +1521,10 @@ for (const browser of BROWSERS) {
               const signedIn = { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: ofSession.get(state) };
               session = state === isSignedIn || ofSession.has(state) ? json(200, signedIn) : nobody;
               if (ofMember.has(state)) {
-                const { enrollment, ...unlocked } = ofMember.get(state);
-                const account = { kind: "member", value: { name: "Ella", language, window_minutes: 720, ...unlocked } };
-                session = json(200, { member: "a", account, proof_minutes: 240, enrollment });
+                const { enrollment, enrollment_seconds_left, ...more } = ofMember.get(state);
+                const value = { name: "Ella", language, window_minutes: 720, has_household: true, ...more };
+                const account = { kind: "member", value };
+                session = json(200, { member: "a", account, proof_minutes: 240, enrollment, enrollment_seconds_left });
               }
               await page.goto(`${inSetup.get(state) === AT_NAME ? GATEWAY : ANSWERED}${path}`);
               const asking = textIn(language, "instance.asking");

@@ -19,7 +19,7 @@ import { isMessageKey, type TextKey, text } from "./text.ts";
  * What an alert says, from its kind and its fields (Story 9.16, D213).
  *
  * The Core sends no sentence. This module does not compile while a kind of alert has no text of what happened or none
- * of what to do, or while a field has no way to be shown. What somebody typed is in a block of its own, and nothing
+ * of what to do, or while one of its fields has no words of its own. What somebody typed is in a block of its own, and nothing
  * becomes markup.
  */
 
@@ -54,19 +54,175 @@ const LEADS: Partial<Record<Kind, { readonly path: keyof typeof pages; readonly 
 export const leadOf = (subject: AlertSubject): (typeof LEADS)[Kind] =>
   LEADS[`${subject.kind}.${subject.value.kind}` as Kind];
 
-/** What an alert carries, of whichever kind. */
-type Carried<Each> = Each extends { readonly value: infer Value } ? Value : never;
-type About = Carried<AlertToAdults> | Carried<AlertToAdministrator>;
-type FieldOf<Each> = Each extends unknown ? keyof Each : never;
-type Field = FieldOf<About>;
-type ValueOf<Each, Key extends PropertyKey> = Each extends { readonly [Name in Key]?: infer Value } ? Value : never;
-/** The fields of every kind: what an alert is read as for a field that it has. */
-type Carrying = { readonly [Name in Field]: NonNullable<ValueOf<About, Name>> };
+/** What a field is shown as, by what it is. The words come from the table below, for each kind anew. */
+type MemberWay = { readonly shownAs: "member"; readonly titled: TextKey };
+type ActorWay = { readonly shownAs: "actor"; readonly titled: TextKey };
+type PartitionWay = { readonly shownAs: "partition"; readonly titled: TextKey };
+type FlagWay = { readonly shownAs: "flag"; readonly yes?: TextKey; readonly no?: TextKey };
+type CauseWay = { readonly shownAs: "cause" };
+type PortWay = { readonly shownAs: "port" };
+type WordsWay =
+  /** Somebody typed it. */
+  | { readonly shownAs: "foreign"; readonly titled: TextKey }
+  /** A word of Vilicus itself: what a part of it is called, or a number of the server. */
+  | { readonly shownAs: "word"; readonly titled: TextKey }
+  | { readonly shownAs: "count"; readonly says: CountKey }
+  | { readonly shownAs: "megabytes"; readonly says: "alert.field.available" | "alert.field.required" }
+  | { readonly shownAs: "instant"; readonly says: InstantKey };
+type Way = MemberWay | ActorWay | PartitionWay | FlagWay | CauseWay | PortWay | WordsWay;
 
-const fieldsOf = (about: About): ReadonlyArray<Field> =>
-  (Object.entries(about) as ReadonlyArray<[Field, unknown]>)
-    .filter(([, value]) => value !== undefined && value !== null)
-    .map(([field]) => field);
+type CountKey =
+  | "alert.field.passkeys"
+  | "alert.field.devices"
+  | "alert.field.kept_passkeys"
+  | "alert.field.unpaired_devices"
+  | "alert.field.logs"
+  | "alert.field.entries_before"
+  | "alert.field.entries_now";
+type InstantKey = "alert.field.at" | "alert.field.asked_at" | "alert.field.ends_at";
+
+type WayOf<Value> = [Value] extends [boolean]
+  ? FlagWay
+  : [Value] extends [number]
+    ? PortWay
+    : [Value] extends [SuspensionCause]
+      ? CauseWay
+      : [Value] extends [string]
+        ? WordsWay
+        : [Value] extends [ShownActor]
+          ? ActorWay
+          : [Value] extends [ShownPartition]
+            ? PartitionWay
+            : [Value] extends [ShownMember]
+              ? MemberWay
+              : never;
+
+type Carried<Union, Name> = Extract<Union, { readonly kind: Name; readonly value: unknown }> extends { readonly value: infer About }
+  ? About
+  : Record<never, never>;
+type AboutOf<Each extends Kind> = Each extends `adults.${infer Name}`
+  ? Carried<AlertToAdults, Name>
+  : Each extends `administrator.${infer Name}`
+    ? Carried<AlertToAdministrator, Name>
+    : never;
+
+const MEMBER = { shownAs: "member", titled: "alert.field.member" } as const;
+const IN_NAME_OF = { shownAs: "member", titled: "alert.field.in_name_of" } as const;
+const SERVER = { host: { shownAs: "foreign", titled: "alert.field.server" }, port: { shownAs: "port" } } as const;
+const AT = { shownAs: "instant", says: "alert.field.at" } as const;
+const ASKED_AT = { shownAs: "instant", says: "alert.field.asked_at" } as const;
+const ENDS_AT = { shownAs: "instant", says: "alert.field.ends_at" } as const;
+const CAUSE = { shownAs: "cause" } as const;
+const FROM_HOST = { shownAs: "flag", yes: "alert.field.from_host", no: "alert.field.not_from_host" } as const;
+const JOINED_WITH = {
+  passkeys: { shownAs: "count", says: "alert.field.passkeys" },
+  devices: { shownAs: "count", says: "alert.field.devices" },
+} as const;
+const REACHED = {
+  is_public: { shownAs: "flag", yes: "alert.field.public", no: "alert.field.not_public" },
+  has_overlay: { shownAs: "flag", yes: "alert.field.overlay" },
+} as const;
+const FILE = {
+  module: { shownAs: "word", titled: "alert.field.module" },
+  partition: { shownAs: "partition", titled: "alert.field.partition" },
+} as const;
+const EVENT = {
+  ...FILE,
+  consumer: { shownAs: "word", titled: "alert.field.consumer" },
+  dead_letter: { shownAs: "word", titled: "alert.field.dead_letter" },
+} as const;
+const SOCKET = { shownAs: "word", titled: "alert.field.socket" } as const;
+
+/**
+ * How each field of each kind is shown, in this order. A kind that is missing does not compile, nor does a field: whoever
+ * adds one says what it is called there. The same name can mean something else in another kind, and a wrong word of who
+ * did something is an accusation.
+ */
+const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each>]-?: WayOf<NonNullable<AboutOf<Each>[Field]>> } } = {
+  "adults.member_key_refused": { member: MEMBER },
+  "adults.wrappers_refused": {},
+  "adults.security_delays_suspended": { cause: CAUSE },
+  "adults.suspension_acknowledged": {
+    by: { shownAs: "actor", titled: "alert.field.by" },
+    is_own: { shownAs: "flag", yes: "alert.field.is_own" },
+  },
+  "adults.wrappers_missing": {},
+  "adults.passkey_counter": { member: MEMBER },
+  "adults.wrappers_unchecked": {},
+  "adults.wrapper_write_missing": {},
+  "adults.core_db_behind": {},
+  "adults.certificate_expiring": { ends_at: ENDS_AT },
+  "adults.audit_chain_broken": {},
+  "adults.private_destination_named": {
+    ...SERVER,
+    range: { shownAs: "foreign", titled: "alert.field.range" },
+    replaced: { shownAs: "foreign", titled: "alert.field.replaced" },
+    at: AT,
+  },
+  "adults.member_enrolled": { member: MEMBER, ...JOINED_WITH, from_host: FROM_HOST },
+  "adults.private_destination_removed": { ...SERVER, has_sink: { shownAs: "flag", yes: "alert.field.has_sink" }, at: AT },
+  "adults.audit_sink_set": { ...SERVER, at: AT },
+  "adults.audit_sink_removed": { ...SERVER, at: AT },
+  "adults.audit_sink_unreached": { ...SERVER, at: AT },
+  "adults.administrator_recovered": { at: AT },
+  "adults.admin_code_replacing": { at: ASKED_AT },
+  "adults.administrator_unchecked": { at: AT },
+  "adults.wrong_passphrases_at_host": { member: MEMBER },
+  "adults.adult_added": { member: MEMBER, in_name_of: IN_NAME_OF, ...JOINED_WITH },
+  "adults.addition_ended": { member: { shownAs: "member", titled: "alert.field.not_added" }, in_name_of: IN_NAME_OF },
+  "adults.member_suspended": {
+    member: MEMBER,
+    in_name_of: IN_NAME_OF,
+    kept_passkeys: { shownAs: "count", says: "alert.field.kept_passkeys" },
+    unpaired_devices: { shownAs: "count", says: "alert.field.unpaired_devices" },
+    at: AT,
+  },
+  "adults.exposure_changing": { ...REACHED, at: ASKED_AT },
+  "adults.exposure_changed": { is_as_asked: { shownAs: "flag", no: "alert.field.not_as_asked" }, ...REACHED, at: AT },
+  "adults.exposure_unknown": { at: AT },
+  "administrator.migration_failed": FILE,
+  "administrator.newer_than_code": FILE,
+  "administrator.dead_letter": EVENT,
+  "administrator.module_faulted": FILE,
+  "administrator.event_expired": EVENT,
+  "administrator.no_space_to_migrate": {
+    ...FILE,
+    available: { shownAs: "megabytes", says: "alert.field.available" },
+    required: { shownAs: "megabytes", says: "alert.field.required" },
+  },
+  "administrator.file_not_served": FILE,
+  "administrator.malformed_outbox_row": FILE,
+  "administrator.link_refused": FILE,
+  "administrator.consumer_stuck": { ...FILE, consumer: { shownAs: "word", titled: "alert.field.stuck_consumer" } },
+  "administrator.clocks_moved": { cause: CAUSE },
+  "administrator.core_db_opened_late": {},
+  "administrator.intruder_refused": { socket: SOCKET },
+  "administrator.socket_stuck": { socket: SOCKET },
+  "administrator.egress_proxy_away": {},
+  "administrator.audit_writer_away": {},
+  "administrator.audit_spool_full": {},
+  "administrator.audit_spool_altered": {},
+  "administrator.audit_entry_lost": {},
+  "administrator.audit_entry_refused": {},
+  "administrator.audit_log_replaced": {
+    logs: { shownAs: "count", says: "alert.field.logs" },
+    entries_before: { shownAs: "count", says: "alert.field.entries_before" },
+  },
+  "administrator.audit_end_lost": {
+    entries_before: { shownAs: "count", says: "alert.field.entries_before" },
+    entries_now: { shownAs: "count", says: "alert.field.entries_now" },
+  },
+  "administrator.audit_end_unchecked": {},
+  "administrator.audit_chain_broken": {},
+  "administrator.audit_chain_unchecked": {},
+  "administrator.member_enrolled": { member: MEMBER, from_host: FROM_HOST },
+  "administrator.household_unknown": {},
+  "administrator.gateway_socket_missing": {},
+  "administrator.certificate_expiring": { ends_at: ENDS_AT },
+  "administrator.notifications_held": { recipient: { shownAs: "actor", titled: "alert.field.recipient" } },
+  "administrator.administrator_unchecked": { at: AT },
+  "administrator.alerts_dropped": {},
+};
 
 const MEGABYTE = 1_000_000;
 const megabytes = (bytes: string): number => Math.trunc(Number(bytes) / MEGABYTE);
@@ -109,63 +265,41 @@ class AlertParts extends Component {
     if (about === undefined || wordsOf(about).title === "alerts.unknown" || !("value" in about.value)) {
       return html``;
     }
-    const carried = about.value.value as Carrying;
-    return html`${fieldsOf(about.value.value).map((field) => this.field(field, carried))}`;
+    const ways: Readonly<Record<string, Way>> = FIELDS[`${about.kind}.${about.value.kind}` as Kind];
+    const carried = new Map<string, unknown>(Object.entries(about.value.value));
+    return html`${Object.entries(ways).map(([field, way]) => this.shownField(way, carried.get(field)))}`;
   }
 
-  /** `field`, of an alert that carries it. This does not compile while a field is missing here. */
-  private field(field: Field, about: Carrying): TemplateResult {
-    switch (field) {
+  /** A field that the alert carries, or nothing where it has none. What is carried is what the API says it is. */
+  private shownField(way: Way, carried: unknown): TemplateResult {
+    if (carried === undefined) {
+      return html``;
+    }
+    switch (way.shownAs) {
       case "member":
-        return html`${this.headed("alert.field.member")}${this.member(about.member)}`;
-      case "by":
-        return html`${this.headed("alert.field.by")}${this.actor(about.by)}`;
-      case "recipient":
-        return html`${this.headed("alert.field.recipient")}${this.actor(about.recipient)}`;
-      case "host":
-        return html`${this.headed("alert.field.server")}${this.foreign(about.host)}`;
-      case "port":
-        return html`<p>${text("private.port.is", { port: about.port.toString() })}</p>`;
-      case "range":
-        return html`${this.headed("alert.field.range")}${this.foreign(about.range)}`;
-      case "replaced":
-        return html`${this.headed("alert.field.replaced")}${this.foreign(about.replaced)}`;
-      case "has_sink":
-        return about.has_sink ? html`<p>${text("alert.field.has_sink")}</p>` : html``;
-      case "cause":
-        return html`<p>${text(CAUSES[about.cause])}</p>`;
-      case "is_own":
-        return about.is_own ? html`<p>${text("alert.field.is_own")}</p>` : html``;
-      case "from_host":
-        return html`<p>${text(about.from_host ? "alert.field.from_host" : "alert.field.not_from_host")}</p>`;
-      case "passkeys":
-        return html`<p>${text("alert.field.passkeys", { count: Number(about.passkeys) })}</p>`;
-      case "devices":
-        return html`<p>${text("alert.field.devices", { count: Number(about.devices) })}</p>`;
-      case "module":
-        return html`${this.headed("alert.field.module")}${this.ofVilicus(about.module)}`;
+        return html`${this.headed(way.titled)}${this.member(carried as ShownMember)}`;
+      case "actor":
+        return html`${this.headed(way.titled)}${this.actor(carried as ShownActor)}`;
       case "partition":
-        return html`${this.headed("alert.field.partition")}${this.partition(about.partition)}`;
-      case "consumer":
-        return html`${this.headed("alert.field.consumer")}${this.ofVilicus(about.consumer)}`;
-      case "dead_letter":
-        return html`${this.headed("alert.field.dead_letter")}${this.ofVilicus(about.dead_letter)}`;
-      case "socket":
-        return html`${this.headed("alert.field.socket")}${this.ofVilicus(about.socket)}`;
-      case "available":
-        return html`<p>${text("alert.field.available", { size: megabytes(about.available) })}</p>`;
-      case "required":
-        return html`<p>${text("alert.field.required", { size: megabytes(about.required) })}</p>`;
-      case "logs":
-        return html`<p>${text("alert.field.logs", { count: Number(about.logs) })}</p>`;
-      case "entries_before":
-        return html`<p>${text("alert.field.entries_before", { count: Number(about.entries_before) })}</p>`;
-      case "entries_now":
-        return html`<p>${text("alert.field.entries_now", { count: Number(about.entries_now) })}</p>`;
-      case "at":
-        return html`<p>${text("alert.field.at", { when: new Date(about.at) })}</p>`;
-      case "ends_at":
-        return html`<p>${text("alert.field.ends_at", { when: new Date(about.ends_at) })}</p>`;
+        return html`${this.headed(way.titled)}${this.partition(carried as ShownPartition)}`;
+      case "foreign":
+        return html`${this.headed(way.titled)}${this.foreign(carried as string)}`;
+      case "word":
+        return html`${this.headed(way.titled)}${this.ofVilicus(carried as string)}`;
+      case "flag": {
+        const says = carried === true ? way.yes : way.no;
+        return says === undefined ? html`` : html`<p>${text(says)}</p>`;
+      }
+      case "cause":
+        return html`<p>${text(CAUSES[carried as SuspensionCause])}</p>`;
+      case "port":
+        return html`<p>${text("private.port.is", { port: (carried as number).toString() })}</p>`;
+      case "count":
+        return html`<p>${text(way.says, { count: Number(carried) })}</p>`;
+      case "megabytes":
+        return html`<p>${text(way.says, { size: megabytes(carried as string) })}</p>`;
+      case "instant":
+        return html`<p>${text(way.says, { when: new Date(carried as string) })}</p>`;
     }
   }
 

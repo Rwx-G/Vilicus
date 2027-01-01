@@ -96,10 +96,47 @@ pub(crate) fn number_of(id: AlertId) -> u64 {
     id.as_i64().unsigned_abs()
 }
 
+/// Whom an alert for the adults is addressed to now: all of them, and the instance admin beside them while none can do
+/// something. The push and the page both go by this.
+pub(crate) fn household(tables: &CoreTables<'_>) -> Result<Vec<AlertRecipient>> {
+    let adults = adults(tables)?.into_iter().map(AlertRecipient::Member);
+    let mut household: Vec<AlertRecipient> = adults.collect();
+    if active_adults(tables)?.is_empty() {
+        household.push(AlertRecipient::InstanceAdmin);
+    }
+    Ok(household)
+}
+
+/// Keeps the alert `id`, as it is now, from the page of whoever waits to be admitted to the household, unless it is about
+/// them: they may be somebody else than the person who was named (D213). They are not shown it once they are admitted
+/// either. The push, which says only that there is something, goes on (D204).
+fn withhold(tables: &CoreTables<'_>, id: AlertId) -> Result<()> {
+    let additions = tables.additions()?;
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let Some(one) = tables.alert(id)?.and_then(stored) else {
+        return Ok(());
+    };
+    for waiting in additions {
+        if !one.alert.is_about(waiting.member) {
+            tables.withhold_alert(id, waiting.member, one.times)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `member` was added and waits to be admitted to the household.
+pub(crate) fn is_waiting(tables: &CoreTables<'_>, member: Id) -> Result<bool> {
+    let additions = tables.additions()?;
+    Ok(additions.iter().any(|row| row.member == member))
+}
+
 /// Whom an alert is for, as the accounts are now.
 struct Audience {
     admin: Option<Id>,
     adults: Vec<Id>,
+    household: Vec<AlertRecipient>,
 }
 
 impl Audience {
@@ -107,6 +144,7 @@ impl Audience {
         Ok(Self {
             admin: tables.instance_admin()?,
             adults: adults(tables)?,
+            household: household(tables)?,
         })
     }
 
@@ -122,16 +160,15 @@ impl Audience {
     /// deliveries, which begin at the next look of whoever pushes ([`crate::push`]).
     fn has(&self, one: &QueuedAlert, account: Id) -> bool {
         let recipient = self.recipient(account);
-        let is_adult = self.adults.contains(&account);
         if one.deliveries.iter().any(|to| to.recipient == recipient) {
             return true;
         }
         match one.alert.audience() {
             AlertAudience::InstanceAdmin => recipient == AlertRecipient::InstanceAdmin,
-            AlertAudience::EveryAdult if one.deliveries.is_empty() => {
-                is_adult || (self.adults.is_empty() && recipient == AlertRecipient::InstanceAdmin)
+            AlertAudience::EveryAdult => {
+                let is_coming = one.deliveries.is_empty() || is_to_hand_over(one);
+                is_coming && self.household.contains(&recipient)
             }
-            AlertAudience::EveryAdult => is_adult && is_to_hand_over(one),
         }
     }
 }
@@ -148,9 +185,21 @@ fn for_account(
     audience: &Audience,
     account: Id,
 ) -> Result<Vec<ForAccount>> {
-    let seen = tables.alerts_seen(audience.recipient(account))?;
-    let seen: HashMap<AlertId, u32> = seen.into_iter().collect();
-    let theirs = alerts.iter().filter(|one| audience.has(one, account));
+    let recipient = audience.recipient(account);
+    let seen: HashMap<AlertId, u32> = tables.alerts_seen(recipient)?.into_iter().collect();
+    let withheld = tables.alerts_withheld(recipient)?;
+    let withheld: HashMap<AlertId, u32> = withheld.into_iter().collect();
+    let is_waiting = is_waiting(tables, account)?;
+    let is_shown = |one: &QueuedAlert| {
+        one.alert.is_about(account)
+            || !(is_waiting
+                || withheld
+                    .get(&one.id)
+                    .is_some_and(|times| *times >= one.times))
+    };
+    let theirs = alerts
+        .iter()
+        .filter(|one| audience.has(one, account) && is_shown(one));
     let mut theirs: Vec<ForAccount> = theirs
         .map(|one| ForAccount {
             is_seen: seen.get(&one.id).is_some_and(|times| *times >= one.times),
@@ -279,7 +328,8 @@ pub(crate) fn raise(
         is_security: alert.is_security(),
     };
     if let Some(same) = tables.alert_like(&new)? {
-        return repeat(tables, &same, new.parameters, times, at);
+        repeat(tables, &same, new.parameters, times, at)?;
+        return withhold(tables, same.id);
     }
     // The count of the lost ones needs no room: it would take that of another.
     let is_full = *alert != InstanceAdminAlert::AlertsDropped.into()
@@ -287,7 +337,8 @@ pub(crate) fn raise(
     if is_full && !make_room(tables, new.is_security, at)? && !new.is_security {
         return raise(tables, &InstanceAdminAlert::AlertsDropped.into(), times, at);
     }
-    tables.insert_alert(&new, times, at).map(drop)
+    let id = tables.insert_alert(&new, times, at)?;
+    withhold(tables, id)
 }
 
 /// Stores what waited ([`Alerts::drain`](super::Alerts::drain)): what is over is so for the alerts stored before, and
@@ -326,7 +377,7 @@ pub(crate) fn end(tables: &CoreTables<'_>, over: Over, at: UtcMillis) -> Result<
 }
 
 /// The members who are told what is for the adults: those who have a passkey (D188), but for the instance admin, whose
-/// account is no member (D189).
+/// account is no member (D189). One who is suspended is told still (D208): somebody else may have done it.
 pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
     let admin = tables.instance_admin()?;
     let mut adults = Vec::new();
@@ -335,6 +386,17 @@ pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
             adults.push(passkey.member);
         }
     }
+    Ok(adults)
+}
+
+/// The adults who can do something: those who are not suspended, and who do not wait for the key of the household still.
+/// Whoever was added may be somebody else than the person who was named, until they are admitted (D204).
+pub(crate) fn active_adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
+    let (suspended, additions) = (tables.suspended_members()?, tables.additions()?);
+    let mut adults = adults(tables)?;
+    adults.retain(|adult| {
+        !suspended.contains(adult) && !additions.iter().any(|row| row.member == *adult)
+    });
     Ok(adults)
 }
 
@@ -435,7 +497,7 @@ pub(crate) fn address(
     if !row.deliveries.is_empty() {
         return Ok(Err(DeliveryRefused::AlreadyAddressed));
     }
-    let is_without_adults = adults(tables)?.is_empty();
+    let is_without_adults = active_adults(tables)?.is_empty();
     let fits = |recipient: &AlertRecipient| match (row.audience, recipient) {
         (AlertAudience::InstanceAdmin, AlertRecipient::InstanceAdmin)
         | (AlertAudience::EveryAdult, AlertRecipient::Member(_)) => true,
@@ -448,6 +510,8 @@ pub(crate) fn address(
     for recipient in recipients {
         tables.put_delivery(id, &new_delivery(*recipient, at))?;
     }
+    // It may be from before somebody was added.
+    withhold(tables, id)?;
     Ok(Ok(()))
 }
 
@@ -475,6 +539,7 @@ pub(crate) fn hand_over(
         for adult in adults {
             tables.put_delivery(one.id, &new_delivery(*adult, at))?;
         }
+        withhold(tables, one.id)?;
     }
     Ok(())
 }

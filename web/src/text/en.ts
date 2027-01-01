@@ -53,6 +53,8 @@ export const en = {
   "setup.admin_needed": "Create your passkey",
   "setup.admin_needed.explanation":
     "You become the administrator with it. This browser alone can go on with the setup. Your device now makes a passkey, which you sign in with from now on. There is no password.",
+  "setup.swap_accepted":
+    "This host has swap that is not encrypted, or not known to be. Somebody accepted at the server that Vilicus starts with it, so keys and open data can end up readable on its disk. At the server, “sudo vilicus status” says what was accepted.",
   "setup.admin.before": "Before you go on",
   "setup.admin.browser":
     "Use the browser you will administer Vilicus with, and no private window. Vilicus will know this browser, and no other yet.",
@@ -336,6 +338,7 @@ export const en = {
   "action.administer": "Administer Vilicus",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -364,7 +367,7 @@ export const en = {
   "window.in_doubt": "Vilicus did not answer. Your data may still be unlocked: try again.",
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
-  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. If you administer Vilicus, open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, or if somebody else administers Vilicus, sign in with the other button. If Vilicus refuses your passkey there, nothing was stored, and the same goes for both.",
   "sign_in.unsettled_alone": "Vilicus has not told this browser that adding you as a member ended well. Try to sign in. If Vilicus refuses your passkey, nothing of yours was stored. If somebody at the server is checking this with you, tell them that it was refused. Then throw away the paper with the recovery secret, if you wrote one, and delete the passkey that begins with “Member”: both are good for nothing.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
@@ -397,32 +400,48 @@ export const en = {
   "enroll.make": "Create this member’s passkey",
   "enroll.leave": "Stop adding this member",
   "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again the way you began, from the administration or with a new token from the server, and delete the new passkey from your device.",
-  "enroll_host.title": "Become the first member",
+  "enroll_host.title": "Join the household",
   "enroll_host.explanation":
-    "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
-  "enroll_host.command": "sudo vilicus member enroll-first",
-  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
+    "This page is for the person who joins the household, with a token from the server. If that is not you, close it.",
+  "enroll_host.command": "sudo vilicus member add",
+  "enroll_host.step.code": "There, an adult of the household types their own passphrase. Is there no member yet? Then the command is “sudo vilicus member enroll-first”, and the admin recovery code is typed there. Neither the passphrase nor the code is ever typed on this page.",
   "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
   "enroll_host.token": "Enrollment token",
   "enroll_host.token.mistyped":
     "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
   "enroll_host.token.refused":
-    "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member enroll-first” gives you one.",
+    "This is not a token Vilicus is waiting for. The command on the server gives you one.",
   "enroll_host.token.expired":
-    "This token no longer works. On the server, “sudo vilicus member enroll-first” gives you a new one.",
+    "This token no longer works. Start the command on the server again: it gives you a new one.",
   "enroll_host.token.used":
-    "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
+    "This token was already used, and each works only once. End the command on the server and start it again: it gives you a new one. If somebody else used this one, that also shuts them out.",
+  "enroll_host.taken":
+    "A member signs in with this browser, and a browser is for one of them. Use another browser or your own device: the token still works.",
   "enroll_host.ended":
-    "This browser can no longer make the passkey: it waited too long, its last answer was lost, or a new token was made. If you made a passkey that begins with “Member”, delete it. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+    "This browser can no longer make the passkey: the time is over, its last answer was lost, or it was ended on the server. If you made a passkey that begins with “Member”, delete it. The command on the server gives you a new token.",
   "enroll_host.other_name":
     "The server has named somebody else since then. The name above is the one that counts now. If it is yours, press the button again. If not, close this page.",
   "enroll_host.not_due":
-    "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
+    "Vilicus is not waiting for a new member now. On the server, “sudo vilicus status” says how things stand.",
   "enroll_host.passkey": "Create your passkey, {name:text}",
   "enroll_host.passkey.self":
     "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
   "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
+  "enroll_host.passkey.unsettled":
+    "Somebody already began to join in this browser, and Vilicus has not said here that it ended well. If that was not you and they are a member now, stop here and use another browser or your own device: your passkey would take the place of what signs them in here.",
+  "enroll_host.time_over":
+    "The time should be over. If this was not finished in another tab, whoever adds you starts again on the server.",
   "enroll_host.make": "Create my passkey",
+  "enroll.time_left": {
+    by: "minutes",
+    cases: {
+      one: "There is {minutes:number} minute left for all the steps.",
+      other: "There are {minutes:number} minutes left for all the steps.",
+    },
+  },
+  "enroll.time_over": "The time should be over. Reload this page: it says how things stand.",
+  "enroll.too_late": "The time ran out, and nothing was stored. Whoever adds you starts again on the server.",
+  "enroll.elsewhere": "This enrollment does not go on here. Reload this page: it says how things stand.",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -441,7 +460,7 @@ export const en = {
   "enroll.papers.new": "This paper",
   "enroll.papers.new.head": "At the top, write:",
   "enroll.papers.new.title": "Vilicus - recovery - {name:text}",
-  "enroll.papers.new.opens": "It is yours alone. Whoever has it can open your data and that of the household: show it to nobody, not even to whoever administers Vilicus.",
+  "enroll.papers.new.opens": "It is yours alone. Whoever has it can open your data and, once you are let in, that of the household: show it to nobody, not even to whoever administers Vilicus.",
   "enroll.papers.new.place": "Keep it at home, where you keep your own papers, and never with the backup secret.",
   "enroll.papers.before": "The papers from the setup",
   "enroll.papers.before.explanation": "If you set Vilicus up, you have two others. Look at the first letter of the code, and write at the top what is missing:",
@@ -675,6 +694,16 @@ export const en = {
       other: "{all:number} new alerts, at least one about security",
     },
   },
+  "alerts.unread": "Alerts, not read yet",
+  "alerts.show_new": {
+    by: "all",
+    cases: {
+      one: "Show {all:number} alert that came meanwhile",
+      other: "Show {all:number} alerts that came meanwhile",
+    },
+  },
+  "alerts.waiting":
+    "You are not admitted to the household yet, so this page shows only what is about you. A notification can come for something else, which is not for you to see.",
   "alerts.own": "Your account now",
   "alerts.own.explanation": "If there is more here than you know of, somebody else may have a way into your account.",
   "alerts.passkeys": {
@@ -695,6 +724,15 @@ export const en = {
   "alerts.unknown.do": "The page is older than the server. Load it again to read the alert.",
   "alert.field.member": "Member",
   "alert.field.by": "Who did it",
+  "alert.field.in_name_of": "In the name of",
+  "alert.field.kept_passkeys": "Passkeys they keep, which open nothing now: {count:number}",
+  "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
+  "alert.field.not_as_asked": "It is not as it was asked for.",
+  "alert.field.public": "With an address that the internet may reach.",
+  "alert.field.not_public": "Without an address that the internet can reach.",
+  "alert.field.overlay": "Through an overlay network too, such as Tailscale.",
+  "alert.field.not_added": "Who was to be added",
+  "alert.field.stuck_consumer": "What does not end",
   "alert.field.recipient": "Whose notifications",
   "alert.field.server": "Server, by the name that the administration typed",
   "alert.field.range": "Addresses it may have",
@@ -704,6 +742,7 @@ export const en = {
   "alert.field.consumer": "What did not get it",
   "alert.field.dead_letter": "Number of the event",
   "alert.field.socket": "Entrance of the server",
+  "alert.field.asked_at": "Asked on {when:instant}",
   "alert.field.at": "Done on {when:instant}",
   "alert.field.ends_at": "It ends on {when:instant}",
   "alert.field.available": "Free: {size:number} MB",
@@ -719,7 +758,7 @@ export const en = {
   "alert.field.has_sink": "The remote audit sink is on that server, and gets nothing any more either.",
   "alert.who.you": "You",
   "alert.who.named": "By the name they chose:",
-  "alert.who.gone": "Somebody who is not a member any more",
+  "alert.who.gone": "Somebody who is not a member now",
   "alert.who.administrator": "The administration",
   "alert.whose.household": "The whole household",
   "alert.whose.home": "The home",
@@ -786,6 +825,26 @@ export const en = {
   "alert.adults.administrator_unchecked": "Whose passkey the administration has was not checked",
   "alert.adults.administrator_unchecked.do":
     "That step was passed over at the server, so the passkey may be somebody else’s. Ask the person who looks after the server to have it checked: they ask for another recovery paper in the administration, then run “sudo vilicus bootstrap finish” at the server.",
+  "alert.adults.wrong_passphrases_at_host": "Somebody failed several times in a row, at the server, to act as a member",
+  "alert.adults.wrong_passphrases_at_host.do":
+    "If it was not that member, somebody who controls the server tries to guess what unlocks their data. Find out who it is.",
+  "alert.adults.adult_added": "Another adult was added to the household",
+  "alert.adults.adult_added.do":
+    "They have no data of the household yet. If nobody told you, ask the member in whose name it was done. If it was not them, somebody else can act in their name at the server: take it off the network, and find out who. “sudo vilicus member suspend” at the server keeps the new member out.",
+  "alert.adults.addition_ended": "Somebody was not added to the household after all",
+  "alert.adults.addition_ended.do":
+    "The time was over, the data of the member who added them was locked, or Vilicus stopped. To add them still, it has to be begun again at the server.",
+  "alert.adults.member_suspended": "A member is suspended",
+  "alert.adults.member_suspended.do":
+    "They are signed out everywhere and cannot come in until the suspension is lifted, which this version cannot do yet. None of their data is lost. If nobody told you, ask the member in whose name it was done: somebody else may have done it at the server.",
+  "alert.adults.exposure_changing": "Where Vilicus can be reached is about to change",
+  "alert.adults.exposure_changing.do":
+    "Another alert says where it can be reached since. If none comes, or if nobody told you of the change, ask who has access to the server.",
+  "alert.adults.exposure_changed": "Where Vilicus can be reached has changed",
+  "alert.adults.exposure_changed.do": "If nobody told you, ask who has access to the server.",
+  "alert.adults.exposure_unknown": "Vilicus does not know from where it can be reached",
+  "alert.adults.exposure_unknown.do":
+    "Somebody changed it at the server. The internet may reach the page where one signs in. “sudo vilicus status” at the server looks again. If nobody told you, ask who has access to the server.",
   "alert.administrator.migration_failed": "A file could not be brought to the new version",
   "alert.administrator.migration_failed.do":
     "The file is kept as it was, and that part of Vilicus does not run for this data. The log of the server says more: “sudo journalctl -u vilicus-core”.",
@@ -815,7 +874,7 @@ export const en = {
     "It led to nothing that exists, and was not kept. The log of the server says more: “sudo journalctl -u vilicus-core”.",
   "alert.administrator.consumer_stuck": "A part of Vilicus does not come to an end",
   "alert.administrator.consumer_stuck.do":
-    "The data it works on stays locked until it does. If it lasts, restart Vilicus: “sudo systemctl restart vilicus.target”.",
+    "It serves that data again once Vilicus was restarted: “sudo systemctl restart vilicus.target”.",
   "alert.administrator.clocks_moved": "The clock of the server moved",
   "alert.administrator.clocks_moved.do":
     "No delay was running, so nothing is stopped. See that the server sets its clock by itself.",

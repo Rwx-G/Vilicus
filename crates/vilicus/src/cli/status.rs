@@ -11,7 +11,9 @@
 //! The setup code and the names of the members are for a terminal alone: what a script reads ends in a file or in a
 //! mail. The Core leaves them out by itself ([`AdminRequest::Health`]).
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::net::{IpAddr, SocketAddr};
 
 use vilicus_core::host_cli::{
     AdminReply, AdminRequest, AdministratorStatus, AskError, AvailabilityState, CertificateFinding,
@@ -21,10 +23,13 @@ use vilicus_core::host_cli::{
     SinkDifference, SinkHealth, SuspensionCause, UNCHECKED, Unreached, UtcMillis, WrappersState,
     shown_at_terminal,
 };
+use vilicus_gateway::socket_units::{OVERLAY_SOCKET, PORTS, SETUP_SOCKET, SOCKETS, own_addresses};
 
+use super::events::REPLAY_COMMAND;
 use super::host::{Failure, Host};
-use super::systemctl::UnitState;
-use super::{HostCommand, bootstrap, host_secret};
+use super::open_sockets::{self, Open};
+use super::systemctl::{self, SocketState, UnitState};
+use super::{HostCommand, bootstrap, host_secret, listen, swap};
 
 pub(crate) const STATUS: HostCommand = HostCommand {
     noun: "status",
@@ -70,12 +75,44 @@ impl Service {
 pub(crate) struct Observed {
     /// The state of the unit of each of [`Service::ALL`]; `None` when systemd did not say.
     pub(super) units: Option<[UnitState; 4]>,
+    /// Where Vilicus listens.
+    pub(super) listening: Listening,
     /// The answer of the Core to [`AdminRequest::Health`].
     pub(super) core: Result<AdminReply, AskError>,
     /// How many entries the audit writer says its log has; `None` when it gave the answer to another question.
     pub(super) audit_writer: Result<Option<u64>, AskError>,
     /// The secret of the host, on which a host without a TPM depends; `None` when it was not looked at in time.
     pub(super) host_secret: Option<host_secret::Told>,
+    /// The swap of the host; `None` when it was not looked at in time.
+    pub(super) swap: Option<swap::Told>,
+}
+
+/// Where Vilicus listens, as far as it could be looked at.
+#[derive(Debug)]
+pub(crate) struct Listening {
+    /// The state of each of [`SOCKETS`]; `None` when systemd did not say.
+    pub(super) sockets: Option<[SocketState; SOCKETS.len()]>,
+    /// What the kernel has open; `None` when that is not known.
+    pub(super) open: Option<Open>,
+    /// The addresses of this host, if it told them.
+    pub(super) own: Option<Vec<IpAddr>>,
+    /// A change was begun, and nobody was told how it ended.
+    pub(super) is_cut_short: bool,
+}
+
+impl Listening {
+    pub(super) fn look() -> Self {
+        let sockets = systemctl::sockets(&SOCKETS).ok();
+        Self {
+            open: sockets
+                .as_ref()
+                .and_then(|sockets| open_sockets::look(sockets).ok()),
+            sockets,
+            own: own_addresses().ok(),
+            // What cannot be read is not known to be whole.
+            is_cut_short: listen::is_cut_short().unwrap_or(true),
+        }
+    }
 }
 
 impl Observed {
@@ -137,10 +174,23 @@ fn status(host: &mut dyn Host) -> Result<(), Failure> {
         processes += &egress(health, &observed, &mut report);
     }
     report.section("Processes", &processes);
+    listening(&observed, &mut report);
     match &observed.core {
         Ok(AdminReply::Health(health)) => core(host, health, &observed, &mut report),
         Ok(_) => report.needs("The Core gave the answer to another question."),
         Err(error) => without_the_core(error, &observed, &mut report),
+    }
+    match &observed.swap {
+        Some(swap) => {
+            report.section("Swap", &swap.lines());
+            // The Core may be down for it.
+            if let Some(what) = swap.to_see_to() {
+                report.needs_first(what);
+            }
+        }
+        None => {
+            report.needs("The swap of this host was not looked at in time. Run the command again.")
+        }
     }
     // Last, so that it stands first: a Core without its key does not run, and this is why.
     secret_of_the_host(observed.host_secret.as_ref(), &mut report);
@@ -249,6 +299,150 @@ fn services(observed: &Observed, report: &mut Report) -> String {
     lines
 }
 
+/// What each of [`SOCKETS`] is for.
+const FOR: [&str; SOCKETS.len()] = [
+    "browsers and apps",
+    "external content",
+    "the setup",
+    "overlay network",
+    "its external content",
+];
+
+/// How many addresses of one socket are told: a host with a container engine may have hundreds.
+const ADDRESSES_TOLD: usize = 8;
+
+fn addresses_told(addresses: &[SocketAddr]) -> String {
+    let told = addresses.iter().take(ADDRESSES_TOLD);
+    let told: Vec<String> = told.map(SocketAddr::to_string).collect();
+    let told = told.join(", ");
+    match addresses.len().saturating_sub(ADDRESSES_TOLD) {
+        0 => told,
+        more => format!("{told} and {more} more"),
+    }
+}
+
+/// Where Vilicus listens (Story 11.2), by what the kernel has open and by nothing else: the units say what somebody wants.
+fn listening(observed: &Observed, report: &mut Report) {
+    let Listening {
+        sockets,
+        open,
+        own,
+        is_cut_short,
+    } = &observed.listening;
+    if *is_cut_short {
+        report.needs(
+            "A change of where Vilicus listens was cut short, or its end was not recorded: no adult was told where it \
+             listens since. Run `sudo vilicus instance listen` again with what you want.",
+        );
+    }
+    let (Some(sockets), Some(open)) = (sockets, open) else {
+        report.needs(
+            "Where Vilicus listens could not be looked at. IT IS NOT KNOWN WHETHER THE INTERNET REACHES IT. `sudo ss -ltnp` \
+             shows what is open.",
+        );
+        return;
+    };
+    if !observed.is_down(Service::Gateway) {
+        not_as_written(sockets, open, report);
+    }
+    let mut lines = String::new();
+    let mut others = open.to_all.clone();
+    for (place, (socket, what_for)) in sockets.iter().zip(FOR).enumerate() {
+        let ports: Vec<u16> = socket.addresses.iter().map(SocketAddr::port).collect();
+        let is_its = |address: &&SocketAddr| {
+            ports.contains(&address.port()) || PORTS.get(place) == Some(&address.port())
+        };
+        let its = match place < PORTS.len() {
+            true => &open.to_all,
+            false => &open.on_overlay,
+        };
+        let its: Vec<SocketAddr> = its.iter().filter(is_its).copied().collect();
+        others.retain(|address| !its.contains(address));
+        if its.is_empty() && socket.state == UnitState::Missing {
+            // No overlay network is named, or an earlier version made this host.
+            continue;
+        }
+        let told = if its.is_empty() {
+            "not open".to_owned()
+        } else {
+            addresses_told(&its)
+        };
+        let _ = writeln!(lines, "  {:<21} {told}", capital(what_for));
+    }
+    for (what, addresses) in [
+        ("Elsewhere", &others),
+        ("Not known for whom", &open.not_known),
+    ] {
+        if !addresses.is_empty() {
+            let _ = writeln!(lines, "  {what:<21} {}", addresses_told(addresses));
+        }
+    }
+    if observed.is_down(Service::Gateway) {
+        // systemd has its sockets then, among those of every other service.
+        lines.push_str(
+            "  The Gateway does not run: a socket that another unit has for it at another port is not shown.\n",
+        );
+    }
+    let public = open.public();
+    if !public.is_empty() {
+        lines.push_str(
+            "  Not all of these addresses are private: the internet may reach Vilicus there, unless a firewall keeps it out.\n",
+        );
+    }
+    if let Some(own) = own
+        && !open.is_reached_from_outside(own)
+    {
+        if open
+            .to_all
+            .iter()
+            .any(|address| !address.ip().is_loopback())
+        {
+            report.needs(
+                "This host has none of the addresses that Vilicus listens on, but its loopback: no other device reaches it. \
+                 `sudo vilicus instance listen --private-addresses` has it listen on every private address again.",
+            );
+        } else if !open.to_all.is_empty() {
+            lines.push_str("  Only this host reaches these: a reverse proxy or a tunnel on it.\n");
+        }
+    }
+    report.section("Listening", &lines);
+}
+
+/// What is written of the sockets and is not what is open.
+fn not_as_written(sockets: &[SocketState; SOCKETS.len()], open: &Open, report: &mut Report) {
+    let overlay = SOCKETS
+        .iter()
+        .zip(sockets)
+        .find(|(unit, _)| **unit == OVERLAY_SOCKET);
+    if let Some((unit, socket)) = overlay
+        && ![UnitState::Runs, UnitState::Missing].contains(&socket.state)
+    {
+        report.needs(format!(
+            "Vilicus does not listen on the overlay network that was named: {unit} does not run. Its interface may be gone, \
+             or was made again since. Once it is there, `sudo systemctl restart vilicus-gateway` has Vilicus listen on it; if \
+             its address is another one, name the interface again with `sudo vilicus instance listen`."
+        ));
+    }
+    let is_open: HashSet<&SocketAddr> = open.to_all.iter().chain(&open.on_overlay).collect();
+    // Once there is an administrator, the Gateway lets go of the setup, and systemd has its socket until the next start:
+    // nobody answers there.
+    let is_let_go = |unit: &str, socket: &SocketState| {
+        unit == SETUP_SOCKET && !socket.addresses.iter().any(|one| is_open.contains(one))
+    };
+    let run = SOCKETS
+        .iter()
+        .zip(sockets)
+        .filter(|(unit, socket)| socket.state == UnitState::Runs && !is_let_go(unit, socket));
+    let written: HashSet<&SocketAddr> = run.flat_map(|(_, socket)| &socket.addresses).collect();
+    if written != is_open || sockets.iter().any(|socket| socket.is_unread) {
+        report.needs(
+            "What is written of where Vilicus listens is not what it does: a change was cut short, or somebody changed a \
+             file. It listens where \"Listening\" says below, until the next start. Run `sudo vilicus instance listen` again \
+             with what you want.",
+        );
+    }
+}
+
 /// What is said when the Core gives no answer: of the audit log all the same what its writer knows.
 fn without_the_core(error: &AskError, observed: &Observed, report: &mut Report) {
     if !observed.is_down(Service::Core) {
@@ -261,7 +455,7 @@ fn without_the_core(error: &AskError, observed: &Observed, report: &mut Report) 
     report.section(
         "Not known, since the Core gave no answer",
         "  Whether the Gateway serves and with which certificate, the setup, the members, the alerts, wrappers.db, the \
-         module files, and what the last check of the audit log found.\n  \
+         module files, the events that a module did not take, and what the last check of the audit log found.\n  \
          `sudo vilicus audit verify` checks that log without the Core.\n",
     );
 }
@@ -299,6 +493,7 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
         alerts(host, kept, report);
     }
     files(&health.files, report);
+    dead_letters(host, health, report);
     if let Some(kept) = &health.kept {
         members(&kept.members, health.entry, report);
     }
@@ -715,19 +910,14 @@ fn alerts(host: &mut dyn Host, kept: &KeptHealth, report: &mut Report) {
 fn files(files: &[FileHealth], report: &mut Report) {
     let mut lines = String::new();
     for file in files {
-        let of = match file.partition {
-            PartitionKind::Household => "the household",
-            PartitionKind::Home => "the home",
-            PartitionKind::Member => "a member",
-        };
-        let file_of = format!("{} of {of}", file.module);
+        let file_of = format!("{} of {}", file.module, whose(file.partition));
         let (state, is_to_see_to) = match file.state {
             AvailabilityState::FailedMigration => (
                 "its migration failed; the file from before is kept, and is not used",
                 true,
             ),
             AvailabilityState::Faulted => (
-                "the module failed, and is not used until the next unlock",
+                "the module failed, and is not used until the Core starts again",
                 true,
             ),
             AvailabilityState::NewerThanCode => (
@@ -744,8 +934,13 @@ fn files(files: &[FileHealth], report: &mut Report) {
         };
         let _ = writeln!(lines, "  {file_of}: {state}.");
         if is_to_see_to {
+            let help = if file.state == AvailabilityState::Faulted {
+                " `sudo systemctl restart vilicus.target` has it used again, and locks every member."
+            } else {
+                ""
+            };
             report.needs(format!(
-                "{file_of}: {state}. `journalctl -u vilicus-core` says more."
+                "{file_of}: {state}. `journalctl -u vilicus-core` says more.{help}"
             ));
         }
     }
@@ -754,6 +949,96 @@ fn files(files: &[FileHealth], report: &mut Report) {
             .push_str("  No migration waits or failed. Files that are locked are not looked at.\n");
     }
     report.section("Module files", &lines);
+}
+
+/// The events that wait for a replay. An id is told anywhere: it says nothing of what is in the event.
+fn dead_letters(host: &mut dyn Host, health: &InstanceHealth, report: &mut Report) {
+    const TITLE: &str = "Events that a module did not take";
+    let Some(letters) = &health.dead_letters else {
+        report.section(TITLE, "  The Core cannot say yet whether there are any.\n");
+        if !health.is_starting {
+            report.needs(
+                "Whether an event waits to be delivered again is not known. Run the command again; if it stays so, \
+                 `journalctl -u vilicus-core` says why.",
+            );
+        }
+        return;
+    };
+    let mut lines = String::new();
+    let mut unshown: Vec<(String, u64)> = Vec::new();
+    for letter in &letters.oldest {
+        let of = format!(
+            "from {} to {}, of {}",
+            letter.module,
+            letter.consumer,
+            whose(letter.partition)
+        );
+        if let (Some(id), Some(failed_at)) = (letter.id, letter.failed_at) {
+            let failed_at = host.local_time(failed_at);
+            let _ = writeln!(lines, "  {id}: {of}, failed last at {failed_at}");
+        } else if let Some((_, count)) = unshown.iter_mut().find(|(like, _)| *like == of) {
+            *count += 1;
+        } else {
+            unshown.push((of, 1));
+        }
+    }
+    for (of, count) in &unshown {
+        let _ = writeln!(lines, "  {count} {of}");
+    }
+    let told = u64::try_from(letters.oldest.len()).unwrap_or(u64::MAX);
+    let more = letters.count.saturating_sub(told);
+    if more > 0 {
+        let _ = writeln!(lines, "  And {more} more.");
+    }
+    if !unshown.is_empty() {
+        lines.push_str(
+            "  Their ids and times are shown at a terminal, while the audit log takes entries.\n",
+        );
+    }
+    if letters.count == 0 && letters.unasked == 0 {
+        lines.push_str(
+            "  None waits in the files that are in use. Those that are locked are not looked at.\n",
+        );
+    }
+    if letters.unused > 0 {
+        // What is wrong with them is told there.
+        let _ = writeln!(
+            lines,
+            "  Files that are not in use, of which it is not known: {}. See \"Module files\".",
+            letters.unused
+        );
+    }
+    if letters.count > 0 {
+        report.needs(format!(
+            "A module failed on {} each time, so it lacks what they say: see \"{TITLE}\" below. Once the module is \
+             mended, by an upgrade for instance, `sudo {REPLAY_COMMAND} <id>` has it take one again.",
+            if letters.count == 1 {
+                "an event".to_owned()
+            } else {
+                format!("{} events", letters.count)
+            }
+        ));
+    }
+    if letters.unasked > 0 {
+        let _ = writeln!(
+            lines,
+            "  Of {} files it is not known: they gave no answer in time.",
+            letters.unasked
+        );
+        report.needs(
+            "Not every module file said whether an event waits to be delivered again. Run the command again; if it stays \
+             so, `journalctl -u vilicus-core` says more.",
+        );
+    }
+    report.section(TITLE, &lines);
+}
+
+fn whose(partition: PartitionKind) -> &'static str {
+    match partition {
+        PartitionKind::Household => "the household",
+        PartitionKind::Home => "the home",
+        PartitionKind::Member => "a member",
+    }
 }
 
 fn members(members: &[MemberHealth], entry: EntryState, report: &mut Report) {

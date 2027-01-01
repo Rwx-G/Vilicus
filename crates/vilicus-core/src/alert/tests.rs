@@ -76,6 +76,7 @@ pub(super) fn samples() -> Vec<Alert> {
         .into(),
         AdultsAlert::WrappersMissing.into(),
         AdultsAlert::PasskeyCounter { member: ella() }.into(),
+        AdultsAlert::WrongPassphrasesAtHost { member: ella() }.into(),
         AdultsAlert::WrappersUnchecked.into(),
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),
@@ -90,6 +91,20 @@ pub(super) fn samples() -> Vec<Alert> {
         }
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
+        AdultsAlert::ExposureChanged {
+            is_as_asked: true,
+            is_public: false,
+            has_overlay: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureChanging {
+            is_public: true,
+            has_overlay: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureUnknown { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
         AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
         InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
@@ -105,6 +120,34 @@ pub(super) fn samples() -> Vec<Alert> {
             passkeys: 1,
             devices: 1,
             from_host: true,
+        }
+        .into(),
+        AdultsAlert::AdultAdded {
+            member: noe(),
+            by: ella(),
+            passkeys: 1,
+            devices: 1,
+        }
+        .into(),
+        AdultsAlert::AdditionEnded {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
+        AdultsAlert::MemberSuspended {
+            member: ella(),
+            by: ella(),
+            passkeys: 2,
+            devices: 1,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::MemberSuspended {
+            member: ella(),
+            by: noe(),
+            passkeys: 1,
+            devices: 3,
+            at: noon(),
         }
         .into(),
         AdultsAlert::PrivateDestinationRemoved {

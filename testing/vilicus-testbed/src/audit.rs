@@ -71,6 +71,7 @@ impl Audit {
             parameters: ParametersHash([0; 32]),
             destination: None,
             own_delay: None,
+            accepted_swap: None,
             taint: Taint::Trusted,
             outcome: AuditOutcome::Done,
         };

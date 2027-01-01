@@ -145,6 +145,37 @@ fn a_clock_jump_is_not_acknowledged_by_a_mark() {
     assert_eq!(suspended(), lasts);
 }
 
+/// AC5: the pages of the administrator are told once the alerts of the adults are theirs too, as nobody else can come in.
+#[test]
+fn the_pages_of_the_administrator_are_told_while_every_adult_is_suspended() {
+    let home = Home::new("alerts-suspended");
+    let core = &home.core;
+    let mut of_admin = core.page(&home.of_admin);
+    let admin = core.stream(&mut of_admin).expect("opened");
+    let suspend = |adult| {
+        let db = core.core_db.get().expect("open");
+        let stored = db.transaction(move |tables, now| tables.suspend_member(adult, now));
+        assert!(core.wait(stored).expect("stored"));
+    };
+    for adult in [ella(), noe()] {
+        let db = core.core_db.get().expect("open");
+        let row = vilicus_storage::MemberRow {
+            id: adult,
+            name: adult.to_string(),
+            language: vilicus_types::Language::English,
+            enrolled_at: vilicus_types::UtcMillis::UNIX_EPOCH,
+        };
+        let stored = db.transaction(move |tables, _| tables.insert_member(&row));
+        assert!(core.wait(stored).expect("stored"));
+    }
+    suspend(ella());
+    let asked = [held(admin, 0)];
+    let mut question = core.wait_for_news(&asked);
+    home.raise(TO_ADULTS);
+    suspend(noe());
+    assert_eq!(question.answer(), Some(vec![everything(admin, 1)]));
+}
+
 /// AC5: a question that waits is answered as an alert comes, comes again or is marked, for the account it is for. The
 /// streams of the others have nothing to tell.
 #[test]

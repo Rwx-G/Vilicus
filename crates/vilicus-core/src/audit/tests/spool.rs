@@ -682,7 +682,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
     for how in Authentication::ALL.iter().copied() {
         let is_emergency = match how {
             Authentication::Unlock
+            | Authentication::UnlockAtHost
             | Authentication::Extended
+            | Authentication::ExtendedAtHost
             | Authentication::Lock
             | Authentication::WindowEnded
             | Authentication::Login
@@ -699,7 +701,8 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::DeviceAdded
             | Authentication::Enrolled
             | Authentication::EnrolledFromHost
-            | Authentication::EnrollmentOpened => false,
+            | Authentication::EnrollmentOpened
+            | Authentication::AuthorizedAddition => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -730,7 +733,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         assert_eq!(refused.err(), Some(Unrecorded::Away));
                         false
                     }
-                    Authentication::Extended
+                    Authentication::UnlockAtHost
+                    | Authentication::Extended
+                    | Authentication::ExtendedAtHost
                     | Authentication::WindowEnded
                     | Authentication::Login
                     | Authentication::Logout
@@ -749,7 +754,8 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::DeviceAdded
                     | Authentication::Enrolled
                     | Authentication::EnrolledFromHost
-                    | Authentication::EnrollmentOpened => core
+                    | Authentication::EnrollmentOpened
+                    | Authentication::AuthorizedAddition => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

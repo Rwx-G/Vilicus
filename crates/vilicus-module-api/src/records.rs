@@ -247,6 +247,9 @@ pub enum WriteError {
     QueryNotAllowed,
     /// A read of a module whose file in the call's scope is not ready (AD-54).
     ModuleUnavailable,
+    /// A change by a tool declared as a read, or an outbound effect of a tool that declares none. Its tier is what it
+    /// was let through by; the call is rolled back.
+    NotDeclared,
     /// An earlier write of this call was refused; the call is rolled back.
     CallRefused,
     /// The Core could not complete the write; the call is rolled back.
@@ -323,6 +326,9 @@ impl fmt::Display for WriteError {
             }
             Self::ModuleUnavailable => {
                 formatter.write_str("the file of the module read is not ready")
+            }
+            Self::NotDeclared => {
+                formatter.write_str("the tool does not declare that it changes this")
             }
             Self::CallRefused => formatter.write_str("an earlier write of this call was refused"),
             Self::Failed => formatter.write_str("the write failed and the call was rolled back"),

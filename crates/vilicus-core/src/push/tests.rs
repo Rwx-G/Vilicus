@@ -807,6 +807,62 @@ fn the_instance_admin_is_no_adult() {
     });
 }
 
+/// Story 9.10: a suspended member is told on, and counts for nothing else. While no other adult is left, the instance admin
+/// is told beside them, and has in their list what is raised then.
+#[test]
+fn a_suspended_adult_is_told_and_counts_for_nothing_else() {
+    let mut store = for_admin("push-suspended");
+    let admin = Id::new_v7(noon(), [9; 10]).expect("an id");
+    within(&mut store, |tables| {
+        let row = vilicus_storage::AdministratorRow::new(admin, noon());
+        assert!(tables.insert_administrator(&row)?);
+        for member in [ella(), noe()] {
+            tables.insert_passkey(&passkey(member))?;
+            tables.insert_member(&vilicus_storage::MemberRow {
+                id: member,
+                name: member.to_string(),
+                language: Language::English,
+                enrolled_at: noon(),
+            })?;
+            tables.set_push_destination(&destination(AlertRecipient::Member(member), false))?;
+        }
+        assert!(tables.suspend_member(ella(), noon())?);
+        assert_eq!(queue::adults(tables)?, [ella(), noe()]);
+        assert_eq!(queue::active_adults(tables)?, [noe()]);
+        Ok(())
+    });
+    let to = |store: &mut CoreStore, at| {
+        let pushes = due(store, at).pushes;
+        for push in &pushes {
+            ended(store, push, &[Sent::Taken], at);
+        }
+        let recipients = pushes.iter().map(|push| push.recipient);
+        recipients.collect::<Vec<_>>()
+    };
+    let members = [ella(), noe()].map(AlertRecipient::Member);
+    raise(&mut store, security(1), noon());
+    let told = to(&mut store, noon());
+    assert!(told.len() == 2 && members.iter().all(|one| told.contains(one)));
+    let reached = within(&mut store, |tables| reached(tables, minute(1)));
+    let counted: Vec<_> = reached.iter().map(|one| one.recipient).collect();
+    assert_eq!(counted, [ADMIN, members[1]]);
+
+    within(&mut store, |tables| {
+        assert!(tables.suspend_member(noe(), minute(2))?);
+        assert_eq!(queue::active_adults(tables)?, []);
+        Ok(())
+    });
+    raise(&mut store, security(2), minute(100));
+    let told = to(&mut store, minute(100));
+    let expected = [members[0], members[1], ADMIN];
+    assert!(
+        told.len() == 3 && expected.iter().all(|one| told.contains(one)),
+        "{told:?}"
+    );
+    let listed = within(&mut store, |tables| queue::of_account(tables, admin));
+    assert!(listed.iter().any(|one| one.queued.alert == security(2)));
+}
+
 /// D189: while there is no adult, what is for the adults is told to the instance admin, whose account has it in its list.
 /// The first adults have what is open then, and alone what is raised from then on.
 #[test]

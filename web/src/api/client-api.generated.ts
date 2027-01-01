@@ -329,6 +329,11 @@ export interface ChosenName {
 export interface SetupName {
   /** It, as a browser has it in an address. */
   readonly name: string;
+  /**
+   * Whether root acknowledged that the memory of Vilicus can reach swap that is not known to be encrypted, and
+   * the Core started with that (Story 11.4).
+   */
+  readonly is_swap_accepted?: boolean;
 }
 
 /** How far the setup of the instance is, for the browser that asks. */
@@ -396,6 +401,8 @@ export interface NewPasskey {
   readonly device: Id;
   /** What the new member is called, as it was confirmed. The administrator has no name. */
   readonly name?: string;
+  /** How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`]. */
+  readonly seconds_left?: Uint16;
   /** How long the browser may ask the person, in seconds. */
   readonly timeout_seconds: Uint16;
 }
@@ -438,6 +445,14 @@ export interface NewMember {
   readonly language: Language;
 }
 
+/** Whom an enrollment token is for. */
+export interface NamedMember {
+  /** As they were named at the host. */
+  readonly member: NewMember;
+  /** How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`]. */
+  readonly seconds_left?: Uint16;
+}
+
 /** A member, to themselves. */
 export interface MemberAccount {
   /** The name the others know them by. */
@@ -448,6 +463,11 @@ export interface MemberAccount {
   readonly unlocked_minutes?: Uint16;
   /** The window that is proposed to them as they unlock, in minutes. */
   readonly window_minutes: Uint16;
+  /**
+   * Whether they have what the household shares. A member who was added has their own data alone until an adult lets
+   * them in.
+   */
+  readonly has_household: boolean;
 }
 
 /** Which account a session is of. */
@@ -520,6 +540,11 @@ export interface SessionState {
   readonly setup?: SetupStep;
   /** What the enrollment waits for that this session is of. Absent in any other. */
   readonly enrollment?: EnrollmentStep;
+  /**
+   * How many seconds are left to end it, for a member whom another one adds: it is stored within them or not at
+   * all. Absent when the times of the session alone count.
+   */
+  readonly enrollment_seconds_left?: Uint16;
 }
 
 /** A session that was just opened. */
@@ -867,7 +892,7 @@ export interface ClockToAcknowledge {
 
 /** A member, as an alert names them. */
 export interface ShownMember {
-  /** The name they chose. Absent for somebody who is no member any more. */
+  /** The name they chose. Absent for somebody who is no member now. */
   readonly name?: string;
   /** Whether it is whoever reads the alert. */
   readonly is_you: boolean;
@@ -960,6 +985,62 @@ export interface AboutMoment {
   readonly at: Timestamp;
 }
 
+/** An alert about an adult who was added at the host and waits to be admitted. */
+export interface AboutAddedAdult {
+  /** The new member. */
+  readonly member: ShownMember;
+  /** The adult who authorised it there. */
+  readonly in_name_of: ShownMember;
+  /** How many passkeys the new member had then. */
+  readonly passkeys: Uint64;
+  /** How many devices they were paired with then. */
+  readonly devices: Uint64;
+}
+
+/** An alert about an addition that ended before its time. */
+export interface AboutEndedAddition {
+  /** Who was to be added. */
+  readonly member: ShownMember;
+  /** The adult who authorised it at the host. */
+  readonly in_name_of: ShownMember;
+}
+
+/** An alert about a member who was suspended at the host. */
+export interface AboutSuspension {
+  /** The member. */
+  readonly member: ShownMember;
+  /** The adult who authorised it there, who can be the member. */
+  readonly in_name_of: ShownMember;
+  /** How many passkeys they keep, which open nothing until the suspension is lifted. */
+  readonly kept_passkeys: Uint64;
+  /** How many devices they were paired with, none of which is any more. */
+  readonly unpaired_devices: Uint64;
+  /** When it was done. */
+  readonly at: Timestamp;
+}
+
+/** An alert about where root asked that Vilicus listen. */
+export interface AboutExposureAsked {
+  /** Whether one of the addresses is public, or stands for every address of the host. */
+  readonly is_public: boolean;
+  /** Whether there is an overlay network. */
+  readonly has_overlay: boolean;
+  /** When it was asked. */
+  readonly at: Timestamp;
+}
+
+/** An alert about where Vilicus listens since a change at the host. */
+export interface AboutExposure {
+  /** Whether it is what was asked for, and nothing else. */
+  readonly is_as_asked: boolean;
+  /** Whether one of the addresses is public, or stands for every address of the host. */
+  readonly is_public: boolean;
+  /** Whether it is reached through an overlay network too. */
+  readonly has_overlay: boolean;
+  /** When the change ended. */
+  readonly at: Timestamp;
+}
+
 /** What an alert to every adult is about. */
 export type AlertToAdults =
   /** What is stored of the keys of a member is not what the Core wrote. */
@@ -1001,7 +1082,21 @@ export type AlertToAdults =
   /** Another admin recovery code was asked for. */
   | { readonly kind: "admin_code_replacing"; readonly value: AboutMoment }
   /** The passkey of the instance admin was not checked. */
-  | { readonly kind: "administrator_unchecked"; readonly value: AboutMoment };
+  | { readonly kind: "administrator_unchecked"; readonly value: AboutMoment }
+  /** Somebody failed several times in a row to authorise something for a member at the host. */
+  | { readonly kind: "wrong_passphrases_at_host"; readonly value: AboutMember }
+  /** Another adult was added at the host. */
+  | { readonly kind: "adult_added"; readonly value: AboutAddedAdult }
+  /** An adult was being added, and is not. */
+  | { readonly kind: "addition_ended"; readonly value: AboutEndedAddition }
+  /** A member was suspended. */
+  | { readonly kind: "member_suspended"; readonly value: AboutSuspension }
+  /** Root is about to change where Vilicus listens. */
+  | { readonly kind: "exposure_changing"; readonly value: AboutExposureAsked }
+  /** Root changed it. */
+  | { readonly kind: "exposure_changed"; readonly value: AboutExposure }
+  /** Root changed it, and nobody knows to what. */
+  | { readonly kind: "exposure_unknown"; readonly value: AboutMoment };
 
 /** Whose data a file holds. */
 export type ShownPartition =
@@ -1203,6 +1298,8 @@ export interface AlertList {
   readonly left_out: UnseenAlerts;
   /** How many are left out that were marked as seen. */
   readonly left_out_seen: Uint64;
+  /** Whether the account waits to be admitted to the household, and has the alerts about itself alone. */
+  readonly is_waiting: boolean;
   /** How many passkeys the account has now. */
   readonly passkeys: Uint64;
   /** How many devices it is paired with now. */
@@ -1295,8 +1392,9 @@ export const routes = {
    */
   recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /**
-   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
-   * passkey of the first member. It is told whom root named.
+   * Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+   * lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+   * named. The token is looked at before anything is asked of that person.
    */
   openHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/open", takesId: false, changesState: true, inSession: false },
   /** Has this browser make that passkey. It can be asked again when none was made. */
@@ -1454,8 +1552,9 @@ export interface Calls {
    */
   readonly recover: Call<MadePasskey>;
   /**
-   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
-   * passkey of the first member. It is told whom root named.
+   * Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+   * lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+   * named. The token is looked at before anything is asked of that person.
    */
   readonly openHostEnrollment: Call<SetupCode>;
   /**
@@ -1567,10 +1666,11 @@ export interface Answers {
    */
   readonly recover: RecoveryStep;
   /**
-   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
-   * passkey of the first member. It is told whom root named.
+   * Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+   * lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+   * named. The token is looked at before anything is asked of that person.
    */
-  readonly openHostEnrollment: NewMember;
+  readonly openHostEnrollment: NamedMember;
   /** Has this browser make that passkey. It can be asked again when none was made. */
   readonly beginHostEnrollment: NewPasskey;
   /**

@@ -9,6 +9,7 @@
 //! never told as well. What the Core tells the household in alerts is asked here where it is known, and not in the list of
 //! the alerts, which has room for some of them alone.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -16,13 +17,16 @@ use tokio::time::{Instant, timeout_at};
 use vilicus_proto::admin::{AdminRequest, SetupStatus, TokenStatus};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::health::{
-    ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, EntryState, FileHealth,
-    FirstMember, InstanceHealth, KeptHealth, MemberHealth, PartitionKind, SinkHealth,
-    SuspendedDelays, Unreached, WrappersState,
+    ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, DeadLetterHealth,
+    DeadLetters, EntryState, FileHealth, FirstMember, InstanceHealth, KeptHealth, MemberHealth,
+    PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_storage::{AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables};
-use vilicus_types::{AvailabilityState, ClientFacingError as _, Id, Partition, UtcMillis};
+use vilicus_types::{
+    ActionName, AvailabilityState, ClientFacingError as _, Id, ModuleName, Partition, UtcMillis,
+};
 
+use super::files::ask_each;
 use super::{AdminRefused, AdminService, told};
 use crate::audit::{Audited, Event, Kept, Standing, watch};
 use crate::availability::ModuleStates;
@@ -56,7 +60,11 @@ struct Looked {
     first_member: Option<FirstMember>,
     kept: Option<KeptHealth>,
     wrappers: Option<WrappersState>,
+    dead_letters: Option<DeadLetters>,
 }
+
+/// How many dead letters are told, the oldest first. `[ASSUMPTION]`.
+const TOLD_LETTERS: usize = 20;
 
 impl AdminService {
     /// The same service, which tells of `parts` too.
@@ -102,6 +110,7 @@ impl AdminService {
             kept: looked.kept,
             egress: self.parts.proxy.get().map(|proxy| proxy.now()),
             files: files.map_or_else(Vec::new, not_serving),
+            dead_letters: looked.dead_letters,
         };
         if is_at_terminal && entry != EntryState::Unrecorded {
             health
@@ -117,6 +126,8 @@ impl AdminService {
         // First, and in a task of its own: a disk that hangs keeps it, and nothing of what `core.db` has.
         let service = self.clone();
         let wrappers = tokio::spawn(async move { service.look_at_wrappers().await });
+        let service = self.clone();
+        let dead_letters = tokio::spawn(async move { service.dead_letters(until).await });
         let mut looked = Looked::default();
         if let Some(core_db) = core_db {
             let household = self.names.access.household().clone();
@@ -153,7 +164,64 @@ impl AdminService {
         }
         let wrappers = timeout_at(until, wrappers).await;
         looked.wrappers = wrappers.ok().and_then(Result::ok).flatten();
+        // It ends by itself at that time.
+        looked.dead_letters = dead_letters.await.ok().flatten();
         looked
+    }
+
+    /// The events that wait for a replay in the files that are open, as far as those say it until `until`; `None` before the
+    /// Core has any.
+    async fn dead_letters(&self, until: Instant) -> Option<DeadLetters> {
+        let execution = self.names.access.household().execution()?;
+        let limit = u32::try_from(TOLD_LETTERS).unwrap_or(u32::MAX);
+        let asked = ask_each(&execution, until, move |file| {
+            file.handle.waiting_dead_letters(limit)
+        });
+        let mut told = DeadLetters {
+            oldest: Vec::new(),
+            count: 0,
+            unasked: 0,
+            unused: 0,
+        };
+        let mut looked_at = HashSet::new();
+        for one in asked.await {
+            looked_at.insert((one.module.clone(), one.writers.partition()));
+            let (letters, count) = match one.answer {
+                Some(Ok(answer)) => answer,
+                Some(Err(error)) => {
+                    log::line(format_args!("status: {}: {error}", one.module));
+                    told.unasked += 1;
+                    continue;
+                }
+                None => {
+                    told.unasked += 1;
+                    continue;
+                }
+            };
+            told.count += count;
+            let partition = kind_of(one.writers.partition());
+            told.oldest.extend(letters.into_iter().filter_map(|letter| {
+                Some(DeadLetterHealth {
+                    id: Some(letter.id),
+                    module: one.module.clone(),
+                    partition,
+                    // One of no form that a consumer can have is counted, and not repeated.
+                    consumer: ActionName::parse(&letter.consumer).ok()?,
+                    failed_at: Some(letter.failed_at),
+                })
+            }));
+        }
+        let files = execution.states().known().into_iter();
+        let is_unused =
+            |(module, partition, state): &(ModuleName, Partition, AvailabilityState)| {
+                *state != AvailabilityState::Locked
+                    && !looked_at.contains(&(module.clone(), *partition))
+            };
+        told.unused = u64::try_from(files.filter(is_unused).count()).unwrap_or(u64::MAX);
+        told.oldest
+            .sort_by_key(|letter| (letter.failed_at, letter.id.map(Id::to_bytes)));
+        told.oldest.truncate(TOLD_LETTERS);
+        Some(told)
     }
 
     /// How `wrappers.db` is. The CLI sends root to the journal for why, which has it once, until it changes.
@@ -195,7 +263,22 @@ pub(super) fn without_secrets(mut health: InstanceHealth) -> InstanceHealth {
         kept.unreached.iter_mut().for_each(|one| one.name = None);
         kept.members.iter_mut().for_each(|one| one.name = None);
     }
+    // When a dead letter failed is when its partition was opened, and its id has that time too.
+    let letters = health.dead_letters.iter_mut();
+    for letter in letters.flat_map(|letters| &mut letters.oldest) {
+        letter.id = None;
+        letter.failed_at = None;
+    }
     health
+}
+
+/// Whose `partition` is, without saying which member.
+fn kind_of(partition: Partition) -> PartitionKind {
+    match partition {
+        Partition::Household => PartitionKind::Household,
+        Partition::Home => PartitionKind::Home,
+        Partition::Member(_) => PartitionKind::Member,
+    }
 }
 
 /// The files that a module cannot use, but for those that are locked: nobody knows more of them before their partition is
@@ -209,11 +292,7 @@ pub(super) fn not_serving(
         .filter(|(_, _, state)| !serves(*state))
         .map(|(module, partition, state)| FileHealth {
             module,
-            partition: match partition {
-                Partition::Household => PartitionKind::Household,
-                Partition::Home => PartitionKind::Home,
-                Partition::Member(_) => PartitionKind::Member,
-            },
+            partition: kind_of(partition),
             state,
         })
         .collect()
@@ -289,6 +368,7 @@ pub(crate) fn kept(
             since,
         })
     });
+    let suspended = tables.suspended_members()?;
     Ok(KeptHealth {
         suspension: tables.open_suspension()?.map(|row| SuspendedDelays {
             cause: row.cause,
@@ -309,8 +389,7 @@ pub(crate) fn kept(
             .map(|row| MemberHealth {
                 name: Some(row.name.clone()),
                 is_unlocked: is_unlocked(row.id),
-                // Nobody can be before Story 9.10.
-                is_suspended: false,
+                is_suspended: suspended.contains(&row.id),
             })
             .collect(),
     })

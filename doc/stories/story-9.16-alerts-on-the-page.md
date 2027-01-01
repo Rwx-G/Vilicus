@@ -88,7 +88,8 @@ The compiler and the tests lead through it, in this order:
 
 1. `alert/shown.rs` of the Core does not compile: the kind needs a variant in `crates/vilicus-proto/src/client/alert.rs`, under the same name as in the queue, with typed fields.
 2. The test `generated` of `vilicus-proto` fails until the TypeScript is printed again.
-3. `web/src/alert-words.ts` does not compile until both catalogs have `alert.<audience>.<kind>` and `alert.<audience>.<kind>.do`, and, for a field that no other kind has, until it is said how the field is shown.
+3. `web/src/alert-words.ts` does not compile until both catalogs have `alert.<audience>.<kind>` and `alert.<audience>.<kind>.do`, and until `FIELDS` says for the kind what each of its fields is called there. Take the words of another kind only where they are true: a field with another meaning gets a name of its own in `client/alert.rs`.
+4. `Alert::is_about` says of a kind that names a member whether whoever waits to be admitted reads it. One that it does not know is withheld from them.
 
 A text has no place for a value: what an alert carries stands beside it. A `.do` says only what the version can do.
 
@@ -113,11 +114,15 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 - **AC6, "any page":** the pages on which somebody is signed in and that have the header of the client. Those of a ceremony that runs alone (an enrollment, a recovery, a passkey that is checked after one) do not have it.
 - **The instance admin before their passkey was checked (D196)** gets no alert, as they get nothing else.
 - **The recovery code of the instance admin** is the recovery paper in the alerts, which have no word of codes (D213).
+- **Alerts that came with the base 8da4b33a** (an adult who is added, an addition that ended, a suspension, wrong tries at the host, a change of where Vilicus listens) have their fields and texts here. The `by` of the first three is `in_name_of` for a client: whose passphrase was typed, which does not say who typed it. Whoever was not added in the end has no row in `core.db`, so the page says "somebody who is not a member now"; the other adult is named. The veto comes with Story 9.6, which adds it to the text.
+- **While every adult is suspended** the instance admin has the alerts for the adults on their page too, as they have the pushes since Story 9.10.
 - **An alert whose count could not be read:** the header keeps the number it had, or has the link without a number, and reads it again at the next notice. The page says that it failed.
 
 ## Open points
 
 - **The bound of an answer (100) and that of the queue** are assumptions: no household has shown yet how many alerts come.
+- **The order is that of the wall clock.** After a clock that was ahead is put back, the alerts of that time stand above newer ones, and come before them in an answer. An order by the number of the alert would put one that came again below; the doubt about the clock is an alert itself.
+- **The notice of a pending addition** is Story 9.6 (D213, point 8).
 - **What was marked as seen cannot be marked as new again**, and no alert can be deleted. Nobody asked for either.
 - **The words of the household** for the admin recovery code, if "recovery paper" is not what the owner wants (D213).
 
@@ -127,8 +132,8 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 
 | Criterion | Tests |
 |---|---|
-| AC1 | `each_account_has_its_own`, `an_older_alert_is_not_shown_to_who_came_after_it`, `the_administrator_stands_in_until_there_is_an_adult`, `an_account_has_its_own_alerts_and_marks_no_other`, and "the instance admin has their own alerts, and not those of the adults" in `passkeys.test.mjs` |
-| AC2 | `what_somebody_typed_is_a_field_and_no_id_is_sent`, "every kind of alert, and one that the page is too old for, fits a small phone in each language" in `client.test.mjs`, "no alert speaks of a password or a code" in `catalogs.test.mjs` |
+| AC1 | `each_account_has_its_own`, `an_older_alert_is_not_shown_to_who_came_after_it`, `the_administrator_stands_in_until_there_is_an_adult`, `the_administrator_has_it_while_every_adult_is_suspended`, `an_account_has_its_own_alerts_and_marks_no_other`, and "the instance admin has their own alerts, and not those of the adults" in `passkeys.test.mjs` |
+| AC2 | `what_somebody_typed_is_a_field_and_no_id_is_sent`, `an_addition_names_both`, "every kind of alert, and one that the page is too old for, fits a small phone in each language" in `client.test.mjs`, "no alert speaks of a password or a code" in `catalogs.test.mjs` |
 | AC3 | `every_kind_has_its_form_under_its_own_name`, `the_generated_files_are_current`, "each kind of alert that vilicus-proto declares says what happened and what to do in each language" in `catalogs.test.mjs`, and the test of `client.test.mjs` above for a page that is older |
 | AC4 | "a locked member is told of an alert without a push, reads what happened and marks it as seen" in `passkeys.test.mjs` |
 | AC5 | `the_pages_of_the_account_are_told_and_no_other`, and the test of AC4, in two tabs |
@@ -136,3 +141,9 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 | AC7 | `an_alert_that_comes_again_is_not_seen`, `who_saw_an_alert_is_kept_for_each_recipient` over a new start, `a_clock_jump_is_not_acknowledged_by_a_mark`, and "to mark the alert of a clock jump as seen does not acknowledge the jump" in `passkeys.test.mjs`. A recovery and its wait are not built yet (Story 9.13) |
 | AC8 | `an_answer_leaves_out_no_security_alert_without_saying_so`, `a_security_alert_stays_until_everybody_saw_it`, `a_security_alert_stays_until_the_administrator_saw_it` |
 | AC9 | `the_list_has_the_ways_in_of_its_account`, and the test of AC4 |
+| Review, F1 | `FIELDS` in `alert-words.ts` by the compiler, `an_addition_names_both`, and the test of AC2 in `client.test.mjs` |
+| Review, F2 | `the_administrator_has_it_while_every_adult_is_suspended`, `the_pages_of_the_administrator_are_told_while_every_adult_is_suspended`, `only_who_can_come_in_holds_a_security_alert`, `who_saw_an_alert_is_kept_for_each_recipient` |
+| Review, F3 | `whoever_is_not_admitted_has_what_is_about_them_alone` |
+| Review, F5 and F6 | "the alerts of one account are gone before the next one is shown anything, and a count that was not read is no zero" in `client.test.mjs` |
+| Review, F7 | "an alert that comes while others can be marked waits for a button, and is not marked with them" in `client.test.mjs` |
+| Review, F8 | `an_administrator_who_comes_back_has_what_is_new_alone`. The order by the wall clock is an open point |

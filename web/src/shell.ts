@@ -40,6 +40,7 @@ import "./setup-name.ts";
 import "./setup-secret.ts";
 import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
+import "./time-left.ts";
 import "./unlock.ts";
 import "./unlocked.ts";
 import { leftUntil } from "./window.ts";
@@ -331,7 +332,7 @@ class Shell extends Component {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
 
-  /** What is unlocked is over, or may be, as far as the page knows. */
+  /** What is unlocked is over, or may be, as far as the page knows. The same for an enrollment, which stays when it is not. */
   private readonly timeIsOver = (): void => {
     void this.lookAgain({ everything: true, records: [] });
   };
@@ -478,7 +479,7 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of the first member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, and their session says what comes next. */
   private readonly memberIsHere = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -572,6 +573,11 @@ class Shell extends Component {
     return this.isSignedIn || (this.page === "not_found" && this.isOfMember);
   }
 
+  /** Whose session it is. The administrator is no member. */
+  private get account(): string {
+    return this.instance.own ?? "administrator";
+  }
+
   /** Whether the page knows of a member what is unlocked. */
   private get isOfMember(): boolean {
     const { offer } = this.instance;
@@ -629,7 +635,7 @@ class Shell extends Component {
           </picture>
           ${text("name")}
         </a>
-        ${this.hasAlerts ? html`<vilicus-alert-count .follow=${this.follow}></vilicus-alert-count>` : nothing}
+        ${this.hasAlerts ? html`<vilicus-alert-count .account=${this.account} .follow=${this.follow}></vilicus-alert-count>` : nothing}
       </header>
       ${this.windowEnd === undefined
         ? nothing
@@ -692,7 +698,7 @@ class Shell extends Component {
         `;
       case "alerts":
         return html`
-          <vilicus-alerts .isAdmin=${this.isAdmin} .follow=${this.follow}></vilicus-alerts>
+          <vilicus-alerts .account=${this.account} .isAdmin=${this.isAdmin} .follow=${this.follow}></vilicus-alerts>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "audit_sink":
@@ -712,7 +718,7 @@ class Shell extends Component {
     if (this.isSilent) {
       return html`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil, overAt } = this.instance;
     return html`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
@@ -720,6 +726,7 @@ class Shell extends Component {
         ${number === undefined ? nothing : html`<p class="number">${text("setup.number.words", { number })}</p>`}
         ${unlockedUntil === undefined ? nothing : html`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === undefined ? nothing : html`<p>${text(advice)}</p>`}
+        ${this.instance.warning === undefined ? nothing : html`<p>${text(this.instance.warning)}</p>`}
         ${proofMinutes === undefined
           ? nothing
           : html`<p class="quiet">${proofMinutes % 60 === 0
@@ -727,6 +734,7 @@ class Shell extends Component {
               : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : nothing}
       </div>
+      ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
       ${again === "never" || again === "when_seen"
         ? nothing

@@ -417,6 +417,7 @@ fn who_saw_an_alert_is_kept_for_each_recipient() {
         cause: "a",
         is_security: true,
     };
+    let of_subject = member(1);
     let (admin, member) = (
         AlertRecipient::InstanceAdmin,
         AlertRecipient::Member(subject(1)),
@@ -432,6 +433,12 @@ fn who_saw_an_alert_is_kept_for_each_recipient() {
         }
         marks.push(tables.alerts_mark()?);
         tables.set_alert_seen(id, admin, 1)?;
+        marks.push(tables.alerts_mark()?);
+        // Who is told of it may change with what is known of the members.
+        assert!(tables.insert_member(&of_subject)?);
+        assert!(tables.suspend_member(subject(1), at(21))?);
+        marks.push(tables.alerts_mark()?);
+        assert!(tables.insert_addition(subject(2), subject(1), at(22))?);
         marks.push(tables.alerts_mark()?);
         for (place, mark) in marks.iter().enumerate() {
             assert!(!marks[..place].contains(mark), "{place} is told");
@@ -722,8 +729,10 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_administrator(&administrator(1))?);
         assert!(tables.insert_member(&member(1))?);
         assert!(tables.insert_enrollment_intent(&enrollment_intent(2))?);
+        assert!(tables.insert_addition(subject(2), subject(1), at(9))?);
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
+        assert!(tables.suspend_member(member(1).id, at(9))?);
         tables.set_push_destination(&push_destination(2))?;
         tables.set_private_destination(&private_destination("10.0.1.0/24"))?;
         tables.set_audit_sink(&audit_sink("two.example.org"))?;
@@ -753,6 +762,109 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         fs::write(&path, whole).expect("written");
         open_core(&dir, &KEY, seal()).expect("of one moment");
     }
+}
+
+/// Story 9.5: an addition goes from begun to enrolled to checked, each once and in that order, and stays over an opening.
+#[test]
+fn an_addition_is_kept_from_the_command_to_its_check() {
+    let (dir, mut store) = created("core-additions");
+    let row = |member, enrolled, is_checked| AdditionRow {
+        member: subject(member),
+        added_by: subject(1),
+        begun_at: at(5),
+        enrolled,
+        waits_since: enrolled.map(|_| moment(9)),
+        is_checked,
+    };
+    within(&mut store, |tables| {
+        assert_eq!(tables.additions()?, []);
+        for member in [3, 2] {
+            assert!(tables.insert_addition(subject(member), subject(1), at(5))?);
+        }
+        assert!(!tables.insert_addition(subject(3), subject(2), at(6))?);
+        assert_eq!(
+            tables.additions()?,
+            [row(3, None, false), row(2, None, false)]
+        );
+        Ok(())
+    });
+    let refused = |store: &mut CoreStore, change: &dyn Fn(&CoreTables<'_>) -> Result<()>| {
+        assert!(store.transaction(|tables| change(tables)).is_err());
+    };
+    refused(&mut store, &|tables| {
+        tables.set_addition_checked(subject(3))
+    });
+    refused(&mut store, &|tables| {
+        tables.set_addition_enrolled(subject(4), moment(7), moment(9))
+    });
+    within(&mut store, |tables| {
+        tables.set_addition_enrolled(subject(3), moment(7), moment(9))
+    });
+    refused(&mut store, &|tables| {
+        tables.set_addition_enrolled(subject(3), moment(8), moment(9))
+    });
+    within(&mut store, |tables| tables.set_addition_checked(subject(3)));
+    refused(&mut store, &|tables| {
+        tables.set_addition_checked(subject(3))
+    });
+    refused(&mut store, &|tables| tables.remove_addition(subject(4)));
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        let enrolled = row(3, Some(moment(7)), true);
+        assert_eq!(tables.additions()?, [enrolled, row(2, None, false)]);
+        tables.remove_addition(subject(2))?;
+        assert_eq!(tables.additions()?, [enrolled]);
+        Ok(())
+    });
+}
+
+/// Story 9.5, with 9.10: a suspension takes back the word of root and ends the delay of whoever was added, and ends that of
+/// whom the suspended one added. Nobody else's changes, nor that of somebody who enrolls still.
+#[test]
+fn a_suspension_has_an_addition_checked_and_waited_for_again() {
+    let (_dir, mut store) = created("core-additions-suspended");
+    within(&mut store, |tables| {
+        for number in 1..=5 {
+            assert!(tables.insert_member(&member(number))?);
+        }
+        // Of 3 and 6, whom 2 added; of 4 and 5, whom 1 did.
+        for (added, by) in [(3, 2), (4, 1), (5, 1), (6, 2)] {
+            assert!(tables.insert_addition(subject(added), subject(by), at(5))?);
+        }
+        for added in [3, 4, 5] {
+            tables.set_addition_enrolled(subject(added), moment(7), moment(7))?;
+            tables.set_addition_checked(subject(added))?;
+        }
+        Ok(())
+    });
+    let stand = |store: &mut CoreStore| {
+        let rows = within(store, |tables| tables.additions());
+        let of = |row: &AdditionRow| (row.enrolled, row.waits_since, row.is_checked);
+        rows.iter().map(of).collect::<Vec<_>>()
+    };
+    let since = Some(moment(7));
+    let (waits, begun) = ((since, since, true), (None, None, false));
+    assert_eq!(stand(&mut store), [waits, waits, waits, begun]);
+    within(&mut store, |tables| {
+        assert!(tables.suspend_member(subject(4), at(8))?);
+        Ok(())
+    });
+    let suspended = (since, None, false);
+    assert_eq!(stand(&mut store), [waits, suspended, waits, begun]);
+    within(&mut store, |tables| {
+        assert!(tables.suspend_member(subject(2), at(9))?);
+        Ok(())
+    });
+    let added_by_them = (since, None, true);
+    assert_eq!(stand(&mut store), [added_by_them, suspended, waits, begun]);
+    // Whose account is stored after the one who added them was suspended.
+    within(&mut store, |tables| {
+        tables.set_addition_enrolled(subject(6), moment(7), moment(10))
+    });
+    let enrolled_late = (since, None, false);
+    let rows = [added_by_them, suspended, waits, enrolled_late];
+    assert_eq!(stand(&mut store), rows);
 }
 
 /// An entry stays, in the order it came, until it is removed; the log is remembered, and what it was before.
@@ -1120,6 +1232,21 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         for row in [device_of(1, 1), device_of(1, 2), device_of(2, 3)] {
             assert!(tables.insert_device(&row)?);
         }
+        let alert = NewAlert {
+            audience: AlertAudience::InstanceAdmin,
+            kind: "a_kind",
+            parameters: "",
+            cause: "a",
+            is_security: true,
+        };
+        let alert = tables.insert_alert(&alert, 1, at(13))?;
+        let recipients = [
+            AlertRecipient::InstanceAdmin,
+            AlertRecipient::Member(subject(2)),
+        ];
+        for recipient in recipients {
+            tables.set_alert_seen(alert, recipient, 1)?;
+        }
         // Neither may be there before.
         for (passkey, device) in [
             (of(1, passkey(3)), device_of(1, 4)),
@@ -1131,6 +1258,9 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         assert!(tables.recover_administrator(&of(1, passkey(4)), &device_of(1, 4), at(20))?);
         assert_eq!(tables.passkeys()?, [of(2, passkey(3)), of(1, passkey(4))]);
         assert_eq!(tables.devices()?, [device_of(2, 3), device_of(1, 4)]);
+        // Story 9.16: whoever had the account may have marked what tells of it.
+        let seen = recipients.map(|one| tables.alerts_seen(one).expect("read"));
+        assert_eq!(seen, [vec![], vec![(alert, 1)]]);
         let row = tables.administrator()?.expect("there is one");
         assert_eq!(row.recovered_at, Some(at(20)));
         assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
@@ -1222,7 +1352,59 @@ fn the_members_are_kept() {
     assert_eq!(kept, [member(1), member(2)]);
 }
 
-/// Story 9.1: one account waits to be stored at a time, everything of it is of its member, and it is read back as it
+/// Story 9.10, AC2: a suspension takes the devices of that member alone, and whom nobody checked is no longer waited
+/// for. All else stays, and it is kept.
+#[test]
+fn a_suspended_member_loses_their_devices_and_nothing_else() {
+    let (dir, mut store) = created("core-suspended");
+    let device_of = |of: u8, number| DeviceRow {
+        member: subject(of),
+        ..device(number)
+    };
+    within(&mut store, |tables| {
+        tables.insert_administrator(&administrator(7))?;
+        for number in [1, 2] {
+            assert!(tables.insert_member(&member(number))?);
+            assert!(tables.insert_passkey(&passkey(number))?);
+        }
+        for row in [device_of(1, 1), device_of(2, 2), device_of(1, 3)] {
+            assert!(tables.insert_device(&row)?);
+        }
+        tables.set_unchecked_member(Some(subject(2)))?;
+        tables.replace_household_key_version(subject(1), 3)?;
+        assert!(!tables.is_suspended(subject(1))?);
+        assert!(!tables.suspend_member(subject(7), at(5))?, "no member");
+        assert!(tables.suspend_member(subject(1), at(5))?);
+        assert!(!tables.suspend_member(subject(1), at(6))?, "already");
+        let unchecked = tables.administrator()?.and_then(|row| row.unchecked_member);
+        assert_eq!(unchecked, Some(subject(2)), "of another member");
+        assert!(!tables.is_suspended(subject(2))?);
+        assert_eq!(tables.devices()?, [device_of(2, 2)]);
+        assert!(tables.suspend_member(subject(2), at(7))?);
+        assert_eq!(tables.administrator()?, Some(administrator(7)));
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.suspended_members()?, [subject(1), subject(2)]);
+        assert_eq!(tables.devices()?, []);
+        assert_eq!(tables.members()?, [member(1), member(2)]);
+        // Nobody brings them back by leaving the question out.
+        let another = PasskeyRow {
+            member: subject(1),
+            ..passkey(3)
+        };
+        assert!(!tables.insert_passkey(&another)?);
+        assert!(!tables.insert_device(&device_of(1, 4))?);
+        assert_eq!(tables.devices()?, []);
+        assert_eq!(tables.passkeys()?, [passkey(1), passkey(2)]);
+        assert_eq!(tables.household_key_version(subject(1))?, Some(3));
+        Ok(())
+    });
+}
+
+/// Story 9.1: one account waits to be stored at a time,everything of it is of its member, and it is read back as it
 /// was stored.
 #[test]
 fn an_account_that_is_to_be_stored_is_kept_until_it_is_removed() {
@@ -1684,12 +1866,13 @@ fn who_acknowledged_a_suspension_is_kept() {
 /// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
 #[test]
 fn a_table_the_mac_does_not_cover_is_named_here() {
-    const NOT_COVERED: [&str; 9] = [
+    const NOT_COVERED: [&str; 10] = [
         "_meta",
         "alert_deliveries",
         "alert_pushes",
         "alerts",
         "alerts_seen",
+        "alerts_withheld",
         "household",
         "push_times",
         "rows_mac",

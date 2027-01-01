@@ -183,6 +183,145 @@ fn the_administrator_stands_in_until_there_is_an_adult() {
     assert_eq!(listed(&mut store, noe()).alerts, []);
 }
 
+/// D208: while every adult is suspended the administrator has what is raised for them, before anything was sent of it too.
+#[test]
+fn the_administrator_has_it_while_every_adult_is_suspended() {
+    let (_, mut store) = new_store("shown-suspended");
+    let admin = member(9);
+    settle(&mut store, &[ella(), noe()], Some(admin));
+    let mut suspend = |adult| {
+        within(&mut store, |tables| tables.suspend_member(adult, noon()));
+        raise(&mut store, &refused(adult));
+        listed(&mut store, admin).alerts.len()
+    };
+    assert_eq!(suspend(ella()), 0, "noe is there");
+    assert_eq!(suspend(noe()), 2);
+    assert_eq!(listed(&mut store, ella()).alerts.len(), 2);
+}
+
+/// D204: whoever reads of an addition has the names of both, and is told that whoever was not added is no member.
+#[test]
+fn an_addition_names_both() {
+    let (_, mut store) = new_store("shown-addition");
+    settle(&mut store, &[ella(), noe()], None);
+    let of_ella = |store: &mut CoreStore| listed(store, ella()).alerts.remove(0).subject;
+    let added = AdultsAlert::AdultAdded {
+        member: noe(),
+        by: ella(),
+        passkeys: 1,
+        devices: 1,
+    };
+    raise(&mut store, &added.into());
+    let AlertSubject::Adults(AlertToAdults::AdultAdded(about)) = of_ella(&mut store) else {
+        panic!("another kind");
+    };
+    assert_eq!(about.member.name.as_deref(), Some(NAME));
+    assert!(!about.member.is_you && about.in_name_of.is_you);
+    let ended = AdultsAlert::AdditionEnded {
+        member: member(7),
+        by: ella(),
+    };
+    raise(&mut store, &ended.into());
+    let AlertSubject::Adults(AlertToAdults::AdditionEnded(about)) = of_ella(&mut store) else {
+        panic!("another kind");
+    };
+    assert_eq!((about.member.name, about.in_name_of.is_you), (None, true));
+}
+
+/// D213 and R234: whoever is added reads what is about themselves until they are admitted, and nothing else of what was
+/// told meanwhile after it either. What is raised from then on they have as the others do.
+#[test]
+fn whoever_is_not_admitted_has_what_is_about_them_alone() {
+    let (_, mut store) = new_store("shown-waiting");
+    settle(&mut store, &[ella()], Some(member(9)));
+    // It waits to be addressed as they are added, and the next one comes after.
+    raise(&mut store, &AdultsAlert::WrappersMissing.into());
+    settle(&mut store, &[noe()], None);
+    within(&mut store, |tables| {
+        assert!(tables.insert_addition(noe(), ella(), noon())?);
+        Ok(())
+    });
+    raise(&mut store, &refused(ella()));
+    let added = AdultsAlert::AdultAdded {
+        member: noe(),
+        by: ella(),
+        passkeys: 1,
+        devices: 1,
+    };
+    raise(&mut store, &added.into());
+    let about_them = ["adults.adult_added"];
+    for is_addressed in [false, true] {
+        if is_addressed {
+            within(&mut store, |tables| {
+                let adults = [ella(), noe()].map(AlertRecipient::Member);
+                for one in queue::all(tables)? {
+                    queue::address(tables, one.id, &adults, noon())?.expect("addressed");
+                }
+                Ok(())
+            });
+        }
+        let list = listed(&mut store, noe());
+        assert_eq!(kinds(&list), about_them, "addressed: {is_addressed}");
+        assert!(list.is_waiting && list.left_out.all == 0);
+        let of_ella = listed(&mut store, ella());
+        assert!(of_ella.alerts.len() == 3 && !of_ella.is_waiting);
+    }
+    // They cannot mark what they are not shown.
+    let ids: Vec<_> = all(&mut store).iter().map(|one| one.id).collect();
+    let marked = within(&mut store, |tables| {
+        let seen = ids.iter().map(|id| (queue::number_of(*id), 1));
+        queue::mark_seen(tables, noe(), seen)?;
+        tables.alerts_seen(AlertRecipient::Member(noe()))
+    });
+    assert_eq!(marked.len(), 1);
+
+    within(&mut store, |tables| tables.remove_addition(noe()));
+    let admitted = listed(&mut store, noe());
+    assert!(!admitted.is_waiting);
+    assert_eq!(kinds(&admitted), about_them, "nothing of before");
+    raise(&mut store, &refused(ella()));
+    assert_eq!(listed(&mut store, noe()).alerts.len(), 2);
+}
+
+/// D213: whoever cannot come in, and whoever is not admitted, holds no alert back from leaving a full queue. That nobody
+/// can come in does not let one go that nobody saw.
+#[test]
+fn only_who_can_come_in_holds_a_security_alert() {
+    let mut store = filled("shown-hold", |number| refused(member(number)));
+    let lou = member(5000);
+    settle(&mut store, &[ella(), noe(), lou], None);
+    let oldest: Vec<_> = all(&mut store)[..2].iter().map(|one| one.id).collect();
+    within(&mut store, |tables| {
+        assert!(tables.insert_addition(lou, ella(), noon())?);
+        for id in &oldest {
+            let adults = [ella(), noe(), lou].map(AlertRecipient::Member);
+            queue::address(tables, *id, &adults, noon())?.expect("addressed");
+            for adult in adults {
+                queue::begin(tables, *id, adult, noon())?.expect("begun");
+                let outcome = queue::AttemptOutcome::Delivered;
+                queue::finish(tables, *id, adult, outcome, noon())?.expect("ended");
+            }
+        }
+        Ok(())
+    });
+    let given = |store: &mut CoreStore| within(store, |tables| tables.oldest_delivered_alert());
+    let mark = |store: &mut CoreStore, adult, id| {
+        within(store, |tables| {
+            queue::mark_seen(tables, adult, [(queue::number_of(id), 1)].into_iter())
+        });
+    };
+    mark(&mut store, ella(), oldest[1]);
+    assert_eq!(given(&mut store), None, "noe can come in");
+    within(&mut store, |tables| tables.suspend_member(noe(), noon()));
+    assert_eq!(given(&mut store), Some(oldest[1]));
+    // Nobody saw the other one, and nobody can now.
+    within(&mut store, |tables| {
+        tables.suspend_member(ella(), noon())?;
+        tables.remove_alert(oldest[1])
+    });
+    assert_eq!(given(&mut store), None);
+}
+
 fn later(number: i64) -> UtcMillis {
     UtcMillis::from_millis(noon().as_millis() + number).expect("a time")
 }

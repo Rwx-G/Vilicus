@@ -372,7 +372,7 @@ pub fn found_household(
 /// It lives in memory only. [`enroll`] and the cancellations empty it; the caller does at a lock and at
 /// a rotation of the household key ([`clear`](Self::clear)), and a restart does by itself. The row it
 /// was stored with then enrolls nobody, and is removed at the next adult's unlock
-/// ([`cancel_enrollment`]).
+/// ([`remove_unused_enrollment`]).
 #[derive(Default)]
 pub struct HeldEnrollment {
     pending: Option<PendingEnrollment>,
@@ -847,7 +847,7 @@ fn open_private_keys(rows: &[PrivateKeyRow], dek: &MemberDek) -> Result<MemberKe
     MemberKeyPairs::unwrap(&wrapped, dek).map_err(refusals.crypto(check))
 }
 
-/// Cancels the enrollment of `member`, not admitted yet (a veto, or one a restart ended): removes every
+/// Cancels the enrollment of `member`, not admitted yet (a veto): removes every
 /// row it wrote, so that nothing of it can be admitted later, and drops it from `held`. An admitted
 /// member is removed by a rotation of the household key, not by this.
 pub fn cancel_enrollment(
@@ -875,6 +875,28 @@ pub fn cancel_enrollment(
         from: from.clone(),
     });
     write(wrappers, &set, &set_key, member, &changes)
+}
+
+/// Removes the row of `member`, whose enrollment nobody can go on with, if it never was done: what a
+/// restart or a lock left. Someone who enrolled since has keys that nothing else has, and is refused
+/// here ([`MemberKeyRefused::NotAwaited`]), by the very set that the write replaces.
+pub fn remove_unused_enrollment(
+    wrappers: &mut Wrappers,
+    household_key: &HouseholdKey,
+    core_copy: Option<u64>,
+    member: Id,
+) -> Result<WrapperWrite> {
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
+    let Some(from @ HouseholdAccess::AwaitingEnrollment { .. }) = set.household_access(member)
+    else {
+        return Err(MemberKeyRefused::NotAwaited);
+    };
+    let change = WrapperChange::RemoveHouseholdAccess {
+        member,
+        from: from.clone(),
+    };
+    write(wrappers, &set, &set_key, member, &[change])
 }
 
 /// The changes that move what a member's DEK protects here from `dek` to `next`, for the one write

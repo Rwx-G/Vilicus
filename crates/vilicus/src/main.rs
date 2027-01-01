@@ -34,6 +34,8 @@ fn main() -> ExitCode {
         Some(Command::Gateway) => vilicus_gateway::run(),
         Some(Command::GatewayAddresses) => vilicus_gateway::socket_units::run(),
         Some(Command::HostSecretCheck) => cli::host_secret::check(),
+        Some(Command::SwapLook) => cli::swap::leave(),
+        Some(Command::SwapCheck) => cli::swap::check(),
         Some(Command::Audit) => vilicus_audit::run(),
         Some(Command::Egress) => vilicus_egress::run(),
         Some(Command::Ended(holder, end)) => {
@@ -42,7 +44,8 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some(Command::Host(command)) => cli::run(command),
+        Some(Command::Host(command)) => cli::run(command, cli::words_after(command, arguments)),
+        Some(Command::HostOnOne(command, id)) => cli::run_on_one(command, id),
         Some(Command::Help) => print(&cli::usage(cli::COMMANDS)),
         Some(Command::Version) => print(concat!("vilicus ", env!("CARGO_PKG_VERSION"), "\n")),
         None => {

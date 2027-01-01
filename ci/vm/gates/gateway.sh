@@ -13,8 +13,7 @@ cleanup() {
   for name in home public overlay; do sudo ip netns delete "gate-$name" 2>/dev/null || true; done
   for name in gate-home gate-public tailscale0 gate-lone; do sudo ip link delete "$name" 2>/dev/null || true; done
   sudo systemctl unmask --quiet vilicus-gateway-directory.service
-  sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d "$operator/vilicus-gateway-overlay.socket" \
-    "$operator/vilicus-gateway-overlay-content.socket" "$operator"/vilicus.target.wants/vilicus-gateway-overlay*.socket \
+  sudo rm -rf "$work" "$setup_ended" "$operator"/vilicus-gateway*.d \
     /etc/credstore/vilicus.tls-certificate /etc/credstore/vilicus.tls-key
   sudo systemctl daemon-reload
 }
@@ -314,22 +313,11 @@ is "and one of the shared address space" "$(ask_from overlay https://100.64.0.7 
 said vilicus-gateway "https: refused a connection from 100.64.0.8" || failed "it was not the Gateway"
 sudo rm -r "$operator/vilicus-gateway.socket.d"
 
-# --- AC7: the interface of an overlay network, named by the operator
+# --- AC7: an overlay network whose interface nobody named; listen.sh names it
 sudo systemctl daemon-reload
 sudo systemctl restart vilicus.target
 wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
 is "an overlay is not served by default" "$(listens 443 | grep -c '100\.64\.' || true) $(ask_from overlay https://100.64.0.7 -k)" "0 000"
-sudo install -m 0644 "$here/vilicus-gateway-overlay.socket" "$here/vilicus-gateway-overlay-content.socket" "$operator/"
-sudo systemctl daemon-reload
-sudo systemctl enable --quiet vilicus-gateway-overlay.socket vilicus-gateway-overlay-content.socket
-sudo systemctl restart vilicus.target
-wait_for "the Gateway is ready" systemctl is-active --quiet vilicus-gateway
-is "its socket is bound to the interface" "$(sudo ss -Hltn 'sport = :443' | awk '{ print $4 }' | grep -F 100.64.)" "100.64.0.7%tailscale0:443"
-is "a peer of the overlay is served" "$(ask_from overlay https://100.64.0.7 --cacert "$work/second.pem")" 200
-is "and reaches the content origin" "$(ask_from overlay https://100.64.0.7:8443 -k)" 400
-is "nobody else has that address, through another interface" "$(ask_from home https://100.64.0.7 -k)" 000
-is "and that peer is served nowhere else" "$(ask_from overlay https://10.77.0.1 -k)" 000
-sudo systemctl disable --quiet --now vilicus-gateway-overlay.socket vilicus-gateway-overlay-content.socket
 
 # --- AC2: behind a reverse proxy, as packaging/README.md says it
 sudo mkdir -p "$operator/vilicus-gateway.socket.d"

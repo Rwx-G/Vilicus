@@ -7,6 +7,7 @@ use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::client::sample;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::exposure::{Exposure, ListenEnd};
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
@@ -69,6 +70,8 @@ kinds!(
     Setup,
     Status,
     Health,
+    Listen,
+    ListenEnded,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -114,6 +117,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Command { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
+            Some(AdminRequest::Listen { .. }) => Kind::Listen,
+            Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -450,6 +455,25 @@ impl Core {
                 self.wait(asked).expect("answered");
                 "instance.status"
             }
+            Kind::Listen => {
+                let asked = self.admin.answer(AdminRequest::Listen {
+                    exposure: Exposure {
+                        addresses: Vec::new(),
+                        overlay: None,
+                    },
+                    is_acknowledged: false,
+                });
+                self.wait(asked).expect("it may");
+                "instance.listen"
+            }
+            Kind::ListenEnded => {
+                let asked = self.admin.answer(AdminRequest::ListenEnded {
+                    end: ListenEnd::Refused,
+                    listening: None,
+                });
+                self.wait(asked).expect("kept");
+                "instance.listen"
+            }
             Kind::BootstrapToken => {
                 let asked = self.admin.answer(AdminRequest::BootstrapToken);
                 self.wait(asked).expect("made");
@@ -601,6 +625,8 @@ fn each_kind_of_event_has_one_entry() {
             Kind::EgressRefusal => Principal::Plugin,
             Kind::Status
             | Kind::Health
+            | Kind::Listen
+            | Kind::ListenEnded
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin

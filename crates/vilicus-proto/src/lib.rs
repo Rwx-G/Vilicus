@@ -15,6 +15,7 @@
 //! - [`secret`]: the frame that carries a passphrase.
 //! - [`egress`]: what the Core tells the egress proxy.
 //! - [`gateway`]: what the Gateway asks the Core.
+//! - [`exposure`]: where the Gateway listens, as root says it.
 //! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`audit_sink`]: what the remote audit sink is sent.
@@ -49,6 +50,7 @@ pub mod canonical;
 pub mod changes;
 pub mod client;
 pub mod egress;
+pub mod exposure;
 pub mod frame;
 pub mod gateway;
 pub mod health;

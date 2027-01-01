@@ -50,7 +50,7 @@ So that my passphrase never transits through the Gateway.
 | Where | What |
 |---|---|
 | `vilicus`, `cli/unlock` | What is asked and told at the terminal |
-| `vilicus`, `cli` | The words after the name of a command, which one command has |
+| `vilicus`, `cli` | The name of the member, one more of the words after a command that Story 11.2 brought |
 | `vilicus-core`, `passkeys/access/unlocking` | `unlock_at_host`, beside the unlock of a session: both open the key with `open_dek` and the window with `open_window` |
 | `vilicus-core`, `unlock` | `FirstFactor::at_host`, whose delay is that of no browser |
 | `vilicus-core`, `sockets/admin` | The two requests, their entries and their refusals |
@@ -69,7 +69,6 @@ So that my passphrase never transits through the Gateway.
 | 9.9 | The command tells a member whose passphrase was shown to change it in their browser. That is this story's to bring |
 | 11.10 | The names of two more actions of a member: `member.unlock_from_host` and `member.extend_unlock_from_host` |
 | 9.10 | Its check in `CoreDb::start_unlock_window` covers this unlock, which stores its window there. The refusal needs its own code at the host, before `From<ApiError>`. It takes `FirstFactor::at_host` and the refusals of a passphrase from here |
-| 11.2 | Its command takes words after its name too. Both stories add `words_of`, `words_after`, `Host::words` and the second argument of `cli::run` and `Session::installed`, with the same names. Here `words_of` gives the words with what reads them, so that a second command is one more line |
 
 ## Deviations
 

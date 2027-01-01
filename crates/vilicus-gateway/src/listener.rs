@@ -77,11 +77,11 @@ impl Kind {
         matches!(self, Self::Proxy | Self::ProxyContent)
     }
 
-    /// Whether a listener of this kind may have `address`. An `Https` one may be public: the operator says so
-    /// in its unit (Story 11.2). An overlay network has private addresses too, IPv6 ones for example.
+    /// Whether a listener of this kind may have `address`. An `Https` one may be public, and of the shared address space
+    /// then: root acknowledges it (Story 11.2). An overlay network has private addresses too, IPv6 ones for example.
     fn may_listen_on(self, address: IpAddr) -> bool {
         match self {
-            Self::Https | Self::Content => !is_shared_address(address),
+            Self::Https | Self::Content => true,
             Self::Setup => is_private_address(address),
             Self::Overlay | Self::OverlayContent => {
                 is_private_address(address) || is_shared_address(address)

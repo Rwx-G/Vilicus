@@ -180,8 +180,16 @@ fn the_pages_of_the_account_are_told_and_no_other() {
     assert_eq!(question.answer(), Some(vec![everything(ella, 2)]));
     drop(question);
 
-    // What is no change of an alert is told to nobody.
+    // It comes again, also for noe, who did not mark it.
     let asked = [held(ella, 2), held(noe, 1), held(admin, 1)];
+    let mut question = core.wait_for_news(&asked);
+    home.raise(TO_ADULTS);
+    let told = Some(vec![everything(ella, 3), everything(noe, 2)]);
+    assert_eq!(question.answer(), told);
+    drop(question);
+
+    // What is no change of an alert is told to nobody.
+    let asked = [held(ella, 3), held(noe, 2), held(admin, 1)];
     let mut question = core.wait_for_news(&asked);
     home.mark(&home.of_ella, id, 1);
     let db = core.core_db.get().expect("open");

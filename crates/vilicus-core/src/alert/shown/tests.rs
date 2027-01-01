@@ -1,7 +1,7 @@
 //! Story 9.16: what an account is given of the alerts that are for it.
 
 use vilicus_proto::client::to_json;
-use vilicus_storage::{AdministratorRow, AlertRecipient, CoreStore, MemberRow};
+use vilicus_storage::{AdministratorRow, AlertRecipient, CoreStore, DeviceRow, MemberRow};
 use vilicus_types::{InstanceName, Language};
 
 use super::super::queue::ALERT_QUEUE_MAX;
@@ -224,16 +224,19 @@ fn a_security_alert_stays_until_everybody_saw_it() {
     });
     settle(&mut store, &[ella(), noe()], None);
     let (id, gone) = (all(&mut store)[0].id, member(5000));
-    within(&mut store, |tables| {
-        let adults = [ella(), noe(), gone].map(AlertRecipient::Member);
-        queue::address(tables, id, &adults, noon())?.expect("addressed");
-        for adult in adults {
-            queue::begin(tables, id, adult, noon())?.expect("begun");
-            let outcome = queue::AttemptOutcome::Delivered;
-            queue::finish(tables, id, adult, outcome, noon())?.expect("ended");
-        }
-        Ok(())
-    });
+    let send = |store: &mut CoreStore| {
+        within(store, |tables| {
+            let adults = [ella(), noe(), gone].map(AlertRecipient::Member);
+            queue::address(tables, id, &adults, noon())?.expect("addressed");
+            for adult in adults {
+                queue::begin(tables, id, adult, noon())?.expect("begun");
+                let outcome = queue::AttemptOutcome::Delivered;
+                queue::finish(tables, id, adult, outcome, noon())?.expect("ended");
+            }
+            Ok(())
+        });
+    };
+    send(&mut store);
     let number = queue::number_of(id);
     let mut more = 6000;
     let mut stays = |store: &mut CoreStore| {
@@ -242,14 +245,18 @@ fn a_security_alert_stays_until_everybody_saw_it() {
         find(&all(store), &refused(ella())).is_some()
     };
     assert!(stays(&mut store), "sent, and not seen");
-    let mark = |store: &mut CoreStore, adult| {
+    let mark = |store: &mut CoreStore, adult, times| {
         within(store, |tables| {
-            queue::mark_seen(tables, adult, [(number, 1)].into_iter())
+            queue::mark_seen(tables, adult, [(number, times)].into_iter())
         });
     };
-    mark(&mut store, ella());
+    mark(&mut store, ella(), 1);
     assert!(stays(&mut store), "noe did not see it");
-    mark(&mut store, noe());
+    raise(&mut store, &refused(ella()));
+    send(&mut store);
+    mark(&mut store, noe(), 2);
+    assert!(stays(&mut store), "ella saw it as it was before");
+    mark(&mut store, ella(), 2);
     assert!(!stays(&mut store));
     assert!(all(&mut store).len() as u64 > ALERT_QUEUE_MAX);
 }
@@ -259,8 +266,15 @@ fn a_security_alert_stays_until_everybody_saw_it() {
 fn the_list_has_the_ways_in_of_its_account() {
     let (_, mut store) = new_store("shown-ways-in");
     settle(&mut store, &[ella()], None);
+    let of_noe = DeviceRow {
+        id: member(7),
+        member: noe(),
+        public_key: [4; 65],
+        registered_at: noon(),
+    };
+    within(&mut store, |tables| tables.insert_device(&of_noe));
     let own = listed(&mut store, ella());
     assert_eq!((own.passkeys, own.devices), (1, 0));
     let other = listed(&mut store, noe());
-    assert_eq!((other.passkeys, other.devices), (0, 0));
+    assert_eq!((other.passkeys, other.devices), (0, 1));
 }

@@ -7,7 +7,7 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
+    ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
     DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
     InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
     NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
@@ -1042,6 +1042,24 @@ client_routes! {
         changes: SinkToRemove => SessionRequest::RemoveAuditSink,
         sample: crate::client::sample::sink_to_remove(),
         answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The last entries of the audit log that the member may read, and what says how the whole log stands.
+    auditLog {
+        method: Get,
+        path: "audit-log",
+        scope: in_session,
+        reads: SessionRequest::AuditLog(None),
+        answer: AuditLog(AuditView),
+    }
+
+    /// Those before, for the `before` of a page that this member was given.
+    auditLogBefore {
+        method: Get,
+        path: "audit-log/before",
+        scope: in_session,
+        reads_by_id: |before| SessionRequest::AuditLog(Some(before)),
+        answer: AuditLog(AuditView),
     }
 
     /// Whether the server trusts its clock, or an adult has to look at it.

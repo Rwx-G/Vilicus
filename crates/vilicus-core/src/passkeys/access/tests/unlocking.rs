@@ -20,7 +20,7 @@ use crate::unlock::PASSPHRASE_TRIES;
 
 const WRONG: &str = "quartz umbrella ninety candle";
 
-const HOUR: u16 = 60;
+pub(super) const HOUR: u16 = 60;
 
 fn asked(passphrase: &str, minutes: u16) -> UnlockRequest {
     UnlockRequest {
@@ -30,15 +30,15 @@ fn asked(passphrase: &str, minutes: u16) -> UnlockRequest {
 }
 
 /// The one member of an instance.
-struct Home {
-    wizard: Wizard,
-    ella: Newcomer,
-    session: SessionSecret,
+pub(super) struct Home {
+    pub(super) wizard: Wizard,
+    pub(super) ella: Newcomer,
+    pub(super) session: SessionSecret,
 }
 
 impl Home {
     /// They were enrolled, and the Core started again: they are signed in and locked.
-    fn locked(label: &str) -> Self {
+    pub(super) fn locked(label: &str) -> Self {
         let mut home = Self::enrolled(label);
         home.starts_again();
         home
@@ -59,7 +59,7 @@ impl Home {
         }
     }
 
-    fn core(&self) -> &Core {
+    pub(super) fn core(&self) -> &Core {
         self.wizard.core()
     }
 
@@ -93,7 +93,7 @@ impl Home {
         unlocked.map(|state| name_and_language(&state).2)
     }
 
-    fn unlock(&self, passphrase: &str, minutes: u16) -> Result<Option<u16>, ApiError> {
+    pub(super) fn unlock(&self, passphrase: &str, minutes: u16) -> Result<Option<u16>, ApiError> {
         self.unlock_in(&self.session, passphrase, minutes)
     }
 
@@ -120,7 +120,7 @@ impl Home {
         self.wizard.rooms.runtime.block_on(unlocked)
     }
 
-    fn lock_in(&self, session: &SessionSecret) -> Option<u16> {
+    pub(super) fn lock_in(&self, session: &SessionSecret) -> Option<u16> {
         let core = self.core();
         let by = core.admitted(session).expect("let in");
         core.wait(async { core.access.lock(&by, &LockScope::OwnData) });

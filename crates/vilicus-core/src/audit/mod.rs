@@ -75,6 +75,7 @@ mod link;
 pub(crate) mod outcome;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod view;
 pub(crate) mod watch;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};

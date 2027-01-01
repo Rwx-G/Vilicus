@@ -17,6 +17,7 @@ use super::*;
 use crate::alert::of_certificate;
 use crate::audit::Trail;
 use crate::audit::tests::Mode;
+use crate::audit::view::{Reader, Times};
 use crate::bootstrap::TOKEN_COMMAND;
 use crate::bootstrap::tests::{Host, MOMENT, is_there as has_file};
 use crate::execution::BlockingPool;
@@ -394,7 +395,9 @@ fn a_certificate_that_ends_soon_has_one_alert() {
         };
         let trail = names.bootstrap.0.trail.clone();
         let (alerts, clocks) = (Arc::clone(host.alerts()), Arc::clone(&host.clocks));
-        GatewayService::new(names, alerts, trail, clocks)
+        // Nobody reads the audit log.
+        let reader = Reader::new("nowhere".into(), Times::CORE).expect("started");
+        GatewayService::new(names, alerts, trail, clocks, reader)
     };
     // Each alert: when the certificate ends, how often it was raised, and whether it is over.
     let queue = |host: &Host| {

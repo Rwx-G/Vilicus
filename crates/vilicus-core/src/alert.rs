@@ -371,7 +371,7 @@ impl fmt::Display for AdultsAlert {
             Self::WrongPassphrasesAtHost { member } => write!(
                 formatter,
                 "member {member}: several wrong passphrases in a row were typed for them at the host, with \
-                 `vilicus unlock`. If it was not them, somebody who is root there tries to guess it: find out who, and \
+                 `vilicus unlock` or `vilicus member suspend`. If it was not them, somebody who is root there tries to guess it: find out who, and \
                  have the member choose another passphrase if it could be guessed"
             ),
             Self::WrappersUnchecked => formatter.write_str(

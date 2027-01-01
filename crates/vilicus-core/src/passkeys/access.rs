@@ -677,8 +677,11 @@ impl Access {
             }
             // Before anything is read: an account that was about to be stored is, or is not.
             self.settle_enrollment(core_db).await?;
-            let read = core_db.passkeys(Known::read);
-            let mut read = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            let read =
+                core_db.passkeys(|tables| Ok((Known::read(tables)?, tables.suspended_members()?)));
+            let (mut read, suspended) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            // Whoever suspends somebody holds `known` too, so this is never the older word.
+            self.0.tokens.suspended_are(suspended);
             if read.members.is_empty() && !read.is_unsettled {
                 read.has_other_household = self.has_other_household().await.unwrap_or(false);
                 if read.has_other_household {

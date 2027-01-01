@@ -8,11 +8,15 @@ use vilicus_proto::health::InstanceHealth;
 use super::at_host::NOES;
 use super::*;
 use crate::deadlines::UnlockWindowLength;
+use crate::instances::Instance;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::passkeys::ceremony::SUSPENDED;
 use crate::sockets::admin::{AdminRefused, AdminService};
+use crate::sockets::{Connection, Peer};
+use crate::tokens::tests::grant;
+use crate::tokens::{Ask, NotIssued};
 
 const OF_NOE: u8 = 7;
 
@@ -114,6 +118,13 @@ impl Home {
             std::thread::sleep(MOMENT);
         }
     }
+}
+
+/// A plugin, and a connection of it that was verified.
+fn plugin_peer() -> (Arc<Instance>, Arc<Connection>) {
+    let instance = Arc::new(Instance::plugin("double").expect("a plugin"));
+    let peer = Peer::Unit(instance.unit().clone());
+    (instance, Arc::new(Connection::new(peer)))
 }
 
 fn by(member: Id, by: Id) -> MemberToSuspend {
@@ -487,6 +498,40 @@ fn another_adult_with_keys_of_their_own_suspends_the_first_member() {
     let last = home.audited("member.suspend").pop().expect("recorded");
     assert_eq!(last.member, Some(noe()));
     assert_eq!(last.identifiers.as_slice(), [member]);
+}
+
+/// Story 10.2, AC6: the call that a component makes for the member as they are suspended ends, and they get no token
+/// after it, from this Core or the next one.
+#[test]
+fn nothing_acts_for_a_suspended_member() {
+    let _alone = alone();
+    let (mut home, _) = Home::of_two("suspend-tokens");
+    let (ella, suspended) = (home.ella.member, noe());
+    {
+        let (core, tokens) = (home.core(), home.core().access.tokens().clone());
+        let (instance, connection) = plugin_peer();
+        let (held, mut to_give) = tokens.hold(&instance, &connection);
+        held.issue(grant(suspended)).expect("issued");
+        let token = to_give.try_recv().expect("given to the peer");
+        let admitted = tokens.admit(&instance, &connection, Some(&token), Ask::Call);
+        let admission = core.wait(admitted).expect("admitted");
+        let call = begun(&home.wizard.rooms.runtime, async move {
+            admission.hold(std::future::pending::<()>()).await
+        });
+        assert_eq!(core.wait(home.stores(by(suspended, ella))), Ok(()));
+        let ended = core.wait(call).expect_err("revoked");
+        assert_eq!(ended.code.as_str(), "token.revoked");
+        let refused = held.issue(grant(suspended));
+        assert_eq!(refused, Err(NotIssued::Suspended));
+        held.issue(grant(ella)).expect("for the other");
+    }
+    home.starts_again();
+    let tokens = home.core().access.tokens();
+    let (instance, connection) = plugin_peer();
+    let (held, _to_give) = tokens.hold(&instance, &connection);
+    let refused = held.issue(grant(suspended));
+    assert_eq!(refused, Err(NotIssued::Suspended));
+    held.issue(grant(ella)).expect("for the other");
 }
 
 /// Whoever guesses by this command is told of as at an unlock there, in one count with it.

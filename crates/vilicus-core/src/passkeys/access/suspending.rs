@@ -10,7 +10,7 @@
 //! # All at once
 //!
 //! One job of the one writer of `core.db` stores the suspension with its alert and its entry, and removes the devices. It
-//! ends the sessions, what was begun in them, and the unlock window before it gives the writer back, so whatever is under
+//! ends the sessions, what was begun in them, the capability tokens that act for the member, and the unlock window before it gives the writer back, so whatever is under
 //! way is on one side of it:
 //!
 //! - what was stored before it is ended by it: a session, a window, a device;
@@ -196,6 +196,8 @@ impl Access {
         let closing = locked.lock().unwrap_or_else(PoisonError::into_inner).take();
         let suspended = stored.map_err(CannotSuspend::from).and_then(|done| {
             *known = done?;
+            // The end of the sessions revoked those there were. This one is for the time after.
+            self.tokens().suspend(asked.member);
             Ok(())
         });
         drop(known);

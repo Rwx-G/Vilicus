@@ -111,6 +111,7 @@ enum Asked {
         proof: String,
     },
     RemoveDevice {
+        member: Id,
         device: Id,
     },
     /// Makes a member the instance admin.
@@ -367,7 +368,9 @@ impl Test {
                 let paired = self.access.register_device(member, &context, &key, &proof);
                 paired.await?.to_string().into()
             }
-            Asked::RemoveDevice { device } => self.access.remove_device(device).await?.into(),
+            Asked::RemoveDevice { member, device } => {
+                self.access.remove_device(member, device).await?.into()
+            }
             Asked::MakeAdmin { member } => {
                 self.access.make_admin_for_tests(member).await?;
                 Value::Null

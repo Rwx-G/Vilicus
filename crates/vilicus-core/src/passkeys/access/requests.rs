@@ -91,6 +91,8 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
         | SessionRequest::Members
+        | SessionRequest::Devices
+        | SessionRequest::RemoveDevice(_)
         | SessionRequest::NameDestination(_)
         | SessionRequest::RemoveDestination(_)
         | SessionRequest::AuditSink
@@ -143,6 +145,8 @@ impl Of {
             | SessionRequest::ExternalContent(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::Members
+            | SessionRequest::Devices
+            | SessionRequest::RemoveDevice(_)
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink

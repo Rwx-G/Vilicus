@@ -870,6 +870,38 @@ export interface MemberList {
   readonly members: ReadonlyArray<ListedMember>;
 }
 
+/** A browser or another device that is paired with the member who asks (D220). */
+export interface ListedDevice {
+  /** Its id, to remove it by. */
+  readonly id: Id;
+  /** When it was paired. */
+  readonly paired_at: Timestamp;
+  /** When somebody last signed in on it, unless nobody did since it was paired. */
+  readonly signed_in_at?: Timestamp;
+  /** Whether somebody is signed in on it now. */
+  readonly is_signed_in: boolean;
+  /** Whether it is the one that asks. */
+  readonly is_this: boolean;
+}
+
+/** Every device of the member who asks. */
+export interface DeviceList {
+  /** They are in the order they were paired. */
+  readonly devices: ReadonlyArray<ListedDevice>;
+}
+
+/** A device was removed, with its sessions. */
+export interface RemovedDevice {
+  /** Whether it is the one that asked: nobody is signed in on it any more, and its key is good for nothing. */
+  readonly was_this: boolean;
+}
+
+/** A device of the member who asks that is to be theirs no more. */
+export interface DeviceToRemove {
+  /** Its id. */
+  readonly device: Id;
+}
+
 /** The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there. */
 export interface SinkInForce {
   /** Its DNS name. */
@@ -1259,6 +1291,10 @@ export const routes = {
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
   /** The members, for the instance admin. */
   members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
+  /** The browsers and other devices that are paired with the member who asks. */
+  devices: { method: "GET", path: "/api/v1/devices", takesId: false, changesState: false, inSession: true },
+  /** Removes one of them, with its sessions. It is done at once: it takes access away alone. */
+  removeDevice: { method: "POST", path: "/api/v1/devices/remove", takesId: false, changesState: true, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -1376,6 +1412,8 @@ export interface Calls {
   readonly namePrivateDestination: Call<DestinationToName>;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: Call<DestinationToRemove>;
+  /** Removes one of them, with its sessions. It is done at once: it takes access away alone. */
+  readonly removeDevice: Call<DeviceToRemove>;
   /**
    * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
    * admin confirmed it.
@@ -1543,6 +1581,10 @@ export interface Answers {
   readonly removePrivateDestination: StepUpPrompt;
   /** The members, for the instance admin. */
   readonly members: MemberList;
+  /** The browsers and other devices that are paired with the member who asks. */
+  readonly devices: DeviceList;
+  /** Removes one of them, with its sessions. It is done at once: it takes access away alone. */
+  readonly removeDevice: RemovedDevice;
   /** The remote audit sink, for the instance admin. */
   readonly auditSink: SinkStatus;
   /**

@@ -516,6 +516,8 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::Lock(LockScope::OwnData),
         SessionRequest::PrivateDestinations,
         SessionRequest::Members,
+        SessionRequest::Devices,
+        SessionRequest::RemoveDevice(sample::device_to_remove()),
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),
             port,

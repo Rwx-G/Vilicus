@@ -405,7 +405,8 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              `sudo vilicus device pair` again, with that member beside you: it begins with the check."
         }
         "admin.nothing_to_check" => {
-            "no browser waits to be checked any more. Run the command again."
+            "no browser waits to be checked any more. Its member may have removed it from the list of their browsers. Run the \
+             command again to pair one."
         }
         "admin.finish_not_begun" => {
             "more than 15 minutes went by, or the Core was started again meanwhile, or the command was, or the \

@@ -724,6 +724,27 @@ fn a_member_shows_again_that_it_is_them() {
     assert!(core.admit(&page.logout()).is_ok());
 }
 
+/// Story 9.8: who sits down at a session that waits for a passkey neither reads the list of the devices nor removes one.
+#[test]
+fn a_session_that_waits_for_a_passkey_removes_no_device() {
+    let (core, _, mut page) = signed_in("requests-devices");
+    let asked = sample::device_to_remove();
+    let requests = |page: &mut Page| {
+        [
+            page.get("/api/v1/devices"),
+            page.post("/api/v1/devices/remove", &asked),
+        ]
+    };
+    for request in requests(&mut page) {
+        assert!(core.admit(&request).is_ok());
+    }
+    core.access.end_proofs_for_tests();
+    for request in requests(&mut page) {
+        let answer = core.admit(&request).map(drop);
+        assert_eq!(answer, Err(ApiError::SessionUnproven));
+    }
+}
+
 /// AC6, AC7: a proof is of a passkey of the member, for this session, once and in time.
 #[test]
 fn a_proof_is_of_the_member_for_this_session_and_good_once() {

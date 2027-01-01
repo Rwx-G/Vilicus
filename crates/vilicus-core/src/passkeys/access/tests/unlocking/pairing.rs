@@ -2,7 +2,7 @@
 //! page of that browser asks.
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, MemberToSuspend, PairedCounts};
-use vilicus_proto::client::{DeviceToPair, PairingState};
+use vilicus_proto::client::{DeviceToPair, DeviceToRemove, PairingState, RemovedDevice};
 use vilicus_proto::pairing::{PairingCode, PairingNumber, SentCode, number_bytes};
 use vilicus_types::{ErrorCode, PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT, UtcMillis};
 
@@ -502,6 +502,33 @@ fn what_root_does_to_pair_is_read_by_whose_browser_it_is() {
             .iter()
             .any(|one| one.action.as_str() == "member.remove_device")
     );
+}
+
+/// Story 9.8: the member sees a browser that waits for its check in their list, and may remove it from another one. The
+/// command finds nothing to check then, and another browser can be paired.
+#[test]
+fn a_browser_that_waits_for_its_check_is_removed_by_its_member() {
+    let _alone = alone();
+    let home = Home::locked("pair-removed-meanwhile");
+    let (core, member) = (home.core(), home.ella.member);
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.is_signed_out();
+    let by = core.admitted(&home.session).expect("let in");
+    let list = core.wait(core.access.list_devices(&by)).expect("told");
+    let waits = list.devices.iter().find(|one| one.id == device.id);
+    assert_eq!(waits.expect("listed").signed_in_at, None);
+    let asked = DeviceToRemove { device: device.id };
+    let removed = core.wait(core.access.remove_listed_device(&by, &asked));
+    assert_eq!(removed, Ok(RemovedDevice { was_this: false }));
+    let refused = home.signs_in_with(&core.begin_login(), &device);
+    assert_eq!(refused.map(drop), Err(ApiError::DeviceNotPaired));
+    let none = Err(AdminRefused::NothingToCheck);
+    assert_eq!(home.is_seen(), none);
+    let taken = home.root(AdminRequest::RemovePaired { member }, None);
+    assert_eq!(taken.map(drop), none.map(drop));
+    assert_eq!(home.to_check(), None);
+    home.code();
 }
 
 /// Section 17: a browser is taken away while the audit writer is, and its entry waits.

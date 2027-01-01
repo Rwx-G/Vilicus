@@ -6,10 +6,10 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
-    DestinationToRemove, DeviceProof, DeviceToPair, Login, MadePasskey, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
-    ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret,
-    SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
+    DestinationToRemove, DeviceProof, DeviceToPair, DeviceToRemove, Login, MadePasskey, NewMember,
+    NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
+    PushDestination, ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode,
+    ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -333,7 +333,12 @@ pub fn destination_to_name() -> DestinationToName {
     }
 }
 
-/// The same, to be taken back.
+/// A device, by its form alone.
+pub fn device_to_remove() -> DeviceToRemove {
+    DeviceToRemove { device: id() }
+}
+
+/// A private destination that is to be taken back.
 pub fn destination_to_remove() -> DestinationToRemove {
     DestinationToRemove {
         host: "push.home.arpa".to_owned(),

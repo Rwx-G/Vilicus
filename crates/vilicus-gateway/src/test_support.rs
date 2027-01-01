@@ -21,10 +21,11 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember,
-    NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice, RecoveryStep, SessionId,
-    SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
+    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceList,
+    DeviceNonce, InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations,
+    NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice,
+    RecoveryStep, RemovedDevice, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
+    SinkStatus, SinkTaking, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -554,6 +555,12 @@ impl FakeCore {
                     SessionRequest::Members => GatewayReply::Members(MemberList {
                         members: Vec::new(),
                     }),
+                    SessionRequest::Devices => GatewayReply::Devices(DeviceList {
+                        devices: Vec::new(),
+                    }),
+                    SessionRequest::RemoveDevice(_) => {
+                        GatewayReply::DeviceRemoved(RemovedDevice { was_this: false })
+                    }
                     SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
                     SessionRequest::AuditLog(None) => GatewayReply::AuditLog(empty_audit_view()),
                     SessionRequest::Clock => GatewayReply::Clock(ClockStatus {

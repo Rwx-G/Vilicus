@@ -41,14 +41,15 @@ use vilicus_proto::client::{
     Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call,
     CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus,
     ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceProof, DeviceToPair, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, ListedMember, LockScope, LoggedIn, Login, LoginChallenge,
-    LogoutScope, MadePasskey, MemberAccount, MemberList, Method, NamedDestination,
-    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairedDevice,
-    PairingState, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PendingDevice, PushDestination,
-    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
-    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
+    DestinationToRemove, DeviceList, DeviceNonce, DeviceProof, DeviceToPair, DeviceToRemove,
+    EnrollmentStep, ExternalLink, ExternalLinks, InstanceState, ListedDevice, ListedMember,
+    LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberAccount,
+    MemberList, Method, NamedDestination, NamedDestinations, NamedMember, NewMember, NewName,
+    NewPasskey, NewPassphrase, PairedDevice, PairingState, PasskeyAlgorithm, PasskeyAssertion,
+    PasskeyCheck, PendingDevice, PushDestination, PushServer, ROUTES, ReachedName,
+    ReadyCertificate, RecoveryStep, RemovedDevice, RetypedGroups, ServerStep, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
     StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
@@ -1167,6 +1168,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<LogoutScope>>(data);
     json_as::<Call<DestinationToName>>(data);
     json_as::<Call<DestinationToRemove>>(data);
+    json_as::<Call<DeviceToRemove>>(data);
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
@@ -1552,6 +1554,10 @@ closed_types!(
     NamedDestinations,
     ListedMember,
     MemberList,
+    ListedDevice,
+    DeviceList,
+    DeviceToRemove,
+    RemovedDevice,
     SinkToSet,
     SinkToRemove,
     SinkInForce,
@@ -1699,6 +1705,7 @@ mod tests {
             read::<Call<SessionProof>>(&seeds),
             read::<Call<DestinationToName>>(&seeds),
             read::<Call<DestinationToRemove>>(&seeds),
+            read::<Call<DeviceToRemove>>(&seeds),
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),

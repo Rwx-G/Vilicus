@@ -23,6 +23,7 @@ use crate::tokens::tests::grant;
 use crate::tokens::{Ask, NotIssued};
 
 mod listing;
+mod own_devices;
 
 const OF_NOE: u8 = 7;
 

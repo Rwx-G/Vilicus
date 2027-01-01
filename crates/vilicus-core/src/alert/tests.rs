@@ -129,6 +129,13 @@ fn samples() -> Vec<Alert> {
             at: noon(),
         }
         .into(),
+        AdultsAlert::DeviceRemoved {
+            member: ella(),
+            passkeys: 1,
+            devices: 0,
+            at: noon(),
+        }
+        .into(),
         AdultsAlert::AdultAdded {
             member: noe(),
             by: ella(),

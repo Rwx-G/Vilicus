@@ -293,7 +293,17 @@ pub(crate) fn keep_entry(
 
 /// Has the audit log take `owed`, the entry of something that is done, which `core_db` keeps until it did.
 pub(crate) async fn record_owed(trail: &Trail, core_db: &CoreDb, owed: &OwedEntry) {
-    let is_recorded = trail.append(owed, Standing::Ordinary).await.is_ok()
+    record_owed_as(trail, core_db, owed, Standing::Ordinary).await;
+}
+
+/// The same for the entry of something of `standing`, which says what part of the spool it may take.
+pub(crate) async fn record_owed_as(
+    trail: &Trail,
+    core_db: &CoreDb,
+    owed: &OwedEntry,
+    standing: Standing,
+) {
+    let is_recorded = trail.append(owed, standing).await.is_ok()
         && core_db.entry_recorded(owed.entry().id).await.is_ok();
     if !is_recorded {
         trail.owes_core_entry();

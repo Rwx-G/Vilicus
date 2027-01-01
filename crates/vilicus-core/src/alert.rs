@@ -250,6 +250,18 @@ pub enum AdultsAlert {
         /// When. Each time is a cause of its own.
         at: UtcMillis,
     },
+    /// A device of a member was removed in a session of theirs (FR-16; Story 9.8). Whoever sits at an open session of the
+    /// member can do it, to keep them out, so the adults are told where no browser is needed to read it.
+    DeviceRemoved {
+        /// The member.
+        member: Id,
+        /// How many passkeys they have: a removal takes none of them.
+        passkeys: u32,
+        /// How many devices are left.
+        devices: u32,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
     /// Another adult is enrolled, whom one there is added at the host (Story 9.5). They have no key of the household yet.
     AdultAdded {
         /// The new member.
@@ -459,6 +471,17 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "a further browser was paired with member {member} from the host, at {at}: they have {passkeys} passkey(s) and \
                  {devices} paired device(s) now. If that is more than they know of, one is of somebody else"
+            ),
+            Self::DeviceRemoved {
+                member,
+                passkeys,
+                devices,
+                at,
+            } => write!(
+                formatter,
+                "a browser or device of member {member} was removed by who is signed in as them, at {at}: they have {passkeys} \
+                 passkey(s) and {devices} paired device(s) now. If they did not do it, somebody else has a session of \
+                 theirs: run vilicus member suspend on the host"
             ),
             Self::AdultAdded {
                 member,

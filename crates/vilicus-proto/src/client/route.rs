@@ -8,13 +8,13 @@ use crate::changes::OpenedStream;
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
-    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
-    NewPassphrase, PairingState, PasskeyCheck, PendingDevice, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, to_json,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceList, DeviceNonce, DeviceToPair,
+    DeviceToRemove, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge,
+    LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName,
+    NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PendingDevice, PushDestination,
+    ReachedName, RecoveryStep, RemovedDevice, RetypedGroups, SessionId, SessionProof, SessionState,
+    SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet,
+    StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -1040,6 +1040,25 @@ client_routes! {
         scope: in_session,
         reads: SessionRequest::Members,
         answer: Members(MemberList),
+    }
+
+    /// The browsers and other devices that are paired with the member who asks.
+    devices {
+        method: Get,
+        path: "devices",
+        scope: in_session,
+        reads: SessionRequest::Devices,
+        answer: Devices(DeviceList),
+    }
+
+    /// Removes one of them, with its sessions. It is done at once: it takes access away alone.
+    removeDevice {
+        method: Post,
+        path: "devices/remove",
+        scope: in_session,
+        changes: DeviceToRemove => SessionRequest::RemoveDevice,
+        sample: crate::client::sample::device_to_remove(),
+        answer: DeviceRemoved(RemovedDevice),
     }
 
     /// The remote audit sink, for the instance admin.

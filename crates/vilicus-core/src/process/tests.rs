@@ -302,8 +302,8 @@ fn a_core_without_the_directory_of_the_gateway_says_so_and_goes_on() {
             sockets,
             Arc::new(units_helper()),
             &names,
-            execution.trail(),
-            execution.alerts(),
+            &execution,
+            APPEND_SOCKET.into(),
         );
         // Story 11.1: `vilicus status` has it, whatever became of the alert.
         let health = names.setup.health(std::time::Instant::now(), noon());

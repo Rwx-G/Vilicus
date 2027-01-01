@@ -149,7 +149,7 @@ impl Page {
     ) -> SignedRequest {
         let path = route.path;
         match (route.method, route.name) {
-            (Method::Get, _) if route.takes_id => self.get(RECORD),
+            (Method::Get, _) if route.takes_id => self.get(&format!("{path}/{}", record())),
             (Method::Get, _) => self.get(path),
             (
                 Method::Post,

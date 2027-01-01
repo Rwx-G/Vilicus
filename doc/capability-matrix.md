@@ -36,7 +36,8 @@ Taint gating applies to AI task and plugin principals only. A human web session,
 | Action | Actor | Tier | Confirmation | Exception class | Tainted session | Notes |
 |--------|-------|------|--------------|-----------------|-----------------|-------|
 | Read own profile and permissions | any | 0 | none | none | allow-b | |
-| Read audit log, own scope | any | 0 | none | none | allow-b | |
+| Read audit log, own scope | any | 0 | none | none | allow-b | In the web client, while the member's data is unlocked; the administrator without data of their own always. What it has is in D209 |
+| Read the member list | human (instance admin) | 0 | none | none | deny | The name of each member, whether their data is unlocked, whether they are suspended and whether they wait to be admitted; nothing else (PRD FR-50, see D5, D214) |
 | Unlock or lock own partition | human | H | passphrase; passkey with PRF later (E1, E2); unlock from the host also available with the member's own passphrase, never another adult's (PRD FR-57, see D77) | none | deny | Keys never given to the AI. The member chooses the unlock window at unlock (see D36); it ends at the unlock time plus the chosen duration, whatever the web sessions do, and extending it needs the passphrase (see D113) |
 | Create or revoke a capability token | Core | n/a | n/a | none | deny | Not a tool; invariant I18 |
 | Create a member account | human | H | n/a | none | deny | Withdrawn as a separate action: an account exists only through the first-start wizard or the enrollment that follows `vilicus member add` (see D34). The member enrolls their own keys |

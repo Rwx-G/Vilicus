@@ -491,7 +491,8 @@ impl Access {
         Ok(())
     }
 
-    /// Every page looks again: each adult's shows who waits, and that of the new member what they have.
+    /// Every page looks again: each adult's shows who waits, that of the new member what they have, and that of the
+    /// instance admin the list of the members.
     fn additions_changed(&self) {
         self.state().streams.everything_changed();
     }

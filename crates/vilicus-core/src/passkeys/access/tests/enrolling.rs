@@ -39,7 +39,7 @@ pub(super) struct Wizard {
     pub(super) made: Made,
     pub(super) rooms: Rooms,
     /// The admin recovery code.
-    code: String,
+    pub(super) code: String,
 }
 
 /// Who is enrolled, with what their browser made.

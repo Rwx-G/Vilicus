@@ -91,6 +91,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
+        | SessionRequest::Members
         | SessionRequest::NameDestination(_)
         | SessionRequest::RemoveDestination(_)
         | SessionRequest::RefuseAddition(_)
@@ -98,6 +99,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::AuditSink
         | SessionRequest::SetAuditSink(_)
         | SessionRequest::RemoveAuditSink(_)
+        | SessionRequest::AuditLog(_)
         | SessionRequest::AcknowledgeClock(_) => (Need::Proof, true),
     }
 }
@@ -143,6 +145,7 @@ impl Of {
             | SessionRequest::Lock(_)
             | SessionRequest::ExternalContent(_)
             | SessionRequest::PrivateDestinations
+            | SessionRequest::Members
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::PendingAdditions
@@ -150,7 +153,8 @@ impl Of {
             | SessionRequest::TakeOverAddition(_)
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
-            | SessionRequest::RemoveAuditSink(_) => Self::Account,
+            | SessionRequest::RemoveAuditSink(_)
+            | SessionRequest::AuditLog(_) => Self::Account,
         }
     }
 

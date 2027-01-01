@@ -764,11 +764,10 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
     await held.plug();
     await held.holds(here);
   }
-  await refuseTheAdded();
   assert.deepEqual(faults, []);
 });
 
-/** Story 9.6: whoever added them takes the addition back on the page, which then has nobody any more. */
+/** Story 9.6: whoever added them, who is signed in, takes the addition back on the page, which then has nobody any more. */
 async function refuseTheAdded() {
   const spoken = language === "fr" ? "en" : "fr";
   const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
@@ -897,7 +896,20 @@ async function addAdult(where, give, token) {
   }
 }
 
-/** The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with. */
+test(`Story 11.10: a member reads what the audit log says of them, in ${browser?.name}`, async () => {
+  await readTheAuditLog();
+  assert.deepEqual(faults, []);
+});
+
+test(`Story 11.8: the administrator sees how the account of each member stands, in ${browser?.name}`, async () => {
+  await listMembers();
+  assert.deepEqual(faults, []);
+});
+
+/**
+ * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with,
+ * and the passkeys of them and of the administrator.
+ */
 const ella = {};
 
 /** Story 9.3: the member that {@link enrollFirstMember} left, whose data is unlocked and who is signed out. */
@@ -995,6 +1007,220 @@ async function unlockAndLock() {
     assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
   }
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
+}
+
+/** Story 11.10: the member that {@link unlockAndLock} left, whose data is locked, unlocks it and reads. */
+async function readTheAuditLog() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const said = (key, ...given) => textIn(spoken, key, ...given);
+  const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
+  const shown = (key) => page.getByRole("heading", { level: 1, name: said(key), exact: true });
+  const entries = page.getByRole("listitem");
+  const { member } = JSON.parse(answers.findLast((answer) => answer.includes('"member":"')));
+  let planted = 0;
+  const plant = async (asked, by) => {
+    planted += 1;
+    const id = `017f22e2-79b0-7cc3-98c4-${planted.toString(16).padStart(12, "0")}`;
+    const [[kind, given]] = Object.entries(asked);
+    await host({ [kind]: { id, member: by, ...given } });
+  };
+  const stranger = "017f22e2-79b0-7cc3-98c4-dc0c0c0739aa";
+
+  // Locked, it says nothing of what is there.
+  await page.goto(`${ORIGIN}/audit-log`);
+  await shown("audit.title").waitFor();
+  await page.getByText(said("audit.locked"), { exact: true }).waitFor();
+  assert.equal(await entries.count(), 0);
+  await shoot("audit-log-locked");
+  await page.getByRole("link", { name: said("not_found.home"), exact: true }).click();
+  await shown("member.locked").waitFor();
+  const unlock = async () => {
+    while (!(await shown("session.signed_in").isVisible())) {
+      const answer = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+      await page.getByLabel(said("enroll.passphrase.field"), { exact: true }).fill(ella.passphrase);
+      await pressed("unlock.give").click();
+      if ((await (await answer).json()).code === undefined) {
+        await shown("session.signed_in").waitFor();
+      }
+    }
+  };
+  await unlock();
+
+  // AC1, AC2 and AC3: their unlock, a command of root, a tool call that was refused, and a server of the household; and
+  // nothing of somebody else.
+  await plant({ refuse_tool: { action: "tasks.of_somebody_else" } }, stranger);
+  for (let more = 0; more < 30; more += 1) {
+    await plant({ refuse_tool: { action: "tasks.earlier" } }, member);
+  }
+  await plant({ refuse_tool: { action: "tasks.of_somebody_else" } }, stranger);
+  await plant({ refuse_tool: { action: "tasks.delete" } }, member);
+  await plant({ name_server: { host: "push.home.arpa" } }, stranger);
+  await page.getByRole("link", { name: said("audit.title"), exact: true }).click();
+  await shown("audit.title").waitFor();
+  assert.ok(await shown("audit.title").evaluate((title) => title.matches(":focus")), "a reader starts at the title");
+  const named = entries.filter({ hasText: said("audit.did.instance.name_private_destination") });
+  await named.getByText("push.home.arpa", { exact: true }).waitFor();
+  await named.getByText("10.0.0.0/24", { exact: true }).waitFor();
+  await named.getByText(said("audit.by", { who: said("audit.by.administrator") }), { exact: true }).waitFor();
+  const refused = entries.filter({ hasText: "tasks.delete" });
+  for (const words of [
+    said("audit.action.unknown"),
+    said("audit.by", { who: said("audit.by.AiTask") }),
+    said("audit.at", { when: new Date(0) }),
+    said("audit.tier.2"),
+  ]) {
+    await refused.getByText(words, { exact: true }).waitFor();
+  }
+  await refused.getByText("policy.denied", { exact: true }).waitFor();
+  await refused.getByText(said("audit.parameters"), { exact: true }).click();
+  await refused.getByText(said("audit.parameters.explanation"), { exact: true }).waitFor();
+  await shoot("audit-log");
+  const first = await entries.count();
+  assert.equal(first, 25);
+
+  // What is added meanwhile does not move the pages, and what came before is there, once each.
+  await plant({ refuse_tool: { action: "tasks.meanwhile" } }, member);
+  while (await pressed("audit.earlier").isVisible()) {
+    const count = await entries.count();
+    await pressed("audit.earlier").click();
+    await page.waitForFunction((count) => {
+      const shell = document.querySelector("vilicus-shell").shadowRoot.querySelector("vilicus-audit-log").shadowRoot;
+      return shell.querySelectorAll("li").length > count;
+    }, count);
+  }
+  assert.equal(await entries.filter({ hasText: "tasks.earlier" }).count(), 30);
+  assert.equal(await entries.filter({ hasText: "tasks.meanwhile" }).count(), 0);
+  for (const action of ["member.unlock", "bootstrap.token"]) {
+    assert.ok(await entries.filter({ hasText: said(`audit.did.${action}`) }).count() > 0, action);
+  }
+  // Their passphrase was typed on the server to add somebody (Story 9.5), and it is not said that they did it.
+  const typed = entries.filter({ hasText: said("audit.did.member.authorize_addition") });
+  const byThem = typed.getByText(said("audit.by", { who: said("audit.by.at_host") }), { exact: true });
+  assert.ok(await typed.count() > 0);
+  assert.equal(await byThem.count(), await typed.count());
+  assert.ok(!answers.join().includes("tasks.of_somebody_else"));
+  // AC4: what the head hash is for, and the sink without its place: the administrator set one before.
+  for (const key of ["audit.head.title", "audit.head.explanation", "audit.head.information", "audit.sink.title"]) {
+    await page.getByText(said(key), { exact: true }).waitFor();
+  }
+  const view = JSON.parse(answers.findLast((answer) => answer.includes('"head_hash"')));
+  await page.getByText(view.head_hash, { exact: true }).waitFor();
+  assert.notEqual(view.sink.kind, "absent");
+  assert.ok(!JSON.stringify(view).includes("sink.example.org"));
+  await shoot("audit-log-whole");
+
+  await pressed("audit.latest").click();
+  await entries.filter({ hasText: "tasks.meanwhile" }).waitFor();
+  assert.equal(await entries.count(), first);
+
+  // The entries leave the page with the lock.
+  await pressed("window.lock").click();
+  await page.getByText(said("audit.locked"), { exact: true }).waitFor();
+  assert.equal(await entries.count(), 0);
+
+  // Nor do they stay for another account of this browser. Another tab signs the member out and the administrator in while
+  // this one is not seen, which hears of neither: once it is seen again, the session is that of somebody else.
+  const isSeen = (seen) =>
+    page.evaluate((seen) => {
+      Object.defineProperty(document, "hidden", { value: !seen, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, seen);
+  await page.getByRole("link", { name: said("not_found.home"), exact: true }).click();
+  await shown("member.locked").waitFor();
+  await unlock();
+  await page.getByRole("link", { name: said("audit.title"), exact: true }).click();
+  await entries.filter({ hasText: "tasks.meanwhile" }).waitFor();
+  await isSeen(false);
+  [ella.belongs] = await held.passkeys();
+  await held.holds(ella.administrates);
+  const beside = await page.context().newPage();
+  const goOn = await held.shareWith(beside);
+  await beside.goto(`${ORIGIN}/`);
+  await beside.getByRole("button", { name: said("action.sign_out"), exact: true }).click();
+  await title("session.signed_out", beside).waitFor();
+  await beside.getByRole("button", { name: text("action.administer"), exact: true }).click();
+  await title("session.signed_in", beside).waitFor();
+  await goOn();
+  assert.ok(await entries.filter({ hasText: "tasks.meanwhile" }).count() > 0, "the page heard of it, and this shows nothing");
+  await isSeen(true);
+  await title("audit.title").waitFor();
+  await entries.filter({ hasText: text("audit.did.instance.name_private_destination") }).first().waitFor();
+  assert.equal(await entries.filter({ hasText: "tasks." }).count(), 0);
+  await beside.close();
+}
+
+/**
+ * Story 11.8: {@link readTheAuditLog} left the administrator signed in, and the data of the member unlocked. It ends with
+ * the member suspended, so it is the last.
+ */
+async function listMembers() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const [administrates] = await held.passkeys();
+  // AC4: the page is not there for a member, and the Core refuses what it would show.
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(ella.belongs);
+  await button("action.sign_in").click();
+  await pressed("window.lock").waitFor();
+  await page.goto(`${ORIGIN}/members`);
+  await page.getByRole("heading", { level: 1, name: textIn(spoken, "page.not_found"), exact: true }).waitFor();
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+
+  // AC1: what is unlocked stays so without a session, and the administrator reads that.
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+  const reads = [];
+  page.on("request", (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (pathname === routes.members.path) {
+      reads.push(search);
+    }
+  });
+  await page.getByRole("link", { name: text("members.title"), exact: true }).click();
+  await title("members.title").waitFor();
+  assert.ok(await title("members.title").evaluate((shown) => shown.matches(":focus")), "a reader starts at the title");
+  const rows = page.getByRole("listitem");
+  const rowOf = (name) => rows.filter({ has: page.getByText(name, { exact: true }) });
+  const stands = (name, key) => rowOf(name).getByText(text(key), { exact: true });
+  await stands("Ella", "members.unlocked").waitFor();
+  await stands("Ella", "members.active").waitFor();
+  assert.equal(await stands("Ella", "members.waiting").count(), 0);
+  // Story 9.5 left Bob, who has no key of the household.
+  await stands("Bob", "members.waiting").waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.equal(reads[0], "", "the administrator opened the page");
+  await shoot("members");
+
+  // Story 9.6: who was refused is not in the list any more, though nobody unlocked since.
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(ella.belongs);
+  await button("action.sign_in").click();
+  await pressed("window.lock").waitFor();
+  await refuseTheAdded();
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+  await page.goto(`${ORIGIN}/members`);
+  await stands("Ella", "members.unlocked").waitFor();
+  assert.equal(await rows.count(), 1);
+  reads.length = 0;
+
+  // Root suspends them, and the page says so by itself.
+  assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
+  await stands("Ella", "members.suspended").waitFor(BY_ITSELF);
+  await stands("Ella", "members.locked").waitFor();
+  assert.ok(reads.length > 0 && reads.every((search) => search === "?by-itself"), String(reads));
+  await shoot("members-suspended");
 }
 
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */
@@ -1199,6 +1425,8 @@ async function enrollFirstMember() {
   await button("action.administer").click();
   await title("session.signed_in").waitFor();
 
+  const [ofAdministrator] = await held.passkeys();
+
   // Whoever confirms with the other one is told which it was, and confirms again.
   await held.holds(ofMember);
   await button("replace.open").click();
@@ -1208,6 +1436,7 @@ async function enrollFirstMember() {
   await says("passkey.of_member");
   assert.equal(await button("action.confirm").count(), 1);
   ella.passphrase = chosen;
+  ella.administrates = ofAdministrator;
 }
 
 /**

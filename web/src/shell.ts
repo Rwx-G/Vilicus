@@ -28,7 +28,9 @@ import { newMember, otherDestination, proofView, replaceCode, sessionView, signe
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./additions.ts";
 import "./admin-recovery.ts";
+import "./audit-log.ts";
 import "./audit-sink.ts";
+import "./member-list.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
 import "./replace-code.ts";
@@ -67,10 +69,7 @@ function ownersOf({ administrator, member }: OwnDevices): ReadonlyArray<Owner> {
 }
 
 /** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
-const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
-
-/** The same for a member. */
-const MEMBER_PAGES = { additions: "additions.title" } as const;
+const ADMIN_PAGES = { members: "members.title", private_destinations: "private.title", audit_sink: "sink.title" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -534,7 +533,8 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-additions");
+    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions";
+    const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -544,7 +544,9 @@ class Shell extends Component {
    * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
-    const [isOfAdmin, isOfMember] = [ADMIN_PAGES, MEMBER_PAGES].map((pages) => Object.hasOwn(pages, this.page));
+    const isOfAdmin = Object.hasOwn(ADMIN_PAGES, this.page);
+    // The audit log is there for both.
+    const isOfMember = this.page === "additions" || (this.page === "audit_log" && !this.isAdmin);
     if ((isOfAdmin && this.isOfMember) || (isOfMember && this.isAdmin)) {
       return "not_found";
     }
@@ -591,7 +593,9 @@ class Shell extends Component {
       case "not_found":
         return "page.not_found";
       case "additions":
-        return MEMBER_PAGES.additions;
+        return "additions.title";
+      case "audit_log":
+        return "audit.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -687,6 +691,11 @@ class Shell extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "members":
+        return html`
+          <vilicus-member-list></vilicus-member-list>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "private_destinations":
         return html`
           <vilicus-private-destinations></vilicus-private-destinations>
@@ -702,7 +711,19 @@ class Shell extends Component {
           <vilicus-additions></vilicus-additions>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
+      case "audit_log":
+        return this.auditLog();
     }
+  }
+
+  /** What a member did is locked with their data, and leaves the page with it. */
+  private auditLog(): TemplateResult {
+    return html`
+      ${this.instance.offer === "unlock"
+        ? html`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>`
+        : html`<vilicus-audit-log .member=${this.instance.own}></vilicus-audit-log>`}
+      <p>${this.linkTo("/", "not_found.home")}</p>
+    `;
   }
 
   private linkTo(path: keyof typeof pages, words: TextKey): TemplateResult {
@@ -743,8 +764,10 @@ class Shell extends Component {
   private linksOfAdmin(): TemplateResult {
     return html`
       <ul>
+        <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+        <li>${this.linkTo("/audit-log", "audit.title")}</li>
       </ul>
     `;
   }
@@ -833,6 +856,7 @@ class Shell extends Component {
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;
@@ -870,7 +894,7 @@ class Shell extends Component {
 
   private leavingSession(): TemplateResult {
     return html`
-      <p>${this.linkTo("/additions", MEMBER_PAGES.additions)}</p>
+      <p>${this.linkTo("/additions", "additions.title")}</p>
       <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }

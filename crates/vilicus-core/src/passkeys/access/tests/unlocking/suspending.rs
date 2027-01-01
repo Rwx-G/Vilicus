@@ -4,19 +4,25 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, HostMember, MemberToSuspend};
 use vilicus_proto::health::InstanceHealth;
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest};
 
 use super::at_host::NOES;
 use super::*;
 use crate::deadlines::UnlockWindowLength;
-use crate::instances::Instance;
+use crate::instances::tests::{Host, eventually};
+use crate::instances::{Instance, NotStarted};
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::passkeys::ceremony::SUSPENDED;
+use crate::plugin_state::{PluginStates, StateRefused};
+use crate::record::Consumed;
 use crate::sockets::admin::{AdminRefused, AdminService};
 use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
 use crate::tokens::{Ask, NotIssued};
+
+mod listing;
 
 const OF_NOE: u8 = 7;
 
@@ -216,6 +222,43 @@ fn everything_ends_at_once_and_the_keys_stay() {
     assert_eq!(listed, [(member, true, false), (noe(), false, true)]);
 }
 
+/// Story 10.13 (D111): the plugins of a suspended member end as at a lock, and none starts again. One of the household
+/// goes on.
+#[test]
+fn the_plugins_of_a_suspended_member_end() {
+    let _alone = alone();
+    let (home, _of_noe) = Home::of_two("suspend-plugins");
+    let (core, member) = (home.core(), home.ella.member);
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    let household = core.access.household().clone();
+    let (host, states) = (
+        Host::for_members_of(household.clone()),
+        PluginStates::new(household),
+    );
+    let id = crate::tokens::tests::id;
+    let own = Instance::plugin_of("of-ella", id(91), member).expect("a name");
+    let shared = Instance::plugin("of-all", id(92)).expect("a name");
+    for one in [&own, &shared] {
+        host.start(one).expect("started");
+    }
+    let mut open = host.greeted(&own);
+    let names = || {
+        let plugin = own.owned_plugin().expect("a plugin");
+        let asked = states.act(plugin, StateRequest::Names, Consumed::NOTHING);
+        core.wait(asked).map(|(reply, _)| reply)
+    };
+    assert_eq!(names(), Ok(StateReply::Names(Vec::<StateName>::new())));
+
+    assert_eq!(home.suspend(by(member, member), PASSPHRASE), Ok(()));
+    assert!(open.is_closed());
+    eventually("it runs on", || !host.runs(&own));
+    assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
+    assert_eq!(names(), Err(StateRefused::OwnerLocked));
+    assert!(host.runs(&shared));
+    host.greeted(&shared);
+}
+
 /// AC1: another adult suspends a member, and nobody is without the right passphrase. Each try has its entry, which
 /// names whom it was about and whose passphrase it was to be, and is nobody's until one is right.
 #[test]
@@ -245,6 +288,10 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
     let of_ella = tried(noe(), member);
     assert_eq!(of, [of_ella.clone(), of_ella, tried(member, noe())]);
     assert!(entries.iter().all(|one| one.outcome != AuditOutcome::Done));
+    // Story 11.10: whom it was about reads of it in the audit log, and not whoever's passphrase it was to be.
+    let readers = |entry: &AuditEntry| [member, noe()].map(|reader| entry.concerns(reader));
+    let read: Vec<_> = entries.iter().map(readers).collect();
+    assert_eq!(read, [[false, true], [false, true], [true, false]]);
 
     home.core().access.pass_delays_for_tests(LONG * 60);
     assert_eq!(home.suspend(by(noe(), member), PASSPHRASE), Ok(()));
@@ -255,6 +302,9 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
     let last = home.audited("member.suspend").pop().expect("recorded");
     assert_eq!(last.member, Some(member));
     assert_eq!(last.identifiers.as_slice(), [noe()]);
+    // Both read of one that is done, and nobody else.
+    assert_eq!(readers(&last), [true, true]);
+    assert!(!last.concerns(Id::new_v7(noon(), [9; 10]).expect("an id")));
 }
 
 /// The passphrase of a wrapper that somebody put back, or into the file, proves nothing: its key has to open the

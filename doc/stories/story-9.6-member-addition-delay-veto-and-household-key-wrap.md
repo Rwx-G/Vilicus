@@ -57,6 +57,7 @@ So that nobody, including someone with shell access or a write to the data direc
 The FR-8 wrap code also waits on the owner's approval of `spikes/hpke-review/REVIEW.md` (Story 4.6, decision task; D120).
 
 **Dependencies:**
+- Story 11.8: an admission and a veto call `Access::member_list_changed` once they are stored
 - Story 9.10: what a suspended member began stays, and they count for no vote after: who votes is `queue::active_adults` (D208, point 7)
 - Story 9.5 (pending addition; who vetoes has to know of it, which the page of Story 9.16 shows: `additions` in `core.db` has who was added, by whom, from when on their delay counts (`waits_since`) and whether root said who they are (`is_checked`). Nobody who is unchecked is admitted (D204, point 6), and nobody without `waits_since`, or while they or the one who added them (`added_by`) are suspended. A suspension of either clears `waits_since`; the lift begins it anew (as a lift takes effect, every enrolled addition whose member or adder is the one it lifts waits from that moment on, whatever is there, if neither of the two is suspended then) and tells every adult (D204, point 10). The veto takes a suspended one away as well, with the suspension. The row goes in the transaction that admits or revokes them. A member who is unlocked as they are admitted stays without the household until they lock: changing the end of a window does not open it)
 - Story 9.5, open point: a way to revoke the member after a no at the check (R232)
@@ -83,6 +84,7 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 - The delay is two deadlines of `core.db`, stored with the account by `Delays::start_addition`: `adult_veto` for the 24 hours and `adult_veto_cap` for the longest wait, whose length is `ADULT_VETO_CAP` alone.
 - `additions` in `core.db` is what says who is to be admitted. The wrap is written to `wrappers.db` first, and `core.db` forgets the addition after it. `receive_household_key` asks `core.db` once more before a member gets the key, so a wrap that was written and not stored gives nothing to somebody who was refused.
 - A suspension empties `waits_since` in `additions`, which Story 9.5 added, and ends the two deadlines beside it. Whoever was refused is no member for a command of the host either, while their keys are still to go.
+- A refusal and an admission have every page read again, the member list of Story 11.8 among them, which leaves out whoever was refused.
 - The keys of whoever was refused are deleted by `Access::remove_refused` alone, which is `member_keys::remove_refused` and then `CoreTables::remove_refused_member`.
 - The page is `web/src/additions.ts`, at `/additions`, which reads the state and not the alert. Its `vilicus-additions-notice` says on every other page of an adult that somebody waits (D212, point 12): nothing puts it away but the end of the addition, and it asks the Core again once a time that it told is over.
 

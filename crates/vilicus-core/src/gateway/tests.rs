@@ -7,6 +7,7 @@ use vilicus_types::{Id, UtcMillis, sha256_hex};
 
 use super::*;
 use crate::alert::Alert;
+use crate::audit::view::Times;
 use crate::passkeys::access::tests::Core as AccessCore;
 use crate::record::tests_call::ella;
 use crate::sockets::PeerUnit;
@@ -38,7 +39,9 @@ fn service_of(setup: Setup, core: &AccessCore) -> GatewayService {
     let (access, trail) = (core.access.clone(), core.trail.clone());
     let bootstrap = crate::bootstrap::tests::pending(&trail);
     let names = NameSetup::new(bootstrap, access, Arc::new(setup));
-    GatewayService::new(names, Arc::default(), trail, clocks)
+    let reader = Reader::new(core.writer.socket.clone(), Times::CORE).expect("started");
+    core.writer.serve_in_parallel();
+    GatewayService::new(names, Arc::default(), trail, clocks, reader)
 }
 
 impl GatewayService {
@@ -364,6 +367,7 @@ fn kept(service: &GatewayService) -> Kept {
         alerts,
         trail: _,
         clocks: _,
+        reader: _,
     } = service;
     let NameSetup {
         bootstrap,
@@ -445,7 +449,12 @@ fn no_get_of_the_client_api_changes_anything() {
             || route.path.ends_with("/additions");
         match result {
             Err(refused) if is_not_there => {
-                assert_eq!(refused, ApiError::NotFound.to_client_error());
+                // Nor was a page of the audit log given.
+                let expected = match route.name {
+                    "auditLogBefore" => ApiError::AuditLogPageOver,
+                    _ => ApiError::NotFound,
+                };
+                assert_eq!(refused, expected.to_client_error());
             }
             result => {
                 let reply = result.expect("answered");
@@ -508,12 +517,15 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::Unlock(sample::unlock_request()),
         SessionRequest::Lock(LockScope::OwnData),
         SessionRequest::PrivateDestinations,
+        SessionRequest::Members,
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),
             port,
             range: "10.0.0.0/24".to_owned(),
         }),
         SessionRequest::RemoveDestination(DestinationToRemove { host, port }),
+        SessionRequest::AuditLog(None),
+        SessionRequest::AuditLog(Some(ella())),
         SessionRequest::ExternalContent(ella()),
         SessionRequest::Logout(LogoutScope::ThisSession),
     ]

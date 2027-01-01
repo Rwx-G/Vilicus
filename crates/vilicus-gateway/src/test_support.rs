@@ -21,10 +21,7 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NamedMember, NewMember, NewPasskey,
-    PasskeyAlgorithm, PendingAdditions, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark,
-    SetupState, SinkStatus, StepUpResult,
+    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember, NewPasskey, PasskeyAlgorithm, PendingAdditions, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -392,6 +389,16 @@ pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
 }
 
+/// What a member reads of an audit log that has nothing for them.
+pub(crate) fn empty_audit_view() -> AuditView {
+    AuditView {
+        entries: Vec::new(),
+        before: None,
+        head_hash: ByteString(vec![1; 36]),
+        sink: SinkTaking::Absent,
+    }
+}
+
 pub(crate) fn new_passkey() -> NewPasskey {
     NewPasskey {
         registration: ByteString(vec![1; 16]),
@@ -542,7 +549,11 @@ impl FakeCore {
                             additions: Vec::new(),
                         })
                     }
+                    SessionRequest::Members => GatewayReply::Members(MemberList {
+                        members: Vec::new(),
+                    }),
                     SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
+                    SessionRequest::AuditLog(None) => GatewayReply::AuditLog(empty_audit_view()),
                     SessionRequest::Clock => GatewayReply::Clock(ClockStatus {
                         now: UtcMillis::UNIX_EPOCH,
                         suspended: None,
@@ -556,6 +567,7 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::AuditLog(Some(_))
                     | SessionRequest::ReplaceRecoveryCode
                     | SessionRequest::BeginEnrollment(_)
                     | SessionRequest::NameDestination(_)

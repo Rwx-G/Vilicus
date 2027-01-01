@@ -10,7 +10,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use vilicus_crypto::InstanceKey;
 use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_PROTOCOL, AuditCompared, AuditEntry, AuditFinding, AuditHash,
-    AuditMessage, AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
+    AuditMessage, AuditPage, AuditPosition, AuditReading, AuditReceipt, AuditReply, AuditRequest,
+    ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{CanonicalBytes, SocketKind, Wire, frame};
@@ -62,6 +63,8 @@ pub(crate) const STALLED: Bounds = Bounds {
 pub(crate) enum Mode {
     Records,
     Refuses(AuditError),
+    /// Refuses each entry but those it has, which the Core may send again at any time.
+    RefusesNew(AuditError),
     /// Reads, and never answers.
     Silent,
     /// Closes the connection on whatever it is asked.
@@ -110,8 +113,31 @@ struct Log {
     /// What it answers to that, one after the other, before `chain`.
     answers: VecDeque<Result<AuditReply, AuditError>>,
     chain: Chain,
+    /// What it was asked to read, each time.
+    readings: Vec<AuditReading>,
+    reads: Reads,
     /// It answers each step as if another one had been asked.
     is_astray: bool,
+}
+
+/// How the writer answers whoever reads its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// As the product writer does.
+    Well,
+    /// So, and looks at this many entries at a time.
+    InSteps(usize),
+    /// Without looking whom an entry concerns.
+    OfEverybody,
+    /// With more entries than were asked for.
+    TooMany,
+    /// As if it had not moved.
+    InPlace,
+    Refused,
+    /// Not, until the Core leaves.
+    Held,
+    /// As the product writer does, once it is to read in another way.
+    Slow,
 }
 
 /// What the writer says of its chain once it has no other answer.
@@ -180,6 +206,8 @@ impl Writer {
             steps: Vec::new(),
             answers: VecDeque::new(),
             chain: Chain::Whole,
+            readings: Vec::new(),
+            reads: Reads::Well,
             is_astray: false,
         };
         let writer = Self {
@@ -245,6 +273,69 @@ impl Writer {
         self.log().chain = Chain::Held;
     }
 
+    /// What it was asked to read, each time.
+    pub(crate) fn readings(&self) -> Vec<AuditReading> {
+        self.log().readings.clone()
+    }
+
+    /// Has it answer readings so from now on.
+    pub(crate) fn read_so(&self, reads: Reads) {
+        self.log().reads = reads;
+        self.log.1.notify_all();
+    }
+
+    /// Returns once it was asked to read so often.
+    pub(crate) fn wait_readings(&self, count: usize) {
+        drop(self.wait(|log| log.readings.len() >= count));
+    }
+
+    /// What it answers to `reading`; nothing when it does not.
+    fn read(&self, reading: AuditReading) -> Option<Result<AuditReply, AuditError>> {
+        let mut log = self.log();
+        log.readings.push(reading);
+        self.log.1.notify_all();
+        drop(log);
+        let log = self.wait(|log| log.reads != Reads::Slow);
+        let (at_once, is_filtered) = match log.reads {
+            Reads::Well | Reads::TooMany | Reads::InPlace => (usize::MAX, true),
+            Reads::InSteps(count) => (count, true),
+            Reads::OfEverybody => (usize::MAX, false),
+            Reads::Refused => return Some(Err(AuditError::NotChecked)),
+            Reads::Held => return None,
+            Reads::Slow => unreachable!("it waited for another way"),
+        };
+        let end = log.entries.len();
+        let mut reached = reading.before.map_or(end + 1, |before| {
+            usize::try_from(before).expect("few").min(end + 1)
+        });
+        let mut entries = Vec::new();
+        for _ in 0..at_once {
+            if reached <= 1 || entries.len() >= usize::from(reading.most) {
+                break;
+            }
+            reached -= 1;
+            let entry = &log.entries[reached - 1];
+            if !is_filtered || entry.concerns(reading.member) {
+                entries.push(entry.clone());
+            }
+        }
+        if log.reads == Reads::TooMany {
+            let one = log.entries.first().expect("an entry").clone();
+            entries = vec![one; usize::from(reading.most) + 1];
+        }
+        let reached = match (log.reads, reading.before) {
+            (Reads::InPlace, Some(before)) => before,
+            _ if reached > 1 => reached as u64,
+            _ => 0,
+        };
+        Some(Ok(AuditReply::Read(AuditPage {
+            log: log.id,
+            end: log.position(end),
+            entries,
+            reached,
+        })))
+    }
+
     /// What it answers to a step of a check from `after` on; nothing when it does not.
     fn step(&self, after: Option<AuditPosition>) -> Option<Result<AuditReply, AuditError>> {
         let mut log = self.log();
@@ -264,7 +355,7 @@ impl Writer {
     }
 
     /// Puts another log, an empty one, in the place of this one.
-    fn replace(&self, id: Id) {
+    pub(crate) fn replace(&self, id: Id) {
         let mut log = self.log();
         log.id = id;
         log.entries.clear();
@@ -442,6 +533,20 @@ impl Writer {
                         result: result.map_err(|error| error.to_client_error()),
                     })
                 }
+                Message::Request(Request {
+                    request_id,
+                    body: AuditRequest::Read(reading),
+                    ..
+                }) => {
+                    let Some(result) = self.read(reading) else {
+                        let _ = std::io::copy(&mut client, &mut std::io::sink());
+                        return None;
+                    };
+                    Message::Response(Response {
+                        request_id,
+                        result: result.map_err(|error| error.to_client_error()),
+                    })
+                }
                 other => panic!("the Core asks: {other:?}"),
             };
             frame::write_message(&mut client, KIND, &answer).ok()?;
@@ -488,8 +593,12 @@ impl Writer {
         });
         match log.mode {
             Mode::Refuses(error) => return Some(Err(error)),
+            Mode::RefusesNew(error) if log.entries.iter().all(|known| known.id != entry.id) => {
+                return Some(Err(error));
+            }
             Mode::Silent | Mode::Stuck | Mode::Leaves | Mode::LeavesAtEntries => return None,
             Mode::Records
+            | Mode::RefusesNew(_)
             | Mode::RecordsUnsaid
             | Mode::RecordsUpTo(_)
             | Mode::Holds

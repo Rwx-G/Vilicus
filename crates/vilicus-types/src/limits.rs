@@ -76,6 +76,24 @@ pub const EVENT_DELIVERY_ATTEMPTS: u32 = 5;
 /// own file (a backup pause, D136), so only a handler that loops or blocks reaches it.
 pub const HANDLER_TIME_BUDGET: Duration = Duration::from_secs(5);
 
+/// The longest name of a value in the state store of a plugin, in bytes (Story 10.13, `[ASSUMPTION]`).
+pub const PLUGIN_STATE_NAME_MAX_LEN: usize = 64;
+
+/// The longest value in the state store of a plugin (Story 10.13, `[ASSUMPTION]`): a cursor, a token of a remote
+/// service or a page of settings, not the content it reads there, which goes into records.
+pub const PLUGIN_STATE_VALUE_MAX_BYTES: usize = 64 * 1024;
+
+/// How many values the state store of a plugin holds (Story 10.13, `[ASSUMPTION]`).
+pub const PLUGIN_STATE_MAX_ENTRIES: usize = 256;
+
+/// How many bytes the names and the values of the state store of a plugin have together (Story 10.13,
+/// `[ASSUMPTION]`).
+pub const PLUGIN_STATE_MAX_BYTES: usize = 1024 * 1024;
+
+/// How many requests for its state a plugin may make in a minute (Story 10.13, `[ASSUMPTION]`). No capability token
+/// counts them, and each one opens a file.
+pub const PLUGIN_STATE_REQUESTS_PER_MINUTE: u32 = 120;
+
 const _: () = assert!(UNLOCK_WINDOW_DEFAULT.as_secs() <= UNLOCK_WINDOW_MAX.as_secs());
 const _: () = assert!(SESSION_IDLE.as_secs() < SESSION_LIFETIME.as_secs());
 const _: () = assert!(SESSION_PROOF.as_secs() <= SESSION_LIFETIME.as_secs());

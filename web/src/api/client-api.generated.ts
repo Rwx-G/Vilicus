@@ -134,9 +134,12 @@ export type ErrorCode =
   | "setup.other_household"
   | "private_destination.too_many"
   | "private_destination.unknown"
-  | "member_addition.over"
   | "audit_sink.url"
   | "audit_sink.unknown"
+  | "audit_log.unread"
+  | "audit_log.in_flight"
+  | "audit_log.locked"
+  | "audit_log.page_over"
   | "clock.not_suspended"
   | "clock.moved_again"
   | "clock.not_theirs"
@@ -228,9 +231,12 @@ export type ErrorMessageKey =
   | "error.setup.other_household"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
-  | "error.member_addition.over"
   | "error.audit_sink.url"
   | "error.audit_sink.unknown"
+  | "error.audit_log.unread"
+  | "error.audit_log.in_flight"
+  | "error.audit_log.locked"
+  | "error.audit_log.page_over"
   | "error.clock.not_suspended"
   | "error.clock.moved_again"
   | "error.clock.not_theirs"
@@ -803,57 +809,25 @@ export interface DestinationToRemove {
   readonly port: Uint16;
 }
 
-/** Until when an addition waits. */
-export interface AdditionDelay {
-  /** It, on the clock of the server. While that clock is not trusted it may last longer. */
-  readonly ends_at: Timestamp;
-}
-
-/** How far the addition of an adult is. */
-export type AdditionState =
-  /** The delay in which an adult may refuse them lasts. */
-  | { readonly kind: "delay"; readonly value: AdditionDelay }
-  /** The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest. */
-  | { readonly kind: "unreached"; readonly value: AdditionDelay }
-  /** They are suspended. The delay begins anew once that is lifted. */
-  | { readonly kind: "suspended" }
-  /** No adult answers for them since a suspension. They wait until one takes the addition over. */
-  | { readonly kind: "orphaned" }
-  /** The delay is over, and nobody said at the server that they are the person who was named. */
-  | { readonly kind: "unchecked" }
-  /** They are admitted at the next unlock of an adult. */
-  | { readonly kind: "due" };
-
-/** An adult who was added, and has nothing of the household yet. */
-export interface PendingAddition {
-  /** Who. */
-  readonly member: Id;
-  /** Their name, as it was given at the server. */
+/**
+ * A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
+ * (D5, D214).
+ */
+export interface ListedMember {
+  /** The name they chose, which somebody else typed. */
   readonly name: string;
-  /** The name of the adult whose passphrase added them. Absent when they are no member any more. */
-  readonly added_by?: string;
-  /** Whether the reader is that adult. */
-  readonly is_own: boolean;
-  /** Whether the reader may refuse them. */
-  readonly may_refuse: boolean;
-  /** When they enrolled. */
-  readonly enrolled_at: Timestamp;
-  /** Whether somebody said at the server that they are the person who was named. */
-  readonly is_checked: boolean;
-  /** How far it is. */
-  readonly state: AdditionState;
+  /** Whether their data is unlocked now. */
+  readonly is_unlocked: boolean;
+  /** Whether they are suspended. */
+  readonly is_suspended: boolean;
+  /** Whether they were added and wait to be admitted: they have no key of what the household shares yet. */
+  readonly is_waiting: boolean;
 }
 
-/** Every adult who was added and waits. An adult who waits sees themselves alone. */
-export interface PendingAdditions {
-  /** They are in the order they were added. */
-  readonly additions: ReadonlyArray<PendingAddition>;
-}
-
-/** An adult who was added, of whom another one decides. */
-export interface AdditionToSettle {
-  /** Who. */
-  readonly member: Id;
+/** The members of the household. */
+export interface MemberList {
+  /** They are in the order they became members. */
+  readonly members: ReadonlyArray<ListedMember>;
 }
 
 /** The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there. */
@@ -890,6 +864,118 @@ export interface SinkToRemove {
   readonly port: Uint16;
 }
 
+export type Principal =
+  | "Member"
+  | "Cli"
+  | "AiTask"
+  | "Plugin"
+  | "Event"
+  | "Rule"
+  | "Display"
+  | "Adapter"
+  | "Playbook";
+
+/** Whom an entry of the audit log is of, for the member who reads it. */
+export type AuditedFor =
+  /** The member who reads it did it, or it was done for them, or somebody tried it in their name. */
+  | { readonly kind: "own" }
+  /**
+   * Somebody at the host did it, or tried to, and typed a passphrase as that of the member who reads it. Whether it
+   * was them nobody knows.
+   */
+  | { readonly kind: "at_host" }
+  /** Vilicus did it by itself, to what is of the member who reads it. */
+  | { readonly kind: "itself" }
+  /**
+   * Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
+   * showed no account.
+   */
+  | { readonly kind: "nobody" }
+  /** The instance admin did it, for the whole household. */
+  | { readonly kind: "administrator" };
+
+export type Tier =
+  | "0"
+  | "1"
+  | "2"
+  | "H";
+
+/** How an action of the audit log ended. */
+export type AuditedOutcome =
+  /** It was carried out. */
+  | { readonly kind: "done" }
+  /** It was refused, for the reason of this code, and had no effect. */
+  | { readonly kind: "refused"; readonly value: string }
+  /** It failed, for the reason of this code. */
+  | { readonly kind: "failed"; readonly value: string }
+  /** Nobody knows whether it had its effect. */
+  | { readonly kind: "unknown" };
+
+/**
+ * The server of a private destination, which the instance admin named or took back. They wrote it, and not the
+ * member who reads it.
+ */
+export interface AuditedServer {
+  /** Its DNS name. */
+  readonly host: string;
+  /** The port. */
+  readonly port: Uint16;
+  /** The private range its addresses must fall in; absent for one that was taken back. */
+  readonly range?: string;
+}
+
+/** An entry of the audit log, as a member reads it. What the action was given is there as a hash alone. */
+export interface AuditedAction {
+  /** When, on the clock of the server. */
+  readonly at: Timestamp;
+  /** The kind of principal that acted. */
+  readonly principal: Principal;
+  /** Whom it is of. */
+  readonly whose: AuditedFor;
+  /** The name of the action, which may be of a tool that this client has no words for. */
+  readonly name: string;
+  /** Its tier. */
+  readonly tier: Tier;
+  /** How it ended. */
+  readonly outcome: AuditedOutcome;
+  /**
+   * What stands for its parameters: a hash under a key of the Core, which nobody else can compare with
+   * anything. Absent when the Core had no key then.
+   */
+  readonly parameters_hash?: Base64Url;
+  /** The private destination it named or took back, for these two actions alone. */
+  readonly server?: AuditedServer;
+}
+
+/** Whether a remote audit sink takes copies of the log. Where it is is told to the instance admin alone. */
+export type SinkTaking =
+  /** There is none. */
+  | { readonly kind: "absent" }
+  /** There is one, and it has not taken anything yet. */
+  | { readonly kind: "not_yet" }
+  /** It takes them, and did last at this time. */
+  | { readonly kind: "takes"; readonly value: Timestamp }
+  /** It has taken nothing since this time. */
+  | { readonly kind: "takes_nothing"; readonly value: Timestamp };
+
+/** Some of the entries of the audit log that a member may read: their own, and those of the whole instance. */
+export interface AuditView {
+  /**
+   * The entries, in the order the log took them, the last one first. One can be of an earlier time than the one
+   * after it: it had waited. There can be none, and more with `before`: they are looked for a while at a time.
+   */
+  readonly entries: ReadonlyArray<AuditedAction>;
+  /** What the entries before these are asked for with. Absent when there are none. */
+  readonly before?: Id;
+  /**
+   * The hash of the last record of the whole log as this was read. It changes with each entry, also with those
+   * this member is not shown.
+   */
+  readonly head_hash: Base64Url;
+  /** Whether copies of the log go to another server. */
+  readonly sink: SinkTaking;
+}
+
 export type SuspensionCause =
   | "clock_jump"
   | "clock_behind"
@@ -897,7 +983,6 @@ export type SuspensionCause =
 
 export type DeadlineKind =
   | "adult_veto"
-  | "adult_veto_cap"
   | "recovery_wait"
   | "recovery_cap"
   | "request_expiry"
@@ -1125,12 +1210,8 @@ export const routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
-  /** The adults who were added and wait, for the adults of the household and for who waits. */
-  pendingAdditions: { method: "GET", path: "/api/v1/additions", takesId: false, changesState: false, inSession: true },
-  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
-  refuseAddition: { method: "POST", path: "/api/v1/additions/refuse", takesId: false, changesState: true, inSession: true },
-  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
-  takeOverAddition: { method: "POST", path: "/api/v1/additions/take-over", takesId: false, changesState: true, inSession: true },
+  /** The members, for the instance admin. */
+  members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -1140,6 +1221,10 @@ export const routes = {
   setAuditSink: { method: "POST", path: "/api/v1/audit-sink/set", takesId: false, changesState: true, inSession: true },
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   removeAuditSink: { method: "POST", path: "/api/v1/audit-sink/remove", takesId: false, changesState: true, inSession: true },
+  /** The last entries of the audit log that the member may read, and what says how the whole log stands. */
+  auditLog: { method: "GET", path: "/api/v1/audit-log", takesId: false, changesState: false, inSession: true },
+  /** Those before, for the `before` of a page that this member was given. */
+  auditLogBefore: { method: "GET", path: "/api/v1/audit-log/before", takesId: true, changesState: false, inSession: true },
   /** Whether the server trusts its clock, or an adult has to look at it. */
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
@@ -1239,10 +1324,6 @@ export interface Calls {
   readonly namePrivateDestination: Call<DestinationToName>;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: Call<DestinationToRemove>;
-  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
-  readonly refuseAddition: Call<AdditionToSettle>;
-  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
-  readonly takeOverAddition: Call<AdditionToSettle>;
   /**
    * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
    * admin confirmed it.
@@ -1401,12 +1482,8 @@ export interface Answers {
   readonly namePrivateDestination: StepUpPrompt;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: StepUpPrompt;
-  /** The adults who were added and wait, for the adults of the household and for who waits. */
-  readonly pendingAdditions: PendingAdditions;
-  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
-  readonly refuseAddition: StepUpPrompt;
-  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
-  readonly takeOverAddition: StepUpPrompt;
+  /** The members, for the instance admin. */
+  readonly members: MemberList;
   /** The remote audit sink, for the instance admin. */
   readonly auditSink: SinkStatus;
   /**
@@ -1416,6 +1493,10 @@ export interface Answers {
   readonly setAuditSink: StepUpPrompt;
   /** Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it. */
   readonly removeAuditSink: StepUpPrompt;
+  /** The last entries of the audit log that the member may read, and what says how the whole log stands. */
+  readonly auditLog: AuditView;
+  /** Those before, for the `before` of a page that this member was given. */
+  readonly auditLogBefore: AuditView;
   /** Whether the server trusts its clock, or an adult has to look at it. */
   readonly clock: ClockStatus;
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */

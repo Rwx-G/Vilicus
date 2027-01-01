@@ -493,6 +493,10 @@ fn who_was_refused_is_not_unlocked_at_the_host() {
     let listed = core.wait(access.members_at_host()).expect("read");
     let listed: Vec<Id> = listed.iter().map(|one| one.id).collect();
     assert_eq!(listed, [ella.member]);
+    let admin = waiting.home.wizard.made.login();
+    let admin = core.admitted(&admin).expect("let in");
+    let listed = core.wait(member_list::list(access, &admin)).expect("told");
+    assert_eq!(listed.members.len(), 1, "nor does the instance admin see them");
     let unlocked = core.wait(access.unlock_at_host(noah.member, secret_text(THEIRS), 60));
     assert!(unlocked.is_err());
     assert!(!waiting.home.wizard.rooms.are_open(noah.member)[1]);

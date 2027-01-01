@@ -91,6 +91,7 @@ All are proposed in D216, with the alternative and what each gives up.
 
 - **Who starts the plugins of a member at their unlock**: nothing in the product starts a plugin yet. The story that does starts them once the unlock is done, and starts them again after the next one.
 - **The memory of an AI process between two tasks** (R259, left to Story 10.5). That of a plugin counts for its next tasks since this story.
+- **Whose taint it is** (left to Story 10.5). What a plugin of the household was given counts for its next task as the member of the earlier one saw it. A member's own text is `trusted` to them, and should be `member` to the next task when that is for another member. Since Story 10.4 a tool gives such text out; no module of the product has a tool yet.
 - **A household plugin that serves one member and then another** (Story 10.5) passes on the taint as the first one sees it: what they wrote is `trusted` to them, and would be `member` to the next. What a plugin writes is stored as `external` in every case, but the write is not held up for an approval.
 - **The first plugin with a destination** on the network begins with an `external` memory, since what it takes there has no origin, and loses its destination as it is cut off (R271).
 - **The entry of a removal**, with the member, is made by whoever calls `Instances::remove`. It deletes the settings of a member for good.

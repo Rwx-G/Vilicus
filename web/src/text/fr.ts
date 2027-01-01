@@ -57,7 +57,7 @@ export const fr = {
   "setup.admin_needed.explanation":
     "Avec elle, tu deviens l’administrateur. Seul ce navigateur peut continuer la configuration. Ton appareil crée maintenant une clé d’accès, avec laquelle tu te connecteras désormais. Il n’y a pas de mot de passe.",
   "setup.swap_accepted":
-    "Cette machine a un swap qui n’est pas chiffré, ou dont on ne le sait pas. Quelqu’un a accepté sur le serveur que Vilicus démarre avec : des clés et des données ouvertes peuvent donc se retrouver en clair sur son disque. Sur le serveur, « sudo vilicus status » dit ce qui a été accepté.",
+    "Cette machine a un swap qui n’est pas chiffré, ou dont on ne le sait pas. Quelqu’un a accepté sur le serveur que Vilicus démarre avec\u202f: des clés et des données ouvertes peuvent donc se retrouver en clair sur son disque. Sur le serveur, «\u202fsudo vilicus status\u202f» dit ce qui a été accepté.",
   "setup.admin.before": "Avant de continuer",
   "setup.admin.browser":
     "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée. Vilicus connaîtra ce navigateur, et aucun autre pour l’instant.",

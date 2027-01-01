@@ -138,6 +138,20 @@ impl Host {
         self.ask_with(AdminRequest::EnrollFirst(new), code).await
     }
 
+    /// Has the Core look at `passphrase`, which `member` types at `vilicus device pair`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn begin_pairing(
+        &self,
+        member: Id,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::BeginPairing { member }, passphrase)
+            .await
+    }
+
     /// Has the member who was enrolled first suspend themselves with `passphrase`, which root types at `vilicus member suspend`.
     ///
     /// # Panics

@@ -669,6 +669,8 @@ pub struct MemberHealth {
     pub is_unlocked: bool,
     /// They are suspended.
     pub is_suspended: bool,
+    /// A browser was paired for them, and nobody said yet that it is the one in front of them (D206).
+    pub has_unchecked_browser: bool,
 }
 
 impl Wire for MemberHealth {
@@ -676,6 +678,10 @@ impl Wire for MemberHealth {
         let mut fields = vec![
             ("is_unlocked", self.is_unlocked.to_cbor()),
             ("is_suspended", self.is_suspended.to_cbor()),
+            (
+                "has_unchecked_browser",
+                self.has_unchecked_browser.to_cbor(),
+            ),
         ];
         if let Some(name) = &self.name {
             fields.push(("name", name.to_cbor()));
@@ -689,6 +695,7 @@ impl Wire for MemberHealth {
             name: fields.optional("name")?,
             is_unlocked: fields.required("is_unlocked")?,
             is_suspended: fields.required("is_suspended")?,
+            has_unchecked_browser: fields.required("has_unchecked_browser")?,
         };
         fields.finish()?;
         Ok(read)
@@ -906,6 +913,7 @@ pub(crate) mod tests {
                 name: Some("Ella".to_owned()),
                 is_unlocked: true,
                 is_suspended: false,
+                has_unchecked_browser: true,
             }],
             additions: AdditionStage::ALL
                 .iter()

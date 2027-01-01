@@ -138,6 +138,7 @@ Adults enroll, unlock, pair browsers, manage their authenticators, add another a
 12. [Story 9.12: Passkey re-enrollment](stories/story-9.12-passkey-re-enrollment.md)
 13. [Story 9.13: Start recovery from the host with a waiting period](stories/story-9.13-start-recovery-from-the-host-with-a-waiting-period.md)
 14. [Story 9.14: Complete recovery in the browser](stories/story-9.14-complete-recovery-in-the-browser.md)
+15. [Story 9.15: Pair from a paired browser](stories/story-9.15-pair-from-a-paired-browser.md)
 
 ### Epic 10: Action pipeline, policy and internal apps
 
@@ -236,7 +237,7 @@ Every V0.1 functional requirement and every V0.1 release-gate invariant maps to 
 | FR-13 | [1.10](stories/story-1.10-e16-locked-memory-and-zeroization.md), [4.1](stories/story-4.1-crypto-suite-and-versioned-wrappers.md), [4.2](stories/story-4.2-locked-memory-and-key-hygiene.md) |
 | FR-14 | [4.5](stories/story-4.5-recovery-secret-format-and-recovery-kek.md), [9.13](stories/story-9.13-start-recovery-from-the-host-with-a-waiting-period.md), [9.14](stories/story-9.14-complete-recovery-in-the-browser.md), [10.2](stories/story-10.2-capability-tokens.md), [10.12](stories/story-10.12-channel-model-against-a-channel-test-double.md) |
 | FR-15 | [1.3](stories/story-1.3-e22-browser-device-key-pake-and-signed-confirmations.md), [7.7](stories/story-7.7-device-key-signed-requests-and-session-hardening.md), [9.1](stories/story-9.1-first-member-enrollment-in-the-wizard.md) |
-| FR-16 | [1.3](stories/story-1.3-e22-browser-device-key-pake-and-signed-confirmations.md), [9.7](stories/story-9.7-pair-further-browsers.md), [9.8](stories/story-9.8-list-and-remove-devices.md) |
+| FR-16 | [1.3](stories/story-1.3-e22-browser-device-key-pake-and-signed-confirmations.md), [9.7](stories/story-9.7-pair-further-browsers.md), [9.8](stories/story-9.8-list-and-remove-devices.md), [9.15](stories/story-9.15-pair-from-a-paired-browser.md) |
 | FR-17 | [1.14](stories/story-1.14-e26-separate-origin-by-port-for-external-content.md), [7.3](stories/story-7.3-web-client-shell-under-strict-csp.md), [7.5](stories/story-7.5-external-content-on-a-separate-origin.md), [7.7](stories/story-7.7-device-key-signed-requests-and-session-hardening.md) |
 | FR-18 | [3.2](stories/story-3.2-module-registry-and-record-envelope.md), [3.5](stories/story-3.5-typed-record-writes-with-taint-and-data-type-stamping.md) |
 | FR-19 | [10.4](stories/story-10.4-partition-isolation.md) |

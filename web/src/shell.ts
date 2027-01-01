@@ -31,6 +31,7 @@ import "./admin-recovery.ts";
 import "./audit-log.ts";
 import "./audit-sink.ts";
 import "./member-list.ts";
+import "./pair.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
 import "./replace-code.ts";
@@ -236,7 +237,7 @@ class Shell extends Component {
 
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   private get isOfInstance(): boolean {
-    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
+    return !["admin_recovery", "enroll_from_host", "pair", "check", "not_found"].includes(this.page);
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -487,7 +488,7 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of a new member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, or this browser is paired: what comes next, the instance says. */
   private readonly memberIsHere = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -588,6 +589,8 @@ class Shell extends Component {
         return "recovery.title";
       case "enroll_from_host":
         return "enroll_host.title";
+      case "pair":
+        return "pair.title";
       case "check":
         return "check.title";
       case "not_found":
@@ -670,6 +673,15 @@ class Shell extends Component {
     `;
   }
 
+  /** Nor this one: whether a pairing is under way is not said either. */
+  private pairing(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("pair.title")}</h1>
+      <p>${text("pair.explanation")}</p>
+      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+    `;
+  }
+
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   private checking(): TemplateResult {
     return html`
@@ -687,6 +699,8 @@ class Shell extends Component {
         return this.recovery();
       case "enroll_from_host":
         return this.enrollingFromHost();
+      case "pair":
+        return this.pairing();
       case "check":
         return this.checking();
       case "not_found":

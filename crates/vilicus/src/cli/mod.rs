@@ -18,6 +18,7 @@ mod audit_sink;
 mod bootstrap;
 mod clock;
 mod date;
+mod device_pair;
 mod enroll_first;
 mod events;
 mod finish;
@@ -156,6 +157,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     admin_recover::RECOVER,
     unlock::UNLOCK,
     enroll_first::ENROLL_FIRST,
+    device_pair::PAIR,
     member_add::ADD,
     member_veto::VETO,
     member_suspend::SUSPEND,
@@ -175,6 +177,7 @@ fn words_of(command: &HostCommand) -> Option<&'static str> {
     let taken = [
         (listen::LISTEN, listen::WORDS),
         (unlock::UNLOCK, unlock::WORDS),
+        (device_pair::PAIR, device_pair::WORDS),
     ];
     let of = taken.into_iter().find(|(one, _)| one == command);
     of.map(|(_, words)| words)
@@ -185,6 +188,7 @@ fn takes(command: &HostCommand, words: &[OsString]) -> bool {
     match command {
         command if *command == listen::LISTEN => listen::Asked::read(words).is_some(),
         command if *command == unlock::UNLOCK => unlock::member(words).is_some(),
+        command if *command == device_pair::PAIR => device_pair::takes(words),
         _ => words.is_empty(),
     }
 }
@@ -499,7 +503,9 @@ mod tests {
                 continue;
             };
             if words_of(command).is_some() {
-                assert_eq!(parsed(&[noun, verb]), None);
+                // A browser is paired with whoever is named when asked, too.
+                let alone = (*command == device_pair::PAIR).then_some(Command::Host(command));
+                assert_eq!(parsed(&[noun, verb]), alone);
                 let with = [noun, verb, "10.0.0.10"];
                 assert_eq!(parsed(&with), Some(Command::Host(command)));
                 let words = words_after(command, with.map(OsString::from).into());

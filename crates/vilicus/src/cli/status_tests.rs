@@ -1176,11 +1176,13 @@ fn the_members_are_named_at_a_terminal_alone() {
                 name: first,
                 is_unlocked: true,
                 is_suspended: false,
+                has_unchecked_browser: false,
             },
             MemberHealth {
                 name: second,
                 is_unlocked: false,
                 is_suspended: true,
+                has_unchecked_browser: false,
             },
         ]
     };
@@ -1283,6 +1285,32 @@ fn who_was_added_is_told_until_it_is_settled() {
         }
     }
     assert!(!shown(observed(well())).0.contains("Waiting to be admitted"));
+}
+
+/// Story 9.7: a browser that was paired and not checked is told before all else, with whose it is where names are shown.
+#[test]
+fn a_browser_that_nobody_checked_is_told() {
+    let waits = |name: Option<&str>, has_unchecked_browser| {
+        kept_but(|on| {
+            on.members = vec![MemberHealth {
+                name: name.map(str::to_owned),
+                is_unlocked: true,
+                is_suspended: false,
+                has_unchecked_browser,
+            }];
+        })
+    };
+    let (said, status) = waits(Some("Ella"), true);
+    assert_eq!(status, 5, "{said}");
+    assert!(
+        said.contains("NOBODY CHECKED THE BROWSER THAT WAS PAIRED LAST, for Ella:"),
+        "{said}"
+    );
+    assert!(said.contains("`sudo vilicus device pair`"), "{said}");
+    let (said, _) = waits(None, true);
+    assert!(said.contains("LAST, for a member:"), "{said}");
+    let (said, status) = waits(Some("Ella"), false);
+    assert_eq!(status, 0, "{said}");
 }
 
 /// Story 11.4, AC4: swap that is not encrypted is told with what can reach it. It is to be seen to until root acknowledged

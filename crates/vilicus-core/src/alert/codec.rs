@@ -238,6 +238,7 @@ stored! {
         AuditChainBroken = "audit_chain_broken" {},
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
         MemberEnrolled = "member_enrolled" { member, passkeys, devices, from_host },
+        DevicePaired = "device_paired" { member, passkeys, devices, at },
         AdultAdded = "adult_added" { member, by, passkeys, devices },
         AdditionEnded = "addition_ended" { member, by },
         AdultAdmitted = "adult_admitted" { member, by },

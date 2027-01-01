@@ -35,7 +35,7 @@ pub(super) const STOP: &str = "stop";
 const UNCHECKED: &str = "admin.first_unchecked";
 
 /// The refusals of the Core for what was done all the same: its entry is late, or the audit log refused it.
-const DONE: [&str; 2] = ["admin.done_unrecorded", "admin.done_conflict"];
+pub(super) const DONE: [&str; 2] = ["admin.done_unrecorded", "admin.done_conflict"];
 
 /// How the command waits for the page.
 pub(super) const WAIT: &str = "Press Enter then, or type stop to end this command before: ";
@@ -202,64 +202,99 @@ fn is_stored(host: &mut dyn Host, question: String) -> Result<(), Failure> {
 }
 
 /// That `who`, whom the Core knows as `member`, signed in with the passkey that is stored, with what to say of the entry of
-/// it, or `None` when they cannot: through a Gateway that is started again. The page they had cannot show it: one of a Gateway that was taken over could have used their token for another passkey, and told them the
-/// same.
-///
-/// The Core sees that somebody signed in as the member, and whoever took the token can do that too. So a typed yes alone
-/// ends it well, and what the Core sees is told to nobody who typed anything else.
+/// it, or `None` when they cannot.
 pub(super) fn signs_in(
     host: &mut dyn Host,
     member: &ToCheck,
     who: &str,
     name: &InstanceName,
 ) -> Result<Option<String>, Failure> {
-    // Before the sessions end, so that the Gateway of before opens none after.
-    host.restart_gateway()?;
-    if host.ask(member.sign_out.clone())? != member.signed_out {
-        return Err(Failure::OtherAnswer(Server::Core));
-    }
-    let ask = format!(
-        "Does the page on the device of {who} say that they are signed in, after they used their passkey just now? Type \
-         yes or no: "
-    );
-    let mut question = format!(
+    let told = format!(
         "\n{} Now check that it is {who}: a false page could have used the token for \
          somebody else, and shown them the same. Vilicus restarted and signed them out.\n\n\
          In the same browser they made the passkey with, {who} closes every tab of Vilicus, opens {}/ in a new one, and \
          reloads it with the browser's own button, with the Shift key held if there is one. Then they sign in with the \
-         passkey they made. Look at their page yourself.\n\n{ask}",
+         passkey they made. Look at their page yourself.\n\n",
         member.stands,
         name.origin()
     );
-    let mut was_refused = false;
-    loop {
-        let typed = host.answer(&question)?.trim().to_lowercase();
-        question = match typed.as_str() {
-            "yes" => match host.ask(member.signed_in.clone()) {
-                Ok(AdminReply::SignedIn(true)) => return Ok(Some(String::new())),
-                // It is stored, and only its entry is not there.
-                Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
-                    return Ok(Some(format!("{failure}\n")));
+    let unseen = format!(
+        "Vilicus does not know of it: nobody signed in as {} since it restarted. Let {who} close \
+         that page, and sign in from a new tab.",
+        member.called
+    );
+    let check = SignInCheck {
+        who,
+        sign_out: member.sign_out.clone(),
+        signed_out: member.signed_out.clone(),
+        signed_in: member.signed_in.clone(),
+        told,
+        unseen,
+        once_more: "\
+First make sure that it is the same browser they made the passkey with, that it is no private window, and that they take \
+the passkey whose name begins with \"Member\" (\"Membre\" in French). Then let them try once more.",
+    };
+    check.ask(host)
+}
+
+/// The check at the end of a command that stored what a page had sent: the person signs in with it, through a Gateway that
+/// is started again. The page they had cannot show it: one of a Gateway that was taken over could have sent something of
+/// somebody else, and told them the same.
+///
+/// The Core sees that somebody signed in with what is stored, and whoever sent it can do that too. So a typed yes alone ends
+/// it well, and what the Core sees is told to nobody who typed anything else.
+pub(super) struct SignInCheck<'a> {
+    /// Whose sign-in it is.
+    pub who: &'a str,
+    /// Has the sessions of before end, and is answered with `signed_out`.
+    pub sign_out: AdminRequest,
+    pub signed_out: AdminReply,
+    /// Asks whether the Core saw the sign-in, and ends the check with it.
+    pub signed_in: AdminRequest,
+    /// What is said before the first question.
+    pub told: String,
+    /// What is said to a yes when the Core saw nobody.
+    pub unseen: String,
+    /// What is said to the first no. The second one ends it.
+    pub once_more: &'a str,
+}
+
+impl SignInCheck<'_> {
+    /// What to say of the entry of the sign-in, or `None` when they cannot sign in.
+    pub(super) fn ask(&self, host: &mut dyn Host) -> Result<Option<String>, Failure> {
+        // Before the sessions end, so that the Gateway of before opens none after.
+        host.restart_gateway()?;
+        if host.ask(self.sign_out.clone())? != self.signed_out {
+            return Err(Failure::OtherAnswer(Server::Core));
+        }
+        let (told, who) = (&self.told, self.who);
+        let ask = format!(
+            "Does the page on the device of {who} say that they are signed in, after they used their passkey just now? Type \
+             yes or no: "
+        );
+        let mut question = format!("{told}{ask}");
+        let mut was_refused = false;
+        loop {
+            let typed = host.answer(&question)?.trim().to_lowercase();
+            question = match typed.as_str() {
+                "yes" => match host.ask(self.signed_in.clone()) {
+                    Ok(AdminReply::SignedIn(true)) => return Ok(Some(String::new())),
+                    // It is stored, and only its entry is not there.
+                    Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
+                        return Ok(Some(format!("{failure}\n")));
+                    }
+                    Err(failure) => return Err(failure),
+                    Ok(AdminReply::SignedIn(false)) => format!("{}\n{ask}", self.unseen),
+                    Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
+                },
+                "no" | "n" if was_refused => return Ok(None),
+                "no" | "n" => {
+                    was_refused = true;
+                    format!("{}\n{ask}", self.once_more)
                 }
-                Err(failure) => return Err(failure),
-                Ok(AdminReply::SignedIn(false)) => format!(
-                    "Vilicus does not know of it: nobody signed in as {} since it restarted. Let {who} close that page, and \
-                     sign in from a new tab.\n{ask}",
-                    member.called
-                ),
-                Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
-            },
-            "no" | "n" if was_refused => return Ok(None),
-            "no" | "n" => {
-                was_refused = true;
-                format!(
-                    "First make sure that it is the same browser they made the passkey with, that it is no private window, \
-                     and that they take the passkey whose name begins with \"Member\" (\"Membre\" in French). Then let them \
-                     try once more.\n{ask}"
-                )
-            }
-            _ => ask.clone(),
-        };
+                _ => ask.clone(),
+            };
+        }
     }
 }
 

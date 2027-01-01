@@ -388,6 +388,7 @@ pub(crate) fn kept(
         }
         AlertRecipient::InstanceAdmin => None,
     };
+    let to_check = tables.unchecked_devices()?;
     let administrator = tables.administrator()?;
     let has_had_destination = administrator.is_some_and(|one| one.destination_at.is_some());
     let unreached = push::reached(tables, now)?.into_iter().filter_map(|one| {
@@ -428,6 +429,7 @@ pub(crate) fn kept(
                 name: Some(row.name.clone()),
                 is_unlocked: is_unlocked(row.id),
                 is_suspended: suspended.contains(&row.id),
+                has_unchecked_browser: to_check.iter().any(|device| device.member == row.id),
             })
             .collect(),
     })

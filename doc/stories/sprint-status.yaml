@@ -132,7 +132,7 @@ development_status:
   9-4-unlock-from-the-host: done
   9-5-add-an-adult-from-the-cli: done
   9-6-member-addition-delay-veto-and-household-key-wrap: ready-for-dev
-  9-7-pair-further-browsers: ready-for-dev
+  9-7-pair-further-browsers: done
   9-8-list-and-remove-devices: ready-for-dev
   9-9-manage-passkeys-passphrase-and-own-destination: ready-for-dev
   9-10-suspend-a-member-from-the-cli: done
@@ -140,6 +140,7 @@ development_status:
   9-12-passkey-re-enrollment: ready-for-dev
   9-13-start-recovery-from-the-host-with-a-waiting-period: ready-for-dev
   9-14-complete-recovery-in-the-browser: ready-for-dev
+  9-15-pair-from-a-paired-browser: ready-for-dev
   epic-9-retrospective: optional
 
   epic-10: in-progress

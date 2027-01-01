@@ -129,6 +129,13 @@ pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
 /// How long a token that is good once and shown at the host can be used (D32, PRD FR-4).
 pub const ONE_TIME_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * MINUTE);
 
+/// How long a pairing code waits for its browser (D122, PRD FR-16).
+pub const PAIRING_CODE_LIFETIME: Duration = Duration::from_secs(2 * MINUTE);
+
+/// How long the number of that browser is waited for at the host, once it brought the code (Story 9.7). `[ASSUMPTION]`: it
+/// is read from one screen and typed at another, which may be in the next room.
+pub const PAIRING_NUMBER_WAIT: Duration = Duration::from_secs(5 * MINUTE);
+
 /// How long the member of a session may go on before they show again, with a passkey, that it is them (D184, the
 /// owner's decision): nothing but this constant says how often they are asked. It is also how long requests that a page
 /// was made to sign ahead stay good.

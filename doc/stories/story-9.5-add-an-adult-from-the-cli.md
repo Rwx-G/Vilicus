@@ -96,7 +96,7 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 ## Open points
 
 - What reaches the other adults says that there is something, and not what. Who was added and by whom is on no page yet: the alert has both, as `member` and `by`, for the list of Story 9.16.
-- R230: who was added and is not checked yet can sign in before the command ends their sessions, and a signature of a passkey made before that stays good after it. So the sign-in that the command waits for does not prove that it began after the Gateway was started again. Story 9.2 has the same for the first member. Story 9.7 closes it for both with one rule, and connects `sign_added_member_out` and the additions to it.
+- R230: what the sign-in at the end does not find. Nobody signs in as who was added before the command ends their sessions, nor after it with a signature from before: that is the rule of Story 9.7 (D206), `passkeys/access/unchecked.rs`, and `sign_added_member_out` and the additions are connected to it.
 - R232: an adult who is not the person who was named cannot be removed before the veto of Story 9.6. They can be suspended, and hold up nobody else then; their name stays taken.
 - A suspension clears `waits_since` of the member and of everybody the suspended one added. The lift (Story 9.11) has to begin it anew: as a lift takes effect, every enrolled addition whose member or adder is the one it lifts waits from that moment on, whatever is there, if neither of the two is suspended then. And Story 9.6 is to admit nobody without it. No command lifts a suspension yet, so the test with two unchecked members makes the second one by hand.
 - A member who is unlocked as they are admitted stays without the household until they lock, for Story 9.6.

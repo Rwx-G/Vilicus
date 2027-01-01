@@ -10,6 +10,7 @@ use super::*;
 use crate::alert::MemberKeyCheck;
 use crate::member_keys::admit_member;
 use crate::passkeys::access::admitting::{Admission, CannotRefuse, Standing, standing};
+use crate::passkeys::access::unlocking::NotUnlocked;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -503,6 +504,9 @@ fn who_was_refused_is_not_unlocked_at_the_host() {
     );
     let unlocked = core.wait(access.unlock_at_host(noah.member, secret_text(THEIRS), 60));
     assert!(unlocked.is_err());
+    let paired = core.wait(access.begin_pairing(noah.member, secret_text(THEIRS)));
+    let refused = matches!(paired, Err(NotUnlocked::Other(ApiError::NotFound)));
+    assert!(refused, "nor is a browser paired for them");
     assert!(!waiting.home.wizard.rooms.are_open(noah.member)[1]);
 }
 

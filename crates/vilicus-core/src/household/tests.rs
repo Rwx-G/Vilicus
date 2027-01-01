@@ -158,7 +158,7 @@ impl Home {
     }
 
     /// A turn of the main loop, and what it begins.
-    fn turn(&self) {
+    pub(crate) fn turn(&self) {
         self.core.wait(async {
             for closing in self.household.take_ended().await {
                 let how = Authentication::WindowEnded;
@@ -875,4 +875,31 @@ fn the_windows_of_an_earlier_process_are_ended_once() {
             ["member.unlock", "member.unlock_ended"]
         );
     }
+}
+
+/// What runs for a member ends with the opening it began in: a lock is told once the member is locked, and a quick unlock
+/// after it is another opening. A window that is chosen anew goes on with the same one.
+#[test]
+fn a_lock_is_told_and_the_next_unlock_is_another_opening() {
+    let home = Home::new("openings");
+    let mut locks = home.household.locks();
+    assert_eq!(home.household.opening_of(ella()), None);
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let first = home.household.opening_of(ella()).expect("unlocked");
+    home.unlock(&home.dek, MINUTE);
+    assert_eq!(home.household.opening_of(ella()), Some(first));
+    assert!(!locks.has_changed().expect("it is there"));
+
+    assert!(home.lock(ella()));
+    assert!(locks.has_changed().expect("it is there"));
+    locks.mark_unchanged();
+    assert_eq!(home.household.opening_of(ella()), None);
+    home.unlock(&home.dek, MINUTE);
+    let second = home.household.opening_of(ella()).expect("unlocked");
+    assert_ne!(first, second);
+
+    home.core.clocks.pass(MINUTE);
+    assert_eq!(home.household.opening_of(ella()), None);
+    home.turn();
+    assert!(locks.has_changed().expect("it is there"));
 }

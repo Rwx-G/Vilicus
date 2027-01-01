@@ -93,6 +93,7 @@ pub(crate) use call::{
 pub use effect::{
     ReportTo, UnknownEffect, effects_to_perform, record_effect_outcome, retry_failed_effect,
 };
+pub(crate) use envelope::data_types_text;
 #[cfg(any(test, feature = "testing"))]
 pub use fuzz::{WriteFuzzError, WriteFuzzReport, WriteKind, WritePath};
 pub(crate) use journal::decode_provenance;

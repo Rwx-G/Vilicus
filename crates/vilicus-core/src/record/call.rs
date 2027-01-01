@@ -74,6 +74,16 @@ impl Consumed {
         data_types: Vec::new(),
         taint: EffectiveTaint::Trusted,
     };
+
+    /// Adds `other`.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.taint = self.taint.max(other.taint);
+        for data_type in &other.data_types {
+            if !self.data_types.contains(data_type) {
+                self.data_types.push(*data_type);
+            }
+        }
+    }
 }
 
 /// Whether a member made or approved a call's writes, which decides their stored taint and

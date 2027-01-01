@@ -1,9 +1,10 @@
 //! The partitions that are unlocked (FR-11, FR-12, D113, D193, D198): what a member's keys open, and until when.
 //!
-//! An unlock opens the household's partition and the member's own, and keeps of the keys those of their files alone,
-//! which the writers hold. The files that are not there yet are made: those of a new member, and those that a crash
-//! left out as they were made. The unlock is done once it has the keys of the files and the window is stored. The files
-//! are opened after that, by a task that the caller runs ([`Openings`]; AD-54).
+//! An unlock opens the household's partition and the member's own, and keeps of the keys those of their files, which the
+//! writers hold, and what those of the state of their plugins derive from, which goes with the window. The files that
+//! are not there yet are made: those of a new member, and those that a crash left out as they were made. The unlock is
+//! done once it has the keys of the files and the window is stored. The files are opened after that, by
+//! a task that the caller runs ([`Openings`]; AD-54).
 //!
 //! # The window
 //!
@@ -44,7 +45,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, os_random};
+use tokio::sync::watch;
+use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, PluginStateRoot, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_storage::{DeadlineId, ModuleFile, Partition};
 use vilicus_types::{DeadlineKind, Id, ModuleName, UtcMillis};
@@ -113,6 +115,8 @@ impl Window {
 #[derive(Default)]
 struct Windows {
     of: HashMap<Id, Window>,
+    /// What the keys of the state of the plugins of each member in `of` derive from.
+    plugin_state: HashMap<Id, Arc<PluginStateRoot>>,
     openings: u64,
     /// How often each member was locked by somebody, whether or not they had a window.
     locks: HashMap<Id, u64>,
@@ -186,6 +190,8 @@ struct Shared {
     core_db: Arc<Opening>,
     trail: Trail,
     windows: Mutex<Windows>,
+    /// Told as each window goes, for the plugins of its member.
+    locked: watch::Sender<()>,
     /// Held while the files of a partition are looked for and made.
     making: tokio::sync::Mutex<()>,
     /// Held while the partition of the household opens or closes.
@@ -311,6 +317,7 @@ impl Household {
             core_db,
             trail,
             windows: Mutex::default(),
+            locked: watch::Sender::default(),
             making: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
             looking: tokio::sync::Mutex::default(),
@@ -333,6 +340,11 @@ impl Household {
     /// The time and the random bits of what the Core does in these partitions.
     pub(crate) fn stamper(&self) -> Box<dyn Stamper + Send> {
         Box::new(Stamps(Arc::clone(&self.0.clocks)))
+    }
+
+    /// The clocks that end the windows.
+    pub(crate) fn clocks(&self) -> &dyn Clocks {
+        &*self.0.clocks
     }
 
     /// The data directory, once it is known.
@@ -358,6 +370,37 @@ impl Household {
     /// that of a member who waits to be admitted (Story 9.5), is not to be served in the household.
     pub(crate) fn serves(&self, member: Id) -> bool {
         self.left(member).is_some()
+    }
+
+    /// What the keys of the state stores of the plugins of `owner` derive from, the household without one. None while that
+    /// member is locked, or `core.db` is not open. For one opening of a store, not to be kept.
+    pub(crate) fn plugin_state_root(&self, owner: Option<Id>) -> Option<Arc<PluginStateRoot>> {
+        let Some(member) = owner else {
+            return self
+                .0
+                .core_db
+                .get()
+                .map(|one| Arc::clone(one.plugin_state_root()));
+        };
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        windows.of.get(&member)?.left(now)?;
+        windows.plugin_state.get(&member).cloned()
+    }
+
+    /// Which opening of their partition `member` has now, if they are unlocked. Each unlock after a lock has another one:
+    /// what runs for a member ends with the opening it began in, also when they were unlocked again before anybody
+    /// looked.
+    pub(crate) fn opening_of(&self, member: Id) -> Option<u64> {
+        let now = self.0.clocks.read();
+        let windows = self.windows();
+        let window = windows.of.get(&member)?;
+        window.left(now).map(|_| window.opening)
+    }
+
+    /// Hears of each window that goes, once the member is locked.
+    pub(crate) fn locks(&self) -> watch::Receiver<()> {
+        self.0.locked.subscribe()
     }
 
     /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
@@ -431,6 +474,10 @@ impl Household {
             let household = self.clone();
             tokio::spawn(async move { household.close_files(former).await });
         }
+        let plugin_state = dek.plugin_state_root().map_err(|error| {
+            log::line(format_args!("the key of the state of plugins: {error}"));
+            StaysLocked::Unavailable
+        })?;
         let (household, own) = self.files(dek, household_key).await?;
         let owed = self.entry(member, asked.unlocked())?;
         let from = self.0.clocks.read();
@@ -449,6 +496,7 @@ impl Household {
                     length,
                 };
                 windows.of.insert(member, window);
+                windows.plugin_state.insert(member, Arc::new(plugin_state));
                 opening
             })
         };
@@ -654,6 +702,8 @@ impl Household {
         let mut windows = self.windows();
         let window = windows.of.get(&member).copied().filter(is_it)?;
         windows.of.remove(&member);
+        windows.plugin_state.remove(&member);
+        self.0.locked.send_replace(());
         windows.closing += 1;
         let needs_household = ClosingFiles(self.clone());
         let files = execution.close_partition(Partition::Member(member), CLOSE_BOUND);

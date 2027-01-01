@@ -713,6 +713,7 @@ test(`Story 9.7: a member pairs a further browser from the server, in ${browser?
     const where = await other.newPage();
     const goOn = await held.shareWith(where);
     await pairFurtherBrowser(where);
+    await removeDevices(where);
     await goOn();
   } finally {
     await other.close();
@@ -888,6 +889,103 @@ async function pairFurtherBrowser(where) {
   const log = String(await host({ audited: {} }));
   assert.ok(log.includes("member.open_pairing Done") && log.includes("device.confirm_pairing Done"), log);
   assert.ok(!log.includes(first), log);
+}
+
+/**
+ * Story 9.8: {@link pairFurtherBrowser} left the member signed in in the browser of `where`, as they are in the first one. It
+ * ends with that first one alone, as it began.
+ */
+async function removeDevices(where) {
+  const spoken = language === "fr" ? "en" : "fr";
+  const said = (key, at = page) => at.getByText(textIn(spoken, key), { exact: true });
+  const pressed = (key, at = page) => at.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const shown = (key, at = page) => at.getByRole("heading", { level: 1, name: textIn(spoken, key), exact: true });
+  const rows = (at = page) => at.getByRole("listitem");
+  const own = (at = page) => rows(at).filter({ hasText: textIn(spoken, "devices.this") });
+  const other = (at = page) => rows(at).filter({ hasNotText: textIn(spoken, "devices.this") });
+  const shootThere = (name, at = page) =>
+    at.screenshot({ path: `/tmp/shots/devices-${browser.name}-${language}-${name}.png`, fullPage: true });
+  const open = async (at) => {
+    await at.goto(`${ORIGIN}/`);
+    await at.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true }).click();
+    await shown("devices.title", at).waitFor();
+    await own(at).waitFor();
+  };
+
+  // AC1: both are there, and which one this is.
+  await open(page);
+  assert.ok(await shown("devices.title").evaluate((one) => one.matches(":focus")), "a reader starts at the title");
+  assert.deepEqual([await rows().count(), await own().count()], [2, 1]);
+  await said("devices.signed_in", other()).waitFor();
+  await shootThere("list");
+  // Nothing is done before the member said it twice.
+  await pressed("devices.remove", other()).click();
+  await said("devices.confirm.other").waitFor();
+  await said("devices.confirm.again").waitFor();
+  await shootThere("other");
+  await pressed("devices.confirm.keep").click();
+  assert.equal(await rows().count(), 2);
+
+  // AC2: the other browser is signed out without being looked at, also when the answer is lost, and signs in no more.
+  await where.goto(`${ORIGIN}/`);
+  await shown("member.locked", where).waitFor();
+  await pressed("devices.remove", other()).click();
+  await lose(routes.removeDevice.path);
+  await pressed("devices.confirm.remove").click();
+  await said("devices.in_doubt").waitFor();
+  await other().waitFor({ state: "detached" });
+  await title("session.signed_out", where).waitFor(BY_ITSELF);
+  await where.getByRole("button", { name: text("action.sign_in"), exact: true }).click();
+  await title("device.not_paired", where).waitFor();
+
+  // It is paired anew, and the list of the first one is read again.
+  let code;
+  do {
+    code = await host({ pair_begin: { name: "Ella", passphrase: ella.passphrase } });
+  } while (code.refused === "admin.passphrase_too_soon" && (await new Promise((resolve) => setTimeout(resolve, 300))) === undefined);
+  await where.goto(`${ORIGIN}/pair`);
+  const number = where.locator(".number");
+  const noneLeft = where.getByText(text("pair.too_many_tries"), { exact: true });
+  while (!(await number.isVisible())) {
+    await where.getByRole("textbox", { name: text("pair.code"), exact: true }).fill(code);
+    await where.getByRole("button", { name: text("pair.give"), exact: true }).click();
+    await number.or(noneLeft).waitFor();
+    if (await noneLeft.isVisible()) {
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
+  }
+  assert.equal((await host({ pair_number: { number: await number.textContent() } })).devices, 2);
+  const signIn = where.getByRole("button", { name: text("action.sign_in"), exact: true });
+  await signIn.waitFor();
+  assert.equal(await host({ pair_sign_out: {} }), "done");
+  await signIn.click();
+  await shown("member.locked", where).waitFor();
+  assert.equal(await host({ pair_signed_in: {} }), true);
+
+  // AC4: removed in itself, it is a browser that Vilicus does not know, and keeps nothing of the member.
+  await open(where);
+  await pressed("devices.remove", own(where)).click();
+  await said("devices.confirm.this", where).waitFor();
+  await shootThere("this", where);
+  await pressed("devices.confirm.remove", where).click();
+  await shown("device.not_paired", where).waitFor();
+  assert.equal(new URL(where.url()).pathname, "/");
+  await where.evaluate(withAnotherTab);
+  const kept = await where.evaluate(() => globalThis.inKept((store, done) => done(store.getAllKeys())));
+  assert.ok(!kept.includes("device_member") && !kept.includes("session"), String(kept));
+  assert.equal((await where.context().cookies()).length, 0);
+
+  // The last one has words of its own, and may be kept.
+  await open(page);
+  assert.equal(await rows().count(), 1);
+  await pressed("devices.remove", own()).click();
+  await said("devices.confirm.last").waitFor();
+  await shootThere("last");
+  await pressed("devices.confirm.keep").click();
+  await page.goto(`${ORIGIN}/`);
+  await shown("member.locked").waitFor();
+  const log = String(await host({ audited: {} }));
+  assert.equal(log.split("member.remove_device Done").length, 3, log);
 }
 
 /** Story 9.5, in the page `where` of a browser that has nothing of the instance. `token` is the one that root was given. */

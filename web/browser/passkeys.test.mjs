@@ -384,7 +384,7 @@ for (const browser of CHOSEN) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "audit_log"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "audit_log", "devices"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
@@ -668,7 +668,7 @@ for (const browser of CHOSEN) {
       await signIn();
 
       // The Core removes a device with its sessions.
-      await answered({ remove_device: { device } });
+      await answered({ remove_device: { member, device } });
       await page.reload();
       await title("session.signed_out").waitFor();
       await button("action.sign_in").click();

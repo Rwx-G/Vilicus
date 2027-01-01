@@ -615,6 +615,29 @@ export const fr = {
   "members.active": "Compte actif",
   "members.waiting": "Personne ajoutée, pas encore admise dans le foyer",
   "members.suspended": "Compte suspendu\u202f: personne ne peut s’y connecter",
+  "devices.title": "Tes navigateurs et appareils",
+  "devices.explanation": "Tu peux utiliser Vilicus sur chacun d’eux. Retire celui que tu ne connais pas, que tu n’as plus ou que tu donnes.",
+  "devices.this": "Le navigateur que tu utilises",
+  "devices.paired": "Associé le {when:instant}.",
+  "devices.signed_in_at": "Dernière connexion le {when:instant}.",
+  "devices.unused": "Personne ne s’y est connecté depuis qu’il est associé.",
+  "devices.signed_in": "Quelqu’un y est connecté en ce moment.",
+  "devices.remove": "Retirer",
+  "devices.confirm": "Retirer celui-ci\u202f?",
+  "devices.confirm.this":
+    "C’est le navigateur que tu utilises. Ta session s’y termine aussitôt, et il n’ouvre plus Vilicus. Chaque adulte du foyer en est averti.",
+  "devices.confirm.other":
+    "Toute session s’y termine aussitôt, et il n’ouvre plus Vilicus. Chaque adulte du foyer en est averti.",
+  "devices.confirm.again":
+    "Pour y utiliser Vilicus de nouveau, il faut l’associer sur le serveur, avec la commande «\u202fsudo vilicus device pair\u202f» et ta phrase secrète.",
+  "devices.confirm.last":
+    "C’est le seul que tu as. Ensuite, tu ne peux plus te connecter nulle part, jusqu’à ce que tu associes un navigateur sur le serveur, avec la commande «\u202fsudo vilicus device pair\u202f» et ta phrase secrète.",
+  "devices.confirm.stays": "Tes clés d’accès ne sont pas retirées avec lui. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée, ou jusqu’à ce que tu le verrouilles.",
+  "devices.confirm.remove": "Le retirer",
+  "devices.confirm.keep": "Le garder",
+  "devices.removed": "Il est retiré.",
+  "devices.gone": "Il était déjà retiré.",
+  "devices.in_doubt": "Vilicus n’a pas répondu. Ce qui n’est plus dans la liste est retiré.",
   "private.title": "Serveurs du réseau de la maison",
   "private.explanation":
     "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",

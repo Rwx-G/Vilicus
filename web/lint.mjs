@@ -71,7 +71,7 @@ export const ALLOWED = {
     "ul", "vilicus-admin-recovery", "vilicus-audit-log", "vilicus-audit-sink", "vilicus-clock-notice", "vilicus-confirm-audit-sink",
     "vilicus-confirm-audit-sink-removal", "vilicus-confirm-clock", "vilicus-confirm-destination",
     "vilicus-confirm-enrolling", "vilicus-confirm-private-destination",
-    "vilicus-confirm-private-destination-removal", "vilicus-confirm-replacing", "vilicus-enroll", "vilicus-enroll-from-host",
+    "vilicus-confirm-private-destination-removal", "vilicus-confirm-replacing", "vilicus-devices", "vilicus-enroll", "vilicus-enroll-from-host",
     "vilicus-enroll-passphrase", "vilicus-foreign-text", "vilicus-member-list", "vilicus-pair", "vilicus-passkey-check",
     "vilicus-private-destinations",
     "vilicus-private-place",
@@ -82,7 +82,7 @@ export const ALLOWED = {
   attributes: [
     ".asked", ".chosen", ".foreign", ".isAdmin", ".isAgain", ".isEnrolling", ".isLockedHere", ".isOvertaken", ".isUnlocked", ".member", ".named",
     ".offered", ".overAt", ".overKey", ".place", ".proposed", ".whenUnlocked", ".windowEnd", "?checked", "?disabled", "?hidden", "@change", "@chosen", "@click",
-    "@confirmed", "@exhausted", "@input", "@kept", "@locked", "@made", "@named", "@opened", "@over", "@overtaken", "@renaming", "@submit",
+    "@confirmed", "@exhausted", "@input", "@kept", "@locked", "@made", "@named", "@opened", "@over", "@overtaken", "@removed", "@renaming", "@submit",
     "@unproven", "alt", "aria-describedby",
     "aria-invalid", "autocapitalize", "autocomplete", "class", "dir", "for", "height", "href", "id", "inputmode", "media", "name",
     "required", "role", "sandbox", "spellcheck", "src", "srcset", "tabindex", "title", "translate", "type", "width",

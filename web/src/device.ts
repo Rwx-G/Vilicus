@@ -145,6 +145,7 @@ const kept = {
   keepDevice: (owner: Owner, device: Device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
   forgetDevice: (owner: Owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
   keepSession: (session: OwnSession) => inStore("readwrite", (store) => store.put(session, "session")),
+  forgetSession: () => inStore("readwrite", (store) => store.delete("session")),
 };
 
 const digestOf = async (bytes: Uint8Array<ArrayBuffer>) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -288,6 +289,27 @@ export async function forgetMember(): Promise<void> {
       if (session?.owner === "administrator" && member?.isUnsettled) {
         await kept.forgetDevice("member");
       }
+    });
+  } catch {
+    // It opens nothing either way.
+  }
+}
+
+/**
+ * The Core removed the device `id`, which this browser was for its member: neither its key nor its session is good any
+ * more. Another tab may have paired the browser anew since, and the administration keeps what it has.
+ */
+export async function forgetRemoved(id: Id): Promise<void> {
+  try {
+    await alone(async () => {
+      const [session, member] = [await kept.session(), await kept.device("member")];
+      if (member?.id !== id) {
+        return;
+      }
+      if (session?.owner === "member") {
+        await kept.forgetSession();
+      }
+      await kept.forgetDevice("member");
     });
   } catch {
     // It opens nothing either way.

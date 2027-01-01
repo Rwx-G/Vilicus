@@ -11,6 +11,8 @@ import {
   isLoginChallenge,
   isLogoutScope,
   isMemberList,
+  isDeviceList,
+  isRemovedDevice,
   isNamedDestinations,
   isRecoveryStep,
   isSessionState,
@@ -102,6 +104,8 @@ test("the answers of a login are taken for ones only when they are of their type
     [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
     [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
     [isMemberList, { members: [{ name: "a", is_unlocked: true, is_suspended: false, is_waiting: false }] }],
+    [isDeviceList, { devices: [{ id: "a", paired_at: "a", is_signed_in: true, is_this: true }] }],
+    [isRemovedDevice, { was_this: false }],
     [isStepUpResult, { kind: "done" }],
   ];
   for (const [isAnswer, answer] of cases) {
@@ -119,6 +123,15 @@ test("a member list is taken for one only when each member is whole", () => {
   for (const field of Object.keys(whole)) {
     assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
   }
+});
+
+test("a device list is taken for one only when each device is whole, and one may never have been used", () => {
+  const whole = { id: "a", paired_at: "a", signed_in_at: "a", is_signed_in: true, is_this: false };
+  for (const field of Object.keys(whole)) {
+    const isTaken = isDeviceList({ devices: [whole, { ...whole, [field]: undefined }] });
+    assert.equal(isTaken, field === "signed_in_at", field);
+  }
+  assert.ok(!isDeviceList({ devices: [{ ...whole, signed_in_at: null }] }));
 });
 
 test("a change is sent once, as a call in JSON, and its id is another each time", async (context) => {

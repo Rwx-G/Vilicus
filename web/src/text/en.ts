@@ -582,6 +582,29 @@ export const en = {
   "members.active": "Account active",
   "members.waiting": "Added, and not admitted to the household yet",
   "members.suspended": "Account suspended: nobody can sign in with it",
+  "devices.title": "Your browsers and devices",
+  "devices.explanation": "You can use Vilicus on each of these. Remove one that you do not know, no longer have, or give away.",
+  "devices.this": "The browser you are using",
+  "devices.paired": "Paired on {when:instant}.",
+  "devices.signed_in_at": "Last sign-in on {when:instant}.",
+  "devices.unused": "Nobody has signed in on it since it was paired.",
+  "devices.signed_in": "Somebody is signed in on it now.",
+  "devices.remove": "Remove",
+  "devices.confirm": "Remove this one?",
+  "devices.confirm.this":
+    "It is the browser you are using. You are signed out at once, and it no longer opens Vilicus. Every adult of the household is told.",
+  "devices.confirm.other":
+    "Any session on it ends at once, and it no longer opens Vilicus. Every adult of the household is told.",
+  "devices.confirm.again":
+    "To use Vilicus on it again, you have to pair it at the server, with the command “sudo vilicus device pair” and your passphrase.",
+  "devices.confirm.last":
+    "It is the only one you have. After that you cannot sign in anywhere, until you pair a browser at the server, with the command “sudo vilicus device pair” and your passphrase.",
+  "devices.confirm.stays": "Your passkeys are not removed with it. What is unlocked stays so until its time is over, or until you lock it.",
+  "devices.confirm.remove": "Remove it",
+  "devices.confirm.keep": "Keep it",
+  "devices.removed": "It is removed.",
+  "devices.gone": "It was removed already.",
+  "devices.in_doubt": "Vilicus did not answer. What is no longer in the list is removed.",
   "private.title": "Servers on the household network",
   "private.explanation":
     "Vilicus reaches nothing on your own network, except the servers you name here. You need this if your notifications go to a server at home.",

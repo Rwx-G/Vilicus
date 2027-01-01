@@ -17,6 +17,7 @@ import { followChanges, whenChanged } from "./changes.ts";
 import "./clock-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
+import "./devices.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt, type pages } from "./pages.ts";
 import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices, ownSession } from "./device.ts";
@@ -487,8 +488,10 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of a new member is made, or this browser is paired: what comes next, the instance says. */
-  private readonly memberIsHere = (): void => {
+  /**
+   * The passkey of a new member is made, this browser is paired, or it is no more: what comes next, the instance says.
+   */
+  private readonly startAgain = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
     this.tryAgain();
@@ -533,7 +536,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log";
+    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-devices";
     const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
@@ -541,9 +544,12 @@ class Shell extends Component {
 
   /**
    * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
-   * another member, and for anybody else what the home page says, until it says who they are.
+   * another member, that of a member for them alone, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
+    if (this.page === "devices") {
+      return this.isAdmin ? "not_found" : this.isOfMember ? this.page : "home";
+    }
     if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
       return this.page;
     }
@@ -596,6 +602,8 @@ class Shell extends Component {
         return "page.not_found";
       case "audit_log":
         return "audit.title";
+      case "devices":
+        return "devices.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -663,7 +671,7 @@ class Shell extends Component {
     return html`
       <h1 tabindex="-1">${text("enroll_host.title")}</h1>
       <p>${text("enroll_host.explanation")}</p>
-      <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
+      <vilicus-enroll-from-host @made=${this.startAgain}></vilicus-enroll-from-host>
     `;
   }
 
@@ -672,7 +680,7 @@ class Shell extends Component {
     return html`
       <h1 tabindex="-1">${text("pair.title")}</h1>
       <p>${text("pair.explanation")}</p>
-      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+      <vilicus-pair @made=${this.startAgain}></vilicus-pair>
     `;
   }
 
@@ -716,6 +724,11 @@ class Shell extends Component {
         `;
       case "audit_log":
         return this.auditLog();
+      case "devices":
+        return html`
+          <vilicus-devices @removed=${this.startAgain}></vilicus-devices>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
     }
   }
 
@@ -852,7 +865,11 @@ class Shell extends Component {
       case "administers":
         return this.administering();
       case "unlock":
-        return html`${this.unlocking(false)}${this.leavingSession()}`;
+        return html`
+          ${this.unlocking(false)}
+          <p>${this.linkTo("/devices", "devices.title")}</p>
+          ${this.leavingSession()}
+        `;
       case "unlocked":
         return html`
           ${this.isChanging ? html`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : nothing}
@@ -860,6 +877,7 @@ class Shell extends Component {
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
           <p>${this.linkTo("/audit-log", "audit.title")}</p>
+          <p>${this.linkTo("/devices", "devices.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;

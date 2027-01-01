@@ -11,7 +11,7 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    AnotherPasskey, CertificateFinding, CheckNumber, ChosenLanguage, ClockStatus,
+    AnotherPasskey, AuditView, CertificateFinding, CheckNumber, ChosenLanguage, ClockStatus,
     ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
     InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
     NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
@@ -223,6 +223,8 @@ pub enum SessionRequest {
     ChangePassphrase(PassphraseChange),
     /// That the recovery secret that comes with it was written down.
     ConfirmNewRecoverySecret(RetypedGroups),
+    /// Entries of the audit log that the member may read: the last ones, or those before a page they were given.
+    AuditLog(Option<Id>),
     /// Whether the clock is trusted, for an adult.
     Clock,
     /// Asks to confirm that a clock jump is acknowledged.
@@ -246,6 +248,7 @@ impl RequestBody for SessionRequest {
             | Self::Profile
             | Self::BeginPasskey
             | Self::Clock
+            | Self::AuditLog(_)
             | Self::AuditSink => false,
             Self::Prove(_)
             | Self::Logout(_)
@@ -323,6 +326,10 @@ impl Wire for SessionRequest {
             Self::ConfirmNewRecoverySecret(typed) => {
                 wire::tagged("confirm_new_recovery_secret", typed.to_cbor())
             }
+            Self::AuditLog(before) => {
+                let before = before.iter().map(|before| ("before", before.to_cbor()));
+                wire::tagged("audit_log", wire::record(before))
+            }
             Self::Clock => Cbor::from("clock"),
             Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
         }
@@ -395,6 +402,12 @@ impl Wire for SessionRequest {
             }
             "confirm_new_recovery_secret" => {
                 RetypedGroups::from_cbor(read.payload(TYPE)?).map(Self::ConfirmNewRecoverySecret)
+            }
+            "audit_log" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let before = fields.optional("before")?;
+                fields.finish()?;
+                Ok(Self::AuditLog(before))
             }
             "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
             "acknowledge_clock" => {
@@ -865,6 +878,8 @@ pub enum GatewayReply {
     PrivateDestinations(NamedDestinations),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
+    /// To [`SessionRequest::AuditLog`].
+    AuditLog(AuditView),
     /// To [`SessionRequest::Clock`].
     Clock(ClockStatus),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
@@ -1014,6 +1029,7 @@ impl GatewayReply {
             | Self::PassphraseTaken(_)
             | Self::PrivateDestinations(_)
             | Self::AuditSink(_)
+            | Self::AuditLog(_)
             | Self::Clock(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
@@ -1071,6 +1087,7 @@ impl Wire for GatewayReply {
                 wire::tagged("private_destinations", named.to_cbor())
             }
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
+            Self::AuditLog(view) => wire::tagged("audit_log", view.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
@@ -1127,6 +1144,7 @@ impl Wire for GatewayReply {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
+            "audit_log" => AuditView::from_cbor(payload).map(Self::AuditLog),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
@@ -1321,15 +1339,42 @@ impl Wire for TemporaryCertificate {
 mod tests {
     use super::*;
     use crate::changes::{STREAM_ID_LEN, StreamId};
-    use vilicus_types::{DeadlineKind, SuspensionCause};
+    use vilicus_types::{DeadlineKind, Principal, SuspensionCause, Tier};
 
     use crate::client::{
-        Account, AccountNotice, Changed, ChangedRecord, DelaysSuspended, DestinationStep,
-        EnrollmentStep, MemberAccount, NamedDestination, PushServer, ServerStep, SetupName,
-        SetupStep, SinkInForce, sample,
+        Account, AccountNotice, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Changed,
+        ChangedRecord, DelaysSuspended, DestinationStep, EnrollmentStep, MemberAccount,
+        NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce, SinkTaking,
+        sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
+
+    fn audited(whose: AuditedFor, outcome: AuditedOutcome) -> AuditedAction {
+        AuditedAction {
+            at: UtcMillis::UNIX_EPOCH,
+            principal: Principal::Member,
+            whose,
+            name: "tasks.create".to_owned(),
+            tier: Tier::HumanOnly,
+            outcome,
+            parameters_hash: Some(ByteString(vec![1; 32])),
+            server: Some(AuditedServer {
+                host: "push.home.arpa".to_owned(),
+                port: 8443,
+                range: Some("10.0.0.0/24".to_owned()),
+            }),
+        }
+    }
+
+    fn audit_view(sink: SinkTaking, entries: Vec<AuditedAction>) -> AuditView {
+        AuditView {
+            before: (!entries.is_empty()).then(sample::id),
+            entries,
+            head_hash: ByteString(vec![2; 36]),
+            sink,
+        }
+    }
 
     fn addresses(count: usize) -> Vec<ListenerAddress> {
         (0..count)
@@ -1460,6 +1505,8 @@ mod tests {
             SessionRequest::RemovePasskey(sample::passkey_to_remove()),
             SessionRequest::ChangePassphrase(sample::passphrase_change()),
             SessionRequest::ConfirmNewRecoverySecret(sample::retyped_groups()),
+            SessionRequest::AuditLog(None),
+            SessionRequest::AuditLog(Some(sample::id())),
             SessionRequest::Clock,
             SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
@@ -1513,6 +1560,7 @@ mod tests {
                     | SessionRequest::Profile
                     | SessionRequest::BeginPasskey
                     | SessionRequest::Clock
+                    | SessionRequest::AuditLog(_)
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
@@ -1828,6 +1876,36 @@ mod tests {
                 }],
             }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),
+            GatewayReply::AuditLog(audit_view(SinkTaking::Absent, Vec::new())),
+            GatewayReply::AuditLog(audit_view(
+                SinkTaking::NotYet,
+                vec![
+                    audited(AuditedFor::Own, AuditedOutcome::Done),
+                    audited(AuditedFor::AtHost, AuditedOutcome::Done),
+                    audited(AuditedFor::Itself, AuditedOutcome::Done),
+                    audited(
+                        AuditedFor::Nobody,
+                        AuditedOutcome::Refused("a.b".to_owned()),
+                    ),
+                    audited(
+                        AuditedFor::Administrator,
+                        AuditedOutcome::Failed("a.b".to_owned()),
+                    ),
+                    AuditedAction {
+                        parameters_hash: None,
+                        server: None,
+                        ..audited(AuditedFor::Own, AuditedOutcome::Unknown)
+                    },
+                ],
+            )),
+            GatewayReply::AuditLog(audit_view(
+                SinkTaking::Takes(UtcMillis::UNIX_EPOCH),
+                Vec::new(),
+            )),
+            GatewayReply::AuditLog(audit_view(
+                SinkTaking::TakesNothing(UtcMillis::UNIX_EPOCH),
+                Vec::new(),
+            )),
             GatewayReply::Clock(ClockStatus {
                 now: UtcMillis::UNIX_EPOCH,
                 suspended: None,

@@ -80,6 +80,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PassphraseTriesUsed
         | ApiError::KeysRefused
         | ApiError::ClockNotTheirs
+        | ApiError::AuditLogLocked
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound
         | ApiError::StepUpUnknown
@@ -111,10 +112,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::NoRoomForKeys
         | ApiError::NotAdmitted
         | ApiError::OwnDataLocked
+        | ApiError::AuditLogPageOver
         | ApiError::LockedMeanwhile => StatusCode::CONFLICT,
         ApiError::SetupTooManyTries
         | ApiError::PushTooMany
         | ApiError::UnlockTooSoon
+        | ApiError::AuditLogInFlight
         | ApiError::UnlockInFlight => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -128,6 +131,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::Busy
         | ApiError::StorageUnavailable
         | ApiError::PushNotSent
+        | ApiError::AuditLogUnread
         | ApiError::NotRecorded => StatusCode::SERVICE_UNAVAILABLE,
         ApiError::OutcomeUnknown
         | ApiError::NoAnswer

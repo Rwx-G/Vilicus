@@ -28,25 +28,26 @@ use vilicus_proto::admin::{
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
-    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome,
-    AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
+    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPage,
+    AuditPosition, AuditReading, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    ParametersHash,
 };
 use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record};
 use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
-    ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember,
-    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
-    PasskeyCheck, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
-    RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus,
-    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
-    from_json, read_signed, to_json,
+    Account, AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call,
+    CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus,
+    ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
+    DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks,
+    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember, NewMember, NewName,
+    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
+    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
+    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
+    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -70,7 +71,8 @@ use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
-use vilicus_proto::plugin::{CallTool, Returned};
+use vilicus_proto::plugin::{CallTool, PluginReply, PluginRequest, Returned};
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
@@ -447,6 +449,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "webauthn::has_challenge",
         "compares the text of the challenge that was sent",
+    ),
+    (
+        "plugin_state::new",
+        "wraps the bytes of a value, of which it looks at the length alone",
     ),
 ];
 
@@ -1334,6 +1340,12 @@ closed_types!(
     Arguments,
     CallTool,
     Returned,
+    PluginRequest,
+    PluginReply,
+    StateName,
+    StateValue,
+    StateRequest,
+    StateReply,
     Source,
     Taint,
     Tier,
@@ -1427,6 +1439,8 @@ closed_types!(
     AuditRecord,
     AuditRequest,
     AuditPosition,
+    AuditReading,
+    AuditPage,
     AuditReceipt,
     AuditCompared,
     AuditReply,
@@ -1521,6 +1535,12 @@ closed_types!(
     SinkToRemove,
     SinkInForce,
     SinkStatus,
+    AuditedFor,
+    AuditedOutcome,
+    AuditedServer,
+    AuditedAction,
+    SinkTaking,
+    AuditView,
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,

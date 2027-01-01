@@ -7,12 +7,12 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    AnotherPasskey, ApiError, Call, Changed, CheckNumber, ChosenLanguage, ClientJson, ClockStatus,
-    ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase,
-    PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext, Profile,
-    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber, ChosenLanguage, ClientJson,
+    ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove,
+    DeviceNonce, ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge,
+    LogoutScope, MadePasskey, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext,
+    Profile, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
     SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
     SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
     to_json,
@@ -1114,6 +1114,24 @@ client_routes! {
         answer: ToConfirm(StepUpPrompt),
     }
 
+    /// The last entries of the audit log that the member may read, and what says how the whole log stands.
+    auditLog {
+        method: Get,
+        path: "audit-log",
+        scope: in_session,
+        reads: SessionRequest::AuditLog(None),
+        answer: AuditLog(AuditView),
+    }
+
+    /// Those before, for the `before` of a page that this member was given.
+    auditLogBefore {
+        method: Get,
+        path: "audit-log/before",
+        scope: in_session,
+        reads_by_id: |before| SessionRequest::AuditLog(Some(before)),
+        answer: AuditLog(AuditView),
+    }
+
     /// Whether the server trusts its clock, or an adult has to look at it.
     clock {
         method: Get,
@@ -1264,6 +1282,20 @@ pub(super) mod tests {
             }
         }
         assert!(of_session > 0);
+    }
+
+    /// AC4 of Story 10.13 (D102): no client has anything that installs a plugin. Those of Vilicus are in its package.
+    #[test]
+    fn no_route_is_of_plugins() {
+        for route in ROUTES {
+            for text in [route.name, route.path] {
+                let text = text.to_ascii_lowercase();
+                assert!(
+                    !text.contains("plugin") && !text.contains("install"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     /// What a client sends for `route`, by its form alone.

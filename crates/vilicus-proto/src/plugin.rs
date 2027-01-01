@@ -1,4 +1,5 @@
-//! What a plugin asks the Core on its socket (AD-12, D210): to run a tool, with the capability token it was given.
+//! What a plugin asks the Core on its socket (AD-12, D210, D216): to run a tool, with the capability token it was given,
+//! and for its own state, which needs none.
 //!
 //! The arguments and the result are JSON objects, as those of an AI process are ([`mcp`](crate::mcp)), so that one
 //! reader holds the arguments of both to what a tool declares. The Core gives a token with
@@ -7,10 +8,11 @@
 use crate::capability_token::CapabilityToken;
 use crate::mcp::{Arguments, Object};
 use crate::message::{Message, RequestBody};
+use crate::plugin_state::{StateReply, StateRequest};
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
 
-/// A request to run a tool, the one request of a plugin.
+/// A request to run a tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallTool {
     /// The token of the task it is for. The Core refuses a request without one, and records it.
@@ -46,10 +48,45 @@ impl Wire for CallTool {
     }
 }
 
-impl RequestBody for CallTool {
-    /// The Core knows which tools write, and a plugin does not: each call has its `call_id`.
+/// A request of a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginRequest {
+    /// To run a tool.
+    Call(CallTool),
+    /// For its own state. It has no token: it is for no task and for no member, and reaches nothing but what the plugin
+    /// stored.
+    State(StateRequest),
+}
+
+impl Wire for PluginRequest {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Call(call) => wire::tagged("call", call.to_cbor()),
+            Self::State(asked) => wire::tagged("state", asked.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "PluginRequest";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "call" => CallTool::from_cbor(read.payload(TYPE)?).map(Self::Call),
+            "state" => StateRequest::from_cbor(read.payload(TYPE)?).map(Self::State),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
+impl RequestBody for PluginRequest {
+    /// The Core knows which tools write, and a plugin does not: each call of one has its `call_id`.
     fn writes(&self) -> bool {
-        true
+        match self {
+            Self::Call(_) => true,
+            Self::State(asked) => match asked {
+                StateRequest::Put { .. } | StateRequest::Delete(_) => true,
+                StateRequest::Get(_) | StateRequest::Names => false,
+            },
+        }
     }
 }
 
@@ -79,8 +116,36 @@ impl Wire for Returned {
     }
 }
 
+/// What a [`PluginRequest`] gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginReply {
+    /// What the tool gave.
+    Returned(Returned),
+    /// Of its state.
+    State(StateReply),
+}
+
+impl Wire for PluginReply {
+    fn to_cbor(&self) -> Cbor {
+        match self {
+            Self::Returned(returned) => wire::tagged("returned", returned.to_cbor()),
+            Self::State(reply) => wire::tagged("state", reply.to_cbor()),
+        }
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "PluginReply";
+        let read = wire::variant(value, TYPE)?;
+        match read.name {
+            "returned" => Returned::from_cbor(read.payload(TYPE)?).map(Self::Returned),
+            "state" => StateReply::from_cbor(read.payload(TYPE)?).map(Self::State),
+            _ => Err(read.unknown(TYPE)),
+        }
+    }
+}
+
 /// A message on the socket of a plugin.
-pub type PluginMessage = Message<CallTool, Returned>;
+pub type PluginMessage = Message<PluginRequest, PluginReply>;
 
 #[cfg(test)]
 mod tests {
@@ -103,6 +168,34 @@ mod tests {
             let bytes = encode(&call).expect("encoded");
             assert_eq!(decode::<CallTool>(&bytes), Ok(call));
         }
+    }
+
+    #[test]
+    fn a_request_and_its_reply_say_what_they_are_of() {
+        let name = crate::plugin_state::StateName::parse("a").expect("a name");
+        let token = Some(CapabilityToken::from_bytes([9; 16]));
+        for (request, writes) in [
+            (PluginRequest::Call(call(token)), true),
+            (PluginRequest::State(StateRequest::Names), false),
+            (PluginRequest::State(StateRequest::Get(name.clone())), false),
+            (PluginRequest::State(StateRequest::Delete(name)), true),
+        ] {
+            assert_eq!(request.writes(), writes, "{request:?}");
+            let bytes = encode(&request).expect("encoded");
+            assert_eq!(decode::<PluginRequest>(&bytes), Ok(request));
+        }
+        for reply in [
+            PluginReply::Returned(Returned::of(&Object::new()).expect("JSON")),
+            PluginReply::State(StateReply::Stored),
+        ] {
+            let bytes = encode(&reply).expect("encoded");
+            assert_eq!(decode::<PluginReply>(&bytes), Ok(reply));
+        }
+        // A call without its name is none, and a token does not go with a request for the state.
+        assert!(PluginRequest::from_cbor(&call(None).to_cbor()).is_err());
+        let token = ("token", CapabilityToken::from_bytes([9; 16]).to_cbor());
+        let with_token = wire::record([("state", Cbor::from("names")), token]);
+        assert!(PluginRequest::from_cbor(&with_token).is_err());
     }
 
     #[test]

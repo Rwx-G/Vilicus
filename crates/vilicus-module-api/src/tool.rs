@@ -11,6 +11,10 @@ use vilicus_types::{ExceptionClass, Tier};
 
 use crate::declaration::Field;
 
+/// The argument that says in which partition a tool is to act. The Core adds it to every tool, reads it and holds the call
+/// to it; the module is not given it, and declares none of that name.
+pub const PARTITION_ARGUMENT: &str = "partition";
+
 /// The confirmation a tool requires on every call, whatever the session's taint
 /// (`doc/capability-matrix.md`, Legend, Confirmation). A tainted session can still make a tier 1
 /// call elevated (AD-7); that is the pipeline's, not the declaration's.

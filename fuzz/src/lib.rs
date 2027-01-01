@@ -22,8 +22,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
-    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
+    AuditLoss, ClockState, Fingerprint, HostEnrollment, OpenStep, OpenedSinkRecord, PasskeyStatus,
+    PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus,
+    WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -53,8 +54,8 @@ use vilicus_proto::egress::{
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
     CertificateReport, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
-    ListenerAddress, ListenerState, Naming, NewSession, NewSetupSession, SessionRequest,
-    TemporaryCertificate, TicketedContent,
+    ListenerAddress, ListenerState, Naming, NewHostEnrollment, NewSession, NewSetupSession,
+    SessionRequest, TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
@@ -1345,6 +1346,7 @@ closed_types!(
     AdminToken,
     AdminTokenState,
     AdminTokenStatus,
+    HostEnrollment,
     WrongCodes,
     OpenStep,
     PasskeyStatus,
@@ -1442,6 +1444,7 @@ closed_types!(
     SetupMark,
     ReachedName,
     NewSetupSession,
+    NewHostEnrollment,
     NewPasskey,
     PasskeyAlgorithm,
     MadePasskey,

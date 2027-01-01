@@ -921,8 +921,8 @@ fn of_an_assistant() -> Call {
     }
 }
 
-/// Story 10.5: a long text that an assistant is not given takes the room of nothing else. Whoever is given it has less
-/// beside it.
+/// Story 10.5: a long text that an assistant is not given takes the room of nothing else in the answer. Whoever is given it
+/// has less beside it. The page that is read ends after it all the same: that bounds what the Core holds.
 #[test]
 fn a_withheld_text_takes_no_room() {
     let module = letters_module();
@@ -954,8 +954,12 @@ fn a_withheld_text_takes_no_room() {
     }
     let mut given = |by: &Call| {
         let outcome = call(&handle, module, by, &mut stamper, |records| {
-            let found = records.find("letters", &[], None)?.records;
-            found.iter().try_for_each(|one| records.give(one.id))
+            let first = records.find("letters", &[], None)?;
+            assert!(first.has_more);
+            let after = first.records.last().map(|last| last.id);
+            let rest = records.find("letters", &[], after)?;
+            let mut found = first.records.iter().chain(&rest.records);
+            found.try_for_each(|one| records.give(one.id))
         });
         outcome.expect("the call commits").given
     };

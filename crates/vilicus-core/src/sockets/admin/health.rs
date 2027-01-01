@@ -272,7 +272,7 @@ pub(crate) fn kept(
         }
         AlertRecipient::InstanceAdmin => None,
     };
-    let to_check = tables.unchecked_device()?.map(|device| device.member);
+    let to_check = tables.unchecked_devices()?;
     let administrator = tables.administrator()?;
     let has_had_destination = administrator.is_some_and(|one| one.destination_at.is_some());
     let unreached = push::reached(tables, now)?.into_iter().filter_map(|one| {
@@ -290,6 +290,7 @@ pub(crate) fn kept(
             since,
         })
     });
+    let suspended = tables.suspended_members()?;
     Ok(KeptHealth {
         suspension: tables.open_suspension()?.map(|row| SuspendedDelays {
             cause: row.cause,
@@ -310,9 +311,8 @@ pub(crate) fn kept(
             .map(|row| MemberHealth {
                 name: Some(row.name.clone()),
                 is_unlocked: is_unlocked(row.id),
-                // Nobody can be before Story 9.10.
-                is_suspended: false,
-                has_unchecked_browser: to_check == Some(row.id),
+                is_suspended: suspended.contains(&row.id),
+                has_unchecked_browser: to_check.iter().any(|device| device.member == row.id),
             })
             .collect(),
     })

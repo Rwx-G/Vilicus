@@ -20,7 +20,7 @@ use vilicus_types::{InstanceName, is_private_address, is_shared_address};
 use crate::listener::Kind;
 
 /// The port a browser leaves out of an `https` origin.
-const HTTPS_PORT: u16 = 443;
+pub(crate) const HTTPS_PORT: u16 = 443;
 
 /// Where a connection came in.
 #[derive(Clone, Copy, Debug)]

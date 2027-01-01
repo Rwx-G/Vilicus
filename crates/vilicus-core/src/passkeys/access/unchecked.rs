@@ -27,9 +27,9 @@ pub(super) enum Unchecked {
 impl Unchecked {
     fn all(tables: &CoreTables<'_>) -> vilicus_storage::Result<Vec<Self>> {
         let member = tables.administrator()?.and_then(|own| own.unchecked_member);
-        let paired = tables.unchecked_device()?.map(|row| row.id);
-        let all = [member.map(Self::Member), paired.map(Self::Device)];
-        Ok(all.into_iter().flatten().collect())
+        let paired = tables.unchecked_devices()?.into_iter();
+        let paired = paired.map(|row| Self::Device(row.id));
+        Ok(member.map(Self::Member).into_iter().chain(paired).collect())
     }
 
     /// All that bars a sign-in on `device`.

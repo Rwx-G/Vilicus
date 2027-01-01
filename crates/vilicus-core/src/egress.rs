@@ -515,6 +515,7 @@ impl Proxy {
             Message::Request(_)
             | Message::Response(_)
             | Message::Cancel(_)
+            | Message::Token(_)
             | Message::Ping
             | Message::Pong => Err(io::Error::other("it answered nothing that was asked")),
         }

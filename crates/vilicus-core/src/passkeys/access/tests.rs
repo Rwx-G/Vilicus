@@ -40,6 +40,7 @@ use crate::passkeys::step_up::{Done, NotDone};
 use crate::record::tests::{noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
 use crate::sockets::tests::runtime;
+use crate::tokens::tests::acting_for;
 
 const INSTANCE: &str = "home.example.org";
 const MOMENT: Duration = Duration::from_millis(1);
@@ -1043,7 +1044,12 @@ fn the_sessions_of_a_member_end_together_with_their_requests() {
     for secret in ended.iter().chain([&lasts]) {
         core.pay(secret, 1).expect("asked");
     }
+    let tokens = core.access.tokens();
+    let _acting = [ella(), noe()].map(|member| acting_for(tokens, member));
     assert_eq!(core.access.end_sessions_of(ella()), 2);
+    // Those that act for them end as well (Story 10.2, AC6).
+    assert_eq!(tokens.revoke_all_of(ella()), 0);
+    assert_eq!(tokens.revoke_all_of(noe()), 1);
     for secret in &ended {
         assert!(core.session(secret).is_err());
     }

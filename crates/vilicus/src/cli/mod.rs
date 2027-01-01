@@ -1,13 +1,15 @@
 //! The command line of `vilicus`: the role a process runs, or a command of the host's CLI.
 //!
-//! No argument carries a secret or a setting (spine AD-22): every user of the host can read a
-//! process's arguments. So whatever is not listed here is refused, and never repeated, since it may
-//! be a secret typed there by mistake.
+//! No argument carries a secret (spine AD-22): every user of the host can read a process's arguments. So whatever
+//! is not listed here is refused, and never repeated, since it may be a secret typed there by mistake.
 //!
 //! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status`
 //! of the whole instance (PRD FR-4). It is an
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
-//! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off.
+//! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off. The one that
+//! takes words after its name is `vilicus instance listen` (PRD FR-6): where the Gateway listens is no secret, and is
+//! often set by a script. The one that takes a name there is `vilicus unlock` (PRD FR-57), which is told whom
+//! ([`words_of`]).
 
 mod admin_recover;
 mod audit;
@@ -22,10 +24,14 @@ mod finish;
 pub(crate) mod host;
 pub(crate) mod host_secret;
 mod instance;
+mod listen;
+mod member_suspend;
+mod open_sockets;
 mod program;
 mod sealer;
 mod status;
 mod systemctl;
+mod unlock;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -107,16 +113,40 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     bootstrap::RESTART,
     finish::FINISH,
     admin_recover::RECOVER,
+    unlock::UNLOCK,
     enroll_first::ENROLL_FIRST,
     device_pair::PAIR,
+    member_suspend::SUSPEND,
     clock::ACKNOWLEDGE,
     instance::CREATE,
+    listen::LISTEN,
     host_secret::RESTORE,
     audit::VERIFY,
     audit::COMPARE,
     audit_sink::COMPARE,
     audit_loss::ACKNOWLEDGE,
 ];
+
+/// What may follow `command` on its line, for the usage; `None` for each command that takes nothing.
+fn words_of(command: &HostCommand) -> Option<&'static str> {
+    let taken = [
+        (listen::LISTEN, listen::WORDS),
+        (unlock::UNLOCK, unlock::WORDS),
+        (device_pair::PAIR, device_pair::WORDS),
+    ];
+    let of = taken.into_iter().find(|(one, _)| one == command);
+    of.map(|(_, words)| words)
+}
+
+/// Whether `words` may follow `command` on its line.
+fn takes(command: &HostCommand, words: &[OsString]) -> bool {
+    match command {
+        command if *command == listen::LISTEN => listen::Asked::read(words).is_some(),
+        command if *command == unlock::UNLOCK => unlock::member(words).is_some(),
+        command if *command == device_pair::PAIR => device_pair::takes(words),
+        _ => words.is_empty(),
+    }
+}
 
 /// What a unit says when systemd could not open its key: the process did not run, and cannot say it.
 pub(crate) fn no_credentials(holder: KeyHolder) -> String {
@@ -140,7 +170,7 @@ pub(crate) const USAGE_ERROR: u8 = 2;
 
 const USAGE: &str = "\
 Usage: vilicus <role>
-       vilicus <noun> [<verb>]
+       vilicus <noun> [<verb>] [<member>]
 
 Runs one process of the instance. The systemd units start them; each role is a process of its own.
 
@@ -151,7 +181,7 @@ Roles:
   egress    the egress proxy
 
 Or, as root, has the Core or the audit writer that runs do something, or makes the instance they need. A
-command asks for what it needs, a secret included.
+command asks for what it needs, a secret included, but for what stands after its name here.
 
 Commands:
 ";
@@ -171,7 +201,7 @@ A command ends with one of these:
      needs an explanation
 Of several, `status` gives 3 before 5.
 
-No secret and no setting is taken from the command line or from the environment.
+No secret is taken from the command line, and nothing from the environment.
 ";
 
 const IF_SECRET: &str = "
@@ -179,13 +209,20 @@ Nothing was done: there is something after the name of the command that does not
 a recovery code, others can read it now: the history of your shell has it, and the journal too if you used sudo. Take it
 that it is known, and have it replaced. For an admin recovery code, run the command again and type the code where it asks,
 or replace it in the browser if you can sign in. Either way it is over once `sudo vilicus bootstrap finish` made the next.
+A passphrase is changed by its member, in their browser; `vilicus unlock` asks for it once it has found the member.
+A name with a blank in it stands in quotes.
 ";
 
 /// The usage, with `commands`.
 pub(crate) fn usage(commands: &[HostCommand]) -> String {
-    let lines = commands
-        .iter()
-        .map(|command| format!("  {command}\n      {}\n", command.summary));
+    let lines = commands.iter().map(|command| {
+        let words = words_of(command).map(|words| format!(" {words}"));
+        format!(
+            "  {command}{}\n      {}\n",
+            words.unwrap_or_default(),
+            command.summary
+        )
+    });
     USAGE.to_owned() + &lines.collect::<String>() + USAGE_END
 }
 
@@ -211,12 +248,14 @@ pub(crate) fn parse(
         "--help" => Command::Help,
         "--version" => Command::Version,
         noun => {
-            let verb = arguments.next();
+            let after: Vec<OsString> = arguments.by_ref().collect();
             let is_it = |command: &&HostCommand| {
-                command.noun == noun && command.verb.map(OsStr::new) == verb.as_deref()
+                let has_verb = |verb| after.first().is_some_and(|word| word == verb);
+                command.noun == noun && command.verb.is_none_or(has_verb)
             };
-            let command = commands.iter().find(is_it);
-            Command::Host(command?)
+            let command = commands.iter().find(is_it)?;
+            let words = &after[usize::from(command.verb.is_some())..];
+            return takes(command, words).then_some(Command::Host(command));
         }
     };
     arguments.next().is_none().then_some(command)
@@ -226,14 +265,15 @@ pub(crate) fn parse(
 /// none of them.
 pub(crate) fn refused(arguments: &[OsString], commands: &[HostCommand]) -> String {
     // How many words of `command` are there, the noun first.
-    let words_of = |command: &HostCommand| {
+    let words_read = |command: &HostCommand| {
         let name = [Some(command.noun), command.verb];
         let name = name.into_iter().flatten().map(OsStr::new);
         let read = arguments.iter().zip(name);
         read.take_while(|(typed, word)| typed == word).count()
     };
-    let read = commands.iter().map(words_of).max().unwrap_or(0);
-    let has_more = read > 0 && read < arguments.len();
+    let read = commands.iter().map(words_read).max().unwrap_or(0);
+    // `--help` after the name of a command is a question, and no secret.
+    let has_more = read > 0 && read < arguments.len() && arguments[read..] != ["--help"];
     let more = if has_more { IF_SECRET } else { "" };
     usage(commands) + more
 }
@@ -246,12 +286,18 @@ fn end(status: &OsStr) -> End {
     }
 }
 
-/// Runs `command` in this process, which must have one thread. It is protected as the Core is before it
-/// asks for anything: it may hold a passphrase for a moment.
-pub(crate) fn run(command: &HostCommand) -> ExitCode {
+/// What stands after the name of `command` in `arguments`, which were read as it.
+pub(crate) fn words_after(command: &HostCommand, arguments: Vec<OsString>) -> Vec<OsString> {
+    let name = 1 + usize::from(command.verb.is_some());
+    arguments.into_iter().skip(name).collect()
+}
+
+/// Runs `command`, with `words` after its name, in this process, which must have one thread. It is protected as the Core
+/// is before it asks for anything: it may hold a passphrase for a moment.
+pub(crate) fn run(command: &HostCommand, words: Vec<OsString>) -> ExitCode {
     let done = vilicus_core::host_cli::harden_process()
         .map_err(Failure::from)
-        .and_then(|()| (command.run)(&mut Session::installed()));
+        .and_then(|()| (command.run)(&mut Session::installed(words)));
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
@@ -340,9 +386,14 @@ mod tests {
     #[test]
     fn each_command_is_read_from_its_noun_and_its_verb_alone() {
         for command in COMMANDS {
-            let line = format!("\n  {command}\n      {}\n", command.summary);
+            let words = words_of(command).map_or(String::new(), |words| format!(" {words}"));
+            let line = format!("\n  {command}{words}\n      {}\n", command.summary);
             assert!(usage(COMMANDS).contains(&line));
             let noun = command.noun;
+            // Whom `vilicus unlock` is for stands in the place of a verb.
+            if command.verb.is_none() && words_of(command).is_some() {
+                continue;
+            }
             let Some(verb) = command.verb else {
                 assert_eq!(parsed(&[noun]), Some(Command::Host(command)));
                 for more in ["", "more", noun, "--help"] {
@@ -350,6 +401,16 @@ mod tests {
                 }
                 continue;
             };
+            if words_of(command).is_some() {
+                // A browser is paired with whoever is named when asked, too.
+                let alone = (*command == device_pair::PAIR).then_some(Command::Host(command));
+                assert_eq!(parsed(&[noun, verb]), alone);
+                let with = [noun, verb, "10.0.0.10"];
+                assert_eq!(parsed(&with), Some(Command::Host(command)));
+                let words = words_after(command, with.map(OsString::from).into());
+                assert_eq!(words, ["10.0.0.10"]);
+                continue;
+            }
             assert_eq!(parsed(&[noun, verb]), Some(Command::Host(command)));
             for refused in [
                 &[verb][..],
@@ -361,6 +422,34 @@ mod tests {
                 assert_eq!(parsed(refused), None, "{refused:?}");
             }
         }
+    }
+
+    /// Whom a command is for is one word after its name, which is not looked at here.
+    #[test]
+    fn a_member_is_named_by_one_word() {
+        let command = &unlock::UNLOCK;
+        let read = Some(Command::Host(command));
+        for name in ["Ella", "Ella Martin", "No\u{e9}", "status", "-h"] {
+            let line = ["unlock", name];
+            assert_eq!(parsed(&line), read, "{name}");
+            let words = words_after(command, line.map(OsString::from).into());
+            assert_eq!(unlock::member(&words), Some(name));
+        }
+        for refused in [
+            &["unlock"][..],
+            &["unlock", ""],
+            &["unlock", "  "],
+            &["unlock", "Ella", ""],
+            &["unlock", "Ella", "12"],
+            &["Ella", "unlock"],
+            &["unlock", "--help"],
+            &["unlock", "--passphrase=quartz"],
+        ] {
+            assert_eq!(parsed(refused), None, "{refused:?}");
+        }
+        use std::os::unix::ffi::OsStringExt as _;
+        let no_text = OsString::from_vec(vec![b'E', 0xff]);
+        assert_eq!(parse(["unlock".into(), no_text], COMMANDS), None);
     }
 
     /// A code that is typed after the command is in the journal of the host by then, which is what the operator is told. It
@@ -377,7 +466,11 @@ mod tests {
             format!("admin recover {CODE}"),
             format!("admin {CODE}"),
             format!("status {CODE}"),
+            format!("unlock Ella {CODE}"),
+            format!("unlock --passphrase={CODE}"),
             format!("admin recover {}", CODE.replace('-', " ")),
+            format!("instance listen {CODE}"),
+            format!("instance listen 10.0.0.10 {CODE}"),
         ] {
             let told = told(&line);
             assert!(told.starts_with("Usage:") && !told.contains("22222"));
@@ -386,11 +479,18 @@ mod tests {
                 "sudo",
                 "have it replaced",
                 FINISH_COMMAND,
+                "A passphrase is changed by its member",
             ] {
                 assert!(told.contains(words), "no {words} in {told}");
             }
         }
-        for line in ["admin", "nothing", "core more"] {
+        for line in [
+            "admin",
+            "nothing",
+            "core more",
+            "unlock --help",
+            "status --help",
+        ] {
             assert_eq!(told(line), usage(COMMANDS), "{line}");
         }
     }
@@ -401,6 +501,7 @@ mod tests {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert_eq!(COMMANDS.iter().position(|one| one == command), Some(index));
             let alone = match command {
+                command if words_of(command).is_some() => None,
                 HostCommand { verb: None, .. } => Some(Command::Host(command)),
                 HostCommand { noun: "audit", .. } => Some(Command::Audit),
                 _ => None,

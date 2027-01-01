@@ -17,8 +17,10 @@ use vilicus_types::{
 
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
+use crate::instances::Instance;
 use crate::record::{Call, RecordChange, call_member};
 use crate::sockets::PeerUnit;
+use crate::tokens::{Ask, Caller, Scope, TokenRefused};
 
 /// The SHA-256 of the canonical encoding of an action's parameters (AD-13). Whoever has it can try likely
 /// values against it, so it is not shown, and an entry has it only under the key of [`ParameterHashes`].
@@ -192,8 +194,12 @@ pub(crate) enum Origin<'a> {
 pub(crate) enum Authentication {
     /// They showed who they are, with their passphrase.
     Unlock,
+    /// The same, and it was typed at the terminal of root (D203): they can tell it from what they did in a browser.
+    UnlockAtHost,
     /// They chose another end for what they had unlocked, with their passphrase.
     Extended,
+    /// The same at the terminal of root.
+    ExtendedAtHost,
     /// They locked what they had unlocked.
     Lock,
     /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
@@ -238,7 +244,9 @@ impl Authentication {
     /// Every one.
     pub(crate) const ALL: &'static [Self] = &[
         Self::Unlock,
+        Self::UnlockAtHost,
         Self::Extended,
+        Self::ExtendedAtHost,
         Self::Lock,
         Self::WindowEnded,
         Self::Recovery,
@@ -262,7 +270,9 @@ impl Authentication {
     fn action(self) -> ActionName {
         ActionName::from_static(match self {
             Self::Unlock => "member.unlock",
+            Self::UnlockAtHost => "member.unlock_from_host",
             Self::Extended => "member.extend_unlock",
+            Self::ExtendedAtHost => "member.extend_unlock_from_host",
             Self::Lock => "member.lock",
             Self::WindowEnded => "member.unlock_ended",
             Self::Recovery => "member.recover",
@@ -291,7 +301,9 @@ impl Authentication {
     pub(crate) const fn standing(self) -> Standing {
         match self {
             Self::Unlock
+            | Self::UnlockAtHost
             | Self::Extended
+            | Self::ExtendedAtHost
             | Self::Lock
             | Self::WindowEnded
             | Self::Login
@@ -314,6 +326,16 @@ impl Authentication {
     }
 }
 
+/// A request that was refused for its capability token.
+pub(crate) struct RefusedCall {
+    /// The instance that asked.
+    pub(crate) by: Arc<Instance>,
+    /// The token it showed, if the Core knows it, with whose it is.
+    pub(crate) token: Option<Caller>,
+    pub(crate) ask: Ask,
+    pub(crate) why: TokenRefused,
+}
+
 /// Something the Core records, each kind with all its entry needs.
 pub(crate) enum Event<'a> {
     /// A call of module code, which ran or was refused: an action, or the reaction to an event.
@@ -326,6 +348,17 @@ pub(crate) enum Event<'a> {
     },
     /// A command of root on the host.
     Command {
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
+    /// A command of root on the host about the member `about`, for which a passphrase was typed as that of the member `by`.
+    CommandAbout {
+        about: Id,
+        by: Id,
+        /// Whether it was theirs. If not, they did nothing, and somebody may have guessed: the entry says whose it was to
+        /// be, and is not theirs.
+        is_theirs: bool,
         audited: &'a Audited,
         standing: Standing,
         outcome: AuditOutcome,
@@ -367,6 +400,13 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
+    /// A request of an instance was refused for its capability token. What it asked for is not here: whoever has no
+    /// token could write in the log with it.
+    TokenRefused {
+        refused: &'a RefusedCall,
+        /// The instance.
+        audited: &'a Audited,
+    },
     /// The egress proxy did not open a connection that `caller` asked for.
     EgressRefused {
         caller: &'a PeerUnit,
@@ -383,13 +423,19 @@ impl Event<'_> {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
                 standing, outcome, ..
+            }
+            | Self::CommandAbout {
+                standing, outcome, ..
             } => (*standing, outcome),
             Self::Confirmed { outcome, .. }
             | Self::SetupStep { outcome, .. }
             | Self::ChainChecked { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
-            Self::Intrusion { .. } | Self::NotificationHeld { .. } | Self::EgressRefused { .. } => {
+            Self::Intrusion { .. }
+            | Self::NotificationHeld { .. }
+            | Self::TokenRefused { .. }
+            | Self::EgressRefused { .. } => {
                 return Standing::Ordinary;
             }
         };
@@ -429,6 +475,23 @@ impl Event<'_> {
             Self::Command {
                 audited, outcome, ..
             } => plain(id, at, audited, outcome, hashes)?,
+            Self::CommandAbout {
+                about,
+                by,
+                is_theirs,
+                audited,
+                outcome,
+                ..
+            } => AuditEntry {
+                member: is_theirs.then_some(by),
+                identifiers: AuditIdentifiers::new(if is_theirs || by == about {
+                    vec![about]
+                } else {
+                    vec![about, by]
+                })
+                .unwrap_or_default(),
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::Confirmed {
                 member,
                 audited,
@@ -489,6 +552,28 @@ impl Event<'_> {
                 principal: Principal::Event,
                 ..plain(id, at, audited, outcome, hashes)?
             },
+            Self::TokenRefused { refused, audited } => {
+                let RefusedCall { by, token, why, .. } = refused;
+                let process = by.process();
+                // The scope of a token that is somebody else's says nothing of who asks.
+                let own = token
+                    .as_ref()
+                    .filter(|token| *token.instance() == **by)
+                    .map(Caller::scope);
+                AuditEntry {
+                    principal: match process {
+                        Some(_) => Principal::AiTask,
+                        None => Principal::Plugin,
+                    },
+                    member: process
+                        .map(|process| process.member)
+                        .or(own.map(Scope::member)),
+                    task: own.map(Scope::task),
+                    capability_token: token.as_ref().map(Caller::token),
+                    taint: Taint::External,
+                    ..plain(id, at, audited, outcome::refused(why.audited()), hashes)?
+                }
+            }
             Self::EgressRefused {
                 caller,
                 reason,

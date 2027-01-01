@@ -64,16 +64,16 @@ impl Access {
             .passkeys(move |tables| {
                 // As for a passkey: whoever throws a member out before this leaves no device behind.
                 if access.state().endings != endings {
-                    return Ok(None);
+                    return Ok(Err(Failed::new(ApiError::RegistrationExpired)));
                 }
-                tables.insert_device(&row).map(Some)
+                if tables.is_suspended(member)? {
+                    return Ok(Err(Failed::suspended(ApiError::DeviceRefused)));
+                }
+                let is_new = tables.insert_device(&row)?;
+                Ok(is_new.then_some(()).ok_or_else(refused))
             })
             .await?;
-        match is_stored {
-            Some(true) => {}
-            Some(false) => return Err(refused()),
-            None => return Err(Failed::new(ApiError::RegistrationExpired)),
-        }
+        is_stored?;
         known.devices.push(Device { id, member, key });
         Ok(id)
     }

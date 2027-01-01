@@ -1,24 +1,18 @@
 //! Story 9.7: a further browser is paired from the host, through the service of the administration socket and what the
 //! page of that browser asks.
 
-use vilicus_proto::admin::{AdminReply, AdminRequest, PairedCounts};
+use vilicus_proto::admin::{AdminReply, AdminRequest, MemberToSuspend, PairedCounts};
 use vilicus_proto::client::{DeviceToPair, PairingState};
 use vilicus_proto::pairing::{PairingCode, PairingNumber, SentCode, number_bytes};
-use vilicus_storage::{MemberRow, WrapperChange};
-use vilicus_types::{PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT, UtcMillis};
+use vilicus_types::{ErrorCode, PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT, UtcMillis};
 
+use super::at_host::NOES;
 use super::*;
 use crate::alert::queue;
 use crate::keys::tests::secret_text;
-use crate::member_keys::{
-    HeldEnrollment, LastConfirmedVersion, add_member, admit_member, enroll, receive_household_key,
-};
 use crate::passkeys::access::pairing::CannotPair;
+use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::sockets::admin::AdminRefused;
-use crate::strength::check_passphrase_strength;
-use crate::unlock::{FirstFactor, UnlockGate, current_cost, passphrase_wrapper_change, prepare};
-
-const NOES: &str = "walnut harbour seventeen velvet compass";
 
 /// What a code is refused with, whatever is wrong with it.
 const REFUSED: ApiError = ApiError::PairingCodeRefused;
@@ -90,7 +84,8 @@ impl Home {
 
     /// What the check at the end asks of the Core: whether what was paired has a session.
     fn is_seen(&self) -> Result<bool, AdminRefused> {
-        let seen = self.root(AdminRequest::PairedSignedIn, None);
+        let member = self.ella.member;
+        let seen = self.root(AdminRequest::PairedSignedIn { member }, None);
         seen.map(|reply| match reply {
             AdminReply::SignedIn(is_seen) => is_seen,
             other => panic!("{other:?}"),
@@ -99,7 +94,8 @@ impl Home {
 
     /// Root had the Gateway started again, and the sessions of what was paired end.
     fn is_signed_out(&self) {
-        let signed_out = self.root(AdminRequest::PairedSignOut, None);
+        let member = self.ella.member;
+        let signed_out = self.root(AdminRequest::PairedSignOut { member }, None);
         assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
         self.core().clocks.pass(MOMENT);
     }
@@ -139,50 +135,22 @@ impl Home {
         devices
     }
 
+    fn suspends_themselves(&self) {
+        let asked = AdminRequest::SuspendMember(MemberToSuspend {
+            member: self.ella.member,
+            by: self.ella.member,
+            leaves_nobody: true,
+        });
+        let suspended = self.root(asked, Some(PASSPHRASE));
+        assert_eq!(suspended, Ok(AdminReply::MemberSuspended));
+    }
+
     /// A browser that brought a code, up to where its number is typed.
     fn claimed(&self) -> (SoftDevice, PairingNumber) {
         let (code, device) = (self.code(), SoftDevice::new());
         let id = self.bring(&device, &code).expect("brought");
         let number = number_of(&device, &code);
         (SoftDevice { id, ..device }, number)
-    }
-
-    /// Wraps the key of a new member under [`NOES`], and has them in the household with the key of the first member.
-    fn has_noe(&mut self) {
-        let core = self.core();
-        let mut wrappers = Wrappers::open(&core.data).expect("opened");
-        let (at, gate) = (core.access.0.clocks.read().wall, UnlockGate::new());
-        let ella = self.ella.member;
-        let factor = Some(FirstFactor::at_host(ella));
-        let now = std::time::Instant::now();
-        let prepared = prepare(&gate, ella, factor, PASSPHRASE, &wrappers, now).expect("theirs");
-        let permit = core.wait(async { prepared.admission(tokio::time::sleep).await });
-        let opened = prepared.unlock(permit.expect("a slot")).expect("opened");
-        let last = LastConfirmedVersion::CoreDbLost;
-        let received = receive_household_key(&wrappers, None, last, opened.opened());
-        let (household_key, _) = received.expect("received");
-
-        let mut held = HeldEnrollment::default();
-        let added = add_member(&mut wrappers, &mut held, &household_key, None, noe(), at);
-        let token = added.expect("added").token;
-        let own = vilicus_crypto::MemberDek::generate(noe(), 1).expect("a key");
-        let checked = check_passphrase_strength(NOES.to_owned()).expect("strong");
-        let cost = current_cost().expect("cost");
-        let permit = core.wait(async { admit_derivation(&cost, tokio::time::sleep).await });
-        let wrapped: WrapperChange =
-            passphrase_wrapper_change(permit.expect("a slot"), &own, &checked, at, new_id())
-                .expect("wrapped");
-        let wrapped = vec![wrapped];
-        enroll(&mut wrappers, &mut held, None, token, &own, wrapped, at).expect("enrolled");
-        admit_member(&mut wrappers, &household_key, None, noe(), at).expect("admitted");
-        let row = MemberRow {
-            id: noe(),
-            name: "No\u{e9}".to_owned(),
-            language: Language::French,
-            enrolled_at: UtcMillis::UNIX_EPOCH,
-        };
-        assert!(self.wizard.read(move |tables| tables.insert_member(&row)));
-        self.starts_again();
     }
 }
 
@@ -393,7 +361,10 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     let none = Err(AdminRefused::NothingToCheck);
     assert_eq!(home.to_check(), None);
     assert_eq!(home.is_seen(), none);
-    for asked in [AdminRequest::PairedSignOut, AdminRequest::RemovePaired] {
+    for asked in [
+        AdminRequest::PairedSignOut { member },
+        AdminRequest::RemovePaired { member },
+    ] {
         assert_eq!(home.root(asked, None), Err(AdminRefused::NothingToCheck));
     }
 
@@ -402,6 +373,16 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     home.is_signed_out();
     // The member signed in on the false page, which passed it on.
     let taken = home.sign_in_on(&stranger);
+    // It waits as a browser of theirs, and a command about somebody else says and ends nothing of it.
+    let other = noe();
+    for asked in [
+        AdminRequest::PairedSignOut { member: other },
+        AdminRequest::PairedSignedIn { member: other },
+        AdminRequest::RemovePaired { member: other },
+    ] {
+        assert_eq!(home.root(asked, None), Err(AdminRefused::NothingToCheck));
+    }
+    home.core().session(&taken).expect("lasts");
     home.is_signed_out();
     assert!(home.core().session(&taken).is_err());
     // A browser they had goes on, and it is not the one that is checked.
@@ -416,7 +397,7 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     assert_eq!(refused, Err(AdminRefused::DeviceUnchecked));
     home.is_signed_out();
     let taken = home.sign_in_on(&stranger);
-    let removed = home.root(AdminRequest::RemovePaired, None);
+    let removed = home.root(AdminRequest::RemovePaired { member }, None);
     assert_eq!(removed, Ok(AdminReply::PairedRemoved));
     assert!(home.core().session(&taken).is_err());
     assert!(!home.devices().iter().any(|row| row.id == stranger.id));
@@ -586,7 +567,7 @@ fn who_waits_for_two_checks_needs_both() {
     home.types(number).expect("paired");
     home.wizard
         .read(move |tables| tables.set_unchecked_member(Some(ella)));
-    home.starts_again();
+    home.crashes();
     let sign_in = |home: &Home, device: &SoftDevice| {
         let asked = home.core().begin_login();
         home.signs_in_with(&asked, device).map(drop)
@@ -609,7 +590,7 @@ fn who_waits_for_two_checks_needs_both() {
     home.core().access.end_sessions_of(ella);
     assert_eq!(sign_in(&home, &device), unchecked);
 
-    home.starts_again();
+    home.crashes();
     member_signs_out(&home);
     assert_eq!(sign_in(&home, &device), unchecked);
     assert_eq!(sign_in(&home, &home.ella.device), Ok(()));
@@ -625,7 +606,7 @@ fn a_check_is_good_for_itself_alone() {
     home.types(number).expect("paired");
     home.wizard
         .read(move |tables| tables.set_unchecked_member(Some(ella)));
-    home.starts_again();
+    home.crashes();
     let sign_in = || {
         let asked = home.core().begin_login();
         home.signs_in_with(&asked, &device).map(drop)
@@ -658,7 +639,8 @@ fn a_challenge_of_the_moment_of_the_check_is_not_good() {
     let (device, number) = home.claimed();
     home.types(number).expect("paired");
     let asked = home.core().begin_login();
-    let signed_out = home.root(AdminRequest::PairedSignOut, None);
+    let member = home.ella.member;
+    let signed_out = home.root(AdminRequest::PairedSignOut { member }, None);
     assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
     let refused = home.signs_in_with(&asked, &device);
     assert_eq!(refused.map(drop), Err(ApiError::LoginExpired));
@@ -787,48 +769,89 @@ fn a_passphrase_from_before_the_end_gives_no_code() {
     });
     core.access.end_sessions_of(member);
     let refused = home.wizard.rooms.runtime.block_on(asked);
-    assert_eq!(refused, Err(ApiError::LockedMeanwhile));
+    assert_eq!(refused, Err(ApiError::LockedMeanwhile.into()));
     assert!(core.access.state().pairing.is_none_for_tests());
 }
 
-/// Whom root means is the member of that very name, and the log says nothing of what was typed.
+/// Story 9.10: a suspended member pairs nothing. A code that waits ends with the suspension, whoever looks at it, and so
+/// does a browser that was not checked yet.
 #[test]
-fn only_the_name_of_a_member_finds_them() {
+fn a_suspended_member_pairs_nothing() {
     let _alone = alone();
-    let mut home = Home::locked("pair-name");
-    home.has_noe();
-    let find = |home: &Home, name: &str| {
-        let name = name.to_owned();
-        let found = home.root(AdminRequest::FindMember { name }, None);
-        found.map(|reply| match reply {
-            AdminReply::MemberFound(found) => found.id,
-            other => panic!("{other:?}"),
-        })
+    let home = Home::locked("pair-suspended");
+    let member = home.ella.member;
+    let (_, number) = home.claimed();
+    home.types(number).expect("paired");
+    assert_eq!(home.to_check(), Some(member));
+    home.suspends_themselves();
+    assert_eq!(home.to_check(), None);
+    assert_eq!(home.devices(), []);
+    let refused = home.code_for(member, PASSPHRASE);
+    assert_eq!(refused, Err(AdminRefused::MemberSuspended));
+
+    for is_ended in [true, false] {
+        let home = Home::locked("pair-suspended-meanwhile");
+        let (member, (_, number)) = (home.ella.member, home.claimed());
+        let before = home.devices();
+        if is_ended {
+            home.suspends_themselves();
+            assert!(home.core().access.state().pairing.is_none_for_tests());
+        } else {
+            // Nothing in memory says so, and `core.db` does.
+            let at = UtcMillis::UNIX_EPOCH;
+            home.wizard
+                .read(move |tables| tables.suspend_member(member, at));
+        }
+        assert_eq!(home.types(number), Err(AdminRefused::NoPairing));
+        assert!(home.devices().len() <= before.len());
+        assert_eq!(home.to_check(), None);
+    }
+}
+
+/// Wrong passphrases count with those of an unlock at the host: the adults are told of as many in a row, whichever
+/// command asked for them, and those that were not looked at take no entry from the ones that were.
+#[test]
+fn guesses_for_a_code_are_told_as_those_of_an_unlock() {
+    let _alone = alone();
+    let home = Home::locked("pair-guesses");
+    let member = home.ella.member;
+    let alert = AdultsAlert::WrongPassphrasesAtHost { member }.into();
+    let told = || home.core().alerts.times_of(&alert);
+    let pass = || {
+        let access = &home.core().access;
+        access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
     };
-    for typed in ["No\u{e9}", "Noe\u{301}", " No\u{e9} "] {
-        assert_eq!(find(&home, typed), Ok(noe()), "{typed:?}");
+    for _ in 1..TOLD_FROM {
+        pass();
+        let wrong = home.code_for(member, WRONG);
+        assert_eq!(wrong, Err(AdminRefused::WrongPassphrase));
     }
-    for typed in ["", "ella", "El", PASSPHRASE] {
-        let nobody = Err(AdminRefused::NoSuchMember);
-        assert_eq!(find(&home, typed), nobody, "{typed:?}");
+    assert_eq!(told(), 0);
+    home.holds_the_delays();
+    for _ in 0..ENTRIES_AT_ONCE {
+        let early = home.code_for(member, WRONG);
+        assert_eq!(early, Err(AdminRefused::PassphraseTooSoon));
     }
-    let entries = home.core().writer.entries();
-    let searches = entries
-        .iter()
-        .filter(|entry| entry.action.as_str() == "member.find");
-    for entry in searches {
-        assert_eq!(entry.parameters, hash_of(entry.id, &AdminRequest::Status));
-    }
-    let second = MemberRow {
-        id: new_id(),
-        name: "Ella".to_owned(),
-        language: Language::French,
-        enrolled_at: UtcMillis::UNIX_EPOCH,
+    assert_eq!(told(), 0);
+    home.core()
+        .access
+        .pass_delays_for_tests(LONG * 60 + PASSPHRASE_BACKOFF_MAX);
+    home.at_host(WRONG, HOUR).expect_err("wrong");
+    assert_eq!(told(), 1);
+    pass();
+    home.code_for(member, WRONG).expect_err("wrong");
+    assert_eq!(told(), 2);
+    let wrong = AuditOutcome::Refused(ErrorCode::from_static("unlock.wrong_passphrase"));
+    let looked_at = || {
+        let entries = home.core().writer.entries();
+        let is_one = |entry: &&AuditEntry| {
+            entry.action.as_str() == "member.add_device" && entry.outcome == wrong
+        };
+        entries.iter().filter(is_one).count()
     };
-    assert!(
-        home.wizard
-            .read(move |tables| tables.insert_member(&second))
-    );
-    home.starts_again();
-    assert_eq!(find(&home, "Ella"), Err(AdminRefused::SeveralMembers));
+    let deadline = std::time::Instant::now() + LONG;
+    while looked_at() < TOLD_FROM as usize {
+        assert!(std::time::Instant::now() < deadline, "no entry");
+        std::thread::sleep(MOMENT);
+    }
 }

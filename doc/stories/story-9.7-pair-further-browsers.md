@@ -20,7 +20,7 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 
 **AC1 (FR-3, FR-16, D77)**
 **Given** root at the host
-**When** `vilicus device pair` runs for a member, with that member's own passphrase at the prompt
+**When** `vilicus device pair <member>` runs, or asks for the member, with that member's own passphrase at the prompt
 **Then** it shows a pairing code that is single use, expires after 2 minutes and allows 3 attempts
 **And** the passphrase of another adult is refused, a wrong one has the next one wait, and nothing is unlocked
 
@@ -88,13 +88,12 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 - The check at the end is `SignInCheck` in `crates/vilicus/src/cli/enroll_first.rs`, which Story 9.2 built and both commands use. `core.db` keeps the device unchecked until then. What a sign-in is refused for before it, and with which challenge it is good after, is one rule in `passkeys/access/unchecked.rs`, which holds for the first member of Story 9.2 too. Their enrollment leaves its page a session, which lasts 15 minutes at most until they are checked. Whoever else is stored before root saw them is one more case of `Unchecked`.
 - `ConfirmPairing` and `EndPairing` name no pairing, which is safe while the command holds the lock of the commands of the setup. Story 9.15 has to name the one it means.
 - `crates/vilicus/src/cli/device_pair.rs` is the command, and `web/src/pair.ts` the page, at `/pair`.
-- What Story 9.4 builds at the same time and this one needs has the names it has there, in the smallest form: `FindMember` and `MemberFound`, `Access::members_named`, `Access::not_opened`, `FirstFactor::at_host`, and the refusals of a passphrase in `AdminRefused`. The merge takes those of Story 9.4.
-- For Story 9.10: `may_be_paired` in `pairing.rs` is the one place where a suspension connects. It is asked when a code is to be given and in the transaction that stores the device, which is not that of `register_device`. `Access::end_sessions_of` ends the pairing of a member too.
-- `Access::members_named` finds the member by the name; `AdminRequest::Members` of Story 9.10 can take its place, together with the same use in Story 9.4.
+- The member is found, and their passphrase looked at, as in Story 9.4: `FindMember`, `Access::members_named`, `Access::not_opened_at_host`, `FirstFactor::at_host`, and the same refusals. Wrong passphrases count with those of an unlock at the host, and the adults are told of several in a row.
+- A suspended member (Story 9.10) is refused by `may_be_paired` in `pairing.rs`, when a code is asked for and in the transaction that stores the device. `Access::end_sessions_of` ends the pairing of a member, and the suspension removes their devices, one that waits for its check too.
 
 ## Deviations
 
-- **The member is asked for at the prompt**, and not named on the command line as FR-3 has it, until Story 9.4 brings words after a command.
+- **The name of the member may be left out of the command line**, and is asked for then: a command that goes on with a check needs none, and a name that is typed at the prompt is in no history and no list of processes (R229).
 - **There is no notification on the paired devices themselves**: the client has no list of alerts yet. The alert goes out of the browser, and to every adult.
 
 ## Open points
@@ -111,7 +110,7 @@ Tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/unlockin
 
 | Criterion | Shown by |
 |---|---|
-| AC1 | `a_member_pairs_a_further_browser`, `only_their_own_passphrase_gives_a_code`, `a_wrong_passphrase_has_the_next_one_wait`, `keys_that_were_put_back_give_no_code`, `a_passphrase_from_before_the_end_gives_no_code`; the command: `a_browser_is_paired_by_the_passphrase_the_code_and_the_number`, `without_the_right_passphrase_there_is_no_code`, `a_command_that_ends_early_leaves_no_code`, `nothing_is_asked_for_where_no_browser_can_be_paired` |
+| AC1 | `a_member_pairs_a_further_browser`, `only_their_own_passphrase_gives_a_code`, `a_wrong_passphrase_has_the_next_one_wait`, `keys_that_were_put_back_give_no_code`, `a_passphrase_from_before_the_end_gives_no_code`; the command: `a_browser_is_paired_by_the_passphrase_the_code_and_the_number`, `without_the_right_passphrase_there_is_no_code`, `a_command_that_ends_early_leaves_no_code`, `nothing_is_asked_for_where_no_browser_can_be_paired`, `a_name_on_the_command_line_is_taken`; with Stories 9.4 and 9.10: `guesses_for_a_code_are_told_as_those_of_an_unlock`, `a_suspended_member_pairs_nothing` |
 | AC2 | `a_key_with_another_number_is_not_paired`, `the_digits_that_are_not_sent_change_the_number`, `a_pairing_ends_with_its_time`, `a_pairing_ends_with_what_it_is_of`, `a_device_is_not_stored_past_the_end_of_its_member`; *the number a browser shows for its key is the one the Core has* (`web/test/signed.test.mjs`); the browser test |
 | AC3 | `a_member_pairs_a_further_browser` signs in with the passkey in the new browser, and not before the number; the browser test. The check: `what_was_paired_waits_to_be_checked_or_is_taken_away`, `nobody_signs_in_on_what_was_paired_before_its_check`, `a_challenge_of_the_moment_of_the_check_is_not_good`, `a_browser_that_nobody_checked_is_told` (status), for the first member `the_first_member_signs_in_once_more` and `the_session_of_an_enrollment_that_nobody_checked_ends_soon`, `a_device_waits_to_be_checked` (storage); the command: `a_browser_its_member_cannot_sign_in_with_is_taken_back`, `a_sign_in_the_core_does_not_know_of_ends_nothing`, `a_check_that_was_cut_off_is_done_by_the_next_command`; the VM gate `administrator.sh`. What the page says of each passkey is text, and no test uses a phone or a security key |
 | AC4 | `a_member_pairs_a_further_browser` (counts, alert, entries), `a_device_is_stored_with_its_entries`, `each_kind_of_event_has_one_entry`, `a_device_that_was_paired_long_ago_is_not_told_of`; the command: `a_late_entry_does_not_hide_that_the_browser_is_paired` |

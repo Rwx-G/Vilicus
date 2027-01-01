@@ -230,6 +230,7 @@ stored! {
         SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
+        WrongPassphrasesAtHost = "wrong_passphrases_at_host" { member },
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
@@ -238,6 +239,7 @@ stored! {
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
         MemberEnrolled = "member_enrolled" { member, passkeys, devices, from_host },
         DevicePaired = "device_paired" { member, passkeys, devices, at },
+        MemberSuspended = "member_suspended" { member, by, passkeys, devices, at },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },
@@ -245,6 +247,9 @@ stored! {
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
         AdministratorUnchecked = "administrator_unchecked" { at },
+        ExposureChanged = "exposure_changed" { is_as_asked, is_public, has_overlay, at },
+        ExposureChanging = "exposure_changing" { is_public, has_overlay, at },
+        ExposureUnknown = "exposure_unknown" { at },
     }
 }
 

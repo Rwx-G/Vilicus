@@ -216,7 +216,7 @@ pub(crate) fn end(tables: &CoreTables<'_>, over: Over, at: UtcMillis) -> Result<
 }
 
 /// The members who are told what is for the adults: those who have a passkey (D188), but for the instance admin, whose
-/// account is no member (D189).
+/// account is no member (D189). One who is suspended is told still (D208): somebody else may have done it.
 pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
     let admin = tables.instance_admin()?;
     let mut adults = Vec::new();
@@ -225,6 +225,14 @@ pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
             adults.push(passkey.member);
         }
     }
+    Ok(adults)
+}
+
+/// The adults who can do something: those who are not suspended.
+pub(crate) fn active_adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
+    let suspended = tables.suspended_members()?;
+    let mut adults = adults(tables)?;
+    adults.retain(|adult| !suspended.contains(adult));
     Ok(adults)
 }
 
@@ -325,7 +333,7 @@ pub(crate) fn address(
     if !row.deliveries.is_empty() {
         return Ok(Err(DeliveryRefused::AlreadyAddressed));
     }
-    let is_without_adults = adults(tables)?.is_empty();
+    let is_without_adults = active_adults(tables)?.is_empty();
     let fits = |recipient: &AlertRecipient| match (row.audience, recipient) {
         (AlertAudience::InstanceAdmin, AlertRecipient::InstanceAdmin)
         | (AlertAudience::EveryAdult, AlertRecipient::Member(_)) => true,

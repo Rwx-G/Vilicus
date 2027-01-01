@@ -1,6 +1,6 @@
 //! Story 9.7, AC1, AC2 and AC4: what is asked and told at the host, and where the passphrase, the code and the number go.
 
-use vilicus_core::host_cli::{Id, PairedCounts, PairingCode};
+use vilicus_core::host_cli::{PairedCounts, PairingCode};
 
 use super::super::finish::tests::{Scripted, Seen, administrator, refused, status_of};
 use super::*;
@@ -12,6 +12,8 @@ fn ella() -> FoundMember {
     FoundMember {
         id: Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("an id"),
         name: "Ella".to_owned(),
+        unlocked_until: None,
+        proposed_minutes: 720,
     }
 }
 
@@ -123,8 +125,8 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
             &confirm("012345678902"),
             &confirm(NUMBER_SHOWN),
             &confirm(NUMBER_SHOWN),
-            &AdminRequest::PairedSignOut,
-            &AdminRequest::PairedSignedIn,
+            &AdminRequest::PairedSignOut { member: ella().id },
+            &AdminRequest::PairedSignedIn { member: ella().id },
         ]
     );
     let questions = host.questions();
@@ -158,6 +160,37 @@ fn a_browser_is_paired_by_the_passphrase_the_code_and_the_number() {
     assert!(readme.contains("\n## One more browser\n"));
     assert!(readme.contains(&format!("sudo {PAIR_COMMAND}\n")));
     assert_eq!(PAIR_COMMAND, format!("vilicus {PAIR}"));
+}
+
+/// A name on the command line is not asked for, and one of nobody ends the command, which repeats nothing of it.
+#[test]
+fn a_name_on_the_command_line_is_taken() {
+    let typed = [Some(""), Some(""), Some("")];
+    let replies = [status_of(administrator(None)), none_due(), found()];
+    let mut host = Scripted::new(&typed, replies);
+    host.words = vec!["Ella".into()];
+    assert!(told(&mut host).contains("nothing was typed"));
+    let name = "Ella".to_owned();
+    assert_eq!(
+        host.asked().last(),
+        Some(&&AdminRequest::FindMember { name })
+    );
+    let questions = host.questions();
+    assert!(questions.contains("Yours does not work for somebody else"));
+    assert!(!questions.contains("The name of the member"), "{questions}");
+
+    let nobody = refused("admin.no_such_member");
+    let mut host = Scripted::new(&[], [status_of(administrator(None)), none_due(), nobody]);
+    host.words = vec![PASSPHRASE.into()];
+    let told = told(&mut host);
+    assert!(told.contains("history of your shell"), "{told}");
+    assert!(!told.contains(PASSPHRASE) && host.questions().is_empty());
+
+    assert!(takes(&[]) && takes(&["Ella".into()]));
+    for words in [&["Ella", "Bob"][..], &["--help"], &[""]] {
+        let words: Vec<_> = words.iter().map(OsString::from).collect();
+        assert!(!takes(&words), "{words:?}");
+    }
 }
 
 /// Where nobody can be a member nothing is asked, and neither is it where the Gateway does not come back.
@@ -295,8 +328,15 @@ fn a_browser_its_member_cannot_sign_in_with_is_taken_back() {
         ] {
             assert!(told.contains(words), "no {words} in {told}");
         }
-        assert_eq!(host.asked().last(), Some(&&AdminRequest::RemovePaired));
-        assert!(!host.asked().contains(&&AdminRequest::PairedSignedIn));
+        assert_eq!(
+            host.asked().last(),
+            Some(&&AdminRequest::RemovePaired { member: ella().id })
+        );
+        assert!(
+            !host
+                .asked()
+                .contains(&&AdminRequest::PairedSignedIn { member: ella().id })
+        );
         assert!(host.said().is_empty());
         assert!(host.questions().contains("the page /pair says how"));
     }
@@ -310,7 +350,11 @@ fn a_sign_in_the_core_does_not_know_of_ends_nothing() {
     host.replies.splice(0..0, replies);
     pair(&mut host).expect("paired");
     assert!(host.questions().contains("it is false: type no"));
-    assert!(!host.asked().contains(&&AdminRequest::RemovePaired));
+    assert!(
+        !host
+            .asked()
+            .contains(&&AdminRequest::RemovePaired { member: ella().id })
+    );
 }
 
 /// A command that was cut off says what is left, and the next one begins there.
@@ -349,5 +393,8 @@ fn a_check_that_was_cut_off_is_done_by_the_next_command() {
             .iter()
             .any(|asked| matches!(asked, AdminRequest::FindMember { .. }))
     );
-    assert_eq!(asked.last(), Some(&&AdminRequest::PairedSignedIn));
+    assert_eq!(
+        asked.last(),
+        Some(&&AdminRequest::PairedSignedIn { member: ella().id })
+    );
 }

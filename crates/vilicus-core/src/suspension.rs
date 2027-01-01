@@ -53,7 +53,7 @@ impl Part {
             .iter()
             .any(|row| !row.is_over && row.deadline.gained_by == Some(member));
         Ok(Self {
-            may_acknowledge: !is_recovered && queue::adults(tables)?.contains(&member),
+            may_acknowledge: !is_recovered && queue::active_adults(tables)?.contains(&member),
             is_own,
         })
     }

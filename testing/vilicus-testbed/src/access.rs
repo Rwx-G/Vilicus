@@ -263,6 +263,15 @@ impl Test {
         said(host.ask(request).await)
     }
 
+    /// Whose browser waits for its check.
+    async fn to_check(&self) -> Id {
+        let host = self.host.as_ref().expect("an instance to set up");
+        match host.ask(AdminRequest::DeviceToCheck).await {
+            Ok(AdminReply::DeviceToCheck { member }) => member.expect("one waits").id,
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn serve(&self, mut client: TcpStream) -> io::Result<()> {
         let mut line = String::new();
         BufReader::new(&client).read_line(&mut line)?;
@@ -390,8 +399,16 @@ impl Test {
                 self.at_the_host(AdminRequest::ConfirmPairing { number })
                     .await
             }
-            Asked::PairSignOut {} => self.at_the_host(AdminRequest::PairedSignOut).await,
-            Asked::PairSignedIn {} => self.at_the_host(AdminRequest::PairedSignedIn).await,
+            Asked::PairSignOut {} => {
+                let member = self.to_check().await;
+                self.at_the_host(AdminRequest::PairedSignOut { member })
+                    .await
+            }
+            Asked::PairSignedIn {} => {
+                let member = self.to_check().await;
+                self.at_the_host(AdminRequest::PairedSignedIn { member })
+                    .await
+            }
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 host.phone().set_away(is_away);

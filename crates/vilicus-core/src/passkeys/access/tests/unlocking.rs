@@ -8,6 +8,8 @@ use vilicus_types::{
     PASSPHRASE_BACKOFF_MAX, UNLOCK_WINDOW_DEFAULT,
 };
 
+mod at_host;
+
 use super::enrolling::{Newcomer, PASSPHRASE, Wizard, name_and_language};
 use super::finishing::alone;
 use super::streams::{held, is_over};
@@ -19,6 +21,7 @@ use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
 
 mod pairing;
+mod suspending;
 
 const WRONG: &str = "quartz umbrella ninety candle";
 
@@ -67,12 +70,17 @@ impl Home {
 
     /// The Core ends and starts again, on a host whose partitions are locked with it.
     fn starts_again(&mut self) {
+        self.crashes();
+        self.session = self.sign_in();
+    }
+
+    /// The Core starts again, and nobody signs in.
+    fn crashes(&mut self) {
         for partition in [Partition::Member(self.ella.member), Partition::Household] {
             let closing = self.wizard.rooms.execution.close_partition(partition, LONG);
             self.core().wait(closing.finished());
         }
         self.wizard.crash();
-        self.session = self.sign_in();
     }
 
     fn sign_in(&self) -> SessionSecret {

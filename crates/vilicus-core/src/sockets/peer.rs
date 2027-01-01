@@ -1,5 +1,5 @@
-//! What a plugin is served on its socket: the handshake and `Ping`, which every CBOR socket of the Core has
-//! (AD-12). The first command of a plugin is that of the story that brings one.
+//! What a peer without a command is served on its socket: the handshake and `Ping`, which every CBOR socket of the Core
+//! has (AD-12).
 
 use std::sync::Arc;
 

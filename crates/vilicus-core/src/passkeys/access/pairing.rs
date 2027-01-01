@@ -22,10 +22,11 @@
 
 use vilicus_crypto::{DevicePublicKey, SecretText, pairing_mac, sha256};
 use vilicus_proto::admin::{PairedCounts, PendingPairing};
-use vilicus_proto::client::{DeviceToPair, PairedDevice, PairingState, PendingDevice, normalized};
+use vilicus_proto::client::{DeviceToPair, PairedDevice, PairingState, PendingDevice};
 use vilicus_proto::pairing::{PAIRING_CODES, PairingCode, PairingNumber, SentCode, number_bytes};
 use vilicus_types::{PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT};
 
+use super::unlocking::{Named, NotUnlocked};
 use super::*;
 use crate::unlock::FirstFactor;
 
@@ -222,10 +223,26 @@ fn os_number() -> Result<u64, ApiError> {
 }
 
 /// Whether a browser may be paired for `member`, asked before their passphrase is looked at and again in the transaction
-/// that stores the device, which is not that of [`Access::register_device`]. Whoever comes to be shut out by a state in
-/// `core.db` is refused at both by this alone.
-fn may_be_paired(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<bool> {
-    Ok(tables.members()?.iter().any(|row| row.id == member))
+/// that stores the device, which is not that of [`Access::register_device`]. Whoever is shut out by a state in `core.db` is
+/// refused at both by this alone.
+fn may_be_paired(
+    tables: &CoreTables<'_>,
+    member: Id,
+) -> vilicus_storage::Result<Result<(), NotUnlocked>> {
+    if !tables.members()?.iter().any(|row| row.id == member) {
+        return Ok(Err(ApiError::NotFound.into()));
+    }
+    Ok(if tables.is_suspended(member)? {
+        Err(NotUnlocked::Suspended)
+    } else {
+        Ok(())
+    })
+}
+
+/// The device of `member` that waits for its check.
+fn unchecked_of(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Option<DeviceRow>> {
+    let mut all = tables.unchecked_devices()?.into_iter();
+    Ok(all.find(|row| row.member == member))
 }
 
 /// How many ways in `member` has, as the file says.
@@ -240,42 +257,32 @@ fn ways_in(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Paire
 }
 
 impl Access {
-    /// The members whom root calls `name`, each with their id and their name as it is stored.
-    pub(crate) async fn members_named(&self, name: &str) -> Result<Vec<(Id, String)>, ApiError> {
-        let name = normalized(name.trim());
-        let known = self.known().await?;
-        let rows = known.members.iter().filter(|row| row.name == name);
-        Ok(rows.map(|row| (row.id, row.name.clone())).collect())
-    }
-
     /// Has a pairing code wait for a further browser of `member`, whose `passphrase` was typed at the host. The one before
     /// is over.
     pub(crate) async fn begin_pairing(
         &self,
         member: Id,
         passphrase: SecretText,
-    ) -> Result<PendingPairing, ApiError> {
+    ) -> Result<PendingPairing, NotUnlocked> {
         // Whoever takes the ways in of the member away while the passphrase is looked at leaves no code behind.
         let endings = self.state().endings;
         let may = self
             .core_db()?
             .passkeys(move |tables| may_be_paired(tables, member));
-        if !may.await.map_err(|_| ApiError::StorageUnavailable)? {
-            return Err(ApiError::NotFound);
-        }
+        may.await.map_err(|_| ApiError::StorageUnavailable)??;
         let opened = self.opens_key_of(member, passphrase).await;
-        opened.map_err(|failed| {
+        opened.map_err(|(of, failed)| {
             let failed = Failed {
                 member: Some(member),
                 ..failed
             };
-            self.failed(Authentication::DeviceAdded, failed)
+            self.failed_among(of, Authentication::DeviceAdded, failed)
         })?;
         let code = draw_code(os_number)?;
         let now = self.now();
         let mut state = self.state();
         if state.endings != endings {
-            return Err(ApiError::LockedMeanwhile);
+            return Err(ApiError::LockedMeanwhile.into());
         }
         state.pairing.begin(member, code.clone(), now);
         Ok(PendingPairing {
@@ -285,12 +292,21 @@ impl Access {
     }
 
     /// Whether `passphrase` is that of `member`: it opens their key, and that the confirmed one of the household, so that
-    /// a `wrappers.db` that was put back answers for no passphrase of before. Neither key is kept.
-    async fn opens_key_of(&self, member: Id, passphrase: SecretText) -> Result<(), Failed> {
+    /// a `wrappers.db` that was put back answers for no passphrase of before. Neither key is kept. A
+    /// failure comes with those it is counted with, which are those of an unlock at the host.
+    async fn opens_key_of(
+        &self,
+        member: Id,
+        passphrase: SecretText,
+    ) -> Result<(), (Counted, Failed)> {
         let factor = FirstFactor::at_host(member);
         let opened = self.open_dek(member, factor, passphrase).await;
-        let (wrappers, opened, _in_flight) = opened.map_err(|refused| self.not_opened(refused))?;
-        self.receive_household_key(wrappers, opened).await.map(drop)
+        let (wrappers, opened, _in_flight) =
+            opened.map_err(|refused| self.not_opened_at_host(member, refused))?;
+        let received = self.receive_household_key(wrappers, opened).await;
+        received
+            .map(drop)
+            .map_err(|failed| (Counted::AtHost(member), failed))
     }
 
     /// Takes the key of the browser that brings a pairing code. It is a device of nobody until root typed its number.
@@ -399,7 +415,7 @@ impl Access {
         let stored = core_db.passkeys(move |tables| {
             // As for a passkey: whoever throws a member out before this leaves no device behind.
             if access.state().endings != endings
-                || !may_be_paired(tables, member)?
+                || may_be_paired(tables, member)?.is_err()
                 || !tables.insert_device(&row)?
             {
                 return Ok(None);
@@ -434,60 +450,78 @@ impl Access {
         self.state().pairing = Pairing::default();
     }
 
-    /// The device that was paired while nobody said yet that it is the one in front of its member.
-    async fn unchecked_device(&self) -> Result<Option<DeviceRow>, ApiError> {
-        let read = self.core_db()?.passkeys(|tables| tables.unchecked_device());
+    /// The device of `member` that was paired while nobody said yet that it is the one in front of them.
+    async fn unchecked_device(&self, member: Id) -> Result<Option<DeviceRow>, ApiError> {
+        let read = self
+            .core_db()?
+            .passkeys(move |tables| unchecked_of(tables, member));
         read.await.map_err(|_| ApiError::StorageUnavailable)
     }
 
-    /// Whose that device is, by id and name; `None` when there is none.
-    pub(crate) async fn device_to_check(&self) -> Result<Option<(Id, String)>, ApiError> {
-        let Some(device) = self.unchecked_device().await? else {
+    /// Whose such a device is, of whichever member; `None` when there is none.
+    pub(crate) async fn device_to_check(&self) -> Result<Option<Named>, ApiError> {
+        let read = self
+            .core_db()?
+            .passkeys(|tables| tables.unchecked_devices());
+        let all = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+        let Some(device) = all.into_iter().next() else {
             return Ok(None);
         };
         let known = self.known().await?;
         let member = known.members.iter().find(|row| row.id == device.member);
         let member = member.ok_or(ApiError::StorageUnavailable)?;
-        Ok(Some((member.id, member.name.clone())))
+        Ok(Some(self.named(member)))
     }
 
-    /// Ends every session of that device: root had the Gateway started again, and its member signs in there from now on.
-    /// False when there is none.
-    pub(crate) async fn sign_paired_out(&self) -> Result<bool, ApiError> {
-        let device = self.unchecked_device().await?;
+    /// Ends every session of that device of `member`: root had the Gateway started again, and they sign in there from now
+    /// on. False when there is none.
+    pub(crate) async fn sign_paired_out(&self, member: Id) -> Result<bool, ApiError> {
+        let device = self.unchecked_device(member).await?;
         let device = device.map(|row| self.sign_out_unchecked(Unchecked::Device(row.id)));
         Ok(device.is_some())
     }
 
-    /// Whether that device has a session; `None` when there is no such device.
-    pub(crate) async fn is_paired_signed_in(&self) -> Result<Option<bool>, ApiError> {
-        let device = self.unchecked_device().await?;
+    /// That device of `member`, and whether it has a session; `None` when there is no such device.
+    pub(crate) async fn is_paired_signed_in(
+        &self,
+        member: Id,
+    ) -> Result<Option<(Id, bool)>, ApiError> {
+        let device = self.unchecked_device(member).await?;
         let now = self.now();
-        Ok(device.map(|row| self.state().sessions.has_one_on(row.id, now)))
+        let is_signed_in = |id| self.state().sessions.has_one_on(id, now);
+        Ok(device.map(|row| (row.id, is_signed_in(row.id))))
     }
 
-    /// Stores, with the entry `owed`, that root saw the member signed in on that device. False when none waited for that
-    /// any more.
-    pub(crate) async fn paired_is_checked(&self, owed: OwedEntry) -> Result<bool, ApiError> {
+    /// Stores, with the entry `owed`, that root saw its member signed in on `device`. False when that one does not wait
+    /// for it any more.
+    pub(crate) async fn paired_is_checked(
+        &self,
+        device: Id,
+        owed: OwedEntry,
+    ) -> Result<bool, ApiError> {
         let checked = self.core_db()?.passkeys(move |tables| {
-            let Some(device) = tables.unchecked_device()? else {
-                return Ok(None);
-            };
-            tables.set_device_unchecked(device.id, false)?;
+            if !tables
+                .unchecked_devices()?
+                .iter()
+                .any(|row| row.id == device)
+            {
+                return Ok(false);
+            }
+            tables.set_device_unchecked(device, false)?;
             keep_entry(tables, &owed)?;
-            Ok(Some(device.id))
+            Ok(true)
         });
-        let checked = checked.await.map_err(|_| ApiError::StorageUnavailable)?;
-        if let Some(device) = checked {
+        let is_checked = checked.await.map_err(|_| ApiError::StorageUnavailable)?;
+        if is_checked {
             let device = Unchecked::Device(device);
             self.state().signed_out.forget(device);
         }
-        Ok(checked.is_some())
+        Ok(is_checked)
     }
 
-    /// Takes that device away: its member cannot sign in on it. False when there is none.
-    pub(crate) async fn remove_paired(&self) -> Result<bool, ApiError> {
-        match self.unchecked_device().await? {
+    /// Takes that device of `member` away: they cannot sign in on it. False when there is none.
+    pub(crate) async fn remove_paired(&self, member: Id) -> Result<bool, ApiError> {
+        match self.unchecked_device(member).await? {
             Some(device) => self.remove_device(device.id).await,
             None => Ok(false),
         }

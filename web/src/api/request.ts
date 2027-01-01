@@ -9,6 +9,8 @@ import type {
   EnrollmentStep,
   Id,
   InstanceState,
+  KillSwitchScope,
+  KillSwitchStatus,
   LockScope,
   LoggedIn,
   LoginChallenge,
@@ -606,6 +608,20 @@ export function isLogoutScope(value: unknown): value is LogoutScope {
 
 export function isLockScope(value: unknown): value is LockScope {
   return hasFields(value) && value["kind"] === "own_data";
+}
+
+export function isKillSwitchScope(value: unknown): value is KillSwitchScope {
+  return hasFields(value) && value["kind"] === "everything";
+}
+
+export function isKillSwitchStatus(value: unknown): value is KillSwitchStatus {
+  const isOne = (held: unknown): boolean =>
+    hasFields(held) &&
+    typeof held["switch"] === "string" &&
+    ["undefined", "string"].includes(typeof held["since"]) &&
+    typeof held["is_kept"] === "boolean" &&
+    typeof held["may_lift"] === "boolean";
+  return hasFields(value) && (value["in_force"] === undefined || isOne(value["in_force"]));
 }
 
 export function isStepUpResult(value: unknown): value is StepUpResult {

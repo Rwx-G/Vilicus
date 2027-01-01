@@ -269,9 +269,9 @@ for (const browser of BROWSERS) {
       await where.evaluate((path) => import(path).then(() => null), path);
     }
 
-    /** What a page reads by itself: who is signed in, and whether the clock of the server is trusted. */
+    /** What a page reads by itself: who is signed in, whether the clock of the server is trusted, and the kill switch. */
     const AGAIN = `${routes.session.path}?${byItself}`;
-    const CLOCK_AGAIN = `${routes.clock.path}?${byItself}`;
+    const BY_ITSELF = [routes.session, routes.clock, routes.killSwitch].map(({ path }) => `${path}?${byItself}`);
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
@@ -289,7 +289,7 @@ for (const browser of BROWSERS) {
           open.add(request);
         } else if (path.startsWith("/api/")) {
           sent.push(path);
-          if (path === AGAIN || path === CLOCK_AGAIN) {
+          if (BY_ITSELF.includes(path)) {
             readings.add(request);
           }
         }
@@ -303,7 +303,7 @@ for (const browser of BROWSERS) {
         });
       }
       const streams = () => [...open].map((request) => request.frame().page()).filter((where) => !where.isClosed());
-      return { sent, streams, isSettled: () => streams().length === 1 && hasRead.size === 2 };
+      return { sent, streams, isSettled: () => streams().length === 1 && hasRead.size === BY_ITSELF.length };
     }
 
     /** Waits until the page has its stream and read what it says first: it then sends nothing by itself for a while. */
@@ -1066,6 +1066,42 @@ for (const browser of BROWSERS) {
       assert.deepEqual(faults, []);
     });
 
+    test("Story 10.9: a member stops everything from a session of their own, and resumes with their passkey", async () => {
+      const notice = page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true });
+      const entries = async () => (await answered({ audited: {} })).filter((entry) => entry.startsWith("kill_switch."));
+      await open();
+      await enrol();
+      await signIn();
+      const before = (await entries()).length;
+      assert.equal(await notice.count(), 0);
+
+      // One question in the page, which changes nothing by itself.
+      await button("stop.open").click();
+      await page.getByText(text("stop.what"), { exact: true }).waitFor();
+      await button("stop.keep").click();
+      await button("stop.open").waitFor();
+      assert.equal((await entries()).length, before);
+      await button("stop.open").click();
+      await button("stop.now").click();
+      await page.locator("vilicus-kill-switch-notice").getByText(text("stopped.explanation"), { exact: true }).waitFor();
+      await button("stop.open").waitFor({ state: "detached" });
+      assert.equal(await notice.count(), 1);
+
+      // It is on each page, and after the client was opened again.
+      await page.reload();
+      await notice.waitFor();
+      await button("stopped.resume").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("stopped.confirm"), { exact: true }).waitFor();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await notice.waitFor({ state: "detached" });
+      await button("stop.open").waitFor();
+      assert.deepEqual((await entries()).slice(before), ["kill_switch.trigger Done", "kill_switch.resume Done"]);
+      assert.deepEqual(faults, []);
+    });
+
     test("Story 11.9: the pages of the way back and of the check have no clock notice, and ask the instance nothing", async () => {
       const DAY_MS = 24 * 60 * 60 * 1000;
       const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
@@ -1346,7 +1382,7 @@ for (const browser of BROWSERS) {
       }
       assert.deepEqual(streams(), [page]);
       // Nobody did anything: no request says that the member was there.
-      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN || path === CLOCK_AGAIN), String(sent));
+      assert.ok(sent.length > 0 && sent.every((path) => BY_ITSELF.includes(path)), String(sent));
 
       // The tab with the stream is hidden, or closed, and another takes its place.
       const isOf = (where) => () => streams().length === 1 && streams()[0] === where;

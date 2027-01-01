@@ -139,6 +139,9 @@ export type ErrorCode =
   | "clock.not_suspended"
   | "clock.moved_again"
   | "clock.not_theirs"
+  | "kill_switch.not_kept"
+  | "kill_switch.changed"
+  | "kill_switch.not_theirs"
   | "step_up.in_doubt";
 
 export type ErrorMessageKey =
@@ -232,6 +235,9 @@ export type ErrorMessageKey =
   | "error.clock.not_suspended"
   | "error.clock.moved_again"
   | "error.clock.not_theirs"
+  | "error.kill_switch.not_kept"
+  | "error.kill_switch.changed"
+  | "error.kill_switch.not_theirs"
   | "error.step_up.in_doubt";
 
 export type RetryClass =
@@ -890,6 +896,35 @@ export interface ClockToAcknowledge {
   readonly last_doubt: Uint64;
 }
 
+/** The kill switch, while it holds. */
+export interface KillSwitchInForce {
+  /** Names the last time it was triggered, for the one who lifts it. */
+  readonly switch: Id;
+  /** When that was. Absent when it is not stored. */
+  readonly since?: Timestamp;
+  /** Whether it is stored. If not, it holds until the server restarts, and no longer. */
+  readonly is_kept: boolean;
+  /** Whether the member may lift it: an adult whose account is not being recovered. */
+  readonly may_lift: boolean;
+}
+
+/** Whether the kill switch holds. */
+export interface KillSwitchStatus {
+  /** The one that holds. */
+  readonly in_force?: KillSwitchInForce;
+}
+
+/** What the kill switch stops. */
+export type KillSwitchScope =
+  /** Every assistant, every plugin, and what every member unlocked. */
+  | { readonly kind: "everything" };
+
+/** The kill switch that an adult lifts, as they were shown it. */
+export interface KillSwitchToLift {
+  /** Names the last time it was triggered. */
+  readonly switch: Id;
+}
+
 /** A link of external content. Both of its parts are what a stranger wrote. */
 export interface ExternalLink {
   /**
@@ -1082,6 +1117,12 @@ export const routes = {
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
+  /** Whether the kill switch holds. */
+  killSwitch: { method: "GET", path: "/api/v1/kill-switch", takesId: false, changesState: false, inSession: true },
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  triggerKillSwitch: { method: "POST", path: "/api/v1/kill-switch/trigger", takesId: false, changesState: true, inSession: true },
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  resume: { method: "POST", path: "/api/v1/kill-switch/resume", takesId: false, changesState: true, inSession: true },
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.
@@ -1186,6 +1227,10 @@ export interface Calls {
   readonly removeAuditSink: Call<SinkToRemove>;
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   readonly acknowledgeClock: Call<ClockToAcknowledge>;
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  readonly triggerKillSwitch: Call<KillSwitchScope>;
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  readonly resume: Call<KillSwitchToLift>;
 }
 
 /** What each of them is answered, when it is not an `ApiError`. */
@@ -1348,6 +1393,12 @@ export interface Answers {
   readonly clock: ClockStatus;
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   readonly acknowledgeClock: StepUpPrompt;
+  /** Whether the kill switch holds. */
+  readonly killSwitch: KillSwitchStatus;
+  /** Triggers the kill switch, at once and without a confirmation by the server. */
+  readonly triggerKillSwitch: KillSwitchScope;
+  /** Asks to resume after the kill switch. Nothing is changed before the adult confirmed it. */
+  readonly resume: StepUpPrompt;
   /**
    * Where the links of external content lead, which a client shows beside the frame of the content, and what the
    * frame is asked for with.

@@ -844,6 +844,62 @@ for (const browser of BROWSERS) {
         await assertClean();
       });
 
+      test("Story 10.9: who may not resume is told who can, and nobody takes what was not stored for lasting", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const held = `${routes.killSwitch.path}?${byItself}`;
+        const inForce = { switch: "a", since: "2026-12-25T13:00:00.000Z", is_kept: true, may_lift: false };
+        const notice = page.locator("vilicus-kill-switch-notice");
+        const count = (key) => notice.getByText(text(key), { exact: true }).count();
+        for (const [account, setup, more, shown, hidden] of [
+          [ELLA, undefined, {}, ["stopped.not_yours"], ["stopped.not_yours.admin", "stopped.resume", "stopped.again"]],
+          [{ kind: "administrator" }, { kind: "first_member" }, {}, ["stopped.not_yours.admin"], ["stopped.not_yours", "stopped.resume"]],
+          [ELLA, undefined, { since: undefined, is_kept: false, may_lift: true }, ["stopped.not_kept", "stopped.again", "stopped.resume"], ["stopped.not_yours"]],
+        ]) {
+          session = json(200, { member: "a", account, proof_minutes: 240, setup });
+          ofAdministrator[held] = json(200, { in_force: { ...inForce, ...more } });
+          await page.goto(`${ANSWERED}/`);
+          for (const key of ["stop.title", "stopped.people", ...shown]) {
+            await notice.getByText(text(key), { exact: true }).waitFor();
+          }
+          for (const key of hidden) {
+            assert.equal(await count(key), 0, key);
+          }
+          assert.equal(await page.getByRole("button", { name: text("stop.open"), exact: true }).count(), 0);
+        }
+        await assertClean();
+      });
+
+      test("Story 10.9: whoever is signed in stops everything, also while a passkey is due, and hears when no answer comes", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const trigger = routes.triggerKillSwitch.path;
+        const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
+        const says = (key) => page.getByText(text(key), { exact: true }).waitFor();
+        for (const given of [
+          json(200, { member: "a", account: ELLA, proof_minutes: 240 }),
+          json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, setup: { kind: "first_member" } }),
+          refusal("session.unproven", "not_retryable"),
+        ]) {
+          session = given;
+          await page.goto(`${ANSWERED}/`);
+          await press("stop.open");
+          await page.waitForFunction(() => {
+            const inside = (root) => (root?.activeElement?.shadowRoot ? inside(root.activeElement.shadowRoot) : root?.activeElement);
+            return inside(document)?.localName === "h2";
+          });
+          for (const [refused, words] of [[null, "stop.in_doubt"], [refusal("kill_switch.not_kept", "retryable"), "error.kill_switch.not_kept"]]) {
+            ofAdministrator[trigger] = refused;
+            await press("stop.now");
+            await says(words);
+            await says("stop.command");
+          }
+          ofAdministrator[trigger] = json(200, { kind: "everything" });
+          await press("stop.now");
+          await says("stop.done");
+          assert.equal(await page.getByText(text("stop.command"), { exact: true }).count(), 0);
+        }
+        await assertClean();
+      });
+
       test("Story 9.1: the pages of an enrollment say nothing of the clock, and the first page of the new member does", async () => {
         answer = json(200, { bootstrap_complete: true });
         const clock = `${routes.clock.path}?${byItself}`;

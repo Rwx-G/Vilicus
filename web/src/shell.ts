@@ -28,6 +28,7 @@ import { newMember, otherDestination, proofView, replaceCode, sessionView, signe
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
+import "./kill-switch.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
 import "./replace-code.ts";
@@ -37,6 +38,7 @@ import "./setup-code.ts";
 import "./setup-destination.ts";
 import "./setup-name.ts";
 import "./setup-secret.ts";
+import "./stop-everything.ts";
 import { setLanguage } from "./set-language.ts";
 import { type TextKey, text } from "./text.ts";
 import "./time-left.ts";
@@ -50,6 +52,11 @@ const OFFERS = { sign_out: "action.sign_out", prove: "action.prove" } as const;
 /** What the page shows of somebody who is signed in and has nothing to finish: it follows what changes. */
 const FOLLOWING: ReadonlyArray<InstanceView["offer"]> = [
   "unlock", "unlocked", "finished", "administers", "destination_again",
+];
+
+/** Where the kill switch is offered: to whoever is signed in, also while their session waits for a passkey. */
+const STOPPING: ReadonlyArray<InstanceView["offer"]> = [
+  "unlock", "unlocked", "finished", "administers", "destination_again", "prove",
 ];
 
 /** The accounts a browser may have, the one it signs in with first. */
@@ -80,6 +87,7 @@ class Shell extends Component {
     windowEnd: { state: true },
     isLockedHere: { state: true },
     isChanging: { state: true },
+    isStopped: { state: true },
     isOvertaken: { state: true },
   };
 
@@ -164,6 +172,8 @@ class Shell extends Component {
   declare private isLockedHere: boolean;
   /** The member sets another end to it. */
   declare private isChanging: boolean;
+  /** Everything that acts for the members is stopped, and a notice says so. */
+  declare private isStopped: boolean;
   /** A lock came before what the member asked for last. The form that says so may be another one than they used. */
   declare private isOvertaken: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
@@ -189,6 +199,7 @@ class Shell extends Component {
     this.windowEnd = undefined;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.isStopped = false;
     this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
@@ -338,6 +349,17 @@ class Shell extends Component {
     this.isLockedHere = true;
     this.windowEnd = this.instance.offer === "prove" ? null : undefined;
     this.timeIsOver();
+  };
+
+  private readonly hearStopped = (isStopped: boolean): void => {
+    this.isStopped = isStopped;
+  };
+
+  /** Everything was stopped here, and what the member unlocked is locked with it. */
+  private readonly hasStopped = (): void => {
+    if (this.windowEnd !== undefined) {
+      this.hasLocked();
+    }
   };
 
   /** What was asked for is refused, as the member was locked meanwhile. */
@@ -632,7 +654,13 @@ class Shell extends Component {
             @over=${this.timeIsOver}
           ></vilicus-unlocked>`}
       <main>
-        ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
+        ${this.isSignedIn
+          ? html`<vilicus-kill-switch-notice
+                .isAdmin=${this.isAdmin}
+                .whenTold=${this.hearStopped}
+              ></vilicus-kill-switch-notice>
+              <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>`
+          : nothing}
         ${this.pageShown()}
       </main>
     `;
@@ -717,6 +745,12 @@ class Shell extends Component {
       </div>
       ${overAt === undefined ? nothing : html`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : nothing}
+      ${offer !== undefined && STOPPING.includes(offer)
+        ? html`<vilicus-stop-everything
+            .isStopped=${this.isStopped && this.isSignedIn}
+            @locked=${this.hasStopped}
+          ></vilicus-stop-everything>`
+        : nothing}
       ${again === "never" || again === "when_seen"
         ? nothing
         : html`<button type="button" @click=${this.tryAgain}>

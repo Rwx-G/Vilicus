@@ -50,13 +50,13 @@ So that I can see after the fact what was done on my behalf and on the household
 
 **What is shown to whom, and what each choice gives up** is in D209.
 
-**The rule** is `AuditEntry::concerns` in `vilicus-proto`: one function on the typed fields of an entry, which the audit writer applies as it reads and the Core applies again to what it gets.
+**The rule** is `AuditEntry::concerns` in `vilicus-proto`: one function on the member, the principal and the action of an entry, with two closed lists of actions. The audit writer applies it as it reads, and the Core applies it again to what it gets. What Story 9.4 recorded changed with it: the entry of a command about a member has them.
 
 **The writer** answers `AuditRequest::Read` on the socket the Core appends through. It reads back from a sequence number (`AuditLog::read_back` in `vilicus-storage`), as `check_chain` does: with a connection that cannot write, for a short hold at a time, and in the turns of the weekly check, so entries are recorded between two steps.
 
 **The Core** is `crates/vilicus-core/src/audit/view.rs`. `Reader` asks step by step until a page is full, the log is at its beginning or the time is over, and keeps where the next page begins under a random id. It has a connection and a socket thread of its own, so that what it waits for holds up neither the entries nor the weekly check.
 
-**The page** is `<vilicus-audit-log>` in `web/src/audit-log.ts`, at `/audit-log`. The home page leads to it, of a member while their data is unlocked and of the administrator. When the data locks the page takes the entries away. The words for the actions are one table there; `every_action_of_the_core_has_its_words` finds the actions in the source of the Core and fails for one that has none.
+**The page** is `<vilicus-audit-log>` in `web/src/audit-log.ts`, at `/audit-log`. The home page leads to it, of a member while their data is unlocked and of the administrator. When the data locks the page takes the entries away, and so it does when another account has signed in from another tab. The words for the actions are one table there; `every_action_of_the_core_has_its_words` finds the actions in the source of the Core and fails for one that has none.
 
 **A refused tool call** does not exist in the product yet. The tests of the Core make its entry with the event that the Core records for a call (`Event::Call`), and the browser test has the testbed put one into its log.
 
@@ -68,10 +68,11 @@ So that I can see after the fact what was done on my behalf and on the household
 
 ## Open points
 
-- **The partition in an entry**, before the first module that members share: see D209, point 1.
-- **A command of root about one member** has to have that member in its entry, or every member sees it. No command of today is of that kind but those of the first member. This is for the stories that add some (9.4, 9.5, 9.7, 9.10).
+- **The partition in an entry**, before the first module that members share: see D209, point 1. No story of V0.1 ships one, so it is noted in Story 10.4, the first in which a call has its partitions.
+- **Who reads the entry of a new command** is said in `read_by` (`execution/tests/audit.rs`), which does not compile without it. One about a member has them in its entry (`Audited::about`); one about the instance goes into `OF_THE_INSTANCE`. This is for the stories that add some (9.5, 9.7, 9.10).
+- **`member.suspend` of Story 9.10** is read by the member it was about and by the adult whose passphrase it was (`ABOUT_THE_FIRST`, D209). `an_adult_suspends_another_with_their_passphrase_alone` holds the entries that the Core makes to it. The suspended member reads it once they can sign in again (Story 9.11).
 - **A new action needs its words** in `web/src/audit-log.ts` and in both catalogs. The stories that run beside this one add some; the test names each that is missing once they are together.
-- **Story 11.4 adds `accepted_swap` to an entry of root.** The Core tells a member the fields it names one by one, so that one is not told. The entry itself is of root and of no member, so by the rule of D209, point 1, every member sees its action, its tier and its outcome, as for every other command about the whole instance. At the merge: the field in the entries that the tests and the testbed build, a test that nothing of it is in a view, and the words for its action.
+- **Story 11.4 adds `accepted_swap` to an entry of root.** The Core tells a member the fields it names one by one, so that one is not told. Its action is shown to nobody until it is in `OF_THE_INSTANCE`.
 - **The actions of modules** are shown by their name until modules can give words for theirs.
 - **Story 9.9** makes the profile page. This page needs nothing of it, and it can take a link to `/audit-log`.
 
@@ -80,8 +81,8 @@ So that I can see after the fact what was done on my behalf and on the household
 | Criterion | Result | Test that can fail |
 |---|---|---|
 | AC1 | **Pass** in the Core, and in the browsers, before the testbed | `a_member_reads_what_was_done_for_them`, `every_action_of_the_core_has_its_words`, the browser test "Story 11.10" in `web/browser/setup.test.mjs`, "Story 11.10" in `web/test/client.test.mjs` |
-| AC1, "unlocked" | **Pass** | `a_locked_member_reads_nothing`, `a_lock_meanwhile_ends_a_reading`, `a_logout_meanwhile_ends_a_reading`, the browser tests in `web/browser/setup.test.mjs` and `web/browser/passkeys.test.mjs` |
-| AC2 | **Pass**, in the writer and again in the Core | `an_entry_concerns_its_member_or_everybody_or_nobody`, `a_member_is_given_what_concerns_them_alone`, `nothing_of_somebody_else_is_shown`, `a_place_is_of_one_member`, `a_page_is_asked_for_with_an_id_that_was_given` |
+| AC1, "unlocked" | **Pass** | `a_locked_member_reads_nothing`, `a_lock_meanwhile_ends_a_reading`, `a_logout_meanwhile_ends_a_reading`, `a_logout_at_the_end_ends_a_reading`, the browser tests in `web/browser/setup.test.mjs` and `web/browser/passkeys.test.mjs` |
+| AC2 | **Pass**, in the writer and again in the Core | `an_entry_concerns_its_member_or_everybody_or_nobody`, `a_member_is_given_what_concerns_them_alone`, `nothing_of_somebody_else_is_shown`, `each_kind_of_event_has_one_entry` (who reads each), `every_run_at_the_host_is_recorded`, `what_root_asks_of_the_first_member_is_recorded_as_about_them`, `a_suspension_concerns_whom_it_was_about`, `a_suspension_is_told_to_whom_it_was_about`, `an_adult_suspends_another_with_their_passphrase_alone`, `a_place_is_of_one_member`, `a_page_is_asked_for_with_an_id_that_was_given` |
 | AC3 | **Pass** | `no_seeded_secret_is_in_a_view`, `an_action_without_parameters_has_no_hash`, `a_private_destination_is_told_and_the_sink_is_not` |
 | AC4, the head hash | **Pass** | `the_head_hash_is_that_of_the_end_of_the_log`, the browser test |
 | AC4, the sink (AC5 of Story 11.6) | **Pass** | `a_member_is_told_how_the_sink_does_and_not_where_it_is`, `a_private_destination_is_told_and_the_sink_is_not`, the browser test |

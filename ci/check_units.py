@@ -592,6 +592,10 @@ ExecStart=/usr/bin/vilicus swap-check
 TimeoutStartSec=*
 InaccessiblePaths=-/var/lib/vilicus
 BindReadOnlyPaths=/run/vilicus/swap
+RuntimeDirectory=vilicus/swap-accepted
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+BindPaths=/run/vilicus/swap-accepted
 PrivateUsers=yes
 ExecPaths=/usr/bin/vilicus /usr/lib
 """),

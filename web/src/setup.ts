@@ -89,7 +89,10 @@ export function setupView(outcome: Outcome<SetupState>): InstanceView {
         chosen: answer.value,
       };
     case "named":
-      return isAtName() ? adminNeeded : named(answer.value.name);
+      if (!isAtName()) {
+        return named(answer.value.name);
+      }
+      return answer.value.is_swap_accepted === true ? { ...adminNeeded, warning: "setup.swap_accepted" } : adminNeeded;
   }
 }
 

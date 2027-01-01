@@ -240,6 +240,10 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
     assert.deepEqual([moved.title, moved.offer, moved.host, moved.again], ["setup.named", "setup_moved", "home.example.org", "never"]);
     globalThis.location = { port: "" };
     assert.equal(setupView(outcome).title, "setup.admin_needed");
+    assert.equal(setupView(outcome).warning, undefined);
+    // Story 11.4, AC4.
+    outcome.answer.value.is_swap_accepted = true;
+    assert.equal(setupView(outcome).warning, "setup.swap_accepted");
   } finally {
     delete globalThis.location;
   }

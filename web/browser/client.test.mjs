@@ -533,6 +533,13 @@ for (const browser of BROWSERS) {
         setup = json(200, { kind: "named", value: { name: NAME } });
         await page.goto(`${GATEWAY}/`);
         await title("setup.admin_needed").waitFor();
+        // Story 11.4, AC4: what was accepted of the swap of the host is told.
+        const swap = page.getByText(text("setup.swap_accepted"), { exact: true });
+        assert.equal(await swap.count(), 0);
+        setup = json(200, { kind: "named", value: { name: NAME, is_swap_accepted: true } });
+        await page.reload();
+        await swap.waitFor();
+        await assertClean();
         const make = page.getByRole("button", { name: text("setup.admin.make"), exact: true });
         const said = page.getByRole("status").nth(1);
         const { path } = routes.beginAdministrator;

@@ -53,6 +53,8 @@ export const en = {
   "setup.admin_needed": "Create your passkey",
   "setup.admin_needed.explanation":
     "You become the administrator with it. This browser alone can go on with the setup. Your device now makes a passkey, which you sign in with from now on. There is no password.",
+  "setup.swap_accepted":
+    "This host has swap that is not encrypted, or not known to be. Somebody accepted at the server that Vilicus starts with it, so keys and open data can end up readable on its disk. At the server, “sudo vilicus status” says what was accepted.",
   "setup.admin.before": "Before you go on",
   "setup.admin.browser":
     "Use the browser you will administer Vilicus with, and no private window. Vilicus will know this browser, and no other yet.",

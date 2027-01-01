@@ -58,6 +58,7 @@ So that unlocked keys are not written to disk in clear without a deliberate deci
 
 - `vilicus-swap-look.service` follows each active swap area down to its disks and leaves what it finds; `vilicus-swap.service` judges that before each start of the Core (`crates/vilicus/src/cli/swap.rs`). `vilicus host acknowledge-swap` shows the areas and the risks, asks, keeps the answer in `/var/lib/vilicus-host/swap-acknowledged`, starts Vilicus and has the Core write the audit entry `host.acknowledge_swap`. The command and `vilicus status` have systemd run the look and take what it found, so that the three never disagree. `vilicus status` has a section for the swap, and the installation says when the start is held back.
 - An acknowledgement is of the areas and the risks that root was shown. An area is told by what stays over a restart, and where there is nothing of that kind the acknowledgement says what more it is for. The entry has the risks and the number of areas, and no path (`AuditEntry::accepted_swap`).
+- The setup page tells of it at the step where the administrator makes their passkey. The check leaves an empty file, `/run/vilicus/swap-accepted/now`, while an acknowledgement is in force, and the Core has nothing more of it: which areas and risks they are is told by `vilicus status` alone.
 - The decision task: hibernation is one of the risks that are refused and acknowledged (D202, point 3).
 
 ## What was measured
@@ -67,7 +68,3 @@ On Debian 13, with a swap file that is not encrypted and too little memory: `Mem
 ## What is not seen
 
 Swap that is turned on, or hibernation that becomes possible, after the Core started: it holds back the next start only. `vilicus status` looks again each time (R225).
-
-## Open
-
-- AC4, the wizard: not built. It follows on the base that has stories 9.2 and 9.3.

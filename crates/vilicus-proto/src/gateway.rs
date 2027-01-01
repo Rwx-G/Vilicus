@@ -1555,6 +1555,7 @@ mod tests {
             GatewayReply::Setup(SetupState::NameChosen(sample::chosen_name())),
             GatewayReply::Setup(SetupState::Named(SetupName {
                 name: sample::new_name().name,
+                is_swap_accepted: Some(true),
             })),
             GatewayReply::SetupMark(SetupMark {
                 mark: sample::reached_name().mark,

@@ -43,7 +43,7 @@ pub use vilicus_types::{
 pub use crate::audit::watch::UNCHECKED;
 pub use crate::bootstrap::TOKEN_COMMAND;
 pub use crate::bootstrap::administrator::FINISH_COMMAND;
-pub use crate::bootstrap::name::RESTART_COMMAND;
+pub use crate::bootstrap::name::{RESTART_COMMAND, SWAP_ACCEPTED_FILE};
 pub use crate::passkeys::access::recovery::{RECOVER_COMMAND, RECOVERY_PAGE};
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};
 pub use crate::unlock::characters::shown_at_terminal;

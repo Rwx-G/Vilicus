@@ -445,8 +445,9 @@ Otherwise you can do one of these:
   An area is known again by what stays over a restart: the identity of its volume, its disk and partition number, or the
   path of the file and the disk that is on. Where a disk tells no such name, as that of some virtual machines, the
   acknowledgement is for every swap device without one, or for that path on any disk; the command and `vilicus status`
-  say so. `vilicus status` shows it as long as it stands, also when the swap is encrypted later. To take it back: `sudo
-  rm /var/lib/vilicus-host/swap-acknowledged`; the next start is without it.
+  say so. The setup page says that it was accepted, before the passkey of the administrator is made. `vilicus status`
+  shows it as long as it stands, also when the swap is encrypted later. To take it back: `sudo rm
+  /var/lib/vilicus-host/swap-acknowledged`; the next start is without it.
 
 To encrypt the swap or to turn it off does nothing about what was written there before. Overwrite the old area, or treat
 the disk as one that has the keys.

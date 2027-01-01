@@ -19,7 +19,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use vilicus_core::host_cli::{AcceptedSwap, AdminReply, AdminRequest, Server};
+use vilicus_core::host_cli::{AcceptedSwap, AdminReply, AdminRequest, SWAP_ACCEPTED_FILE, Server};
 
 use super::HostCommand;
 use super::host::{Failure, Host};
@@ -665,6 +665,17 @@ const ANSWER_LINE: &str = "Written by vilicus swap-look, 1";
 const CAN_HIBERNATE: &str = "can-hibernate";
 const IS_BOUNDED: &str = "bounded";
 
+/// Has `file` there while `is_accepted`, and not otherwise.
+fn tell(file: &Path, is_accepted: bool) -> io::Result<()> {
+    if is_accepted {
+        return write_lines(file, &[]);
+    }
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Leaves what this host is like, and ends well whatever that is: `vilicus status` has it run as often as it is asked.
 pub(crate) fn leave() -> ExitCode {
     match Kernel::installed().facts().leave(Path::new(ANSWER)) {
@@ -692,6 +703,11 @@ pub(crate) fn check() -> ExitCode {
     let (said, may_start) = found(&facts, Acknowledged::read(Path::new(KEPT)).as_ref());
     if !said.is_empty() {
         let _ = writeln!(io::stderr(), "vilicus swap: {said}");
+    }
+    // The Core sees neither the list of the kernel nor what root acknowledged, and its setup page tells of it.
+    let is_accepted = may_start && !facts.risks().is_empty();
+    if let Err(error) = tell(Path::new(SWAP_ACCEPTED_FILE), is_accepted) {
+        let _ = writeln!(io::stderr(), "vilicus swap: the setup page may not tell of it: {SWAP_ACCEPTED_FILE}: {error}");
     }
     if may_start {
         ExitCode::SUCCESS

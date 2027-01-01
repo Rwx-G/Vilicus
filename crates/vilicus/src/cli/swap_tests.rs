@@ -733,3 +733,16 @@ fn the_command_run_again_records_it() {
     let kept = Step::Kept(acknowledged_of(&facts(false, false), true));
     assert_eq!(host.steps.last(), Some(&kept));
 }
+
+/// AC4: what the Core tells of in its setup page goes with the acknowledgement.
+#[test]
+fn the_core_is_told_what_is_in_force() {
+    let directory = std::env::temp_dir().join(format!("vilicus-swap-told-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("made");
+    let file = directory.join("now");
+    for is_accepted in [false, true, true, false, false] {
+        tell(&file, is_accepted).expect("told");
+        assert_eq!(file.exists(), is_accepted);
+    }
+    fs::remove_dir_all(directory).expect("removed");
+}

@@ -22,6 +22,8 @@ export interface InstanceView {
   readonly number?: string;
   /** What the member had better do, and need not. */
   readonly advice?: TextKey;
+  /** What the member has to know of this host. */
+  readonly warning?: TextKey;
   /** The member this is shown to. */
   readonly member?: MemberAccount;
   /** The push server that a new member is offered. */

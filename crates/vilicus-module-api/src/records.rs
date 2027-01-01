@@ -129,6 +129,61 @@ pub trait Records {
     /// derives from it, whether the write names it as an input or not, so reading another
     /// module's record never lowers what a write stores (AD-7).
     fn read(&mut self, module: &str, query: &str, id: Id) -> Result<ReadRecord, WriteError>;
+
+    /// Finds the records of `table` in this call's own file whose fields have the values of `matching`, each a
+    /// declared field given once, `Null` for one that holds none: the newest first, from the one before `after` on, and
+    /// no more at once than the Core bounds ([`Found::has_more`]). A value its field cannot hold is
+    /// [`WriteError::Invalid`].
+    ///
+    /// As for a record of another module, every write the call makes afterwards derives from what was found.
+    fn find(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, WriteError>;
+
+    /// Gives the record `record` to whoever called the tool, as [`find`](Self::find) or [`read`](Self::read) last
+    /// returned it to this call. The Core takes the record from what it read itself, so a module decides which records
+    /// are in an answer, and never what they say nor where they come from. The Core bounds the answer, and says itself that
+    /// there is more, also when the module gave none of a page that was cut. Records are given in the order they were
+    /// found: what does not fit is the end of it. One that this call did not read is
+    /// [`WriteError::NotRead`]. Only a tool of tier 0 gives anything ([`WriteError::NotDeclared`]).
+    ///
+    /// A record of this file that is not given is no secret: where the answer says to go on after can be its id. And what
+    /// that place promises not to skip is of this file alone: a record of another module that does not fit, in a call that
+    /// gives both, is in no later answer.
+    fn give(&mut self, record: Id) -> Result<(), WriteError>;
+}
+
+/// A record of the module's own file, as [`Records::find`] returns it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundRecord {
+    /// The record's id.
+    pub id: Id,
+    /// Its revision, which an update of it [expects](Records::update).
+    pub rev: Rev,
+    /// Each field the table declares, with its value, in declared order.
+    pub fields: Vec<(&'static str, Value)>,
+}
+
+impl FoundRecord {
+    /// The value of the field `name`, when the table declares it.
+    pub fn field(&self, name: &str) -> Option<&Value> {
+        let mut fields = self.fields.iter();
+        fields
+            .find(|(field, _)| *field == name)
+            .map(|(_, value)| value)
+    }
+}
+
+/// What [`Records::find`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    /// The records, the newest first.
+    pub records: Vec<FoundRecord>,
+    /// Whether there are others after the last of them.
+    pub has_more: bool,
 }
 
 /// A record the Core wrote: its id and the revision it now has.
@@ -239,7 +294,7 @@ pub enum WriteError {
     /// A link request to a module that is not a module name, or to the module itself.
     InvalidLink,
     /// A consumer's call requested an outbound effect or emitted an event: a write in reaction to
-    /// an event is at most tier 1 (AD-27, D20), and an event does not trigger another.
+    /// an event is at most tier 1 (AD-27, D20), and an event does not trigger another. Or it gave a record: nobody asked.
     NotInConsumer,
     /// A read of a query no registered module offers under that name.
     UnknownQuery,
@@ -247,9 +302,11 @@ pub enum WriteError {
     QueryNotAllowed,
     /// A read of a module whose file in the call's scope is not ready (AD-54).
     ModuleUnavailable,
-    /// A change by a tool declared as a read, or an outbound effect of a tool that declares none. Its tier is what it
-    /// was let through by; the call is rolled back.
+    /// A change by a tool declared as a read, a record given by one that is not, or an outbound effect of a tool that
+    /// declares none. Its tier is what it was let through by; the call is rolled back.
     NotDeclared,
+    /// A call gives a record that it did not read.
+    NotRead,
     /// An earlier write of this call was refused; the call is rolled back.
     CallRefused,
     /// The Core could not complete the write; the call is rolled back.
@@ -328,8 +385,9 @@ impl fmt::Display for WriteError {
                 formatter.write_str("the file of the module read is not ready")
             }
             Self::NotDeclared => {
-                formatter.write_str("the tool does not declare that it changes this")
+                formatter.write_str("the tool does not declare that it changes or gives this")
             }
+            Self::NotRead => formatter.write_str("a record given that the call did not read"),
             Self::CallRefused => formatter.write_str("an earlier write of this call was refused"),
             Self::Failed => formatter.write_str("the write failed and the call was rolled back"),
         }

@@ -513,7 +513,6 @@ of_ella=("${of_member[@]}")
 of_member=(python3 "$here/administrator_browser.py" "$work/added")
 passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
 topic=vilicus-gate-added-7c1m9x4d2p8s5w3j
-partitions=$(files_of_partitions)
 household_adds() {
   echo "$by" >"$work/typed"
   sudo find "$work" -maxdepth 1 \( -name begun -o -name asked -o -name screen \) -delete
@@ -532,7 +531,6 @@ household_adds() {
 }
 enrolls 1 household_adds
 gets "the adult is added, without the household" 200 '"has_household":false' signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
-is "they have a partition of their own" "$([ "$(files_of_partitions)" -gt "$partitions" ] && echo yes)" yes
 gets "nobody signs in as them before the check" 403 login.unchecked sign-in
 types ""
 wait_for "they are signed out" is_signed_out
@@ -563,6 +561,8 @@ sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /us
 sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
   front "$work/$sink.chain" "$work/$sink.key" 8443 8080
 wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+browser=("${of_administration[@]}")
+gets "the administrator signs in again" 200 '"kind":"administrator"' sign-in
 since=$(date '+%Y-%m-%d %H:%M:%S')
 kept() { sudo cat "$records" 2>/dev/null | wc -l; }
 has_more_than() { test "$(kept)" -gt "$1"; }

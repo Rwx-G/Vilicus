@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { base64UrlFromBytes, bytesFromBase64Url } from "../src/api/values.ts";
 import { openingBytes, possessionBytes, requestBytes } from "../src/signed.ts";
-import { codeDigits, numberOf } from "../src/pair-number.ts";
+import { codeDigits, numberOf, sentDigits } from "../src/pair-number.ts";
 import { notPairingCodes, pairings, signedOpenings, signedRequests } from "./samples.generated.ts";
 
 test("a request is signed as the bytes that the Core makes of it", () => {

@@ -3,9 +3,9 @@
 use std::io::ErrorKind;
 
 use vilicus_core::host_cli::{
-    AuditAdminReply, AuditAdminRequest, AuditFlaw, ClientError, EgressHealth, ErrorCode, Id,
-    MessageKey, ModuleName, OneTimeToken, PendingSetup, ReadyCertificate, RetryClass, SecretText,
-    SuspendedDelays, TokenStatus, UtcMillis,
+    ActionName, AuditAdminReply, AuditAdminRequest, AuditFlaw, ClientError, DeadLetterHealth,
+    DeadLetters, EgressHealth, ErrorCode, Id, MessageKey, ModuleName, OneTimeToken, PendingSetup,
+    ReadyCertificate, RetryClass, SecretText, SuspendedDelays, TokenStatus, UtcMillis,
 };
 
 use super::super::COMMANDS;
@@ -305,6 +305,12 @@ fn well() -> InstanceHealth {
             is_checked: true,
         }),
         files: Vec::new(),
+        dead_letters: Some(DeadLetters {
+            oldest: Vec::new(),
+            count: 0,
+            unasked: 0,
+            unused: 0,
+        }),
     }
 }
 
@@ -372,11 +378,92 @@ fn an_instance_that_is_well_needs_nobody() {
         "It is good for the name of the instance, until <8>.",
         "Nobody is known not to get them.",
         "No migration waits or failed.",
+        "None waits in the files that are in use. Those that are locked are not looked at.",
         "This instance is set up.",
     ] {
         assert!(said.contains(line), "no '{line}' in {said}");
     }
     assert!(!said.contains("Members"), "there are none: {said}");
+}
+
+/// Story 11.5: each event that waits for a replay is told with the id that the command takes, and nothing is told as well
+/// that was not looked at.
+#[test]
+fn an_event_that_a_module_did_not_take_is_told_with_its_id() {
+    let id = |last: u8| {
+        Id::parse(&format!("0198c5a0-0000-7000-8000-0000000000{last:02x}")).expect("an id")
+    };
+    let letter = |last| DeadLetterHealth {
+        id: Some(id(last)),
+        module: ModuleName::parse("notes").expect("a name"),
+        partition: PartitionKind::Member,
+        consumer: ActionName::parse("tasks.react").expect("a name"),
+        failed_at: Some(at(7)),
+    };
+    let with = |oldest, count, unasked, unused| {
+        but(|on| {
+            on.dead_letters = Some(DeadLetters {
+                oldest,
+                count,
+                unasked,
+                unused,
+            });
+        })
+    };
+    let (said, status) = with(vec![letter(1), letter(2)], 5, 0, 0);
+    assert_eq!(status, 5, "{said}");
+    let (first, rest) = said.split_once("\n\n").expect("sections");
+    assert!(first.starts_with("TO SEE TO\n"), "{said}");
+    assert!(first.contains("failed on 5 events"), "{said}");
+    assert!(first.contains(&format!("sudo {REPLAY_COMMAND} <id>")));
+    for last in [1, 2] {
+        let line = format!(
+            "  {}: from notes to tasks.react, of a member, failed last at <7>\n",
+            id(last)
+        );
+        assert!(rest.contains(&line), "{said}");
+    }
+    assert!(rest.contains("And 3 more."), "{said}");
+
+    let (said, status) = with(Vec::new(), 0, 2, 0);
+    assert_eq!(status, 5, "{said}");
+    assert!(said.contains("Of 2 files it is not known"), "{said}");
+    assert!(!said.contains("None waits"), "{said}");
+
+    // What is wrong with those is told with the module files.
+    let (said, status) = with(Vec::new(), 0, 0, 3);
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("None waits in the files that are in use"));
+    assert!(said.contains("Files that are not in use, of which it is not known: 3."));
+
+    let unshown = |last| DeadLetterHealth {
+        id: None,
+        failed_at: None,
+        ..letter(last)
+    };
+    let of_household = DeadLetterHealth {
+        partition: PartitionKind::Household,
+        ..unshown(3)
+    };
+    let (said, status) = with(vec![unshown(1), of_household, unshown(2)], 3, 0, 0);
+    assert_eq!(status, 5, "{said}");
+    for line in [
+        "  2 from notes to tasks.react, of a member\n",
+        "  1 from notes to tasks.react, of the household\n",
+        "shown at a terminal",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+    assert!(!said.contains("failed last at"), "{said}");
+
+    let (said, status) = but(|on| on.dead_letters = None);
+    assert_eq!(status, 5, "{said}");
+    assert!(!said.contains("None waits"), "{said}");
+    let (_, status) = but(|on| {
+        on.dead_letters = None;
+        on.is_starting = true;
+    });
+    assert_eq!(status, 0, "it may still come by itself");
 }
 
 /// Each thing root has to see to comes first, with a command or a page that helps, and ends with 5.
@@ -509,7 +596,8 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         ),
         (
             but(|on| on.files.push(file(AvailabilityState::Faulted))),
-            "journalctl -u vilicus-core",
+            "not used until the Core starts again. `journalctl -u vilicus-core` says more. `sudo systemctl restart \
+             vilicus.target` has it used again",
         ),
         (
             but(|on| on.files.push(file(AvailabilityState::NewerThanCode))),

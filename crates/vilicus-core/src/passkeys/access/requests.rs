@@ -40,6 +40,16 @@ pub struct Admitted {
 }
 
 impl Admitted {
+    /// That of a session of `member` that no login began.
+    #[cfg(test)]
+    pub(crate) fn of_for_tests(member: Id) -> Self {
+        let secret = SessionSecret::from_bytes([0; _]);
+        Self {
+            handle: SessionHandle::of(&secret),
+            member,
+        }
+    }
+
     /// Whose session it is.
     pub const fn member(&self) -> Id {
         self.member

@@ -6,7 +6,8 @@
 //!
 //! Each request leaves one entry in the audit log, with the command and how it ended, refusals included
 //! (AD-17). It runs in a task of its own, which goes on to its entry when the CLI leaves. `vilicus status` alone is
-//! answered without one when none can be recorded ([`health`]).
+//! answered without one when none can be recorded ([`health`]). The entry of a replay is in the file of the module whose
+//! event it is ([`replay`]).
 
 use std::sync::Arc;
 
@@ -41,7 +42,9 @@ use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::NotUnlocked;
 
+mod files;
 pub(crate) mod health;
+mod replay;
 
 /// Why a command was refused. Nothing changed, but for those that say it was done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,8 +143,28 @@ pub(crate) enum AdminRefused {
     LastAdult,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
-    /// It was done, and its audit entry is not known to be recorded yet. `core.db` or the spool has it, and it
-    /// is sent again.
+    /// No file has that dead letter, and every one was looked at.
+    DeadLetterUnknown,
+    /// No file that is open has that dead letter, or its consumer cannot be given it, and a partition is locked.
+    DeadLetterLocked,
+    /// No file that answered has that dead letter, and one did not, or is not in use.
+    DeadLetterNotLookedAt,
+    /// That dead letter was replayed.
+    AlreadyReplayed,
+    /// No module of this version consumes that event under the name of the dead letter.
+    NoConsumer,
+    /// The file of the consumer, or one that it reads, is not in use.
+    ConsumerNotReady,
+    /// The event does not decode, so that no consumer can be given it.
+    EventMalformed,
+    /// The consumer failed on the event again, and what it did was rolled back.
+    ReplayFailed,
+    /// The event was delivered, and the dead letter does not say so: another replay notes it, and delivers nothing.
+    ReplayNotNoted,
+    /// Nobody knows whether the event was delivered. Another replay delivers it if it was not.
+    ReplayUnknown,
+    /// It was done, and its audit entry is not known to be recorded yet. A file of the Core or the spool has it, and
+    /// it is sent again.
     DoneUnrecorded,
     /// It was done, and the audit log has another entry under the id of its own, which is never recorded.
     DoneConflict,
@@ -335,6 +358,16 @@ impl ClientFacingError for AdminRefused {
             Self::MemberSuspended => "admin.member_suspended",
             Self::LastAdult => "admin.last_adult",
             Self::NotRecorded => "admin.not_recorded",
+            Self::DeadLetterUnknown => "admin.dead_letter_unknown",
+            Self::DeadLetterLocked => "admin.dead_letter_locked",
+            Self::DeadLetterNotLookedAt => "admin.dead_letter_not_looked_at",
+            Self::AlreadyReplayed => "admin.already_replayed",
+            Self::NoConsumer => "admin.no_consumer",
+            Self::ConsumerNotReady => "admin.consumer_not_ready",
+            Self::EventMalformed => "admin.event_malformed",
+            Self::ReplayFailed => "admin.replay_failed",
+            Self::ReplayNotNoted => "admin.replay_not_noted",
+            Self::ReplayUnknown => "admin.replay_unknown",
             Self::DoneUnrecorded => "admin.done_unrecorded",
             Self::DoneConflict => "admin.done_conflict",
         })
@@ -389,6 +422,16 @@ impl ClientFacingError for AdminRefused {
             Self::MemberSuspended => "error.admin.member_suspended",
             Self::LastAdult => "error.admin.last_adult",
             Self::NotRecorded => "error.admin.not_recorded",
+            Self::DeadLetterUnknown => "error.admin.dead_letter_unknown",
+            Self::DeadLetterLocked => "error.admin.dead_letter_locked",
+            Self::DeadLetterNotLookedAt => "error.admin.dead_letter_not_looked_at",
+            Self::AlreadyReplayed => "error.admin.already_replayed",
+            Self::NoConsumer => "error.admin.no_consumer",
+            Self::ConsumerNotReady => "error.admin.consumer_not_ready",
+            Self::EventMalformed => "error.admin.event_malformed",
+            Self::ReplayFailed => "error.admin.replay_failed",
+            Self::ReplayNotNoted => "error.admin.replay_not_noted",
+            Self::ReplayUnknown => "error.admin.replay_unknown",
             Self::DoneUnrecorded => "error.admin.done_unrecorded",
             Self::DoneConflict => "error.admin.done_conflict",
         })
@@ -401,11 +444,17 @@ impl ClientFacingError for AdminRefused {
             | Self::CoreDbFailed
             | Self::NoToken
             | Self::NoAdminCode
+            | Self::DeadLetterLocked
+            | Self::DeadLetterNotLookedAt
+            | Self::ConsumerNotReady
+            | Self::ReplayFailed
+            | Self::ReplayNotNoted
             | Self::PassphraseTooSoon
             | Self::AdultLocked
             | Self::UnlockInFlight
             | Self::UnlockBusy
             | Self::NotRecorded => RetryClass::Retryable,
+            Self::ReplayUnknown => RetryClass::UnknownOutcome,
             Self::NotSuspended
             | Self::DoubtedAgain
             | Self::NothingLost
@@ -427,6 +476,10 @@ impl ClientFacingError for AdminRefused {
             | Self::CheckRefused
             | Self::SomebodySignedIn
             | Self::CodeNotCopied
+            | Self::DeadLetterUnknown
+            | Self::AlreadyReplayed
+            | Self::NoConsumer
+            | Self::EventMalformed
             | Self::PublicAddress
             | Self::HasMember
             | Self::FirstUnchecked
@@ -512,6 +565,9 @@ impl AdminService {
         if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
             let health = self.health(is_at_terminal, &audited, standing).await;
             return Ok(AdminReply::Health(Box::new(health)));
+        }
+        if let AdminRequest::EventReplay { dead_letter } = request {
+            return self.replay(dead_letter, &audited, standing).await;
         }
         let about = match &request {
             AdminRequest::SuspendMember(asked) => Some(*asked),
@@ -607,7 +663,9 @@ impl AdminService {
                 Ok((AdminReply::Status(status), None))
             }
             // Answered before, whatever this refuses.
-            AdminRequest::Health { .. } => Err(AdminRefused::NotRecorded),
+            AdminRequest::Health { .. } | AdminRequest::EventReplay { .. } => {
+                Err(AdminRefused::NotRecorded)
+            }
             AdminRequest::BootstrapToken => {
                 self.look_at_the_bootstrap().await?;
                 self.pending_setup().await?.ok_or(AdminRefused::SetupDone)?;
@@ -1124,6 +1182,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
             ("instance.listen", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::OpenSinkRecords { .. } => ("audit.open_sink_records", Tier::Read, Ordinary),
+        AdminRequest::EventReplay { .. } => ("events.replay", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditSinkDiffers { .. } | AdminRequest::AuditSinkHolds { .. } => {
             ("audit.compare_sink", Tier::Read, Ordinary)
         }
@@ -1139,7 +1198,10 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::AddAdult { by, .. } => Audited::new(action, tier, by),
         _ => Audited::new(action, tier, request),
     };
-    let audited = audited.ok()?;
+    let mut audited = audited.ok()?;
+    if let AdminRequest::EventReplay { dead_letter } = request {
+        audited = audited.naming(*dead_letter);
+    }
     Some((audited, standing))
 }
 
@@ -1190,7 +1252,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 49] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 59] = [
     AdminRefused::NoMember,
     AdminRefused::AddedUnchecked,
     AdminRefused::AdditionUnderWay,
@@ -1228,6 +1290,16 @@ pub(super) const ALL_REFUSED: [AdminRefused; 49] = [
     AdminRefused::LostAgain,
     AdminRefused::SetupDone,
     AdminRefused::NoToken,
+    AdminRefused::DeadLetterUnknown,
+    AdminRefused::DeadLetterLocked,
+    AdminRefused::DeadLetterNotLookedAt,
+    AdminRefused::AlreadyReplayed,
+    AdminRefused::NoConsumer,
+    AdminRefused::ConsumerNotReady,
+    AdminRefused::EventMalformed,
+    AdminRefused::ReplayFailed,
+    AdminRefused::ReplayNotNoted,
+    AdminRefused::ReplayUnknown,
     AdminRefused::PublicAddress,
     AdminRefused::HasMember,
     AdminRefused::FirstUnchecked,

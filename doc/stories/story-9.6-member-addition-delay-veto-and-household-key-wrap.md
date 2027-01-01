@@ -57,6 +57,7 @@ So that nobody, including someone with shell access or a write to the data direc
 The FR-8 wrap code also waits on the owner's approval of `spikes/hpke-review/REVIEW.md` (Story 4.6, decision task; D120).
 
 **Dependencies:**
+- Story 9.10: what a suspended member began stays, and they count for no vote after: who votes is `queue::active_adults` (D208, point 7)
 - Story 9.5 (pending addition)
 - Story 9.3 (unlock, which triggers the wrap)
 - Story 4.7 (confirmation of the household key)

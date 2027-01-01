@@ -5,6 +5,7 @@ mod audit_entries;
 mod core_rows;
 mod core_tables;
 mod engine;
+mod file_format;
 mod fts5;
 mod hostile;
 mod maintenance;

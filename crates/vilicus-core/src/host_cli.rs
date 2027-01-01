@@ -28,18 +28,18 @@ pub use vilicus_proto::client::{
 pub use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 pub use vilicus_proto::gateway::{ListenerAddress, MAX_SETUP_ADDRESSES};
 pub use vilicus_proto::health::{
-    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
-    CounterFinding, CounterFound, EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth,
-    InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays,
-    Unreached, WrappersState,
+    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
+    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
+    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
+    SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
-    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
-    InterfaceName, Language, MessageKey, ModuleName, RetryClass, SuspensionCause,
+    ActionName, AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id,
+    InstanceName, InterfaceName, Language, MessageKey, ModuleName, RetryClass, SuspensionCause,
     UNLOCK_WINDOW_MAX, UtcMillis, is_private_address, is_shared_address,
 };
 

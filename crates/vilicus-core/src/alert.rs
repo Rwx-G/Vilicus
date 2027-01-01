@@ -754,9 +754,9 @@ pub enum InstanceAdminAlert {
         /// The module the link targets, when it is a registered one: the request may name anything.
         target_module: Option<ModuleName>,
     },
-    /// An event consumer still ran past its time budget while its partition was being opened: the
-    /// partition is locked, and stays so until the consumer returns; its event stays pending, so
-    /// a restart of the Core runs it again (AD-9, D151).
+    /// An event consumer still ran past its time budget: its module does not serve in the partition before the Core starts
+    /// again, and the event it was given waits for that, or is among its dead letters if no attempt was left (AD-9, D151,
+    /// D211).
     ConsumerStuck {
         /// The consumer's module.
         module: ModuleName,
@@ -1066,8 +1066,8 @@ impl fmt::Display for InstanceAdminAlert {
                 ..
             } => write!(
                 formatter,
-                "{partition}: the consumer {consumer} still runs past its time budget; the \
-                 partition is locked until it returns, and a restart of the Core runs it again"
+                "{partition}: the consumer {consumer} still runs past its time budget; its module \
+                 serves again there once the Core was restarted, which runs the consumer again"
             ),
             Self::ClocksMoved { cause } => write!(
                 formatter,

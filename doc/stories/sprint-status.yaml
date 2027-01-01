@@ -135,7 +135,7 @@ development_status:
   9-7-pair-further-browsers: ready-for-dev
   9-8-list-and-remove-devices: ready-for-dev
   9-9-manage-passkeys-passphrase-and-own-destination: ready-for-dev
-  9-10-suspend-a-member-from-the-cli: ready-for-dev
+  9-10-suspend-a-member-from-the-cli: done
   9-11-lift-a-suspension-in-the-app: ready-for-dev
   9-12-passkey-re-enrollment: ready-for-dev
   9-13-start-recovery-from-the-host-with-a-waiting-period: ready-for-dev
@@ -145,7 +145,7 @@ development_status:
   epic-10: in-progress
   10-1-plugin-and-ai-process-handshake-with-test-doubles: done
   10-2-capability-tokens: done
-  10-3-ordered-pipeline-enforcement: ready-for-dev
+  10-3-ordered-pipeline-enforcement: done
   10-4-partition-isolation: ready-for-dev
   10-5-effective-taint-and-session-taint: ready-for-dev
   10-6-elevated-tier-1-queue-and-light-confirmation: ready-for-dev
@@ -163,7 +163,7 @@ development_status:
   11-2-exposure-setting-from-the-host: done
   11-3-rename-the-instance: ready-for-dev
   11-4-unencrypted-swap-guard: ready-for-dev
-  11-5-dead-letter-replay-from-the-host: ready-for-dev
+  11-5-dead-letter-replay-from-the-host: done
   11-6-remote-audit-sink: done
   11-7-named-private-destination-for-core-traffic: done
   11-8-member-list-for-the-instance-admin: ready-for-dev

@@ -119,7 +119,8 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Ai(AiProcess),
-    Plugin,
+    /// By the id that what it writes has as its source.
+    Plugin(Id),
 }
 
 impl Instance {
@@ -134,9 +135,9 @@ impl Instance {
         Self::named(AI, &process.name(), Kind::Ai(process))
     }
 
-    /// The plugin `name`, `vilicus-plugin@<name>.service`; `None` for a name the units helper refuses.
-    pub fn plugin(name: &str) -> Option<Self> {
-        Self::named(PLUGIN, name, Kind::Plugin)
+    /// The plugin `name`, `vilicus-plugin@<name>.service`, whose id is `id`; `None` for a name the units helper refuses.
+    pub fn plugin(name: &str, id: Id) -> Option<Self> {
+        Self::named(PLUGIN, name, Kind::Plugin(id))
     }
 
     fn named(template: &str, name: &str, kind: Kind) -> Option<Self> {
@@ -155,7 +156,15 @@ impl Instance {
     pub fn process(&self) -> Option<&AiProcess> {
         match &self.kind {
             Kind::Ai(process) => Some(process),
-            Kind::Plugin => None,
+            Kind::Plugin(_) => None,
+        }
+    }
+
+    /// The id of the plugin it is; `None` for an AI process.
+    pub fn plugin_id(&self) -> Option<Id> {
+        match self.kind {
+            Kind::Ai(_) => None,
+            Kind::Plugin(id) => Some(id),
         }
     }
 }

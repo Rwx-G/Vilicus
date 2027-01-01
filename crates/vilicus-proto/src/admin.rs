@@ -170,6 +170,11 @@ pub enum AdminRequest {
         /// As they were shown it. One that was found since is not acknowledged by it.
         difference: SinkDifference,
     },
+    /// Deliver the event of this dead letter to its consumer once more (Story 11.5).
+    EventReplay {
+        /// The id of the dead letter, as [`DeadLetterHealth::id`](crate::health::DeadLetterHealth::id) has it.
+        dead_letter: Id,
+    },
     /// Root has the Gateway listen there (Story 11.2). The CLI writes that once the Core said that it may, which records
     /// it and tells every adult.
     Listen {
@@ -226,6 +231,7 @@ impl RequestBody for AdminRequest {
             | Self::AuditSinkDiffers { .. }
             | Self::AuditSinkHolds { .. }
             | Self::AuditSinkAcknowledge { .. }
+            | Self::EventReplay { .. }
             | Self::Listen { .. }
             | Self::ListenEnded { .. } => true,
         }
@@ -339,6 +345,10 @@ impl Wire for AdminRequest {
             Self::AuditSinkAcknowledge { difference } => {
                 wire::tagged("audit_sink_acknowledge", difference.to_cbor())
             }
+            Self::EventReplay { dead_letter } => wire::tagged(
+                "event_replay",
+                wire::record([("dead_letter", dead_letter.to_cbor())]),
+            ),
             Self::Listen {
                 exposure,
                 is_acknowledged,
@@ -489,6 +499,12 @@ impl Wire for AdminRequest {
             }
             "audit_sink_acknowledge" => SinkDifference::from_cbor(read.payload(TYPE)?)
                 .map(|difference| Self::AuditSinkAcknowledge { difference }),
+            "event_replay" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let dead_letter = fields.required("dead_letter")?;
+                fields.finish()?;
+                Ok(Self::EventReplay { dead_letter })
+            }
             "listen" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let request = Self::Listen {
@@ -621,6 +637,8 @@ pub enum AdminReply {
         /// The wall clock of the Core.
         now: UtcMillis,
     },
+    /// To [`AdminRequest::EventReplay`]: the consumer has the event, and the dead letter is marked.
+    EventReplayed,
 }
 
 /// Who may add another adult.
@@ -827,6 +845,7 @@ impl Wire for AdminReply {
                 wire::tagged("audit_sink_held", wire::record(waits))
             }
             Self::AuditSinkAcknowledged => Cbor::from("audit_sink_acknowledged"),
+            Self::EventReplayed => Cbor::from("event_replayed"),
             Self::MayListen => Cbor::from("may_listen"),
             Self::ListenEndKept => Cbor::from("listen_end_kept"),
             Self::AuditLossAcknowledged { is_lost_again } => wire::tagged(
@@ -922,6 +941,7 @@ impl Wire for AdminReply {
             "audit_sink_acknowledged" => {
                 read.no_payload(TYPE).map(|()| Self::AuditSinkAcknowledged)
             }
+            "event_replayed" => read.no_payload(TYPE).map(|()| Self::EventReplayed),
             "may_listen" => read.no_payload(TYPE).map(|()| Self::MayListen),
             "listen_end_kept" => read.no_payload(TYPE).map(|()| Self::ListenEndKept),
             "audit_loss_acknowledged" => {
@@ -1929,6 +1949,12 @@ mod tests {
                 true,
             ),
             (
+                AdminRequest::EventReplay {
+                    dead_letter: Id::parse("017f22e2-79b0-7cc3-98c4-dc0c0c073900").expect("an id"),
+                },
+                true,
+            ),
+            (
                 AdminRequest::Listen {
                     exposure: Exposure {
                         addresses: vec![[10, 0, 0, 1].into()],
@@ -2056,6 +2082,7 @@ mod tests {
                 waits: Some(difference()),
             },
             AdminReply::AuditSinkAcknowledged,
+            AdminReply::EventReplayed,
             AdminReply::MayListen,
             AdminReply::ListenEndKept,
             AdminReply::AuditLossState {

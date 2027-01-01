@@ -1,7 +1,7 @@
 //! What an action took, stage by stage, until its answer may leave (D116, D136; Story 5.1, AC6).
 //!
 //! An action's latency runs from its reception to the acknowledgement of its audit entry, whatever
-//! its tier. [`Execution::act`](super::Execution::act) is the one way an action is answered, and
+//! its tier. `Execution::act` is the one way an action is answered, and
 //! gives its outcome out only then, so no answer leaves early and none goes uncounted.
 
 use std::fmt;

@@ -1,6 +1,7 @@
 //! The outcome an entry states, from the closed errors of the Core: a code for each, never their text,
 //! which may name what a client sent. The compiler refuses an error that has no code here.
 
+use vilicus_module_api::WriteError;
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::exposure::{ListenEnd, Listening};
@@ -41,9 +42,12 @@ pub(crate) fn of_egress(reason: EgressRefusalReason) -> AuditOutcome {
 /// Of a command of the CLI that gave no result.
 pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {
-        AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-            AuditOutcome::Failed(error.code())
-        }
+        AdminRefused::CoreDbFailed
+        | AdminRefused::NoAdminCode
+        | AdminRefused::EventMalformed
+        | AdminRefused::ReplayFailed
+        | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(error.code()),
+        AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
         AdminRefused::CoreDbNotOpen
         | AdminRefused::Busy
         | AdminRefused::NotSuspended
@@ -73,6 +77,12 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::CheckRefused
         | AdminRefused::SomebodySignedIn
         | AdminRefused::CodeNotCopied
+        | AdminRefused::DeadLetterUnknown
+        | AdminRefused::DeadLetterLocked
+        | AdminRefused::DeadLetterNotLookedAt
+        | AdminRefused::AlreadyReplayed
+        | AdminRefused::NoConsumer
+        | AdminRefused::ConsumerNotReady
         | AdminRefused::PublicAddress
         | AdminRefused::HasMember
         | AdminRefused::FirstUnchecked
@@ -153,6 +163,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::InvalidEffect => "record.invalid_effect",
         RecordError::EffectConflict => "record.effect_conflict",
         RecordError::CallIdReused => "call.id_reused",
+        RecordError::NeedsApproval => "approval.needed",
         RecordError::UnknownTopic => "event.unknown_topic",
         RecordError::ForeignTopic => "event.foreign_topic",
         RecordError::UnchangedRecord => "record.unchanged",
@@ -162,6 +173,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::UnknownQuery => "query.unknown",
         RecordError::QueryNotAllowed { .. } => "query.not_allowed",
         RecordError::Unavailable(unavailable) => return AuditOutcome::Refused(unavailable.code()),
+        RecordError::Aborted(WriteError::NotDeclared) => "tool.not_declared",
         RecordError::Aborted(_) => "module.aborted",
         RecordError::InvalidJournal => return failed("storage.invalid_journal"),
         RecordError::InvalidEvent => return failed("storage.invalid_event"),

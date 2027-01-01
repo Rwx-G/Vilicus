@@ -18,8 +18,8 @@
 //!   a frame, and after a `Hello`. It prints `<what>: closed` for each the Core closed without an answer to it,
 //!   and `<what>: not refused` otherwise.
 //!
-//! Where the Core gives it a capability token, `stay` calls a tool with it, then without, and prints what it is answered
-//! (Story 10.2).
+//! Where the Core gives it a capability token, `stay` calls the tool it is for, another one and none with it, then the
+//! first without, and prints what it is answered (Stories 10.2 and 10.3).
 
 #![forbid(unsafe_code)]
 
@@ -45,6 +45,9 @@ const KIND: SocketKind = SocketKind::Control;
 /// The name of this executable, and where its unit has the socket of the Core.
 const OWN_NAME: &str = env!("CARGO_BIN_NAME");
 const SOCKET: &str = "/run/vilicus/peer/core.sock";
+
+/// The tool the testbed lets it call.
+const TOOL: &str = "reference.list_items";
 
 /// What an MCP client says first, as JSON-RPC 2.0.
 const MCP: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
@@ -95,14 +98,19 @@ fn served(
     }
 }
 
-/// What the Core answers to a call with `token`.
-fn call(stream: &mut UnixStream, token: Option<CapabilityToken>) -> Result<String, FrameError> {
+/// What the Core answers to a call of `tool` with `token`.
+fn call(
+    stream: &mut UnixStream,
+    tool: &str,
+    token: Option<CapabilityToken>,
+) -> Result<String, FrameError> {
     let id = |number| Id::new_v7(UtcMillis::UNIX_EPOCH, [number; 10]).expect("an id");
-    let text = [("text".to_owned(), "milk".into())].into_iter().collect();
+    let given = [("partition".to_owned(), "household".into())];
+    let given = given.into_iter().collect();
     let body = CallTool {
         token,
-        name: "repeat".to_owned(),
-        arguments: Arguments::of(&text).expect("JSON"),
+        name: tool.to_owned(),
+        arguments: Arguments::of(&given).expect("JSON"),
     };
     let request = Request::write(id(1), id(2).into(), body).expect("a call writes");
     write_message(stream, KIND, &PluginMessage::Request(request))?;
@@ -188,8 +196,13 @@ fn stay(socket: &str, unit: &str) -> ! {
                 _ => None,
             });
             if given.is_some() {
-                for (what, token) in [("call", given), ("without a token", None)] {
-                    if let Ok(answer) = call(&mut stream, token) {
+                for (what, tool, token) in [
+                    ("call", TOOL, given.clone()),
+                    ("another tool", "reference.add_item", given.clone()),
+                    ("no tool", "reference.none", given),
+                    ("without a token", TOOL, None),
+                ] {
+                    if let Ok(answer) = call(&mut stream, tool, token) {
                         println!("{what}: {answer}");
                     }
                 }

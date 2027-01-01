@@ -315,8 +315,12 @@ fn a_plugin_ends_with_the_opening_it_began_in() {
     {
         // Another change is under way, and waited for by the end of the process alone.
         let _held = host.core.block_on(host.instances.changes.served.lock());
-        assert!(home.lock(ella()));
-        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        {
+            // Whoever hears of the lock looks once she is unlocked again.
+            let _unseen = host.instances.changes.of_members();
+            assert!(home.lock(ella()));
+            home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        }
         assert!(open.is_closed());
         assert!(host.runs(&own));
     }

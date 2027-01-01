@@ -21,7 +21,7 @@ pub(crate) const fn refused(code: &'static str) -> AuditOutcome {
     AuditOutcome::Refused(ErrorCode::from_static(code))
 }
 
-const fn failed(code: &'static str) -> AuditOutcome {
+pub(crate) const fn failed(code: &'static str) -> AuditOutcome {
     AuditOutcome::Failed(ErrorCode::from_static(code))
 }
 

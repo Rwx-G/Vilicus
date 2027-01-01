@@ -3,8 +3,8 @@
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
-//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2) and of an adult
-//! who is added (Story 9.5).
+//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2), of an adult who
+//! is added (Story 9.5) and of the member list (Story 11.8).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -177,6 +177,10 @@ enum Asked {
         name: String,
         language: Language,
         code: String,
+    },
+    /// What root does with `vilicus member suspend`, for the member who was enrolled first and with their own passphrase.
+    SuspendFirstMember {
+        passphrase: String,
     },
     /// What root does with `vilicus member add`, with the passphrase of the adult who was enrolled first.
     AddAdult {
@@ -433,6 +437,10 @@ impl Test {
                 let host = self.host.as_ref().expect("an instance to set up");
                 let new = NewMember { name, language };
                 said(host.enroll_first(new, &code).await)
+            }
+            Asked::SuspendFirstMember { passphrase } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                said(host.suspend_first_member(&passphrase).await)
             }
             Asked::AddAdult {
                 name,

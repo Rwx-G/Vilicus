@@ -9,6 +9,7 @@ import type {
   ShownPartition,
   SuspensionCause,
 } from "./api/client-api.generated.ts";
+import { whoOf } from "./audit-who.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import "./foreign.ts";
@@ -333,18 +334,23 @@ class AlertParts extends Component {
       : html`<p class="quiet">${text("alert.who.named")}</p>${this.foreign(chosen)}`;
   }
 
+  /** Who did it, as an entry of the audit log says it. */
+  private by(kind: "own" | "administrator" | "at_host"): TemplateResult {
+    return html`<p>${text("audit.by", { who: text(whoOf({ principal: "Member", whose: { kind } })) })}</p>`;
+  }
+
   private doer(who: ShownActor): TemplateResult {
     if (who.kind !== "member") {
-      return html`<p>${text("audit.by", { who: text("audit.by.administrator") })}</p>`;
+      return this.by("administrator");
     }
     return who.value.is_you
-      ? html`<p>${text("audit.by", { who: text("audit.by.you") })}</p>`
+      ? this.by("own")
       : html`${this.headed("alert.field.by")}${this.member(who.value)}`;
   }
 
   private atHost(who: ShownMember): TemplateResult {
     return who.is_you
-      ? html`<p>${text("audit.by", { who: text("audit.by.at_host") })}</p>`
+      ? this.by("at_host")
       : html`${this.headed("alert.field.in_name_of")}${this.member(who)}`;
   }
 

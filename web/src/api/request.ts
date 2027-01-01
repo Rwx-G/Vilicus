@@ -20,6 +20,7 @@ import type {
   MemberAccount,
   NewMember,
   NewPasskey,
+  MemberList,
   NamedDestinations,
   AlertList,
   UnseenAlerts,
@@ -577,6 +578,16 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
 
+export function isMemberList(value: unknown): value is MemberList {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["name"] === "string" &&
+    typeof one["is_unlocked"] === "boolean" &&
+    typeof one["is_suspended"] === "boolean" &&
+    typeof one["is_waiting"] === "boolean";
+  return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
+}
+
 export function isSinkStatus(value: unknown): value is SinkStatus {
   const isInForce = (sink: unknown): boolean =>
     hasFields(sink) &&
@@ -589,7 +600,7 @@ export function isSinkStatus(value: unknown): value is SinkStatus {
 }
 
 /** Each kind of whom an entry is of, of an outcome and of what a sink does, or this does not compile. */
-const AUDITED_FOR = { own: null, at_host: null, nobody: null, administrator: null } satisfies Record<AuditedFor["kind"], null>;
+const AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null } satisfies Record<AuditedFor["kind"], null>;
 const OUTCOMES = { done: null, refused: null, failed: null, unknown: null } satisfies Record<AuditedOutcome["kind"], null>;
 const TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null } satisfies Record<SinkTaking["kind"], null>;
 

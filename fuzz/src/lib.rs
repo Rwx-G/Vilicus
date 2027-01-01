@@ -37,19 +37,22 @@ use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer, AboutCutLog, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure, AboutExposureAsked, AboutFile, AboutMoment, AboutNewMember, AboutRecipient, AboutRemovedServer, AboutServer, AboutSocket, AboutSpace, AboutSuspension, ShownActor, ShownMember, ShownPartition,
-    AboutDeadLetter, AboutMember, AboutNamedServer, AboutReplacedLog, Account, AlertList,
-    AlertSubject, AlertToAdministrator, AlertToAdults, AuditView, AuditedAction, AuditedFor,
-    AuditedOutcome, AuditedServer, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber,
-    ChosenName, ClientType, ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext,
-    DestinationStep, DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof,
-    EnrollmentStep, ExternalLink, ExternalLinks, InstanceState, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, MemberAccount, Method, NamedDestination,
-    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase,
-    PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer, ROUTES,
-    ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, SeenAlert, SeenAlerts, ServerStep,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
-    SetupStep, ShownAlert, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove,
+    AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer, AboutCutLog,
+    AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
+    AboutExposureAsked, AboutFile, AboutMember, AboutMoment, AboutNamedServer, AboutNewMember,
+    AboutRecipient, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
+    AboutSuspension, Account, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults,
+    AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call, CertificateFinding,
+    Changed, ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus, ClockToAcknowledge,
+    DelaysSuspended, DestinationNext, DestinationStep, DestinationToName, DestinationToRemove,
+    DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks, InstanceState,
+    ListedMember, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    MemberAccount, MemberList, Method, NamedDestination, NamedDestinations, NamedMember, NewMember,
+    NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck,
+    PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
+    RetypedGroups, SeenAlert, SeenAlerts, ServerStep, SessionId, SessionProof, SessionState,
+    SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep, ShownActor, ShownAlert,
+    ShownMember, ShownPartition, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove,
     SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, UnseenAlerts,
     from_json, read_signed, to_json,
 };
@@ -75,7 +78,8 @@ use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
-use vilicus_proto::plugin::{CallTool, Returned};
+use vilicus_proto::plugin::{CallTool, PluginReply, PluginRequest, Returned};
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
@@ -452,6 +456,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "webauthn::has_challenge",
         "compares the text of the challenge that was sent",
+    ),
+    (
+        "plugin_state::new",
+        "wraps the bytes of a value, of which it looks at the length alone",
     ),
 ];
 
@@ -1341,6 +1349,12 @@ closed_types!(
     Arguments,
     CallTool,
     Returned,
+    PluginRequest,
+    PluginReply,
+    StateName,
+    StateValue,
+    StateRequest,
+    StateReply,
     Source,
     Taint,
     Tier,
@@ -1526,6 +1540,8 @@ closed_types!(
     DestinationToRemove,
     NamedDestination,
     NamedDestinations,
+    ListedMember,
+    MemberList,
     SinkToSet,
     SinkToRemove,
     SinkInForce,

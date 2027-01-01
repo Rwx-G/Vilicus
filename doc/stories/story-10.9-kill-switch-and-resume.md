@@ -49,6 +49,7 @@ So that I can stop every assistant and plugin activity at once when something lo
 **Then** it does not trigger the kill switch
 
 **Dependencies:**
+- Story 11.8 (AC3): the control of the instance admin has its place in the web of the instance admin, beside the links to their pages, and a test that it runs as for any human web session
 - Story 10.2: `Tokens::revoke` and `revoke_all_of` exist; the kill switch adds a call that revokes all and bars new ones until the resume, under the same lock
 - Story 10.8 (caps and detectors)
 - Story 10.3: `Tokens::revoke_all_of` also ends the tasks of a member, so that none gets another token (`NotIssued::TaskOver`); the switch does the same for all

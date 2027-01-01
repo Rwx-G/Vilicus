@@ -10,11 +10,11 @@ use crate::client::{
     AlertList, ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus,
     ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
     ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase,
-    PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SeenAlerts, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    UnlockRequest, UnseenAlerts, to_json,
+    MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
+    NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
+    SeenAlerts, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState,
+    ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult,
+    TypedReference, UnlockRequest, UnseenAlerts, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -1015,6 +1015,15 @@ client_routes! {
         answer: ToConfirm(StepUpPrompt),
     }
 
+    /// The members, for the instance admin.
+    members {
+        method: Get,
+        path: "members",
+        scope: in_session,
+        reads: SessionRequest::Members,
+        answer: Members(MemberList),
+    }
+
     /// The remote audit sink, for the instance admin.
     auditSink {
         method: Get,
@@ -1241,6 +1250,20 @@ pub(super) mod tests {
             }
         }
         assert!(of_session > 0);
+    }
+
+    /// AC4 of Story 10.13 (D102): no client has anything that installs a plugin. Those of Vilicus are in its package.
+    #[test]
+    fn no_route_is_of_plugins() {
+        for route in ROUTES {
+            for text in [route.name, route.path] {
+                let text = text.to_ascii_lowercase();
+                assert!(
+                    !text.contains("plugin") && !text.contains("install"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     /// What a client sends for `route`, by its form alone.

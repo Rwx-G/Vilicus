@@ -521,7 +521,7 @@ pub fn run_with_instances(
             while !tokens.knows_who_is_suspended() {
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
-            let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
+            let running = crate::instances::Instances::new(sockets, helper, tools, &access);
             // Each outcome is in the log.
             for one in &instances {
                 let _ = running.start(one).await;

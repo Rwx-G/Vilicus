@@ -1,8 +1,8 @@
 //! The change streams of the running Core (AD-56, D187; Story 7.8).
 //!
-//! What the product announces is the unlock window of a member (Story 9.3): no module is served to a client yet. The
-//! story of the first route that reads the data of one calls [`Access::announce`] once a change is committed, and
-//! whichever changes what a member may read calls [`Access::rights_changed`].
+//! What the product announces is the unlock window of a member (Story 9.3) and the member list (Story 11.8): no module is
+//! served to a client yet. The story of the first route that reads the data of one calls [`Access::announce`] once a
+//! change is committed, and whichever changes what a member may read calls [`Access::rights_changed`].
 
 use tokio::time::{Instant, timeout_at};
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamNews};
@@ -119,6 +119,19 @@ impl Access {
     pub fn announce(&self, id: Id, readers: &Readers) {
         let now = self.now();
         self.state().streams.announce(id, readers, now);
+    }
+
+    /// The instance admin `admin` reads the member list. It is called before the list is read, so that no change falls
+    /// between the two.
+    pub(crate) fn member_list_is_read_by(&self, admin: Id) {
+        self.state().streams.member_list_is_read_by(admin);
+    }
+
+    /// The member list is not what it was: whatever adds a member, or changes what
+    /// [`ListedMember`](vilicus_proto::client::ListedMember) says of one, calls it once that is stored.
+    pub(super) fn member_list_changed(&self) {
+        let now = self.now();
+        self.state().streams.member_list_changed(now);
     }
 
     /// What `member` may read is not what it was: their pages read everything again.

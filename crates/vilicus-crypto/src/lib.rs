@@ -132,6 +132,8 @@
 //! | `audit.db` key | [`DatabaseKey`] | the audit key, `vilicus/v1/audit/db` |
 //! | audit chain key | [`AuditChainKey`] | the audit key, `vilicus/v1/audit/chain-mac` |
 //! | module file key | [`FileKey`] | its partition's root ([`PartitionRoot`]), `vilicus/v1/db/` |
+//! | plugin state root | [`PluginStateRoot`] | the instance key or the member DEK, `vilicus/v1/plugin/state-root` |
+//! | plugin state key | [`PluginStateKey`] | its owner's plugin state root, `vilicus/v1/plugin/state/` |
 //! | backup private key | [`BackupPrivateKey`] | the backup secret, through Argon2id and HPKE's `DeriveKeyPair`, for a restore only |
 //! | backup commitment key | private to the crate | the instance key or the audit key, `vilicus/v1/backup/commitment-key` |
 //! | `wrappers.db` set MAC key | [`WrapperSetKey`] | the household key, `vilicus/v1/hk/wrappers-set-mac/` |
@@ -223,6 +225,7 @@ mod login_challenge;
 mod member_auth;
 mod memory;
 mod passkey_signature;
+mod plugin_state;
 mod secret_text;
 mod setup_certificate;
 mod wrapper;
@@ -280,6 +283,7 @@ pub use memory::{
     wipe_key_memory_before_abort,
 };
 pub use passkey_signature::{InvalidSignature, PasskeyPublicKey};
+pub use plugin_state::{PluginStateKey, PluginStateRoot};
 pub use secret_text::{IncomingSecret, SecretText};
 pub use setup_certificate::{SETUP_CERTIFICATE_LIFE_MILLIS, SetupCertificate};
 pub use wrapper::{

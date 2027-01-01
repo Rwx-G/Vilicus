@@ -34,7 +34,9 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
-use vilicus_crypto::{CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, os_random};
+use vilicus_crypto::{
+    CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, PluginStateRoot, os_random,
+};
 use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt};
 use vilicus_proto::health::{CounterFinding, KeptHealth, WrappersState};
 use vilicus_storage::{
@@ -1120,7 +1122,6 @@ async fn ended<T>(
 }
 
 /// `core.db`, open in the running Core.
-#[derive(Debug)]
 pub struct CoreDb {
     /// `None` once it closes.
     queue: Mutex<Option<mpsc::Sender<Job>>>,
@@ -1132,6 +1133,13 @@ pub struct CoreDb {
     clock_news: Arc<AtomicU64>,
     audit_end: AuditEnd,
     sink_seal: Seal,
+    plugin_state_root: Arc<PluginStateRoot>,
+}
+
+impl fmt::Debug for CoreDb {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("CoreDb").finish_non_exhaustive()
+    }
 }
 
 impl CoreDb {
@@ -1159,6 +1167,9 @@ impl CoreDb {
                 .audit_sink_key()
                 .map_err(CoreDbUnavailable::NoInstanceKey)?,
         );
+        let plugin_state_root = instance
+            .plugin_state_root()
+            .map_err(CoreDbUnavailable::NoInstanceKey)?;
         let (key, seal) = keys_of(instance)?;
         let store = vilicus_storage::open_core(&paths.data, &key, seal)?;
         let suspended = Arc::new(AtomicBool::new(true));
@@ -1199,6 +1210,7 @@ impl CoreDb {
             clock_news,
             audit_end,
             sink_seal,
+            plugin_state_root: Arc::new(plugin_state_root),
         })
     }
 
@@ -1504,6 +1516,11 @@ impl CoreDb {
             Some(end) => Ok(Some(end)),
             None => self.audit_end().await,
         }
+    }
+
+    /// What the keys of the state stores of the household's plugins derive from. The instance key is wiped.
+    pub(crate) fn plugin_state_root(&self) -> &Arc<PluginStateRoot> {
+        &self.plugin_state_root
     }
 
     /// What seals the records for the remote audit sink.

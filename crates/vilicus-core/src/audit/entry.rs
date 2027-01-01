@@ -19,6 +19,7 @@ use vilicus_types::{
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
 use crate::instances::Instance;
+use crate::plugin_state::StateRefused;
 use crate::record::{Call, RecordChange, call_member};
 use crate::sockets::PeerUnit;
 use crate::tokens::{Ask, Caller, Scope, TokenRefused};
@@ -352,7 +353,7 @@ impl Authentication {
     }
 }
 
-/// A request that was refused for its capability token.
+/// A request of an instance that was refused before it was a call: for its capability token first.
 pub(crate) struct RefusedCall {
     /// The instance that asked.
     pub(crate) by: Arc<Instance>,
@@ -433,8 +434,8 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
-    /// A request of an instance was refused for its capability token. What it asked for is not here: whoever has no
-    /// token could write in the log with it.
+    /// A request of an instance was refused before it was a call, or what it asked of its state failed. What it asked
+    /// for is not here: whoever has no token could write in the log with it.
     TokenRefused {
         refused: &'a RefusedCall,
         /// The instance.
@@ -597,6 +598,13 @@ impl Event<'_> {
             },
             Self::TokenRefused { refused, audited } => {
                 let RefusedCall { by, token, why, .. } = refused;
+                let outcome = match why {
+                    // Nobody knows whether it was done.
+                    TokenRefused::State(StateRefused::Unavailable) => {
+                        outcome::failed(why.audited())
+                    }
+                    _ => outcome::refused(why.audited()),
+                };
                 let process = by.process();
                 // The scope of a token that is somebody else's says nothing of who asks.
                 let own = token
@@ -610,11 +618,12 @@ impl Event<'_> {
                     },
                     member: process
                         .map(|process| process.member)
-                        .or(own.map(Scope::member)),
+                        .or(own.map(Scope::member))
+                        .or(by.owner()),
                     task: own.map(Scope::task),
                     capability_token: token.as_ref().map(Caller::token),
                     taint: Taint::External,
-                    ..plain(id, at, audited, outcome::refused(why.audited()), hashes)?
+                    ..plain(id, at, audited, outcome, hashes)?
                 }
             }
             Self::EgressRefused {

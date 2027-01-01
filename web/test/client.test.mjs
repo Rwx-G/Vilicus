@@ -662,6 +662,12 @@ test("a path that no page has is that of none", () => {
   }
 });
 
+test("Story 10.13: no page is of plugins", () => {
+  for (const [path, page] of Object.entries(pages)) {
+    assert.doesNotMatch(`${path} ${page}`, /plugin|install/i);
+  }
+});
+
 test("Story 9.2: a browser that has the token is told what is in the way, and not that the token was used", () => {
   const refused = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}` } });
   const used = refused("setup.code_used");

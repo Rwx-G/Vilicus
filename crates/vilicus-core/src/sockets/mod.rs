@@ -335,6 +335,7 @@ impl Sockets {
             instance,
             tools,
             tokens,
+            memory: std::sync::Mutex::default(),
         };
         self.listen_peer(unit, cgroups, Arc::new(calls))
     }

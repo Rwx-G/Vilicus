@@ -455,6 +455,31 @@ mod tests {
         }
     }
 
+    /// AC4 of Story 10.13 (D102): no command installs a plugin, and systemd starts none but those of the directory that
+    /// the package alone writes.
+    #[test]
+    fn no_command_is_of_plugins_and_theirs_is_the_directory_of_the_package() {
+        for command in COMMANDS {
+            let words = command.to_string();
+            assert!(
+                !words.contains("plugin") && !words.contains("install"),
+                "{words}"
+            );
+        }
+        for word in ["plugin", "plugins", "install"] {
+            assert_eq!(parsed(&[word]), None, "{word}");
+            assert_eq!(parsed(&[word, "install"]), None, "{word} install");
+        }
+        let unit = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packaging/systemd/vilicus-plugin@.service"
+        );
+        let unit = std::fs::read_to_string(unit).expect("the unit of a plugin");
+        let is_run = |line: &&str| line.starts_with("Exec") && !line.starts_with("ExecPaths=");
+        let started: Vec<&str> = unit.lines().filter(is_run).collect();
+        assert_eq!(started, ["ExecStart=/usr/lib/vilicus/plugins/%i"]);
+    }
+
     #[test]
     fn each_command_is_read_from_its_noun_and_its_verb_alone() {
         for command in COMMANDS {

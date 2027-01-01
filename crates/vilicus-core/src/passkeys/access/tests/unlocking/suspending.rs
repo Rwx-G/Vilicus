@@ -4,15 +4,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, HostMember, MemberToSuspend};
 use vilicus_proto::health::InstanceHealth;
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest};
 
 use super::at_host::NOES;
 use super::*;
 use crate::deadlines::UnlockWindowLength;
-use crate::instances::Instance;
+use crate::instances::tests::{Host, eventually};
+use crate::instances::{Instance, NotStarted};
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::passkeys::ceremony::SUSPENDED;
+use crate::plugin_state::{PluginStates, StateRefused};
+use crate::record::Consumed;
 use crate::sockets::admin::{AdminRefused, AdminService};
 use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
@@ -214,6 +218,43 @@ fn everything_ends_at_once_and_the_keys_stay() {
     let shown = |one: &HostMember| (one.id, one.is_suspended, one.is_adult);
     let listed: Vec<_> = listed.iter().map(shown).collect();
     assert_eq!(listed, [(member, true, false), (noe(), false, true)]);
+}
+
+/// Story 10.13 (D111): the plugins of a suspended member end as at a lock, and none starts again. One of the household
+/// goes on.
+#[test]
+fn the_plugins_of_a_suspended_member_end() {
+    let _alone = alone();
+    let (home, _of_noe) = Home::of_two("suspend-plugins");
+    let (core, member) = (home.core(), home.ella.member);
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    let household = core.access.household().clone();
+    let (host, states) = (
+        Host::for_members_of(household.clone()),
+        PluginStates::new(household, core.access.tokens().clone()),
+    );
+    let id = crate::tokens::tests::id;
+    let own = Instance::plugin_of("of-ella", id(91), member).expect("a name");
+    let shared = Instance::plugin("of-all", id(92)).expect("a name");
+    for one in [&own, &shared] {
+        host.start(one).expect("started");
+    }
+    let mut open = host.greeted(&own);
+    let names = || {
+        let plugin = own.owned_plugin().expect("a plugin");
+        let asked = states.act(plugin, StateRequest::Names, Consumed::NOTHING);
+        core.wait(asked).map(|(reply, _)| reply)
+    };
+    assert_eq!(names(), Ok(StateReply::Names(Vec::<StateName>::new())));
+
+    assert_eq!(home.suspend(by(member, member), PASSPHRASE), Ok(()));
+    assert!(open.is_closed());
+    eventually("it runs on", || !host.runs(&own));
+    assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
+    assert_eq!(names(), Err(StateRefused::OwnerLocked));
+    assert!(host.runs(&shared));
+    host.greeted(&shared);
 }
 
 /// AC1: another adult suspends a member, and nobody is without the right passphrase. Each try has its entry, which

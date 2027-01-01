@@ -12,9 +12,14 @@ use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
-use vilicus_types::{CallId, ClientError, UtcMillis};
+use vilicus_proto::plugin_state::{StateReply, StateRequest};
+use vilicus_types::{CallId, ClientError, UNLOCK_WINDOW_DEFAULT, UtcMillis};
 
 use super::*;
+use crate::household::tests::Home;
+use crate::plugin_state::StateRefused;
+use crate::record::Consumed;
+use crate::record::tests_call::{ella, noe};
 use crate::sockets::Sealed;
 use crate::sockets::race::{First, first};
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
@@ -38,6 +43,9 @@ struct NoTools;
 
 impl Sealed for NoTools {}
 
+/// The plugins whose state was removed.
+static REMOVED: StdMutex<Vec<OwnedPlugin>> = StdMutex::new(Vec::new());
+
 impl Tools for NoTools {
     type Read = ();
 
@@ -53,6 +61,20 @@ impl Tools for NoTools {
 
     async fn call(&self, _: &Caller, (): (), _: Option<CallId>) -> Result<Object, ClientError> {
         Ok(Object::new())
+    }
+
+    async fn state(
+        &self,
+        _: OwnedPlugin,
+        _: StateRequest,
+        _: Consumed,
+    ) -> Result<(StateReply, Consumed), StateRefused> {
+        Err(StateRefused::Unavailable)
+    }
+
+    async fn remove_state(&self, plugin: OwnedPlugin) -> std::io::Result<()> {
+        REMOVED.lock().expect("held").push(plugin);
+        Ok(())
     }
 }
 
@@ -121,7 +143,7 @@ impl Units {
 }
 
 /// A Core on a host whose systemd does `start` and `stop`.
-struct Host {
+pub(crate) struct Host {
     core: Core,
     helper: Helper,
     instances: Instances<NoTools>,
@@ -135,6 +157,17 @@ impl Host {
 
     fn within(start: Job, stop: Job, bounds: Bounds) -> Self {
         let core = Core::new(LIMITS);
+        let household = core.household();
+        Self::of(core, household, start, stop, bounds)
+    }
+
+    /// One that does as it is told, whose members are those of `household`.
+    pub(crate) fn for_members_of(household: Household) -> Self {
+        Self::of(Core::new(LIMITS), household, QUEUED, QUEUED, QUICK)
+    }
+
+    /// One whose members are those of `household`.
+    fn of(core: Core, household: Household, start: Job, stop: Job, bounds: Bounds) -> Self {
         let units = Units {
             peers: core.peers.clone(),
             cgroups: core.cgroups.clone(),
@@ -166,9 +199,9 @@ impl Host {
             let _ = connection.write_all(said.as_bytes());
         });
         let sockets = Arc::clone(&core.sockets);
-        let tokens = core.tokens.clone();
+        let (tools, tokens) = (Arc::new(NoTools), core.tokens.clone());
         let instances =
-            Instances::within(sockets, helper.client(), Arc::new(NoTools), tokens, bounds);
+            Instances::within(sockets, helper.client(), tools, tokens, household, bounds);
         Self {
             core,
             helper,
@@ -177,7 +210,7 @@ impl Host {
         }
     }
 
-    fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
+    pub(crate) fn start(&self, instance: &Instance) -> Result<(), NotStarted> {
         self.core.block_on(self.instances.start(instance))
     }
 
@@ -185,12 +218,20 @@ impl Host {
         self.core.block_on(self.instances.stop(instance))
     }
 
-    fn runs(&self, instance: &Instance) -> bool {
+    pub(crate) fn runs(&self, instance: &Instance) -> bool {
         self.units.said().contains_key(instance.unit().as_str())
     }
 
     fn connect(&self, instance: &Instance) -> std::io::Result<UnixStream> {
         UnixStream::connect(self.core.path(instance.unit().as_str()))
+    }
+
+    /// The process of `instance` over a new connection, once the Core took its `Hello`.
+    pub(crate) fn greeted(&self, instance: &Instance) -> Client {
+        let unit = instance.unit().as_str();
+        let mut client = Client::connect(&self.core.path(unit));
+        client.greet(unit);
+        client
     }
 
     /// Whether a client that connects now hears of the Core.
@@ -204,6 +245,167 @@ impl Host {
         let verb = |line: String| line.split(' ').next().expect("a verb").to_owned();
         self.helper.asked.try_iter().map(verb).collect()
     }
+}
+
+/// A plugin of Ella.
+fn plugin_of_ella() -> Instance {
+    let name = plugin().unit().as_str().replace("vilicus-plugin@", "");
+    let name = name.trim_end_matches(".service");
+    Instance::plugin_of(name, crate::tokens::tests::id(91), ella()).expect("a name")
+}
+
+/// Far above what any step of these tests takes.
+const LONG: Duration = Duration::from_secs(60);
+
+pub(crate) fn eventually(what: &str, is_so: impl Fn() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !is_so() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(QUICK.again);
+    }
+}
+
+/// AC3 of Story 10.13 (D111): a plugin of a member is not started while they are locked, and is cut off and stopped as
+/// they are. One of the household, and one of another member, goes on.
+#[test]
+fn a_plugin_of_a_member_runs_while_they_are_unlocked() {
+    let home = Home::new("instances");
+    let household = home.household.clone();
+    let host = Host::for_members_of(household);
+    let (own, shared) = (plugin_of_ella(), plugin());
+    assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
+    assert_eq!(host.verbs(), Vec::<String>::new());
+    host.start(&shared).expect("started");
+
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    host.start(&own).expect("started");
+    let mut open = host.greeted(&own);
+    let of_noe = Instance::plugin_of("of-noe", crate::tokens::tests::id(92), noe());
+    let started = host.start(&of_noe.expect("a name"));
+    assert!(matches!(started, Err(NotStarted::OwnerLocked)));
+
+    assert!(home.lock(ella()));
+    eventually("it runs on", || !host.runs(&own));
+    assert!(open.is_closed());
+    assert!(host.connect(&own).is_err());
+    assert!(matches!(host.start(&own), Err(NotStarted::OwnerLocked)));
+    assert!(host.runs(&shared));
+    host.greeted(&shared);
+
+    // The end of the window locks as well.
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    host.start(&own).expect("started again");
+    home.core.clocks.pass(UNLOCK_WINDOW_DEFAULT);
+    home.turn();
+    eventually("it runs on", || !host.runs(&own));
+    assert!(host.runs(&shared));
+}
+
+/// A member who locks and unlocks at once has their plugins stopped all the same, and each starts anew: it is asked for
+/// before anybody looked, and has another process.
+#[test]
+fn a_plugin_ends_with_the_opening_it_began_in() {
+    let home = Home::new("instances-again");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let household = home.household.clone();
+    let host = Host::for_members_of(household);
+    let own = plugin_of_ella();
+    host.start(&own).expect("started");
+    let mut open = host.greeted(&own);
+    {
+        // Another change is under way, and waited for by the end of the process alone.
+        let _held = host.core.block_on(host.instances.changes.served.lock());
+        {
+            // Whoever hears of the lock looks once she is unlocked again.
+            let _unseen = host.instances.changes.ends();
+            assert!(home.lock(ella()));
+            home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        }
+        assert!(open.is_closed());
+        assert!(host.runs(&own));
+    }
+    eventually("the first process runs on", || !host.runs(&own));
+    host.start(&own).expect("started");
+    host.greeted(&own);
+}
+
+/// One that does not end as its owner is locked is cut off, asked for again, and holds nobody up.
+#[test]
+fn a_plugin_that_outlives_the_lock_holds_nobody_up() {
+    let home = Home::new("instances-outlives");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (core, household) = (Core::new(LIMITS), home.household.clone());
+    let not_done = Job {
+        is_done: false,
+        ..QUEUED
+    };
+    let bounds = Bounds {
+        stop: LONG,
+        ..QUICK
+    };
+    let host = Host::of(core, household, QUEUED, not_done, bounds);
+    let own = plugin_of_ella();
+    host.start(&own).expect("started");
+    let mut open = host.greeted(&own);
+    let begun = Instant::now();
+    assert!(home.lock(ella()));
+    let served = || host.core.block_on(host.instances.changes.served.lock()).len();
+    eventually("it is served", || served() == 0);
+    host.start(&plugin()).expect("started");
+    assert!(begun.elapsed() < LONG / 2);
+    assert!(open.is_closed());
+    assert!(host.runs(&own));
+}
+
+/// A lock that comes while the plugin starts leaves it without a socket, and ends it.
+#[test]
+fn a_plugin_whose_owner_is_locked_as_it_starts_is_stopped() {
+    let home = Home::new("instances-meanwhile");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (core, household) = (Core::new(LIMITS), home.household.clone());
+    let patient = Bounds {
+        start: LONG,
+        ..QUICK
+    };
+    let host = Host::of(core, household, QUEUED, QUEUED, patient);
+    host.units.word.set("changing");
+    let own = plugin_of_ella();
+    let runtime = host.core.sockets.runtime().clone();
+    let (instances, asked) = (&host.instances, &own);
+    let started = std::thread::scope(|scope| {
+        let starting = scope.spawn(move || runtime.block_on(instances.start(asked)));
+        eventually("it is not asked for", || host.runs(&own));
+        assert!(home.lock(ella()));
+        let unit = own.unit().to_string();
+        host.units.said().insert(unit, "active");
+        starting.join().expect("no panic")
+    });
+    assert!(matches!(started, Err(NotStarted::OwnerLocked)));
+    assert!(host.connect(&own).is_err());
+    eventually("it runs on", || !host.runs(&own));
+}
+
+/// Its state goes with it, and not that of another one that has its name.
+#[test]
+fn a_plugin_that_is_removed_is_stopped_first() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());
+    host.start(&plugin).expect("started");
+    let name = plugin.unit().as_str().replace("vilicus-plugin@", "");
+    let name = name.trim_end_matches(".service");
+    let other = Instance::plugin(name, crate::tokens::tests::id(93)).expect("a name");
+    let is_removed = |one: &Instance| {
+        let one = one.owned_plugin().expect("a plugin");
+        REMOVED.lock().expect("held").contains(&one)
+    };
+    let removed = host.core.block_on(host.instances.remove(&other));
+    let taken = NotStopped::NameTaken;
+    assert!(matches!(removed, Err(NotRemoved::Stop(why)) if why == taken));
+    assert!(host.runs(&plugin));
+    assert!(!is_removed(&other));
+    let removed = host.core.block_on(host.instances.remove(&plugin));
+    removed.expect("removed");
+    assert!(!host.runs(&plugin));
+    assert!(is_removed(&plugin));
 }
 
 #[test]
@@ -574,6 +776,19 @@ fn a_start_whose_caller_goes_away_is_undone() {
     assert!(host.runs(&plugin));
 }
 
+/// A removal goes on without whoever asked for it.
+#[test]
+fn a_removal_whose_caller_goes_away_is_done() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin_of_ella());
+    let own = plugin.owned_plugin().expect("a plugin");
+    let is_removed = || REMOVED.lock().expect("held").contains(&own);
+    host.core.block_on(async {
+        // Once, so that the removal begins. It may be over by then.
+        let _ = first(host.instances.remove(&plugin), async {}).await;
+    });
+    eventually("its state is there", is_removed);
+}
+
 /// A stop goes on without whoever asked for it.
 #[test]
 fn a_stop_whose_caller_goes_away_is_done() {
@@ -829,7 +1044,8 @@ fn nothing_starts_before_it_is_known_whether_everything_is_stopped() {
     );
     let tokens = Tokens::new(clocks, trail.0);
     let (sockets, helper) = (Arc::clone(&host.core.sockets), host.helper.client());
-    let instances = Instances::within(sockets, helper, Arc::new(NoTools), tokens.clone(), QUICK);
+    let (tools, household) = (Arc::new(NoTools), host.core.household());
+    let instances = Instances::within(sockets, helper, tools, tokens.clone(), household, QUICK);
     let one = plugin();
     let start = || host.core.block_on(instances.start(&one));
     assert!(matches!(start(), Err(NotStarted::KillSwitch)));

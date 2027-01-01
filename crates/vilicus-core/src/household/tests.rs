@@ -160,7 +160,7 @@ impl Home {
     }
 
     /// A turn of the main loop, and what it begins.
-    fn turn(&self) {
+    pub(crate) fn turn(&self) {
         self.core.wait(async {
             for closing in self.household.take_ended().await {
                 let how = Authentication::WindowEnded;
@@ -304,6 +304,18 @@ fn a_member_without_the_household_key_opens_their_own_partition_alone() {
     assert_eq!(home.rooms.are_open(noe()), [false, true]);
     assert!(home.lock(noe()));
     assert_eq!(home.rooms.are_open(noe()), [false, false]);
+}
+
+/// The Core of the testbed starts again beside the files of its last run, whose keys went with it.
+#[test]
+fn the_testbed_unlocks_beside_the_files_of_an_earlier_run() {
+    let home = Home::new("anew");
+    for _ in 0..2 {
+        let unlocked = crate::testing::unlock_anew(&home.core.access, ella());
+        home.core.wait(unlocked);
+        assert_eq!(home.rooms.are_open(ella()), [true, true]);
+        assert!(home.lock(ella()));
+    }
 }
 
 /// Nothing is open when the files cannot be made, and nobody unlocked.
@@ -1112,4 +1124,53 @@ fn the_windows_of_an_earlier_process_are_ended_once() {
             ["member.unlock", "member.unlock_ended"]
         );
     }
+}
+
+/// A job at the state of a plugin that runs as its member is locked has their key until it ends. The lock waits for it.
+#[test]
+fn a_lock_waits_for_the_key_of_the_state_of_plugins() {
+    let home = Home::new("state-root-lent");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let lent = home.household.plugin_state_root(Some(ella()));
+    let lent = lent.expect("unlocked");
+    let closing = home.household.begin_to_lock(ella()).expect("unlocked");
+    assert!(home.household.plugin_state_root(Some(ella())).is_none());
+    let household = home.household.clone();
+    home.core.wait(async move {
+        let locking = tokio::spawn(async move {
+            let how = Authentication::Lock;
+            household.finish_locking(closing, how).await;
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!locking.is_finished(), "nobody waited for the key");
+        drop(lent);
+        locking.await.expect("locked");
+    });
+}
+
+/// What runs for a member ends with the opening it began in: a lock is told once the member is locked, and a quick unlock
+/// after it is another opening. A window that is chosen anew goes on with the same one.
+#[test]
+fn a_lock_is_told_and_the_next_unlock_is_another_opening() {
+    let home = Home::new("openings");
+    let mut locks = home.household.locks();
+    assert_eq!(home.household.opening_of(ella()), None);
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let first = home.household.opening_of(ella()).expect("unlocked");
+    home.unlock(&home.dek, MINUTE);
+    assert_eq!(home.household.opening_of(ella()), Some(first));
+    assert!(!locks.has_changed().expect("it is there"));
+
+    assert!(home.lock(ella()));
+    assert!(locks.has_changed().expect("it is there"));
+    locks.mark_unchanged();
+    assert_eq!(home.household.opening_of(ella()), None);
+    home.unlock(&home.dek, MINUTE);
+    let second = home.household.opening_of(ella()).expect("unlocked");
+    assert_ne!(first, second);
+
+    home.core.clocks.pass(MINUTE);
+    assert_eq!(home.household.opening_of(ella()), None);
+    home.turn();
+    assert!(locks.has_changed().expect("it is there"));
 }

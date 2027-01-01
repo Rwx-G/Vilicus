@@ -66,6 +66,7 @@ pub mod member_keys;
 mod outgoing;
 pub mod passkeys;
 pub mod pipeline;
+pub mod plugin_state;
 pub mod private_destinations;
 pub mod process;
 pub mod push;

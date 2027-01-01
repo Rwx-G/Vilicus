@@ -1093,12 +1093,53 @@ for (const browser of BROWSERS) {
       await button("stopped.resume").click();
       await title("confirm.waiting").waitFor();
       await page.getByText(text("stopped.confirm"), { exact: true }).waitFor();
+      // What the page says of each end is what holds for the household.
+      const words = (key) => page.getByText(text(key), { exact: true }).waitFor();
+      const refused = { code: "step_up.failed", message_key: "error.step_up.failed", retry_class: "not_retryable" };
+      const refuse = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(refused) });
+      await page.route(`**${routes.stepUp.path}`, refuse);
+      await button("action.confirm").click();
+      await title("confirm.not_done").waitFor();
+      await words("stopped.still");
+      await page.unroute(`**${routes.stepUp.path}`, refuse);
+      await button("sink.back").click();
+      await button("stopped.resume").click();
       await button("action.confirm").click();
       await title("confirm.done").waitFor();
-      await button("sink.back").click();
+      await words("stopped.resumed");
       await notice.waitFor({ state: "detached" });
+      await button("sink.back").click();
       await button("stop.open").waitFor();
       assert.deepEqual((await entries()).slice(before), ["kill_switch.trigger Done", "kill_switch.resume Done"]);
+
+      // It waits for nothing that this browser sends, and the Core takes what is sent after it.
+      await page.evaluate(() => {
+        void navigator.locks.request("vilicus-session", () => new Promise((resolve) => (globalThis.release = resolve)));
+      });
+      await button("stop.open").click();
+      await button("stop.now").click();
+      await page.getByText(text("stop.done"), { exact: true }).waitFor();
+      await page.evaluate(() => globalThis.release());
+      await notice.waitFor();
+      await button("stop.open").waitFor({ state: "detached" });
+
+      // While a passkey is due the page says what was done here, and what the Core says once it tells again.
+      await answered({ end_proofs: {} });
+      await page.reload();
+      await title("session.unproven").waitFor();
+      await button("stop.open").click();
+      await button("stop.now").click();
+      await page.getByText(text("stop.done"), { exact: true }).waitFor();
+      const lifted = (route) => route.fulfill({ contentType: "application/json", body: "{}" });
+      const status = `**${routes.killSwitch.path}?${byItself}`;
+      await page.route(status, lifted);
+      await button("action.prove").click();
+      await title("member.locked").waitFor();
+      await button("stop.open").waitFor();
+      assert.equal(await page.getByText(text("stop.done"), { exact: true }).count(), 0);
+      await page.unroute(status, lifted);
+      await page.reload();
+      await notice.waitFor();
       assert.deepEqual(faults, []);
     });
 

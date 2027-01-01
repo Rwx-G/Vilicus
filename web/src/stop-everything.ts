@@ -1,25 +1,31 @@
 import { css, html, nothing, type TemplateResult } from "lit";
 
-import { type KillSwitchScope, routes } from "./api/client-api.generated.ts";
-import { change, isKillSwitchScope } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { errorTextKey, type TextKey, text, unsignedTextKey } from "./text.ts";
+import { stopEverything } from "./stopping.ts";
+import { type TextKey, text } from "./text.ts";
 
-const EVERYTHING: KillSwitchScope = { kind: "everything" };
+/** How long the page waits for the answer before it shows the command of the server too. `[ASSUMPTION]` */
+const SLOW_MS = 4_000;
+
+/** What the Core said last of the kill switch. Each answer is another one of these, also where it says the same. */
+export interface Told {
+  readonly isStopped: boolean;
+}
 
 /**
- * The kill switch, on the first page of whoever is signed in (FR-30, Story 10.9): a button, and one question in the
- * page. No passkey is asked for, also while the session waits for one. That it holds, and how it ends, is said by the
- * notice of `kill-switch.ts` on every page, which is then there in place of the button. It sends `locked` once it is
- * done, since what the member unlocked is locked with it.
+ * The kill switch, at the top of the first page of whoever is signed in (FR-30, Story 10.9): a button, and one question
+ * in the page. No passkey is asked for, also while the session waits for one. That it holds, and how it ends, is said by
+ * the notice of `kill-switch.ts`, which is then there in place of the button. It sends `locked` once it is done, since
+ * what the member unlocked is locked with it.
  */
 class StopEverything extends Component {
   static override properties = {
-    isStopped: { attribute: false },
+    told: { attribute: false },
     isAsked: { state: true },
     isDone: { state: true },
     isTrying: { state: true },
+    isSlow: { state: true },
     error: { state: true },
   };
 
@@ -28,7 +34,10 @@ class StopEverything extends Component {
     css`
       :host {
         display: block;
-        margin-top: 2.5rem;
+        margin-bottom: 1.5rem;
+      }
+      button {
+        margin-top: 0;
       }
       h2 {
         margin: 0 0 0.75rem;
@@ -42,25 +51,28 @@ class StopEverything extends Component {
     `,
   ];
 
-  /** Whether the page says already that everything is stopped. */
-  declare isStopped: boolean;
+  /** What the notice of this page heard last, or `undefined` while the page does not know: the button is there then. */
+  declare told: Told | undefined;
   declare private isAsked: boolean;
   /** It was done here, and the page may not have heard of it yet. */
   declare private isDone: boolean;
   declare private isTrying: boolean;
+  /** No answer came for a while. */
+  declare private isSlow: boolean;
   declare private error: TextKey | null;
 
   constructor() {
     super();
-    this.isStopped = false;
+    this.told = undefined;
     this.isAsked = false;
     this.isDone = false;
     this.isTrying = false;
+    this.isSlow = false;
     this.error = null;
   }
 
   protected override willUpdate(changed: ReadonlyMap<PropertyKey, unknown>): void {
-    if (changed.has("isStopped") && !this.isStopped) {
+    if (changed.has("told") && this.told !== undefined) {
       this.isDone = false;
     }
   }
@@ -89,55 +101,49 @@ class StopEverything extends Component {
     }
     this.isTrying = true;
     this.error = null;
-    const outcome = await change(routes.triggerKillSwitch, EVERYTHING, isKillSwitchScope);
+    const timer = setTimeout(() => {
+      this.isSlow = true;
+    }, SLOW_MS);
+    this.error = await stopEverything();
+    clearTimeout(timer);
     this.isTrying = false;
-    switch (outcome.kind) {
-      case "answered":
-        this.isAsked = false;
-        this.isDone = true;
-        this.dispatchEvent(new Event("locked"));
-        await this.focusTitle();
-        break;
-      case "refused":
-        this.error = errorTextKey(outcome.error);
-        break;
-      case "unsigned":
-        this.error = unsignedTextKey(outcome);
-        break;
-      case "no_answer":
-        this.error = "stop.in_doubt";
+    this.isSlow = false;
+    if (this.error === null) {
+      this.isAsked = false;
+      this.isDone = true;
+      this.dispatchEvent(new Event("locked"));
+      await this.focusTitle();
     }
   };
 
   protected override render(): TemplateResult {
+    const isStopped = this.told?.isStopped === true;
     return html`
       <div role="status">
-        ${this.isDone && !this.isStopped
+        ${this.isDone && !isStopped
           ? html`<h2 tabindex="-1">${text("stop.title")}</h2>
               <p>${text("stop.done")}</p>`
           : nothing}
       </div>
-      ${this.isStopped || this.isDone ? nothing : this.isAsked ? this.question() : this.offer()}
+      ${isStopped || this.isDone ? nothing : this.isAsked ? this.question() : this.offer()}
     `;
   }
 
   private offer(): TemplateResult {
-    return html`
-      <p class="quiet">${text("stop.explanation")}</p>
-      <button type="button" class="other" @click=${this.ask}>${text("stop.open")}</button>
-    `;
+    return html`<button type="button" class="other" @click=${this.ask}>${text("stop.open")}</button>`;
   }
 
   private question(): TemplateResult {
+    // Where it is stopped and was not stored, the command would do no more.
+    const isCommandShown = this.isSlow || (this.error !== null && this.error !== "error.kill_switch.not_kept");
     return html`
       <h2 tabindex="-1">${text("stop.question")}</h2>
       <p>${text("stop.what")}</p>
       <p>${text("stop.back")}</p>
-      ${this.error === null
-        ? nothing
-        : html`<p class="wrong" role="alert">${text(this.error)}</p>
-            <p>${text("stop.at_server")} <code>${text("stop.command")}</code></p>`}
-      <button type="button" ?disabled=${this.isTrying} @click=${this.stopAll}>${text("stop.now")}</button>
+      <div role="status">${this.isTrying ? html`<p>${text("stop.asking")}</p>` : nothing}</div>
+      ${this.error === null ? nothing : html`<p class="wrong" role="alert">${text(this.error)}</p>`}
+      ${isCommandShown ? html`<p>${text("stop.at_server")} <code>${text("stop.command")}</code></p>` : nothing}
+      <button type="button" @click=${this.stopAll}>${text("stop.now")}</button>
       <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.keep}>${text("stop.keep")}</button>
     `;
   }

@@ -9,6 +9,7 @@
 #   log has it;
 # - AC6: the Core's user, which may put a link to /run or / in the place of nothing systemd mounts; the
 #   arrangement before D175, set up beside it, gives an instance what the link leads to;
+# - Story 10.13, AC1: what the plugin stores is encrypted in the directory of the Core, and there for its next run;
 # - AC8: one slice bounds the tasks and the memory of all instances, and one mount what the Core puts in their
 #   directories, which systemd removes itself;
 # - nothing is left in a directory over a restart of its instance or of the Core, and an instance that the Core which
@@ -84,6 +85,14 @@ wait_for "the plugin calls a tool" said $plugin '^call: {"more":false,"read":\[\
 wait_for "and none its token is not for" said $plugin '^another tool: scope.action$'
 wait_for "nor one there is not" said $plugin '^no tool: call.invalid$'
 wait_for "and none without its token" said $plugin '^without a token: token.missing$'
+# Story 10.13: what it stores is in the directory of the Core, encrypted, and it has none to write in.
+wait_for "the plugin stores something" said $plugin '^state: absent, then stored$'
+stores=/var/lib/vilicus/plugins
+store=$(sudo find $stores -name '*.db')
+is "one store, for the household" "$(basename "$store")" state.home.db
+is "the modes of its directory" "$(sudo stat -c '%a %U' $stores "$(dirname "$store")" | xargs)" "700 vilicus-core 700 vilicus-core"
+sudo grep -rqE "a-secret-of-the-double|kept" $stores && failed "the store of the plugin is readable"
+echo "ok: nothing of it is readable on the disk"
 group=$(systemctl show --property=ControlGroup --value $plugin)
 is "the plugin is in the slice" "$group" "/vilicus.slice/$slice/$plugin"
 is "the AI process is in the slice" "$(systemctl show --property=ControlGroup --value $ai)" "/vilicus.slice/$slice/$ai"
@@ -146,6 +155,7 @@ for unit in $plugin $ai; do
   within_a_minute "the next Core started $unit" twice "$unit"
   is "with nothing of the last one" "$(sudo ls -A "$peers/$unit")" core.sock
 done
+wait_for "the plugin finds what it stored" said $plugin '^state: kept, then stored$'
 within_a_minute "it stops the one nobody asked it for" ended $stranger
 is "and no other" "$(systemctl is-active $plugin $ai | xargs)" "active active"
 sudo rm -rf "${overrides:?}/$stranger.d"

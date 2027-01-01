@@ -1226,6 +1226,20 @@ pub(super) mod tests {
         assert!(of_session > 0);
     }
 
+    /// AC4 of Story 10.13 (D102): no client has anything that installs a plugin. Those of Vilicus are in its package.
+    #[test]
+    fn no_route_is_of_plugins() {
+        for route in ROUTES {
+            for text in [route.name, route.path] {
+                let text = text.to_ascii_lowercase();
+                assert!(
+                    !text.contains("plugin") && !text.contains("install"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
     /// What a client sends for `route`, by its form alone.
     fn sent(route: &Route) -> (String, Vec<u8>) {
         let id = route

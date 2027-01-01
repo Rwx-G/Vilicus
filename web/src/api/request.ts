@@ -35,7 +35,7 @@ import type {
   StepUpResult,
 } from "./client-api.generated.ts";
 import { byItself, routes } from "./client-api.generated.ts";
-import { type Header, inTurn, type Owner, type Turn, type Unsigned } from "../device.ts";
+import { atOnce, type Header, inTurn, type Owner, type Turn, type Unsigned } from "../device.ts";
 import { newCallId } from "./values.ts";
 
 /** What came of a request. */
@@ -216,6 +216,39 @@ export async function change<Body, Answer>(
   const call: Call<Body> = { call_id: callId, body };
   const outcome = await ask(route, route.path, JSON.stringify(call), isAnswer, never);
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
+}
+
+/** How long the answer to {@link changeAtOnce} may take. `[ASSUMPTION]`: whoever waits is in a hurry, and may ask again. */
+const AT_ONCE_MS = 15_000;
+/** How often it is sent where another request overtook it. `[ASSUMPTION]` */
+const AT_ONCE_TIMES = 3;
+
+/**
+ * The same for what cannot wait for the other requests of this browser, and does no harm when it is done twice: it is
+ * sent again where another request overtook it, which looks like one that the browser sent twice.
+ */
+export async function changeAtOnce<Body, Answer>(
+  { method, path }: ChangingRoute,
+  body: Body,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  const late = AbortSignal.timeout(AT_ONCE_MS);
+  try {
+    for (let time = 1; time <= AT_ONCE_TIMES; time += 1) {
+      const call: Call<Body> = { call_id: newCallId(), body };
+      const sent = await atOnce((turn) => sendInTurn(turn, method, path, JSON.stringify(call), () => late));
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind !== "refused" || outcome.error.code !== "request.replayed") {
+        return outcome;
+      }
+    }
+  } catch {
+    // No answer.
+  }
+  return { kind: "no_answer" };
 }
 
 /**

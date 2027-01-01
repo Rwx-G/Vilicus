@@ -886,16 +886,107 @@ for (const browser of BROWSERS) {
             const inside = (root) => (root?.activeElement?.shadowRoot ? inside(root.activeElement.shadowRoot) : root?.activeElement);
             return inside(document)?.localName === "h2";
           });
-          for (const [refused, words] of [[null, "stop.in_doubt"], [refusal("kill_switch.not_kept", "retryable"), "error.kill_switch.not_kept"]]) {
+          const count = (key) => page.getByText(text(key), { exact: true }).count();
+          // The command helps where it may still run, and not where it is stopped and was not stored.
+          for (const [refused, words, commands] of [
+            [null, "stop.in_doubt", 1],
+            [refusal("core.no_answer", "unknown_outcome"), "stop.in_doubt", 1],
+            [refusal("kill_switch.not_kept", "retryable"), "error.kill_switch.not_kept", 0],
+          ]) {
             ofAdministrator[trigger] = refused;
             await press("stop.now");
             await says(words);
-            await says("stop.command");
+            assert.equal(await count("stop.command"), commands, words);
           }
-          ofAdministrator[trigger] = json(200, { kind: "everything" });
+
+          // While no answer comes the page says what it does, and then what else there is to do.
+          let answerIt;
+          ofAdministrator[trigger] = new Promise((resolve) => (answerIt = resolve));
           await press("stop.now");
+          await says("stop.asking");
+          assert.equal(await count("stop.done"), 0);
+          await says("stop.command");
+          answerIt(json(200, { kind: "everything" }));
           await says("stop.done");
+          assert.equal(await count("stop.asking"), 0);
           assert.equal(await page.getByText(text("stop.command"), { exact: true }).count(), 0);
+        }
+        await assertClean();
+      });
+
+      test("Story 10.9: stopping waits for no other request of the browser, and is at the top of the page", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const trigger = routes.triggerKillSwitch.path;
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        ofAdministrator[trigger] = json(200, { kind: "everything" });
+        const open = page.getByRole("button", { name: text("stop.open"), exact: true });
+        for (const overtaken of [false, true]) {
+          await page.goto(`${ANSWERED}/`);
+          await open.waitFor();
+          const { y, height } = await open.boundingBox();
+          assert.ok(y >= 0 && y + height <= page.viewportSize().height, `at ${y}`);
+          assert.equal(await open.evaluate((button) => {
+            const shell = button.getRootNode().host.getRootNode();
+            const others = [...shell.querySelectorAll("main vilicus-unlock, main button, main a")];
+            return others.every((other) => button.getRootNode().host.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+          }), true);
+          // Another request has the turn of this browser, and does not end.
+          await page.evaluate(() => {
+            void navigator.locks.request("vilicus-session", { steal: true }, () => new Promise(() => {}));
+          });
+          if (overtaken) {
+            // The Core had a later request first: it is sent once more.
+            const again = json(200, { kind: "everything" });
+            let times = 0;
+            Object.defineProperty(ofAdministrator, trigger, {
+              configurable: true,
+              enumerable: true,
+              get: () => ((times += 1) === 1 ? refusal("request.replayed", "not_retryable") : again),
+            });
+          }
+          await open.click();
+          await page.getByRole("button", { name: text("stop.now"), exact: true }).click();
+          await page.getByText(text("stop.done"), { exact: true }).waitFor({ timeout: 10_000 });
+        }
+        await assertClean();
+      });
+
+      test("Story 10.9: a resume is confirmed for the time that was shown, and each end says what holds", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = json(200, { member: "a", account: ELLA, proof_minutes: 240 });
+        const [shown, later] = ["017f22e2-79b0-7cc3-98c4-dc0c0c07398f", "017f22e2-79b0-7cc3-98c4-dc0c0c073990"];
+        const bytesOfId = (id) => Buffer.from(id.replaceAll("-", ""), "hex");
+        const ofLength = (major, length) => Buffer.from(length < 24 ? [(major << 5) | length] : [(major << 5) | 24, length]);
+        const ofBytes = (bytes) => Buffer.concat([ofLength(2, bytes.length), bytes]);
+        const ofText = (given) => Buffer.concat([ofLength(3, given.length), Buffer.from(given)]);
+        const ofMap = (fields) =>
+          Buffer.concat([ofLength(5, fields.length), ...fields.flatMap(([key, value]) => [ofText(key), value])]);
+        const promptFor = (id) => ({
+          request_id: "AAAA",
+          request: ofMap([
+            ["id", ofBytes(bytesOfId(shown))],
+            ["action", ofText("kill_switch.resume")],
+            ["member", ofBytes(bytesOfId(shown))],
+            ["parameters", ofBytes(ofMap([["switch", ofBytes(bytesOfId(id))]]))],
+          ]).toString("base64url"),
+          challenge: Buffer.alloc(32).toString("base64url"),
+          rp_id: NAME,
+          timeout_seconds: 60,
+        });
+        ofAdministrator[`${routes.killSwitch.path}?${byItself}`] = json(200, {
+          in_force: { switch: shown, since: "2026-12-25T13:00:00.000Z", is_kept: true, may_lift: true },
+        });
+        for (const [lifts, heading, words] of [
+          [shown, "confirm.waiting", 1],
+          [later, "confirm.unreadable", 0],
+        ]) {
+          ofAdministrator[routes.resume.path] = json(200, promptFor(lifts));
+          await page.goto(`${ANSWERED}/`);
+          await page.getByRole("button", { name: text("stopped.resume"), exact: true }).click();
+          await title(heading).waitFor();
+          assert.equal(await page.getByText(text("stopped.confirm"), { exact: true }).count(), words);
+          // That it holds stays on the screen until it does not.
+          await page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true }).waitFor();
         }
         await assertClean();
       });

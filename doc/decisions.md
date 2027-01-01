@@ -204,6 +204,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D198 | The unlock in the web client, its tries, and what ends a window | Accepted on points 1, 2 and 6, and in point 3 that a clock jump ends a window; the rest is proposed |
 | D200 | The first member from the host | Proposed |
 | D201 | Where Vilicus listens, as root says it | Point 8 accepted; the others proposed |
+| D203 | The unlock at the host | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 
 ## D1. Rust, single binary, no container requirement
@@ -1657,6 +1658,22 @@ Made by Story 11.2. Completes D101, D137, D177 (points 1, 2 and 7) and D195. Poi
 **10. `vilicus status` says where Vilicus listens,** by what the kernel has open for the process of the Gateway, so that it does without the Core. It judges what is public with the function that the Core and the command use. Something to see to: a named overlay network whose socket does not run, files that are not in force, a change that was cut short, only addresses that this host does not have, and that it could not be looked at. A public address is said and is not, since root chose it.
 
 Not decided here: a router that forwards a port to a private address brings the internet to it, and Vilicus is not told. While every address is private the kernel drops public clients there, unless the router puts its own address in the place of theirs, and then nobody can tell. With a public address in the list the address rules go for every socket, so that a forwarded port works at the private ones too (R220).
+
+## D203. The unlock at the host
+
+Made by Story 9.4. **Proposed**, the choice of the author. Completes D77, D128, D172 and D198.
+
+**1. One way to unlock.** Context: `vilicus unlock <member>` has no session and no passkey. Decision: what comes after them is the unlock of the browser itself: the gate that lets one unlock of a member run, the limiter of Argon2id, the confirmation of the household key, the window with its deadline and its entry, and a lock that wins over an unlock asked for before it. The first factor is root, whom the kernel says on the administration socket; that the member is there, their passphrase alone says. Alternative: a command that opens `wrappers.db` itself; the passphrase would then not go to the Core, but the key would have to, and two programs would hold keys.
+
+**2. The host has a delay of its own.** Decision: a wrong passphrase at the host has the next try there wait, for this member, a second at first and doubling to five minutes, as for one more device of D198. Every terminal and every user of root shares it. It holds no browser back, and no browser holds it back; a right passphrase in one does not end the delay of the other. What it gives up: whoever can try at the host and in a browser has two delays, and a restart of the Core forgets both (R202, R228). Alternative: one delay for the member, everywhere; somebody at the host could then keep the member out of their own data in every browser. Alternative: none at the host, since root can guess on a copy of `wrappers.db`; whoever is let at a terminal for a moment is not always somebody who would do that.
+
+**3. No limit of tries.** Decision: nothing but the delay counts the tries at the host. The five tries of D198 ask for the passkey again, and there is none here. A wrong passphrase ends the command, and the next try is another run. What it gives up: a few hundred tries a day once the delay is at its longest. They are not quiet: from the fifth wrong passphrase in a row on there is an alert, told once an hour at most. It goes to every adult and names the member, since no alert goes to one member alone. Alternative: a number of tries after which the host is refused until the member unlocks in a browser; that takes the way out from whoever does not trust the browser, which is what the command is for.
+
+**4. The name is on the command line.** The owner's documents have it there (FR-57). Decision: the name is matched whole, as `vilicus status` shows it at a terminal, whichever way its accents are written; two members of one name are refused rather than guessed between, as long as there are any: Story 9.5 refuses a name that a member has. The Core is asked for the member before anything is typed. What was typed there is never repeated, not even as a hash in the audit log, since it may be a passphrase; when nobody has that name, the command says what to do if it was one. What it gives up: the name is in the history of the shell and in the journal (R229). Alternative: asking for the name at the prompt, as `vilicus member enroll-first` does; nothing would be left behind, and a passphrase in the wrong place would be typed at a prompt that shows it.
+
+**5. How long.** Decision: a whole number of hours up to the maximum, or what the household proposes with Enter alone. The question comes before the passphrase, and says until when a member is unlocked who is.
+
+**6. What the log has.** Decision: an entry of the member, right or wrong, whose action says that it was at the host, as the enrollment of D200 does: a member who reads their entries can tell it from what they did in a browser. An end that is set anew there says so too. Beside it stands the entry of the command, which names nobody. The failures at the host are counted apart from those of the browsers, and there the wrong passphrases apart from those that came too soon and were not looked at: of the latter some have no entry of the member once there are many, and each wrong one has its own. Both kinds go on while the audit writer is away, as an unlock does (`architecture.md`, section 17).
 
 ## D210. Capability tokens: pushed by the Core, held to a connection, decided at one place
 

@@ -2,7 +2,7 @@
 title: 'Unlock from the host'
 epic: 9
 story: 4
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-57, FR-3, D77, D121, D128]

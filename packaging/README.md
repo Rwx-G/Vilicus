@@ -302,7 +302,7 @@ cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus st
 | What happened | What to do |
 |---|---|
 | The passphrase was wrong | Again, after a moment. Each wrong one makes the next wait longer, up to five minutes |
-| The command says that the Core is busy | The passphrase of that member is being looked at in a browser. Run the command again |
+| The command says that the Core is busy | Others unlock at this moment. Run the command again |
 | The keys of the member are not what the Core wrote | The passphrase of another adult may do. If somebody has to be kept out now, stop `vilicus.target` |
 | The audit log takes nothing | Nobody is suspended without a record. Bring `vilicus-audit` back first, or stop `vilicus.target` |
 | An alert says that a member was suspended, and none of you did it | Somebody is root on this host and knows the passphrase of an adult; the audit log has which one. Stop `vilicus.target` and find out who |

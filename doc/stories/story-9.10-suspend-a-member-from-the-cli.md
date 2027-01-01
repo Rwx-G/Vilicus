@@ -65,6 +65,7 @@ So that a compromised account or a departing adult loses every access immediatel
 | `vilicus-core`, `passkeys/access`, `core_db`, `suspension` | The checks inside the transactions: `verified`, `try_registration`, `try_device`, `start_unlock_window`, `Part::of` |
 | `vilicus-core`, `alert/queue`, `push` | `active_adults`, the adults who are not suspended, beside `adults`, who are told |
 | `vilicus-core`, `sockets/admin` | `AdminRequest::Members` and `AdminRequest::SuspendMember`, with an entry that says whom it is about |
+| `vilicus-core`, `unlock`, `household` | The host has a request in flight of its own beside the browsers, for this command and for `vilicus unlock`; windows are begun one after the other |
 | `vilicus`, `cli/member_suspend` | What the operator is asked and told |
 
 **The order.** The passphrase is looked at first, and changes nothing. Then one job of the writer of `core.db` reads again who may,
@@ -86,7 +87,9 @@ stores it.
 
 | Story | What it needs |
 |---|---|
-| 9.7 | Nothing in the Core: `register_device` refuses. The command says it before it gives a token |
+| 9.7 | Nothing in the Core: `register_device` refuses. `insert_passkey` and `insert_device` refuse by themselves too. The command says it before it gives a token |
+| 9.5 | `is_of` takes the key of the household by its type, so a member who waits for it suspends nobody. `active_adults` leaves out who waits, and a suspension of somebody who waits settles the addition |
+| 9.6 | An addition or a veto delay that a member began stays when they are suspended, and they count for no vote after. Who votes is `active_adults` |
 | 9.9 | A passkey is refused already. A changed passphrase and a new destination have to ask |
 | 9.11 | It removes the row. `queue::active_adults` says who may ask, approve or veto. What the command, the README of the package and R248 say of the way back changes then |
 | 10.2 | `Tokens::suspend` beside `end_sessions_of` in the job of `store_suspension`, given back with `resume` if the commit fails, and at each start of the Core for each of `suspended_members()` before an instance starts, with a test of a restart. Whichever of the two stories is merged second connects them |
@@ -96,6 +99,8 @@ stores it.
 
 - **AC1, `vilicus member suspend <member>`:** the member is chosen from a list at the prompt, and is not named on the command line, where other users
   of the host read it (R229, D208).
+- **Story 9.4 AC4, "one request per member":** one for the browsers of a member and one for the host (D208), since whoever unlocks in a loop
+  could keep the command out.
 - **AC1, "the passphrase of an adult":** of one who is not suspended themselves.
 - **AC2, channel bindings and capability tokens (FR-107):** neither exists yet. The stories that bring them revoke them in the job of
   `store_suspension`.
@@ -109,8 +114,8 @@ stores it.
 ## Known limits
 
 - Two members of one name look alike in the list. Whoever has to tell them apart suspends nobody here before one of them has another name.
-- An unlock of the member whose passphrase is typed runs at the same moment: the command answers that the Core is busy, and is run
-  again.
+- While others unlock, the command may not get its turn at the derivations within four seconds. It answers that the Core is busy, and is
+  run again.
 - If the commit fails after the sessions were ended, the member is signed out and locked, and not suspended. The operator is told that
   it was not done.
 
@@ -120,8 +125,21 @@ For the owner, each Proposed in D208:
 
 1. The last adult can suspend themselves once the command told them that nobody could lift it. The alternative is to refuse it.
 2. A suspended member goes on receiving the content-free alerts for the adults. The alternative is to tell them of the suspension alone.
-3. A suspension waits for the audit log. The alternative is to add it to the emergency set.
+3. A suspension waits for the audit log. The alternative, which the review recommends, is to add it to the emergency set.
 4. Until Story 9.11 a suspension cannot be lifted. The command says so (R248).
+
+## Review
+
+`19f587d7` was reviewed. The findings and what became of them:
+
+| Finding | Now |
+|---|---|
+| F1: unlocks in a loop from a browser keep the command out | The host has its own request in flight: `a_browser_that_unlocks_in_a_loop_keeps_root_out_of_nothing`, `the_host_and_the_browsers_hold_each_other_up_nowhere`, `a_browser_and_the_host_at_once_leave_one_window` |
+| F2: an adult who waits for the household key | `somebody_without_the_key_of_the_household_suspends_nobody`; the rest is for Story 9.5 |
+| F3: what a suspended member began | It stays (D208): `a_change_that_they_began_goes_on_and_their_pages_end` |
+| F4: a place that forgets to ask | `insert_passkey` and `insert_device` refuse |
+| F5: whose passphrase a wrong one was to be | It is in the identifiers of the refused command, after whom it was about |
+| F6: the emergency set | With the owner (Open points, 3) |
 
 ## Result
 
@@ -132,7 +150,7 @@ For the owner, each Proposed in D208:
 | AC2: a clock jump | `a_suspended_member_acknowledges_nothing` |
 | AC3: refused and audited after it | `a_suspended_member_comes_in_nowhere`, `a_suspended_member_is_not_unlocked_at_the_host`; re-enroll: open (Deviations) |
 | AC4: every adult is told, the member too | `everything_ends_at_once_and_the_keys_stay` for the alert, `a_suspended_adult_is_told_and_counts_for_nothing_else` for the pushes |
-| AC5: what is under way | `a_login_under_way_opens_no_session`, `a_registration_under_way_stores_no_passkey`, `a_step_up_under_way_does_nothing_after_it` |
+| AC5: what is under way | `nothing_is_left_of_what_runs_beside_a_suspension`, `two_who_suspend_each_other_leave_one`, `a_login_under_way_opens_no_session`, `a_registration_under_way_stores_no_passkey`, `a_step_up_under_way_does_nothing_after_it` |
 
 **What ran**, in the pinned image: clippy over `vilicus-core`, `vilicus-proto` and `vilicus`; the tests of the suspension; those of the
 administration socket, the audit log, the alerts, the pushes and the clocks in the Core; the CLI; all of `vilicus-storage` and

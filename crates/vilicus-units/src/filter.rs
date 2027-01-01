@@ -10,6 +10,9 @@
 //!
 //! Over TCP a filtered connection times out, as it does for other reasons; a datagram is refused at once.
 //!
+//! Only the probe holds the Core back. So a witness whose probe leaves without a verdict, as it does when the
+//! target is stopped during the check, ends well itself: its unit would stay failed otherwise.
+//!
 //! The two meet on a Unix socket in a directory of root. Each datagram carries a number of its own, so that
 //! nothing another process sends to the port counts.
 
@@ -52,8 +55,17 @@ impl From<io::Error> for Unproven {
     }
 }
 
+/// How the part of the witness ended, when it found nothing wrong.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Witnessed {
+    /// The filter works, and the probe was told.
+    Enforced,
+    /// The probe left before it was told: nothing is known of the filter.
+    ProbeLeft,
+}
+
 /// The part of the witness, which the probe at `socket` hears too.
-pub(crate) fn witness(socket: &Path) -> Result<(), Unproven> {
+pub(crate) fn witness(socket: &Path) -> Result<Witnessed, Unproven> {
     // One left there keeps the name, and nobody listens on it.
     match std::fs::remove_file(socket) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
@@ -67,8 +79,10 @@ pub(crate) fn witness(socket: &Path) -> Result<(), Unproven> {
     let probe = accept(&listener)?;
     let number = number()?;
     let mut lines = BufReader::new((&probe).take(MAX_LINE));
-    (&probe).write_all(format!("{port} {number}\n").as_bytes())?;
-    let said = line(&mut lines)?;
+    let asked = (&probe).write_all(format!("{port} {number}\n").as_bytes());
+    let Some(said) = unless_left(asked.and_then(|()| line(&mut lines)))? else {
+        return Ok(Witnessed::ProbeLeft);
+    };
     let verdict = if hears(&ear, &number, ARRIVAL)? {
         Err(Unproven("the datagram of a filtered unit arrived".into()))
     } else if said != REFUSED {
@@ -80,8 +94,28 @@ pub(crate) fn witness(socket: &Path) -> Result<(), Unproven> {
     let answer = verdict
         .as_ref()
         .map_or_else(|why| why.0.as_str(), |()| ENFORCED);
-    (&probe).write_all(format!("{answer}\n").as_bytes())?;
-    verdict
+    let told = unless_left((&probe).write_all(format!("{answer}\n").as_bytes()))?;
+    verdict.map(|()| match told {
+        Some(()) => Witnessed::Enforced,
+        None => Witnessed::ProbeLeft,
+    })
+}
+
+/// What came of an exchange with the other part, or `None` if that one left.
+fn unless_left<T>(exchanged: io::Result<T>) -> io::Result<Option<T>> {
+    match exchanged {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Ok(None)
+        }
+        exchanged => exchanged.map(Some),
+    }
 }
 
 /// The part of the probe, which sends its datagram with `send` from the socket `open` gives. Only what refuses
@@ -183,12 +217,15 @@ fn meet(look: impl Fn() -> io::Result<Option<UnixStream>>) -> Result<UnixStream,
     Err(Unproven("the other part of the check did not come".into()))
 }
 
-fn line(lines: &mut impl BufRead) -> Result<String, Unproven> {
+fn line(lines: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
     lines.read_line(&mut line)?;
     match line.strip_suffix('\n') {
         Some(line) => Ok(line.to_owned()),
-        None => Err(Unproven("the other part of the check left".into())),
+        None => Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the other part of the check left",
+        )),
     }
 }
 
@@ -218,6 +255,7 @@ mod tests {
         let probed = probe(&socket, on_loopback, |_, datagram, to| send(datagram, to));
         let witnessed = witness.join().expect("ended");
         std::fs::remove_file(&socket).expect("removed");
+        let witnessed = witnessed.map(|ended| assert_eq!(ended, Witnessed::Enforced));
         [witnessed, probed].map(|ended| ended.map_err(|why| why.0))
     }
 
@@ -277,8 +315,31 @@ mod tests {
         let witness = std::thread::spawn(move || witness(&of_witness));
         let open = || Err(io::Error::from_raw_os_error(1));
         assert!(probe(&socket, open, |_, _, _| refused()).is_err());
-        assert!(witness.join().expect("ended").is_err());
+        let witnessed = witness.join().expect("ended").expect("nothing wrong");
+        assert_eq!(witnessed, Witnessed::ProbeLeft);
         std::fs::remove_file(&socket).expect("removed");
+    }
+
+    /// The target was stopped during the check, which ends the probe first: with what it was sent unread, its
+    /// end is a reset, otherwise the end of the stream.
+    #[test]
+    fn a_witness_whose_probe_was_stopped_ends_well() {
+        for (name, is_read_whole) in [("reset", false), ("closed", true)] {
+            let name = format!("vilicus-filter-{name}-{}", std::process::id());
+            let socket = std::env::temp_dir().join(name);
+            let of_witness = socket.clone();
+            let witness = std::thread::spawn(move || witness(&of_witness));
+            let mut probe = connect(&socket).expect("met");
+            if is_read_whole {
+                line(&mut BufReader::new(&probe)).expect("told a port");
+            } else {
+                probe.read_exact(&mut [0]).expect("told a port");
+            }
+            drop(probe);
+            let witnessed = witness.join().expect("ended").expect("nothing wrong");
+            assert_eq!(witnessed, Witnessed::ProbeLeft);
+            std::fs::remove_file(&socket).expect("removed");
+        }
     }
 
     /// Its unit does not require the witness: one that could not start must not count as an answer.
